@@ -317,7 +317,7 @@ What does this symbol call — forward call edges (depth<=3), tier-marked like c
 
 ## `code.callers`
 
-Find callers before editing shared code.
+Find callers before editing shared code; code.diagram kind=calls draws them as a Mermaid diagram.
 
 `POST /v1/code.callers` · MCP `loom_code_callers` · role `viewer` · read
 
@@ -368,6 +368,32 @@ Find callers before editing shared code.
 | `by_hop_counts` | `dict[int, int]` | Distinct symbols reached per hop BEFORE any slicing: {1: n, 2: m}. |
 | `candidate_sites` | `CodeCandidateSitesWire \| None` | Declined call sites as ranked candidates, on request only (`include_ambiguous`). |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+
+## `code.changed_paths`
+
+Paths that differ between a commit the checkout holds and the indexed commit.
+
+`POST /v1/code.changed_paths` · not served over MCP · role `viewer` · read
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `base_commit` | `str` | required | A commit the checkout holds: its merge base with the indexed branch, or HEAD. |
+| `as_of` | `str` | `''` | The indexed commit to compare with; '' = the namespace's indexed head. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `known` | `bool` | True exactly when `paths` is the complete list; false means nothing is known. |
+| `reason` | `Literal['', 'base_unknown', 'no_mirror', 'capped', 'as_of_unknown']` | Why the list is not known: base_unknown (the mirror lacks `base_commit`), no_mirror (no mirror here, or git failed on it), capped (more than 5,000 paths differ) or as_of_unknown (no indexed head, or the mirror lacks it). |
+| `base_commit` | `str` | The request's `base_commit`. |
+| `as_of` | `str` | The indexed commit compared: the request's `as_of`, else the namespace's indexed head ('' when it has none). |
+| `paths` | `list[str]` | Repo-relative paths added, modified or deleted between the two commits, sorted; a rename lists both names. |
+| `count` | `int` | len(paths) when known, else 0. |
+| `truncated` | `bool` | True only with reason `capped`. |
 
 ## `code.context_pack`
 
@@ -576,6 +602,45 @@ Is this already tested?
 | `control` | `dict[str, Any]` | {symbol, ok[, via]}: the positive control this call ran; ok=False ⇒ unknown. |
 | `measured` | `dict[str, Any]` | Imported execution evidence, {} when none exists: measured, executed, paths, hits, commit (empty for mixed commits), commits, index_commit, run_current, files (per-path commit, indexed_commit, symbol_commits, freshness), freshness… |
 | `trace_run_id` | `str` | Id of this call's row in `loom.code_search_trace`. |
+
+## `code.diagram`
+
+One Mermaid flowchart drawn from index rows.
+
+`POST /v1/code.diagram` · MCP `loom_code_diagram` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `kind` | `Literal['module', 'calls']` | required | module: directories and the calls between them; calls: a symbol's callers and callees. |
+| `prefix` | `str` | `''` | module: the directory prefix to draw; '' (default) is the repository root. |
+| `depth` | `int \| None` | `None` | module: directory levels (default 2, at most 4); calls: hops (default 1, at most 3). |
+| `name` | `str` | `''` | calls: the symbol as a name, path:symbol or path:line, as code.symbol takes it. |
+| `symbol_id` | `str` | `''` | calls: an index symbol id; wins over `name`. |
+| `direction` | `Literal['callers', 'callees', 'both']` | `'both'` | calls: which side of the symbol to walk (default both). |
+| `max_nodes` | `int` | `60` | The most nodes drawn (default 60); the rest fold into one 'N more not shown' node. |
+| `max_edges` | `int` | `120` | The most edges drawn (default 120). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `summary` | `str` | One line: what was drawn, what was cut and, when something was, how to narrow. |
+| `as_of` | `str` | The indexed commit the diagram was drawn at. |
+| `tier` | `str` | scip when every edge is compiler-resolved, treesitter when none is, mixed, or '' without edges. |
+| `epistemic` | `str` | exact or lower_bound: whether the diagram may miss nodes or edges. |
+| `causes` | `list[str]` | Why it may: calls_only, module_edges_skipped and module_edges_capped (module), truncated, treesitter_only_files and the other coverage causes of code.callers. |
+| `mermaid` | `str` | The flowchart; paste it unchanged inside a ```mermaid code block. |
+| `nodes` | `int` | The nodes drawn, the `more` node aside. |
+| `edges` | `int` | The edges drawn. |
+| `truncated` | `bool` | Something was cut: nodes folded into the `more` node or edges not drawn. |
+| `omitted_nodes` | `int` | The nodes the `more` node stands for. |
+| `omitted_edges` | `int` | The edges read but not drawn: past the cap, or with an end not drawn. |
+| `node_index` | `list[DiagramNode]` | One row per node in id order, the `more` node included. |
+| `cached` | `bool` | Served from the per-commit cache. |
+| `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.edit_context`
 

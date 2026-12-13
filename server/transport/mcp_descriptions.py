@@ -56,10 +56,19 @@ REVIEW_RULE_WRITES = (
 )
 
 
+_CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
+# The clauses a tool's text carries that point at another op, by the tool's op: (the op
+# pointed at, the clause as the text spells it). A listing whose client can neither call
+# the op pointed at nor route it through `loom_op` (a listing of code tools alone) serves
+# the text without the clause (`mcp_tools._tools_descriptor`).
+OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
+    "code.callers": (("code.diagram", _CALLERS_DIAGRAM),),
+}
+
+
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
-        "Save a fact to Loom — shared across every AI tool the user runs; "
-        "native memory is the Claude-only scratchpad.\n\n"
+        "Save a durable fact to Loom, which teammates and the user's other tools share.\n\n"
         "**Call this proactively whenever the user states a personal fact, "
         "decision, preference, or current state — even without 'remember' or "
         "'save'.** Declarative statements ARE save triggers: 'my X is Y', "
@@ -132,8 +141,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "instead of two. Use this tool individually only when you "
         "specifically need ONLY memory (and not docs).\n\n"
         "Do NOT call for general knowledge, arithmetic, or code/syntax "
-        "help. When Loom returns empty or low-similarity, fall through "
-        "to native memory rather than declaring 'nothing in Loom'.\n\n"
+        "help. When Loom returns empty or low-similarity, say Loom had "
+        "nothing and answer from this conversation.\n\n"
         "Searches the addressed namespace; `namespace_scope: all_mine` "
         "also reads the caller's own memory namespaces (up to the "
         "fan-out cap). Results carry their source namespace. "
@@ -1761,7 +1770,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "entry. `indexed: false` means read the file."
     ),
     "code.callers": (
-        "Find callers before editing shared code. Walk up to three hops. "
+        f"Find callers before editing shared code{_CALLERS_DIAGRAM}. Walk up to three hops. "
         "`epistemic` and `causes` disclose exact or lower-bound coverage. "
         "SCIP edges are compiler-resolved. Tree-sitter edges carry confidence. "
         "`include_ambiguous: true` adds candidate sites and virtual dispatch via overrides. "
@@ -1770,6 +1779,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`by_hop_counts` gives totals when results are truncated. "
         "`resolved_by` discloses alternate naming, including factory registrations. "
         "`pr_number` overlays an open change's source and call sites."
+    ),
+    "code.diagram": (
+        "Draw a Mermaid diagram of code from the index. kind=module: directories under "
+        "`prefix` with call counts between them; calls: a symbol's callers and callees "
+        "(`depth` 1-3). Paste `mermaid` unchanged inside a ```mermaid code block. "
+        "Symbol nodes carry path:line; edges come only from index rows; `summary` says "
+        "what was cut and how to narrow."
     ),
     "code.context_pack": (
         "Briefing at the START of a task, instead of exploring file by file. "
@@ -2531,14 +2547,10 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR."
     ),
-    # The chat client's routing sentence between two memories goes: on the
-    # coding tier the scratchpad is the listed working_memory.set. Every
-    # save / don't-save / revision / TTL sentence is the core text.
-    "memory.set": TOOL_DESCRIPTIONS["memory.set"]
-    .replace("; native memory is the Claude-only scratchpad", "", 1)
-    # the chat confirmation habit goes too: the coding client shows the tool
-    # result (namespace, memory_key, verdict) inline in the transcript
-    .replace(
+    # Every save / don't-save / revision / TTL sentence is the core text; the
+    # chat confirmation habit goes: the coding client shows the tool result
+    # (namespace, memory_key, verdict) inline in the transcript.
+    "memory.set": TOOL_DESCRIPTIONS["memory.set"].replace(
         "Cite the response's `namespace` and `memory_key` in your confirmation; "
         "`conflict_verdict`, `peers` and `next` say",
         "The response's `conflict_verdict`, `peers` and `next` say",

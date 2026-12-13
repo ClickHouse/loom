@@ -60,6 +60,7 @@ OpName = Literal[
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
     "code.conventions",
@@ -67,6 +68,7 @@ OpName = Literal[
     "code.coverage.unwatch",
     "code.coverage.watch",
     "code.coverage_claim",
+    "code.diagram",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -141,6 +143,7 @@ OpName = Literal[
     "conversation.search_saved_messages",
     "conversation.set_logging",
     "conversation.threads",
+    "conversation.undo_import",
     "conversation.unsave_message",
     "conversation.update",
     "cost.agent_summary",
@@ -545,6 +548,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.calibrate",
     "code.callees",
     "code.callers",
+    "code.changed_paths",
     "code.context_pack",
     "code.context_packs",
     "code.conventions",
@@ -552,6 +556,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.coverage.unwatch",
     "code.coverage.watch",
     "code.coverage_claim",
+    "code.diagram",
     "code.edit_context",
     "code.enclosing",
     "code.examples",
@@ -626,6 +631,7 @@ OP_NAMES: tuple[str, ...] = (
     "conversation.search_saved_messages",
     "conversation.set_logging",
     "conversation.threads",
+    "conversation.undo_import",
     "conversation.unsave_message",
     "conversation.update",
     "cost.agent_summary",
@@ -1217,6 +1223,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "code.changed_paths": OpSpec(
+        "code.changed_paths",
+        "CodeChangedPathsInput",
+        "CodeChangedPathsBody",
+        "CodeChangedPathsOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        True,
+    ),
     "code.context_pack": OpSpec(
         "code.context_pack",
         "CodeContextPackInput",
@@ -1298,6 +1316,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         1200,
+        False,
+        True,
+    ),
+    "code.diagram": OpSpec(
+        "code.diagram",
+        "CodeDiagramInput",
+        "CodeDiagramBody",
+        "CodeDiagramOutput",
+        True,
+        "viewer",
+        "experimental",
+        2500,
         False,
         True,
     ),
@@ -2189,6 +2219,18 @@ OPS: dict[str, OpSpec] = {
         120,
         False,
         True,
+    ),
+    "conversation.undo_import": OpSpec(
+        "conversation.undo_import",
+        "ConversationUndoImportInput",
+        "ConversationUndoImportBody",
+        "ConversationUndoImportOutput",
+        True,
+        "writer",
+        "experimental",
+        3000,
+        True,
+        False,
     ),
     "conversation.unsave_message": OpSpec(
         "conversation.unsave_message",
@@ -7744,6 +7786,40 @@ class CodeCandidateSiteWire(TypedDict, total=False):
     candidates: NotRequired[int]
 
 
+class CodeChangedPathsInput(TypedDict, total=False):
+    "Paths that differ between a commit the checkout holds and the indexed commit."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    base_commit: Required[str]
+    as_of: NotRequired[str]
+
+
+class CodeChangedPathsBody(TypedDict, total=False):
+    "Paths that differ between a commit the checkout holds and the indexed commit."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    base_commit: Required[str]
+    as_of: NotRequired[str]
+
+
+class CodeChangedPathsOutput(TypedDict, total=False):
+    known: Required[bool]
+    reason: NotRequired[Literal["", "base_unknown", "no_mirror", "capped", "as_of_unknown"]]
+    base_commit: Required[str]
+    as_of: Required[str]
+    paths: NotRequired[list[str]]
+    count: NotRequired[int]
+    truncated: NotRequired[bool]
+
+
 class CodeContextPackInput(TypedDict, total=False):
     include_lessons: NotRequired[bool]
     lesson_namespaces: NotRequired[list[str]]
@@ -8084,6 +8160,68 @@ class CodeCoverageClaimOutput(TypedDict, total=False):
     control: NotRequired[dict[str, Any]]
     measured: NotRequired[dict[str, Any]]
     trace_run_id: NotRequired[str]
+
+
+class CodeDiagramInput(TypedDict, total=False):
+    "One Mermaid flowchart drawn from index rows."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    kind: Required[Literal["module", "calls"]]
+    prefix: NotRequired[str]
+    depth: NotRequired[Optional[int]]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    direction: NotRequired[Literal["callers", "callees", "both"]]
+    max_nodes: NotRequired[int]
+    max_edges: NotRequired[int]
+
+
+class CodeDiagramBody(TypedDict, total=False):
+    "One Mermaid flowchart drawn from index rows."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    kind: Required[Literal["module", "calls"]]
+    prefix: NotRequired[str]
+    depth: NotRequired[Optional[int]]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    direction: NotRequired[Literal["callers", "callees", "both"]]
+    max_nodes: NotRequired[int]
+    max_edges: NotRequired[int]
+
+
+class CodeDiagramOutput(TypedDict, total=False):
+    summary: Required[str]
+    as_of: Required[str]
+    tier: Required[str]
+    epistemic: Required[str]
+    causes: NotRequired[list[str]]
+    mermaid: Required[str]
+    nodes: Required[int]
+    edges: Required[int]
+    truncated: Required[bool]
+    omitted_nodes: NotRequired[int]
+    omitted_edges: NotRequired[int]
+    node_index: NotRequired[list["DiagramNode"]]
+    cached: NotRequired[bool]
+    trace_run_id: NotRequired[str]
+
+
+class DiagramNode(TypedDict, total=False):
+    id: Required[str]
+    label: Required[str]
+    path: NotRequired[str]
+    line: NotRequired[int]
+    symbol_id: NotRequired[str]
+    touched: NotRequired[bool]
 
 
 class CodeEditContextInput(TypedDict, total=False):
@@ -9487,6 +9625,7 @@ class CodeRepoSummary(TypedDict, total=False):
     repo: Required[str]
     repo_key: NotRequired[str]
     branch: Required[str]
+    default_branch: NotRequired[str]
     git_head: NotRequired[str]
     clone_head: NotRequired[str]
     clone_fetched_at: NotRequired[str]
@@ -11434,6 +11573,31 @@ class ConversationThreadSummary(TypedDict, total=False):
     last_role: Required[str]
     last_content_excerpt: Required[str]
     title: NotRequired[str]
+
+
+class ConversationUndoImportInput(TypedDict, total=False):
+    "Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id."
+
+    org: Required[str]
+    namespace: Required[str]
+    batch_id: Required[str]
+    dry_run: NotRequired[bool]
+
+
+class ConversationUndoImportBody(TypedDict, total=False):
+    "Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    batch_id: Required[str]
+    dry_run: NotRequired[bool]
+
+
+class ConversationUndoImportOutput(TypedDict, total=False):
+    batch_id: Required[str]
+    turns_removed: NotRequired[int]
+    threads: NotRequired[int]
+    more: NotRequired[bool]
 
 
 class ConversationUnsaveMessageInput(TypedDict, total=False):

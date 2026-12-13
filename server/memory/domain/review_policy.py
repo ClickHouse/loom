@@ -505,6 +505,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "conversation.import",
             "conversation.save_message",
             "conversation.set_logging",
+            "conversation.undo_import",
             "conversation.unsave_message",
             "conversation.update",
             "cost.record_turns",

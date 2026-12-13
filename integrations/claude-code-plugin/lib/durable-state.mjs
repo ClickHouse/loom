@@ -42,7 +42,9 @@ const isPairs = (v, second) =>
   v.every((p) => Array.isArray(p) && p.length === 2 && isInt(p[0]) && second(p[1]));
 
 /** Whether `v` has the session record's shape. Unknown keys are kept and
- *  ignored, so a field a later plugin adds never makes a record unreadable. */
+ *  ignored, so a field a later plugin adds never makes a record unreadable;
+ *  `closes` and `main_root` may be absent (an older plugin's record) but not
+ *  of another type. */
 function isSessionRecord(v) {
   if (!v || typeof v !== "object" || Array.isArray(v) || v.v !== 1) return false;
   const strings = ["session", "lineage", "parent", "client", "transcript", "carried"];
@@ -56,7 +58,8 @@ function isSessionRecord(v) {
     v.spans.every((s, i) => i === 0 || v.spans[i - 1][0] <= s[0]) &&
     typeof v.no_recall?.turn === "string" &&
     Number.isFinite(v.no_recall.at_ms) &&
-    (v.closes === undefined || isPairs(v.closes, (key) => typeof key === "string"))
+    (v.closes === undefined || isPairs(v.closes, (key) => typeof key === "string")) &&
+    (v.main_root === undefined || typeof v.main_root === "string")
   );
 }
 

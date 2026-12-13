@@ -16,7 +16,9 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, "hooks", "hooks.json
 const CODE_PLANE =
   /code-shunt|code-policy|tracker-shunt|shunt-ledger|test-gate|blast-radius|file-context|validate-gate|repo-scope/;
 // Test seams, not settings.
-const NOT_SETTINGS = new Set(["LOOM_HOOK_NO_MAIN"]);
+// Test seams: LOOM_CLAUDE_MANAGED_DIR replaces the platform's managed settings
+// directory, as ensure-node.sh's tests use it.
+const NOT_SETTINGS = new Set(["LOOM_HOOK_NO_MAIN", "LOOM_CLAUDE_MANAGED_DIR"]);
 
 // The Script column of the events table: a row's second cell, after an Event
 // cell that may hold an escaped pipe.

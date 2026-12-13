@@ -776,9 +776,10 @@ from today's state and says so in the block it returns when the field is sent.
 None of the five has `known_as_of`: sending it is refused with `PAST_TIME_UNSUPPORTED`.
 
 Every operation whose request has a time field returns the coverage block when the field
-is sent, with two exceptions. `namespace.rollback` is a write whose `as_of` is the time
-it restores to, and `memory.search_trace` refuses every time field. Every other operation
-refuses the three field names.
+is sent, with three exceptions. `namespace.rollback` is a write whose `as_of` is the time
+it restores to, `memory.search_trace` refuses every time field, and the `as_of` of
+`code.changed_paths` is a commit, not a time. Every other operation refuses the three
+field names.
 
 ## What can be answered
 

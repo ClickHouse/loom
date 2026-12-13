@@ -1,0 +1,1314 @@
+"""`loom ingest-transcript` over the sessions on this machine: a dry run unless --apply,
+the lines a person reads, source times, the batch id and `--undo`, the turns a person
+kept off the record (by the plugin's span record, its switch lines and the run ledgers
+of both namespaces), the status line, and that no tool's store changes."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import itertools
+import json
+import re
+import sys
+import time
+import urllib.request
+import zipfile
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import shell
+from server.cli._apply import APPLY_HINT
+from server.cli._ingest_http import ledger_mark, ledger_reader
+from server.cli._ingest_off_record import (
+    LEDGER_ONLY,
+    LEDGER_UNREADABLE,
+    NOT_DURABLE,
+    LedgerMark,
+    ledger_scope,
+)
+from server.cli._ingest_sessions import BATCH_RE, StatusLine
+from server.cli._transcripts.model import format_bytes
+from server.cli.client_state import offhold_path, rest_key
+from server.cli.dispatch import dry_run_hint
+from tests.unit.transcript_fakes import Server
+from tests.unit.transcript_source_fixtures import (
+    clean_client_env,
+    gemini_messages,
+    ms,
+    oc_session,
+    times,
+    write_claude_session,
+    write_codex_session,
+    write_gemini_json,
+    write_gemini_registry,
+    write_opencode_db,
+    write_session_record,
+)
+
+TOKEN = "tok-12345678"
+APPLY = ("--namespace", "n", "--token", TOKEN, "--apply")
+LISTED = ("--namespace", "n", "--token", TOKEN)
+TURNS = [("user", "hello"), ("assistant", "hi there")]
+UNDO = "imp_0123456789abcdef"
+
+
+@pytest.fixture
+def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    return clean_client_env(monkeypatch, tmp_path)
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    slept: list[float] = []
+    monkeypatch.setattr(time, "sleep", slept.append)
+    return slept
+
+
+@pytest.fixture
+def srv(monkeypatch: pytest.MonkeyPatch, home: Path, sleeps: list[float]) -> Server:
+    server = Server()
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    return server
+
+
+def _args(*argv: str) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    shell._add_shell_client_parsers(sub)
+    return parser.parse_args(["ingest-transcript", "--server-url", "http://x", "--org", "o", *argv])
+
+
+def _run(*argv: str) -> int:
+    args = _args(*argv)
+    return int(args.func(args))
+
+
+def _out(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return capsys.readouterr().out.splitlines()
+
+
+def _imported(srv: Server) -> list[tuple[str, str]]:
+    return [(b["role"], b["content"]) for b in srv.posted("conversation.import")]
+
+
+def _day(dt: datetime) -> str:
+    return dt.astimezone(UTC).date().isoformat()
+
+
+def _no_network(*_a: Any, **_k: Any) -> Any:
+    raise AssertionError("nothing is sent")
+
+
+# ---- modes and dry runs ------------------------------------------------------------------
+
+
+def test_session_modes_are_dry_runs_without_apply(
+    monkeypatch: pytest.MonkeyPatch, home: Path, tmp_path: Path, srv: Server
+) -> None:
+    app = tmp_path / "app"
+    app.mkdir()
+    monkeypatch.chdir(app)
+    write_claude_session(home, "c1", TURNS, cwd=str(app))
+    for argv in (
+        ("--project", str(app)),
+        ("--discover",),
+        ("--client", "claude-code"),
+        (),
+    ):
+        args = _args(*LISTED, *argv)
+        assert args.dry_run is None
+        assert args.func(args) == 0
+        assert args.dry_run is True and args.apply_gated is True
+        assert dry_run_hint(args, 0) == APPLY_HINT
+    assert srv.posted("conversation.import") == srv.posted("conversation.append") == []
+
+
+def test_file_mode_still_writes_without_apply(home: Path, tmp_path: Path, srv: Server) -> None:
+    src = tmp_path / "chat.json"
+    src.write_text(json.dumps([{"role": "user", "content": "hi"}]))
+    args = _args("--file", str(src), "--namespace", "n", "--token", TOKEN)
+    assert args.func(args) == 0
+    assert args.dry_run is False and dry_run_hint(args, 0) is None
+    assert len(srv.posted("conversation.append")) == 1
+
+
+def test_file_dry_run_prints_no_apply_hint(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    src = tmp_path / "chat.json"
+    src.write_text(json.dumps([{"role": "user", "content": "hi"}]))
+    args = _args("--file", str(src), "--namespace", "n", "--dry-run")
+    assert args.func(args) == 0
+    assert args.dry_run is True and dry_run_hint(args, 0) is None
+
+
+def test_no_apply_hint_when_apply_would_write_nothing(home: Path, srv: Server) -> None:
+    """Fails when a dry run tells the person to re-run with --apply although --apply
+    would write nothing either."""
+
+    def hint(*argv: str) -> str | None:
+        args = _args(*argv)
+        assert args.func(args) == 0
+        return dry_run_hint(args, 0)
+
+    assert hint("--discover", *LISTED) is None  # no sessions found
+    write_claude_session(home, "s1", TURNS, start=datetime.now(UTC) - timedelta(days=40))
+    assert hint("--discover", "--retention-days", "30", *LISTED) is None  # 0 turns listed
+    assert hint("--discover", *LISTED) == APPLY_HINT
+    srv.recording = False
+    assert hint("--discover", *LISTED) is None
+    srv.undo_answers = [(200, {}, {"turns_removed": 0, "threads": 0, "more": False})]
+    assert hint("--undo", UNDO, *LISTED) is None
+    assert srv.posted("conversation.import") == []
+
+
+def test_apply_help_names_the_file_default() -> None:
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    shell._add_shell_client_parsers(sub)
+    ingest = sub.choices["ingest-transcript"]
+    helps = {a.option_strings[0]: a.help or "" for a in ingest._actions if a.option_strings}
+    assert "--file" in helps["--apply"] and "default: a dry run" in helps["--apply"]
+    assert "--file" in helps["--dry-run"] and "the default" in helps["--dry-run"]
+
+
+def test_client_flag_narrows_discovery(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "c1", TURNS)
+    write_codex_session(home, "x1", TURNS)
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(TURNS))
+    assert _run("--discover", "--client", "gemini", "--client", "codex") == 0
+    listed = [line.split()[0] for line in _out(capsys) if line.startswith("  ")]
+    assert sorted(listed) == ["codex", "gemini"]
+
+
+def test_client_flag_with_file_is_refused(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    src = tmp_path / "chat.json"
+    src.write_text("[]")
+    assert _run("--file", str(src), "--client", "gemini", "--namespace", "n") == 2
+    err = capsys.readouterr().err
+    assert "--file names one file; --project, --client and --discover find sessions" in err
+
+
+def test_dry_run_lists_sessions_per_project_with_size_date_and_target(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    c1 = write_claude_session(home, "c1", TURNS, start=now - timedelta(hours=3))
+    root = home / ".gemini"
+    write_gemini_registry(root, "app", "/work/app")
+    g1 = write_gemini_json(root, "app", "g1", gemini_messages(TURNS, now - timedelta(hours=2)))
+    x1 = write_codex_session(home, "x1", TURNS, cwd="/work/lib", start=now - timedelta(hours=1))
+    assert _run("--discover", *LISTED) == 0
+    # Each line is dated by its session's last turn: the codex session's third record.
+    x1_day = _day(now - timedelta(hours=1, seconds=-2))
+    g1_day = _day(now - timedelta(hours=2, seconds=-1))
+    c1_day = _day(now - timedelta(hours=3, seconds=-1))
+    assert _out(capsys) == [
+        "target: namespace n: your own namespace: only you read these sessions",
+        "off-the-record marks: run ledgers of n and coding (where the coding-agent plugin records)",
+        "/work/lib  (1 sessions)",
+        f"  codex  x1  {x1_day}  2 turns  {format_bytes(x1.stat().st_size)}",
+        "/work/app  (2 sessions)",
+        f"  gemini  g1  {g1_day}  2 turns  {format_bytes(g1.stat().st_size)}",
+        f"  claude-code  c1  {c1_day}  2 turns  {format_bytes(c1.stat().st_size)}",
+        "would import 3 session(s) (6 turns; 0 kept off the record; 0 skipped; 0 past "
+        "retention) into n",
+    ]
+
+
+def test_who_reads_own_namespace(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "c1", TURNS)
+    assert _run("--discover", *LISTED) == 0
+    assert (
+        _out(capsys)[0] == "target: namespace n: your own namespace: only you read these sessions"
+    )
+    assert srv.posted("grants.list") == []
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_who_reads_shared_namespace_counts_grants(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], truncated: bool
+) -> None:
+    srv.own = False
+    srv.grants = [
+        {"subject": "a@x", "role": "admin"},
+        {"subject": "b@x", "role": "writer"},
+        {"subject": "c@x", "role": "reader", "status": "revoked"},
+    ]
+    srv.grants_truncated = truncated
+    write_claude_session(home, "c1", TURNS)
+    assert _run("--discover", *LISTED) == 0
+    count = "500 or more" if truncated else "2"
+    assert _out(capsys)[0] == (
+        f"target: namespace n: {count} people and agents with access read every imported session"
+    )
+    assert srv.posted("grants.list") == [{"org": "o", "namespace": "n", "limit": 500}]
+
+
+def test_who_reads_failure_is_reported(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    srv.own = False
+    srv.grants = None
+    write_claude_session(home, "c1", TURNS)
+    assert _run("--discover", *LISTED) == 0
+    assert _out(capsys)[0] == "target: namespace n: who reads n could not be read"
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    assert _run("--discover", "--namespace", "n") == 0
+    assert _out(capsys)[0] == "target: namespace n: who reads n is not checked without a token"
+
+
+def test_default_project_is_the_checkout_root_and_matches_subdirectories(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "sub").mkdir()
+    write_claude_session(home, "root", TURNS, cwd=str(repo))
+    write_codex_session(home, "sub", TURNS, cwd=str(repo / "sub"))
+    write_claude_session(home, "sibling", TURNS, cwd=str(tmp_path / "repo-2"))
+    monkeypatch.chdir(repo / "sub")
+    assert _run() == 0
+    out = _out(capsys)
+    assert out[0] == (
+        f"importing sessions of {repo} (--project chooses another, --discover lists every project)"
+    )
+    listed = sorted(line.split()[1] for line in out if line.startswith("  "))
+    assert listed == ["root", "sub"]
+
+
+def test_default_project_without_git_is_cwd(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    plain = tmp_path / "plain"
+    (plain / "deeper").mkdir(parents=True)
+    write_claude_session(home, "here", TURNS, cwd=str(plain / "deeper"))
+    write_claude_session(home, "above", TURNS, cwd=str(tmp_path))
+    monkeypatch.chdir(plain)
+    assert _run() == 0
+    out = _out(capsys)
+    assert out[0].startswith(f"importing sessions of {plain} (")
+    assert [line.split()[1] for line in out if line.startswith("  ")] == ["here"]
+    monkeypatch.chdir(tmp_path / "home")
+    assert _run() == 3
+    err = capsys.readouterr().err
+    assert f"ERROR: no sessions matched {tmp_path / 'home'} (clients: claude-code, codex" in err
+
+
+def test_since_and_until_filter_sessions(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for sid, day in (("early", 1), ("middle", 5), ("late", 9)):
+        write_claude_session(home, sid, TURNS, start=datetime(2026, 11, day, 10, tzinfo=UTC))
+
+    def listed(*argv: str) -> list[str]:
+        assert _run("--discover", *argv) == 0
+        return [line.split()[1] for line in _out(capsys) if line.startswith("  ")]
+
+    assert listed("--since", "2026-11-05") == ["late", "middle"]
+    assert listed("--until", "2026-11-05") == ["middle", "early"]
+    assert listed("--since", "2026-11-02", "--until", "2026-11-08") == ["middle"]
+
+
+def test_apply_prints_progress_per_session(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    now = datetime.now(UTC)
+    write_claude_session(home, "c1", TURNS, start=now - timedelta(hours=2))
+    messages = gemini_messages([*TURNS, ("user", "more")], now - timedelta(hours=1))
+    write_gemini_json(home / ".gemini", "app", "g1", messages)
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert out[-5:] == [
+        "importing 2 session(s) into n (0 past retention)",
+        "[1/2] gemini g1: 3 new, 0 already stored, 0 skipped",
+        "[2/2] claude-code c1: 2 new, 0 already stored, 0 skipped",
+        "✓ imported 2 session(s) (5 new turns) into n",
+        f"undo: loom ingest-transcript --undo {batch} --namespace n",
+    ]
+
+
+def test_every_written_turn_carries_the_batch_id(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "c1", TURNS)
+    write_codex_session(home, "x1", TURNS)
+    assert _run("--discover", *APPLY) == 0
+    undo = _out(capsys)[-1]
+    batch = undo.split()[4]
+    assert BATCH_RE.match(batch)
+    bodies = srv.posted("conversation.import")
+    assert len(bodies) == 4
+    assert {b["metadata"]["import_batch"] for b in bodies} == {batch}
+    assert {b["metadata"]["source"] for b in bodies} == {"claude-code", "codex"}
+    assert all(b["source_class"] == "imported" for b in bodies)
+    assert _run("--discover", *APPLY) == 0  # a second run is a second batch
+    assert _out(capsys)[-1].startswith("✓ imported 0 session(s)")
+    second = {b["metadata"]["import_batch"] for b in srv.posted("conversation.import")[4:]}
+    assert len(second) == 1 and second != {batch}
+
+
+def test_discover_apply_imports_every_listed_project(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "a", TURNS, cwd="/work/a")
+    write_claude_session(home, "b", TURNS, cwd="/work/b")
+    write_opencode_db(
+        home / ".local" / "share" / "opencode" / "opencode.db",
+        v2=[oc_session("o", TURNS, directory="/work/c")],
+    )
+    assert _run("--discover", *APPLY) == 0
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"a", "b", "o"}
+    assert "✓ imported 3 session(s) (6 new turns) into n" in _out(capsys)
+
+
+def _interrupt(monkeypatch: pytest.MonkeyPatch, srv: Server, op: str, nth: int) -> None:
+    """Ctrl-C while the `nth` request to `op` is being sent."""
+    answer, sent = srv.urlopen, itertools.count(1)
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if req.full_url.endswith(f"/{op}") and next(sent) == nth:
+            raise KeyboardInterrupt
+        return answer(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+UNDO_LINE = re.compile(r"^undo: loom ingest-transcript --undo imp_[0-9a-f]{16} --namespace n$")
+
+
+@pytest.mark.parametrize(
+    ("op", "nth", "written"),
+    [
+        ("conversation.import", 3, 2),  # the first post of the second session
+        ("conversation.import", 2, 1),  # mid-session: what that session stored counts
+        ("conversation.import", 1, 0),  # the post in flight may have been stored
+        ("run.list", 1, None),  # no post sent yet: nothing to undo
+    ],
+)
+def test_interrupt_prints_the_undo_line(
+    home: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    op: str,
+    nth: int,
+    written: int | None,
+) -> None:
+    write_claude_session(home, "c1", TURNS, start=datetime.now(UTC) - timedelta(hours=2))
+    write_claude_session(home, "c2", TURNS, start=datetime.now(UTC) - timedelta(hours=1))
+    _interrupt(monkeypatch, srv, op, nth)
+    assert _run("--discover", *APPLY) == 130
+    out = _out(capsys)
+    if written is None:
+        assert out[-1] == "interrupted after 0 new turn(s)"
+        assert not any(UNDO_LINE.match(line) for line in out)
+        return
+    assert out[-2] == f"interrupted after {written} new turn(s)" and UNDO_LINE.match(out[-1])
+    batches = {b["metadata"]["import_batch"] for b in srv.posted("conversation.import")}
+    assert batches <= {out[-1].split()[4]}
+
+
+def _claude_zip(path: Path, conversations: int) -> Path:
+    """A Claude account export of `conversations` two-turn conversations."""
+    convs = [
+        {
+            "uuid": f"conv-{c}",
+            "name": f"chat {c}",
+            "created_at": "2025-02-10T10:00:00Z",
+            "chat_messages": [
+                {"uuid": f"c{c}-m{m}", "sender": sender, "text": f"{sender} {c}"}
+                for m, sender in enumerate(("human", "assistant"))
+            ],
+        }
+        for c in range(conversations)
+    ]
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("conversations.json", json.dumps(convs))
+    return path
+
+
+def _md(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    src = tmp_path / "chat.md"
+    src.write_text("# user\nhello\n# assistant\nhi there\n")
+    return src, "conversation.append"
+
+
+def _jsonl(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    return write_claude_session(home, "c1", TURNS), "conversation.import"
+
+
+def _zip(home: Path, tmp_path: Path) -> tuple[Path, str]:
+    return _claude_zip(tmp_path / "export.zip", 1), "conversation.import"
+
+
+FILE = ("--namespace", "n", "--token", TOKEN, "--select", "all")
+
+
+@pytest.mark.parametrize("write", [_md, _jsonl, _zip], ids=["md", "jsonl", "zip"])
+def test_interrupting_a_file_import_prints_the_undo_line(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    write: Callable[[Path, Path], tuple[Path, str]],
+) -> None:
+    """Fails when Ctrl-C during a file import ends in a traceback: the turns it stored
+    carry a batch id nobody was shown, so `--undo` cannot remove them."""
+    src, op = write(home, tmp_path)
+    _interrupt(monkeypatch, srv, op, 2)
+    argv = FILE if src.suffix == ".zip" else FILE[:4]
+    assert _run("--file", str(src), *argv) == 130
+    out = _out(capsys)
+    batch = srv.calls[0]["metadata"]["import_batch"]
+    assert out[-2:] == [
+        "interrupted after 1 new turn(s)",
+        f"undo: loom ingest-transcript --undo {batch} --namespace n",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["zip", "sessions"])
+def test_the_throttle_counts_posts_across_threads(
+    home: Path, tmp_path: Path, srv: Server, sleeps: list[float], mode: str
+) -> None:
+    """Fails when the pause after every 30th post restarts with each thread: an import of
+    many short conversations would never pause and drain the namespace's write bucket."""
+    if mode == "zip":
+        assert _run("--file", str(_claude_zip(tmp_path / "export.zip", 16)), *FILE) == 0
+    else:
+        for i in range(16):
+            write_codex_session(home, f"x{i}", TURNS)
+        assert _run("--discover", *APPLY) == 0
+    assert len(srv.calls) == 32 and sleeps == [0.5]
+
+
+# ---- source times and duplicates --------------------------------------------------------
+
+
+def _claude(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_claude_session(home, "s1", turns, start=start)
+    return times(len(turns), start)
+
+
+def _codex(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_codex_session(home, "s1", turns, start=start)
+    return times(len(turns) + 1, start)[1:]
+
+
+def _gemini(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    write_gemini_json(home / ".gemini", "app", "s1", gemini_messages(turns, start))
+    return times(len(turns), start)
+
+
+def _opencode(home: Path, turns: Sequence[tuple[str, str]], start: datetime) -> list[datetime]:
+    db = home / ".local" / "share" / "opencode" / "opencode.db"
+    write_opencode_db(db, v2=[oc_session("s1", turns, start=start)])
+    return times(len(turns), start)
+
+
+WRITERS: dict[str, Callable[[Path, Sequence[tuple[str, str]], datetime], list[datetime]]] = {
+    "claude-code": _claude,
+    "codex": _codex,
+    "gemini": _gemini,
+    "opencode": _opencode,
+}
+THREE = [("user", "plan the change"), ("assistant", "here is a plan"), ("user", "go ahead")]
+
+
+@pytest.mark.parametrize("client_id", list(WRITERS))
+def test_every_client_keeps_roles_and_timestamps(home: Path, srv: Server, client_id: str) -> None:
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=2)
+    at = WRITERS[client_id](home, THREE, start)
+    assert _run("--discover", "--client", client_id, *APPLY) == 0
+    bodies = srv.posted("conversation.import")
+    assert [(b["role"], b["content"]) for b in bodies] == THREE
+    assert [datetime.fromisoformat(b["ts"]) for b in bodies] == at
+    assert {b["metadata"]["source"] for b in bodies} == {client_id}
+
+
+@pytest.mark.parametrize("client_id", list(WRITERS))
+def test_second_import_is_all_duplicate(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], client_id: str
+) -> None:
+    WRITERS[client_id](home, THREE, datetime.now(UTC) - timedelta(days=1))
+    assert _run("--discover", *APPLY) == 0
+    assert f"[1/1] {client_id} s1: 3 new, 0 already stored, 0 skipped" in _out(capsys)
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    assert f"[1/1] {client_id} s1: 0 new, 3 already stored, 0 skipped" in out
+    assert "✓ imported 0 session(s) (0 new turns) into n" in out
+    assert len(srv.rows) == 3
+
+
+def test_jsonl_file_import_sends_source_timestamps(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    start = datetime.now(UTC).replace(microsecond=0) - timedelta(days=3)
+    src = write_claude_session(home, "s1", THREE, start=start)
+    assert _run("--file", str(src), "--namespace", "n", "--token", TOKEN) == 0
+    bodies = srv.posted("conversation.import")
+    assert [datetime.fromisoformat(b["ts"]) for b in bodies] == times(3, start)
+    assert all(b["source_class"] == "imported" for b in bodies)
+    assert {b["metadata"]["source"] for b in bodies} == {"claude-code"}
+    thread = shell._default_thread_id(src)
+    out = _out(capsys)
+    assert out[0] == f"✓ ingested 3 turns into thread {thread} on n"
+    assert (
+        out[1]
+        == f"undo: loom ingest-transcript --undo {bodies[0]['metadata']['import_batch']} --namespace n"
+    )
+
+
+# ---- off the record ---------------------------------------------------------------------
+
+FOUR = [
+    ("user", "public q"),
+    ("assistant", "public a"),
+    ("user", "secret q"),
+    ("assistant", "secret a"),
+]
+
+
+def test_off_span_turns_are_skipped_and_counted(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = times(6)
+    turns = [*FOUR, ("user", "back"), ("assistant", "welcome")]
+    write_claude_session(home, "s1", turns, start=at[0])
+    write_session_record(home, "s1", spans=[(ms(at[2]), ms(at[4]))])
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", *LISTED) == 0
+    out = _out(capsys)
+    [line] = [x for x in out if x.startswith("  claude-code  s1  ")]
+    assert "  4 turns  " in line and line.endswith("  (2 kept off the record)")
+    assert out[-1].startswith("would import 1 session(s) (4 turns; 2 kept off the record;")
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [*FOUR[:2], ("user", "back"), ("assistant", "welcome")]
+    assert "[1/1] claude-code s1: 4 new, 0 already stored, 0 skipped, 2 kept off the record" in (
+        _out(capsys)
+    )
+
+
+def test_switch_turn_is_dropped_and_switch_lines_stripped(home: Path, srv: Server) -> None:
+    at = times(6)
+    turns = [
+        ("user", "loom: off-record"),
+        ("assistant", "noted, off"),
+        ("user", "/loom-switch on\nwhat next?"),
+        ("assistant", "this"),
+        ("user", "loom: no-recall\nfind it without memories"),
+        ("assistant", "found"),
+    ]
+    write_claude_session(home, "s1", turns, start=at[0])
+    write_session_record(home, "s1", spans=[(ms(at[0]), ms(at[2]))])
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [
+        ("user", "what next?"),
+        ("assistant", "this"),
+        ("user", "find it without memories"),
+        ("assistant", "found"),
+    ]
+
+
+def test_switch_line_without_a_record_starts_an_off_span(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    turns = [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "loom: off"),
+        ("assistant", "ok"),
+        ("user", "secret"),
+        ("assistant", "noted"),
+        ("user", "loom: on the record\nback"),
+        ("assistant", "welcome"),
+    ]
+    write_claude_session(home, "s1", turns)
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "back"),
+        ("assistant", "welcome"),
+    ]
+    assert _out(capsys)[-3].endswith(", 4 kept off the record")
+
+
+def test_a_recorded_switch_line_is_off_as_far_as_its_span(home: Path, srv: Server) -> None:
+    """An `off-record` line a span accounts for (the span starts within the plugin's skew
+    after it) is off as far as the span reaches: the bare `on-record` that ended the span
+    was held back by its hook and left no turn."""
+    at = times(6)
+    turns = [
+        ("user", "loom: off-record, this part is private"),
+        ("assistant", "noted"),
+        ("user", "the secret"),
+        ("assistant", "kept"),
+        ("user", "back on the record"),
+        ("assistant", "welcome"),
+    ]
+    write_claude_session(home, "s1", turns, start=at[0])
+    write_session_record(home, "s1", spans=[(ms(at[1]), ms(at[4]))])
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [("user", "back on the record"), ("assistant", "welcome")]
+
+
+def test_text_typed_after_the_closing_on_record_is_kept(home: Path, srv: Server) -> None:
+    """The host stamps an `on-record` prompt a moment before the end its hook writes, and
+    the hook keeps the key of the text after the switch with that end: the text is
+    imported, though its time lies inside the span. Text the hook did not key stays off."""
+    at = times(6)
+    turns = [
+        ("user", "hello"),
+        ("assistant", "hi"),
+        ("user", "the secret"),
+        ("assistant", "kept"),
+        ("user", "loom: on-record\nfix the login"),
+        ("assistant", "on it"),
+    ]
+    write_claude_session(home, "s1", turns, start=at[0])
+    end = ms(at[4]) + 500
+    write_session_record(
+        home, "s1", spans=[(ms(at[2]), end)], closes=[[end, rest_key("fix the login")]]
+    )
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [*turns[:2], ("user", "fix the login"), turns[5]]
+    write_session_record(home, "s1", spans=[(ms(at[2]), end)], closes=[[end, rest_key("other")]])
+    srv.requests.clear()
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [*turns[:2], turns[5]]
+
+
+def _assert_skipped_whole(
+    srv: Server, capsys: pytest.CaptureFixture[str], reason: str, *, sid: str = "s1"
+) -> None:
+    assert _run("--discover", *LISTED) == 0
+    out = _out(capsys)
+    [line] = [x for x in out if x.startswith(f"  claude-code  {sid}  ")]
+    assert line.endswith(f"  (skipped: {reason})")
+    assert "; 1 skipped;" in out[-1]
+    assert _run("--discover", *APPLY) == 0
+    progress = capsys.readouterr().out
+    assert re.search(rf"^\[\d/2\] claude-code {sid}: skipped: {re.escape(reason)}$", progress, re.M)
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
+
+
+def _with_gemini(home: Path) -> None:
+    """A session no plugin records, imported whatever the ledger says."""
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(TURNS))
+
+
+def test_unreadable_record_skips_the_whole_session(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "s1", FOUR)
+    _with_gemini(home)
+    record = write_session_record(home, "s1")
+    record.write_text("{not json", encoding="utf-8")
+    reason = "its off-the-record record under ~/.loom/state cannot be read (not JSON)"
+    _assert_skipped_whole(srv, capsys, reason)
+
+
+def test_offhold_skips_the_whole_session(
+    home: Path, tmp_path: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The plugin writes an offhold file when it could not record an off switch durably:
+    the session is skipped whole, whatever its record says."""
+    write_claude_session(home, "s1", FOUR)
+    _with_gemini(home)
+    write_session_record(home, "s1")
+    offhold_path("s1", tmp=tmp_path / "tmp").write_text("{}", encoding="utf-8")
+    _assert_skipped_whole(srv, capsys, NOT_DURABLE)
+
+
+def test_ledger_off_without_local_spans_skips_the_whole_session(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = times(4)
+    write_claude_session(home, "s1", FOUR, start=at[0])
+    _with_gemini(home)
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 2}}]}}
+    _assert_skipped_whole(srv, capsys, LEDGER_ONLY)  # no record
+    write_session_record(home, "s1", spans=[(ms(at[2]), None)])
+    srv.requests.clear()
+    _assert_skipped_whole(srv, capsys, LEDGER_ONLY)  # fewer spans than the ledger counts
+
+
+def test_ledger_unreadable_skips_plugin_sessions(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "s1", FOUR)
+    _with_gemini(home)
+    srv.run_list_refused = {"n"}
+    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+
+
+def test_ledger_waits_out_a_429(
+    home: Path, srv: Server, sleeps: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOM_NAMESPACE", "n")  # the plugin records to the target
+    waits: list[str] = []
+    monkeypatch.setattr(StatusLine, "show_now", lambda self, text: waits.append(text))
+    write_claude_session(home, "s1", TURNS)
+    srv.run_list_answers = [(429, {"Retry-After": "1"})]
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == TURNS
+    assert len(srv.posted("run.list")) == 2
+    assert sleeps == [1.0]
+    assert waits == ["waiting 1 s: the server limits run.list to 10 a second by default"]
+
+
+def test_ledger_reads_the_plugin_namespace_when_it_differs(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".loom").mkdir()
+    (home / ".loom" / "config.json").write_text(json.dumps({"namespace": "coding"}))
+    write_claude_session(home, "s1", FOUR)
+    srv.runs = {"coding": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", "--namespace", "history", "--token", TOKEN, "--apply") == 0
+    assert f"[1/1] claude-code s1: skipped: {LEDGER_ONLY}" in _out(capsys)
+    assert srv.posted("conversation.import") == []
+    want = {"org": "o", "session_id": "s1", "limit": 200, "fields": ["metadata"]}
+    assert srv.posted("run.list") == [
+        {**want, "namespace": "history"},
+        {**want, "namespace": "coding"},
+    ]
+
+
+@pytest.mark.parametrize("cause", ["refused", "project_scope_unknown"])
+def test_plugin_namespace_unreadable_skips_plugin_sessions(
+    home: Path,
+    srv: Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    cause: str,
+) -> None:
+    src = write_claude_session(home, "s1", FOUR)
+    _with_gemini(home)
+    if cause == "refused":
+        srv.run_list_refused = {"coding"}
+    else:
+        monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+        records = [json.loads(line) for line in src.read_text().splitlines()]
+        src.write_text(
+            "".join(json.dumps({k: v for k, v in r.items() if k != "cwd"}) + "\n" for r in records)
+        )
+    assert _run("--discover", *APPLY) == 0
+    out = capsys.readouterr().out
+    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
+
+
+@pytest.mark.parametrize(
+    ("env", "config", "claims", "project", "want"),
+    [
+        (
+            {"LOOM_NAMESPACE": "mine"},
+            {"namespace": "cfg"},
+            {"namespaces": ["c"]},
+            "",
+            ("t", "mine"),
+        ),
+        ({}, {"namespace": "cfg"}, {"namespaces": ["c"]}, "", ("t", "cfg")),
+        ({}, {}, {"namespaces": ["*", "c"]}, "", ("t", "c")),
+        ({}, {}, {}, "", ("t", "coding")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/app/sub", ("t", "sub")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "", None),
+        ({"LOOM_NAMESPACE": "t"}, {}, {}, "", ("t",)),
+    ],
+    ids=[
+        "env",
+        "config",
+        "claim",
+        "coding",
+        "project_scope",
+        "project_scope_unknown",
+        "same_as_target",
+    ],
+)
+def test_ledger_namespaces_follow_the_plugin_resolution(
+    home: Path,
+    env: dict[str, str],
+    config: dict[str, str],
+    claims: dict[str, Any],
+    project: str,
+    want: tuple[str, ...] | None,
+) -> None:
+    if config:
+        (home / ".loom").mkdir()
+        (home / ".loom" / "config.json").write_text(json.dumps(config))
+    got = ledger_scope("t", home=home, env=env, claims=claims).namespaces(project)
+    assert got == want
+    named = {**env, "LOOM_PROJECT_NAME": "named"}
+    if env.get("LOOM_PROJECT_SCOPE"):
+        scope = ledger_scope("t", home=home, env=named, claims=claims)
+        assert scope.namespaces(project) == ("t", "named")
+
+
+def test_ledger_scope_is_resolved_once_and_named_as_checked(
+    home: Path,
+    srv: Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The token's claims and the plugin's namespace are read once per command, and the
+    ledger line names the ledgers each session is checked against."""
+    from server.cli import _ingest_sessions
+
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    monkeypatch.setenv("LOOM_PROJECT_NAME", "named")
+    write_claude_session(home, "c1", TURNS, cwd="/work/app")
+    write_claude_session(home, "c2", TURNS, cwd="/work/lib")
+    read: list[str] = []
+    real = _ingest_sessions.jwt_claims
+
+    def claims(token: str) -> dict[str, Any]:
+        read.append(token)
+        return real(token)
+
+    monkeypatch.setattr(_ingest_sessions, "jwt_claims", claims)
+    assert _run("--discover", *LISTED) == 0
+    assert _out(capsys)[1] == (
+        "off-the-record marks: run ledgers of n and named (where the coding-agent plugin records)"
+    )
+    assert read == [TOKEN]
+    checked = sorted((b["session_id"], b["namespace"]) for b in srv.posted("run.list"))
+    assert checked == [("c1", "n"), ("c1", "named"), ("c2", "n"), ("c2", "named")]
+
+
+def _mark(srv: Server, session_id: str = "s1", **kw: Any) -> LedgerMark | None:
+    return ledger_mark("http://x", "o", "n", {}, session_id, **kw)
+
+
+def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
+    assert _mark(srv) == LedgerMark(off=False, spans=0)
+    srv.runs = {"n": {"s1": [{"metadata": {}}, {"metadata": {"off_record_spans": None}}]}}
+    assert _mark(srv) == LedgerMark(off=False, spans=0)
+    srv.runs = {
+        "n": {
+            "s1": [
+                {"metadata": {"off_record": True, "off_record_spans": 3}},
+                {"metadata": {"off_record_spans": 1}},
+            ]
+        }
+    }
+    assert _mark(srv) == LedgerMark(off=True, spans=3)
+    read = ledger_reader("http://x", "o", ("n", "m"), {})
+    srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
+    assert read("s1") == LedgerMark(off=True, spans=5)
+    assert ledger_reader("http://x", "o", None, {})("s1") is None
+
+
+def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:
+    srv.runs = {"n": {"s1": [{"metadata": {}}] * 200}}
+    assert _mark(srv) is None
+    for bad in ("not a dict", None, {"off_record_spans": "2"}, {"off_record_spans": True}):
+        srv.runs = {"n": {"s1": [{"metadata": bad}]}}
+        assert _mark(srv) is None, bad
+    srv.runs = {"n": {"s1": ["not a run"]}}
+    assert _mark(srv) is None
+    srv.requests.clear()
+    for sid in ("", "*", "-", " * "):
+        assert _mark(srv, sid) is None
+    assert srv.requests == []
+
+
+def test_jsonl_file_skips_off_span_turns(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    at = times(4)
+    src = write_claude_session(home, "s1", FOUR, start=at[0])
+    write_session_record(home, "s1", spans=[(ms(at[2]), None)])
+    assert _run("--file", str(src), "--namespace", "n", "--token", TOKEN) == 0
+    assert _imported(srv) == FOUR[:2]
+    thread = shell._default_thread_id(src)
+    assert (
+        _out(capsys)[0] == f"✓ ingested 2 turns into thread {thread} on n (2 kept off the record)"
+    )
+
+
+def test_jsonl_file_skips_a_session_the_ledger_marks_off(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    src = write_claude_session(home, "s1", FOUR)
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--file", str(src), "--namespace", "n", "--token", TOKEN) == 0
+    assert _out(capsys) == [f"skipped {src}: {LEDGER_ONLY}"]
+    assert srv.posted("conversation.import") == [] and srv.posted("ops.capabilities") == []
+
+
+def test_inherited_history_before_fork_is_skipped(home: Path, srv: Server) -> None:
+    at = times(4)
+    write_claude_session(home, "s1", FOUR, start=at[0])
+    write_session_record(home, "s1", inherited_before_ms=ms(at[2]))
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == FOUR[2:]
+
+
+def test_dry_run_without_token_checks_local_records_only(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    at = times(4)
+    write_claude_session(home, "s1", FOUR, start=at[0])
+    write_session_record(home, "s1", spans=[(ms(at[2]), None)])
+    assert _run("--discover", "--namespace", "n") == 0
+    out = _out(capsys)
+    assert out[0] == "target: namespace n: who reads n is not checked without a token"
+    assert out[-1] == (
+        "would import 1 session(s) (2 turns; 2 kept off the record; 0 skipped; 0 past "
+        "retention) into n; run ledger not checked without a token"
+    )
+
+
+def test_agent_lists_sessions_but_cannot_import_them(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An agent gets no token: its dry run checks the local records only, as a run
+    without one does, and its --apply is refused before anything is read or sent."""
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    monkeypatch.setenv("LOOM_CLIENT_ID", "ci-review")
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "workload-token")
+    write_claude_session(home, "s1", TURNS)
+    assert _run("--discover", "--namespace", "n") == 0
+    listed = capsys.readouterr()
+    assert listed.err == ""
+    assert listed.out.splitlines()[-1] == (
+        "would import 1 session(s) (2 turns; 0 kept off the record; 0 skipped; 0 past "
+        "retention) into n; run ledger not checked without a token"
+    )
+    assert _run("--discover", "--namespace", "n", "--apply") == 2
+    refused = capsys.readouterr()
+    assert refused.out == "" and refused.err.startswith("ERROR: agent mode (LOOM_CLIENT_ID")
+
+
+# ---- the status line ----------------------------------------------------------------------
+
+
+class _Term(io.StringIO):
+    """A stream that answers isatty() as told and logs each write with its name."""
+
+    def __init__(self, log: list[tuple[str, str]], name: str, tty: bool) -> None:
+        super().__init__()
+        self.log, self.name, self.tty = log, name, tty
+
+    def isatty(self) -> bool:
+        return self.tty
+
+    def write(self, s: str) -> int:
+        self.log.append((self.name, s))
+        return super().write(s)
+
+
+def _status_run(
+    monkeypatch: pytest.MonkeyPatch, home: Path, tty: bool
+) -> tuple[list[tuple[str, str]], str, str]:
+    server = Server()
+    server.run_list_answers = [(429, {"Retry-After": "1"})]
+    log: list[tuple[str, str]] = []
+    out, err = _Term(log, "out", False), _Term(log, "err", tty)
+    clock = itertools.count(0.0, 1.0)  # each reading one second after the last
+    with monkeypatch.context() as m:
+        m.setattr(urllib.request, "urlopen", server.urlopen)
+        m.setattr(time, "monotonic", lambda: next(clock))
+        m.setattr(sys, "stdout", out)
+        m.setattr(sys, "stderr", err)
+        m.setenv("COLUMNS", "200")
+        assert _run("--project", "/work/app", *LISTED) == 0
+    return log, out.getvalue(), err.getvalue()
+
+
+def _sessions(home: Path) -> None:
+    start = datetime.now(UTC) - timedelta(days=1)
+    for i in range(3):
+        write_claude_session(home, f"c{i}", TURNS, start=start + timedelta(minutes=i))
+
+
+def test_status_line_on_a_terminal_after_two_seconds(
+    home: Path, sleeps: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sessions(home)
+    log, _out_text, err = _status_run(monkeypatch, home, tty=True)
+    assert "scanning Claude Code sessions… 1 found" not in err  # within the first 2 s
+    assert "\rscanning Claude Code sessions… 2 found" in err
+    assert "\rchecking off-the-record marks: 1/3 sessions" in err
+    assert "\rwaiting 1 s: the server limits run.list to 10 a second by default" in err
+    assert sleeps == [1.0]
+    up = False
+    for name, text in log:
+        if name == "err":
+            up = bool(text.replace("\r", "").strip())
+        else:
+            assert not up, f"stdout written below the status line: {text!r}"
+    last = [text for name, text in log if name == "err"][-1]
+    assert last.startswith("\r") and not last.strip()
+
+
+def test_no_status_line_without_a_terminal(
+    home: Path, sleeps: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _sessions(home)
+    _, tty_out, _ = _status_run(monkeypatch, home, tty=True)
+    _, plain_out, plain_err = _status_run(monkeypatch, home, tty=False)
+    assert "\r" not in plain_err and plain_err == ""
+    assert plain_out == tty_out
+    assert plain_out.splitlines()[-1].startswith("would import 3 session(s)")
+
+
+# ---- undo -------------------------------------------------------------------------------
+
+
+def _undo(*extra: str) -> int:
+    return _run("--undo", UNDO, "--namespace", "n", "--token", TOKEN, *extra)
+
+
+def test_undo_dry_run_counts_and_apply_loops_until_done(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.undo_answers = [(200, {}, {"turns_removed": 5, "threads": 2, "more": False})]
+    args = _args("--undo", UNDO, "--namespace", "n", "--token", TOKEN)
+    assert args.func(args) == 0 and dry_run_hint(args, 0) == APPLY_HINT
+    assert _out(capsys) == [
+        f"would remove 5 turns in 2 threads of batch {UNDO} from n; turns removed this way "
+        "are not imported again by a later run"
+    ]
+    assert srv.posted("conversation.undo_import") == [
+        {"org": "o", "namespace": "n", "batch_id": UNDO, "dry_run": True}
+    ]
+    srv.requests.clear()
+    srv.undo_answers = [
+        (200, {}, {"turns_removed": 1000, "threads": 3, "more": True}),
+        (200, {}, {"turns_removed": 2, "threads": 1, "more": False}),
+    ]
+    assert _undo("--apply") == 0
+    assert _out(capsys) == [
+        "removed 1000 turns…",
+        "removed 1002 turns…",
+        f"✓ removed 1002 turns of batch {UNDO} from n",
+    ]
+    assert (
+        srv.posted("conversation.undo_import")
+        == [{"org": "o", "namespace": "n", "batch_id": UNDO}] * 2
+    )
+    srv.undo_answers = [(200, {}, {"turns_removed": 0, "threads": 0, "more": False})]
+    assert _undo("--apply") == 0
+    assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
+
+
+def test_undo_follows_a_call_that_only_blanks_titles(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call that blanks the titles an earlier call left removes no turn and may ask for
+    more; a call that changed nothing and asks for more is an error."""
+    srv.undo_answers = [
+        (200, {}, {"turns_removed": 0, "threads": 10, "more": True}),
+        (200, {}, {"turns_removed": 0, "threads": 2, "more": False}),
+    ]
+    assert _undo("--apply") == 0
+    assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
+    assert len(srv.posted("conversation.undo_import")) == 2
+    srv.undo_answers = [
+        (200, {}, {"turns_removed": 4, "threads": 1, "more": True}),
+        (200, {}, {"turns_removed": 0, "threads": 0, "more": True}),
+    ]
+    assert _undo("--apply") == 6
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["removed 4 turns…"]
+    assert captured.err.splitlines() == [
+        "removed 4 turns before the error",
+        "ERROR: undo failed: the server removed nothing this call; run the same command "
+        "again to remove what is left",
+    ]
+
+
+def test_undo_refuses_without_the_op(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.ops = ["conversation.append"]
+    assert _undo("--apply") == 4
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: server at http://x does not support conversation.undo_import; upgrade the "
+        "server before undoing an import"
+    )
+    assert srv.posted("conversation.undo_import") == []
+
+
+def test_undo_404_after_capability_says_run_again(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.undo_answers = [(404, {}, {})]
+    assert _undo("--apply") == 6
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: a server replica does not serve conversation.undo_import yet; run the same "
+        "command again"
+    )
+
+
+def test_undo_retries_a_busy_503_then_succeeds(
+    home: Path, srv: Server, sleeps: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.undo_answers = [(503, {}, {}), (200, {}, {"turns_removed": 4, "more": False})]
+    assert _undo("--apply") == 0
+    assert sleeps == [2.0]
+    captured = capsys.readouterr()
+    assert captured.err.splitlines() == ["the server is busy (503); retrying in 2 s"]
+    assert captured.out.splitlines()[-1] == f"✓ removed 4 turns of batch {UNDO} from n"
+
+
+def test_undo_503_after_three_retries_exits_6(
+    home: Path, srv: Server, sleeps: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.undo_answers = [(200, {}, {"turns_removed": 10, "more": True})]
+    srv.undo_answers += [(503, {"Retry-After": "1"}, {})] * 4
+    assert _undo("--apply") == 6
+    assert sleeps == [1.0, 1.0, 1.0]
+    assert capsys.readouterr().err.splitlines() == [
+        *["the server is busy (503); retrying in 1 s"] * 3,
+        "removed 10 turns before the error",
+        "ERROR: undo failed: HTTP 503 E503: no; run the same command again to remove what is left",
+    ]
+
+
+def test_undo_other_http_error_prints_the_error_line(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.undo_answers = [(500, {}, {})]
+    assert _undo("--apply") == 6
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: undo failed: HTTP 500 E500: no; run the same command again to remove what is left"
+    )
+
+
+def test_undo_timeout_says_run_again(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = srv.urlopen
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        if req.full_url.endswith("/conversation.undo_import"):
+            assert timeout == 120.0
+            raise TimeoutError("timed out")
+        return answer(req, timeout)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    assert _undo("--apply") == 1
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: undo failed: no answer from http://x within 120 s (TimeoutError); run the "
+        "same command again to remove what is left"
+    )
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (("--undo", "imp_0123", "--namespace", "n"), "--undo needs an imp_… batch id"),
+        (("--undo", UNDO, "--project", "x"), "--undo takes only --namespace and --apply"),
+        (("--undo", UNDO, "--retention-days", "3"), "--undo takes only --namespace and --apply"),
+    ],
+)
+def test_undo_takes_only_a_batch_and_a_namespace(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: tuple[str, ...],
+    message: str,
+) -> None:
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    assert _run(*argv) == 2
+    assert capsys.readouterr().err.strip() == f"ERROR: {message}"
+
+
+# ---- the target's switch, conflicts, and the tools' stores --------------------------------
+
+
+def test_logging_off_names_the_owner_action(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.recording = False
+    write_claude_session(home, "s1", TURNS)
+    assert _run("--discover", *APPLY) == 0
+    assert _out(capsys)[-1] == (
+        "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
+        "conversation.set_logging org=o namespace=n enabled=true"
+    )
+    assert srv.posted("conversation.import") == []
+
+
+def test_logging_off_names_admins_on_a_shared_namespace(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.recording, srv.own, srv.owner_email = False, False, "owner@x"
+    srv.grants = [{"subject": f"a{i}@x", "role": "admin"} for i in range(3)]
+    srv.grants.append({"subject": "w@x", "role": "writer"})
+    write_claude_session(home, "s1", TURNS)
+    assert _run("--discover", *APPLY) == 0
+    assert _out(capsys)[-1] == (
+        "Record conversations is off for n, so nothing is stored. A namespace admin (owner@x, "
+        "a0@x, a1@x) turns it on on the dashboard's Conversations page, or with loom call "
+        "conversation.set_logging org=o namespace=n enabled=true and an admin token."
+    )
+    srv.grants, srv.owner_email = [], ""
+    assert _run("--discover", *APPLY) == 0
+    assert "A namespace admin turns it on on the dashboard's" in _out(capsys)[-1]
+    assert srv.posted("conversation.import") == []
+
+
+def test_embedding_conflict_names_the_thread(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.conflict = True
+    write_claude_session(home, "s1", TURNS)
+    assert _run("--discover", *APPLY) == 6
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: thread s1 turn 0 failed: HTTP 409 EMBEDDING_KEY_CONFLICT: x"
+    )
+
+
+def _state(home: Path) -> dict[str, str]:
+    return {
+        str(p.relative_to(home)): hashlib.sha256(p.read_bytes()).hexdigest()
+        if p.is_file()
+        else "dir"
+        for p in sorted(home.rglob("*"))
+    }
+
+
+def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
+    write_claude_session(home, "c1", FOUR)
+    write_codex_session(home, "x1", FOUR)
+    root = home / ".gemini"
+    write_gemini_registry(root, "app", "/work/app")
+    write_gemini_json(root, "app", "g1", gemini_messages(FOUR))
+    data = home / ".local" / "share" / "opencode"
+    write_opencode_db(
+        data / "opencode.db", v2=[oc_session("o2", FOUR)], v1=[oc_session("o1", FOUR)]
+    )
+    before = _state(home)
+    assert _run("--discover", *LISTED) == 0
+    assert _run("--discover", *APPLY) == 0
+    assert len(srv.posted("conversation.import")) == 5 * 4
+    assert _state(home) == before

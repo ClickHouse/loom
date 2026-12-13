@@ -78,11 +78,12 @@ async with Agent("acme", "support", "review-bot") as agent:
 (default off); `tracker` lists `impact`, `pr_check` and `bisect_candidates`. Every other
 code op is callable by name or through `loom_op`:
 `loom_op {"op": "code.index_status", "arguments": {"namespace": "code-myrepo"}}`. These
-are served over HTTP and the SDKs only: `code.outcome`, `code.refresh`, `code.reindex`,
-`code.calibrate`, `code.context_packs`, `code.coverage.watch`, `code.coverage.unwatch`,
-`code.scip_ingest`, `code.scip_status`; `LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last
-two over MCP as well. An op's MCP tool name is `loom_` plus its name with dots as
-underscores. Toolsets: [MCP reference](../../reference/mcp.md#toolsets).
+are served over HTTP and the SDKs only: `code.outcome`, `code.changed_paths`,
+`code.refresh`, `code.reindex`, `code.calibrate`, `code.context_packs`,
+`code.coverage.watch`, `code.coverage.unwatch`, `code.scip_ingest`, `code.scip_status`;
+`LOOM_MCP_CODE_UPLOAD_TOOLS=true` serves the last two over MCP as well. An op's MCP tool
+name is `loom_` plus its name with dots as underscores. Toolsets:
+[MCP reference](../../reference/mcp.md#toolsets).
 
 **CLI.** There is no client CLI for the read ops. `loom code …` (`init`, `backfill`,
 `reconcile`, `compact`, `reembed`, `backfill-prs`, `scip-full`, `scip-delta`, `warm`,
@@ -722,6 +723,7 @@ exists. These call shapes are not captured output from a document/code qualifica
 | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `code.callers`          | who calls this, `depth` hops; an override also reports the base declaration's callers                                                         |
 | `code.callees`          | what this calls, `depth` hops                                                                                                                 |
+| `code.diagram`          | a Mermaid diagram from the index: `module` (directories and the calls between them) or `calls` (a symbol's callers and callees)               |
 | `code.impact`           | blast radius of a symbol, or of `files` / a `diff`: callers, tests reaching the change, co-change partners                                    |
 | `code.test_gate`        | which tests a change obliges, which touched definitions a coverage run measured unexecuted, and which the index links no test to              |
 | `code.tests_for`        | which tests cover something                                                                                                                   |
@@ -780,6 +782,50 @@ Both shapes return `owners`: recency-weighted PR authors over the seed paths, wi
 `exclude_authors` (normally the change's own author) removed. The index holds merged
 code, so the diff is read against the branch head; your uncommitted functions resolve
 only when they already exist there.
+
+### Draw a Mermaid diagram
+
+`code.diagram` draws one Mermaid flowchart from the index rows; it reads no source and
+calls no model. Paste its `mermaid` field unchanged inside a ` ```mermaid ` code
+block: the server checks the text against the subset of the flowchart grammar it writes
+before it answers, and escapes every label.
+
+- `kind: "module"` draws the directories under `prefix` (default the repository root) to
+  `depth` levels (default 2, at most 4), with the call sites between each pair of
+  directories summed on one edge. The directories outside the scope that those calls
+  reach most are drawn as outside nodes, at most 12. A directory node carries its path
+  and file count and no line. Only call edges are drawn (`calls_only` in `causes`), and a
+  scope of more than 20,000 files is drawn without edges (`module_edges_skipped`). When
+  the edge read stops at its cap, only the strongest call edges are drawn, and when the
+  read of the callees' files stops at its cap, the edges to the callees it left out are
+  not drawn; either sets `module_edges_capped`.
+- `kind: "calls"` draws a symbol's `callers`, `callees` or `both` (`direction`, default
+  `both`) to `depth` hops (default 1, at most 3), walked as `code.callers` and
+  `code.callees` walk them, on call edges only. Name the symbol with `symbol_id` or
+  `name`; a name that resolves to more definitions than `code.callers` walks is refused
+  with the first eight of them. A symbol node carries its `path:line`, a file that holds
+  two or more drawn symbols is a subgraph, and a symbol the index does not define is an
+  external node.
+
+`max_nodes` (default 60, at most 200) and `max_edges` (default 120, at most 400) cap the
+drawing. The nodes past the cap fold into one "N more not shown" node, and `omitted_nodes`
+and `omitted_edges` count what was not drawn; a module diagram too wide for `max_nodes`
+is drawn a level shallower first. A reply is also cut to fit the 48,000 characters an MCP
+client takes inline. `summary` says what was cut and, when something was, the lever still
+open: a narrower `prefix`, `direction` or `depth`, or a higher `max_nodes`. A dotted edge
+is one whose best call site is name-resolved below confidence 0.8. `node_index` lists
+each node's Mermaid id, label, path, line and symbol id.
+
+A reply is kept per indexed commit and graph state, so a second identical call answers
+from that store with `cached: true` and reads no graph rows. A compiler tier landing or a
+name-table repair at the same commit draws the diagram again, and a reply drawn while a
+read degraded is not kept.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.diagram" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-myrepo","kind":"calls","name":"handle_code_read","direction":"callers"}'
+```
 
 ### Check function changes and API contracts
 
@@ -1058,6 +1104,7 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.recent_commits`   | viewer | recently ingested commits                                                                                                                                                     |
 | `code.context_packs`    | viewer | stored PR packs                                                                                                                                                               |
 | `code.outcome`          | viewer | records what you did with a result (`opened_file`, `used_in_answer`, `fell_back_grep`, `ignored`)                                                                             |
+| `code.changed_paths`    | viewer | the paths that differ between a commit your checkout holds and the indexed commit, from this host's mirror; `known: false` with a `reason` when the list is not complete      |
 | `code.coverage.watch`   | viewer | a `code.coverage.ready` task event on your inbox once a commit is covered; needs writer on the inbox's owner namespace                                                        |
 | `code.coverage.unwatch` | viewer | drops a pending watch                                                                                                                                                         |
 | `code.scip_status`      | viewer | the state of an uploaded compiler-tier delta                                                                                                                                  |
@@ -1065,6 +1112,10 @@ no GitHub call; a title alone never reads as a duplicate.
 | `code.scip_ingest`      | writer | upload a compiler-tier delta from an external producer (applied by `code_scip_apply`)                                                                                         |
 | `code.reindex`          | admin  | move an indexed namespace's ingest watermark to a commit                                                                                                                      |
 | `code.calibrate`        | admin  | refit the search's noise floor, abstain threshold and confident-hit cosine, the top of the `retrieval_confidence` scale                                                       |
+
+Each `code.repos` row names its repository's `default_branch`: the branch the remote's
+HEAD named when this host cloned the mirror. It is empty when this host keeps no mirror
+of the repository, and on a row you cannot read.
 
 `code.repos` finds a fork's parent by asking GitHub whether a `repos` candidate is a fork.
 It asks only about a candidate the request names on GitHub (a `github.com` URL or
