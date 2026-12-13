@@ -4745,6 +4745,18 @@ full stop covers it.
      gate does not check this rule
      ([user corrections](memory-architecture.md#user-corrections)).
 
+243. **Four cue classes dropped** (no migration, `CUE_VERSION` 3): nothing is gated. N
+     cues a ref only by "until", "in progress", "draft" and "not merged" wording, and its
+     reads never mark by `waiting`, `blocked`, `open` or `todo`, also on a ref N-1 wrote.
+     N-1 still marks by those four on the refs it wrote, so while both serve, a memory
+     whose only cue is one of them reads out of date on N-1 alone. N raises
+     `CUE_VERSION`, so its event backfill reads every memory that may name code once more
+     and rewrites those refs (rule 208). N-1 leaves the refs and the backfill cursor N
+     wrote alone, since their cue version is higher than its own. After a rollback, a
+     memory whose refs N rewrote marks only by the classes N kept.
+     `tests/unit/test_event_refs.py` checks that a dropped class never marks, and the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

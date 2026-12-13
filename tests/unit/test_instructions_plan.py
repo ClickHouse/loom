@@ -1194,7 +1194,7 @@ def flag() -> EventFlag:
         state="merged",
         at=datetime(2026, 12, 9, 10, 0, tzinfo=UTC),
         title="Auth refactor",
-        cue="waiting",
+        cue="in_progress",
     )
 
 
@@ -1328,9 +1328,9 @@ async def test_out_of_date_read_failure_adds_nothing(
 def _pr_812_merged(
     monkeypatch: pytest.MonkeyPatch, world: World, *, code_readable: bool = True
 ) -> None:
-    """Memory 1, tagged for acme/widgets (indexed into code-widgets), waits on PR #812,
-    which merged after the memory was written. The real `marked_memories` reads it, with
-    only its store reads stubbed; `code_readable` is whether the caller may read
+    """Memory 1, tagged for acme/widgets (indexed into code-widgets), is in progress in
+    PR #812, which merged after the memory was written. The real `marked_memories` reads
+    it, with only its store reads stubbed; `code_readable` is whether the caller may read
     code-widgets."""
     tags = (WIDGETS_TAG, "source:claude-code", "source_role:user")
     world.tag = WIDGETS_TAG
@@ -1348,7 +1348,7 @@ def _pr_812_merged(
         memory_key="rules/k1",
         code_namespace="code-widgets",
         ref="812",
-        cue="waiting",
+        cue="in_progress",
         cue_version=1,
         inputs_hash=memory_inputs(head, "code-widgets"),
         written_at=datetime(2026, 12, 1, 9, 0),

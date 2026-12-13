@@ -54,7 +54,7 @@
       "alert": {
         "name": "code index content drift",
         "condition": "max(stale_share) > 0.05 for 3h",
-        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. Fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
+        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
       }
     },
     {
@@ -141,7 +141,7 @@
       "alert": {
         "name": "code worker failing",
         "condition": "max(Value) >= 3 for 10m",
-        "why": "The supervisor only logs a DEGRADED line at three failures; this is the same signal as a page. Covers ingest, pr_history, scip apply/delta, summary, embed recovery."
+        "why": "The supervisor only logs a DEGRADED line at three failures; LoomWorkerFailing reads the same streak, with no 10 minute hold. Covers ingest, pr_history, scip apply/delta, summary, embed recovery."
       }
     },
     {

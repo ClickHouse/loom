@@ -1868,8 +1868,8 @@ made from the head the authority holds until ClickHouse holds it.
 
 ### Memories made stale by an event
 
-A memory such as "auth refactor in progress, waiting on PR #4127" stops being true when
-that PR merges, and nothing writes the memory then. The `memory_code_links` worker keeps
+A memory such as "auth refactor in progress in PR #4127" stops being true when that PR
+merges, and nothing writes the memory then. The `memory_code_links` worker keeps
 the PRs and issues each memory's text names in `loom.memory_event_refs`, one row per
 (memory, code namespace, ref), and a read joins the cued refs to the PR-history mirror
 (`loom.code_gh_items`, `loom.code_pr_history`) when it serves them
@@ -1893,10 +1893,12 @@ or `_` and a letter, so a plain word, a number or a date is none, and the last t
 take only a name with a `/`, so prose such as "on read-only" or "on user_id" names none;
 a name that ends in `/` or a file extension is a path; a release line (`release*`) and
 the trunk's own branch are left out, and a remote's `origin/` is dropped. A ref is cued when the wording around it says the item was open when the text
-was written ("waiting on", "until ... lands", "blocked by", "in progress", "draft", "not
-merged"); "waiting", "blocked" and "until" count only within six words of the ref with no
-clause break between, and a number cited as done ("fixed in #12", "#12 was merged", a URL
-the same way) is not cued. Refs are stored in the repository the memory is linked in, or
+was written ("until ... lands", "in progress", "draft", "not merged"); "until" counts only
+within six words of the ref with no clause break between, and a number cited as done
+("fixed in #12", "#12 was merged", a URL the same way) is not cued. Wording such as
+"waiting on", "blocked by", "still open" or "TODO" cues nothing: in a memory it more often
+records history or names something else, such as a setting, than says that the item is
+still open. Refs are stored in the repository the memory is linked in, or
 the one a URL names when the org indexes it; a memory of a repository not indexed here
 keeps its plain numbers (not its branches) under its `repo:` tag, which never mark and
 only tell coverage that its memories name a PR or issue. Each row carries the

@@ -1105,7 +1105,7 @@ def _marked_hits(*, teammate: bool = True) -> list[Any]:
             distance=0.2,
             similarity=0.8,
             created_at="2026-03-02T10:00:00",
-            event=EventFlag.model_validate({"cue": "waiting", **flag}),
+            event=EventFlag.model_validate({"cue": "in_progress", **flag}),
             **fields,
         )
 
