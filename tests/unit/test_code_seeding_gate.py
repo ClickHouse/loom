@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.code.app import common
-from server.core.errors import BackendUnavailableError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.transport import gates
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.seeding_read]
@@ -221,3 +221,96 @@ async def test_the_mcp_transport_refuses_a_seeding_namespace_before_the_handler(
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await mcp_call._handle(op, payload)
     assert ran == []
+
+
+def _unreadable(monkeypatch: pytest.MonkeyPatch, names: set[str]) -> None:
+    """The caller reads every namespace but `names`, as the authorization check answers."""
+    import server.auth.authz as authz
+
+    async def reach(org: str, ns: str, role: Any = None) -> bool | None:
+        return ns not in names
+
+    monkeypatch.setattr(authz, "row_reach", reach)
+
+
+def _authorizing_search(ran: list[Any]) -> Any:
+    """The real `code.search` operation, its handler replaced by the fan-out's own
+    authorization (`search_fanout.authorize`) followed by a recording of the call."""
+    from server.code.app import search_fanout
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == "code.search")
+
+    async def handler(inp: Any) -> Any:
+        await search_fanout.authorize(inp.org, list(inp.namespaces), op=op.name)
+        ran.append(inp)
+        return op.output_model.model_construct()
+
+    return dataclasses.replace(op, handler=handler)
+
+
+_BY_NS: dict[str, dict[str, Any]] = {
+    "code-main": {"git_head": {"value": "a" * 40}},
+    "code-feat": {"seed_cursor": {"value": "copy"}},
+}
+
+# (the names the caller cannot read, the refusal, its HTTP status): a caller that cannot
+# read a seeding namespace is told that, whatever its state; one that can is told it is
+# not published.
+_PRECEDENCE = [
+    ({"code-feat"}, AuthInsufficientError, 403),
+    ({"code-main", "code-feat"}, AuthInsufficientError, 403),
+    (set(), BackendUnavailableError, 503),
+]
+
+
+@pytest.mark.parametrize(("unreadable", "status"), [(u, s) for u, _, s in _PRECEDENCE])
+async def test_the_http_transport_authorizes_a_fan_out_before_it_checks_publication(
+    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], status: int
+) -> None:
+    from fastapi import HTTPException
+
+    from server.transport import http
+
+    _world(monkeypatch, by_ns=_BY_NS)
+    _unreadable(monkeypatch, unreadable)
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op = _authorizing_search(ran)
+    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
+    with pytest.raises(HTTPException) as refused:
+        await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert refused.value.status_code == status
+    assert ran == []
+
+
+@pytest.mark.parametrize(("unreadable", "refusal"), [(u, r) for u, r, _ in _PRECEDENCE])
+async def test_the_mcp_transport_authorizes_a_fan_out_before_it_checks_publication(
+    monkeypatch: pytest.MonkeyPatch, unreadable: set[str], refusal: type[Exception]
+) -> None:
+    from server.transport import mcp_call
+
+    _world(monkeypatch, by_ns=_BY_NS)
+    _unreadable(monkeypatch, unreadable)
+    ran: list[Any] = []
+    op = _authorizing_search(ran)
+    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
+    with pytest.raises(refusal):
+        await mcp_call._handle(op, payload)
+    assert ran == []
+
+
+async def test_the_gate_checks_only_the_fan_out_namespaces_the_caller_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace the caller cannot read is left to the handler's refusal; the publication
+    of the others is still checked, so a handler that skips an unreadable one never reads a
+    namespace being seeded."""
+    repo = _world(monkeypatch, by_ns=_BY_NS)
+    _unreadable(monkeypatch, {"code-main"})
+    inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == ["get_states"]  # the one namespace the caller reads
+    _unreadable(monkeypatch, {"code-main", "code-feat"})
+    await gates.refuse_unpublished(_op("code.search"), inp)

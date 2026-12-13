@@ -478,7 +478,11 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     the branch's readers: no code read serves them until the build publishes (`seeding`).
     The refusal is the one gate both transports pass before the handler, so every read
     op is covered and a new read op is covered by default, for the namespaces the input
-    names (`namespace`, `namespaces`). A read that does not pass this gate calls
+    names (`namespace`, `namespaces`). The input's own `namespace` passed the namespace gate
+    above, so it is checked as it stands; each name in `namespaces` is authorized by its
+    handler, after this gate, so only those the caller reads are checked here: a caller that
+    cannot read one gets the handler's authorization refusal, never the refusal for a
+    namespace it may not know of (`_readable`). A read that does not pass this gate calls
     `common.require_published` itself: a namespace a handler reads that the input does not
     name (a configured release branch, a trunk, a `base_namespace`) is checked where the
     handler reaches it (`search_fanout.authorize` refuses it, `search_fanout.readable_subset`
@@ -493,17 +497,29 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
 
     listed = list(getattr(input_obj, "namespaces", None) or [])
     named = getattr(input_obj, "namespace", "")
+    org = getattr(input_obj, "org", "")
     # A call that lists none reads `namespace`, and a blank one lands on the deployment's
     # default: every name the handler reads is resolved as it resolves it.
-    names = [*listed, *([named] if named or not listed else [])]
     try:
-        pairs = list(
-            dict.fromkeys(resolve_code_identity(getattr(input_obj, "org", ""), n) for n in names)
-        )
+        fan = [resolve_code_identity(org, n) for n in listed]
+        single = [resolve_code_identity(org, named)] if named or not listed else []
     except LoomServerError:
         return  # the handler refuses a call that names no usable namespace
+    pairs = list(dict.fromkeys([*await _readable([p for p in fan if p not in single]), *single]))
     if pairs:
         await require_published(pairs[0][0], [ns for _, ns in pairs])
+
+
+async def _readable(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """The (org, namespace) pairs the caller reads, in order. One it cannot read, or whose
+    grant could not be verified, is left to its handler, which refuses it."""
+    import asyncio
+
+    from server.auth.authz import row_reach
+    from server.operations.base import Role
+
+    verdicts = await asyncio.gather(*(row_reach(org, ns, Role.VIEWER) for org, ns in pairs))
+    return [pair for pair, ok in zip(pairs, verdicts, strict=True) if ok]
 
 
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
