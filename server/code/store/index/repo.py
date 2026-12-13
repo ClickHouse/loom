@@ -7,6 +7,7 @@ row mirrors), so no mixin calls into another.
 
 from __future__ import annotations
 
+from server.code.store.index.agent_use import AgentUseMixin
 from server.code.store.index.answers import AnswersMixin
 from server.code.store.index.cards import CardsMixin
 from server.code.store.index.code_repos import CodeReposMixin
@@ -54,5 +55,6 @@ class CodeRepo(
     CoverageMixin,
     CrossrefMixin,
     DiagramReadsMixin,
+    AgentUseMixin,
 ):
     """Every loom.code_* read and write: `CodeRepo(ch).method(...)`."""

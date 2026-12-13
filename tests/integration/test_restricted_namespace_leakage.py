@@ -43,6 +43,7 @@ _SKIP = {
     "code.reindex",
     "code.calibrate",
     "code.outcome",
+    "code.hook_events",
     # Adding a repository / branch is a write (org-level or
     # ADMIN-gated); nothing of a restricted index can come back from it
     "code.repo.add",

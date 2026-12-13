@@ -739,6 +739,7 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 ## Related
 
 - [Runs](runs.md): the run ledger decisions credit through.
+- [Plans and handoffs with Loom](plans-and-handoffs.md): tasks beside the working-memory note and session briefs.
 - [Namespaces and sharing](namespaces-and-sharing.md): owner namespaces and grants.
 - [Tokens and grants](../guides/tokens-and-grants.md): service-account subjects for `posters`.
 - [Headless bots](../guides/headless-bots.md).

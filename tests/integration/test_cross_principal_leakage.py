@@ -186,6 +186,7 @@ _SKIP_OPS = {
     "code.reindex",
     "code.scip_ingest",
     "code.outcome",
+    "code.hook_events",
     "code.calibrate",
     # Need admin on every member; the handlers' refusals are driven in
     # tests/unit/test_repo_groups_handlers.py.

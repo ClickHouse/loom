@@ -101,10 +101,14 @@ LANES: tuple[Lane, ...] = (
         "a ledger: an abstract base, an interface, a class implementing both with a "
         "constructor, a bodied property and a local function, a record, a record struct with "
         "an operator, an enum, calls bound within the file and across it, `new` of a class, "
-        "a controller, and top-level statements bound from the file",
+        "a controller's attribute routes, and top-level statements bound from the file with "
+        "minimal-API routes under a group",
         limits="a `using` names a namespace: no include edges; a partial class keeps one row "
-        "per file, so its members do not fold across files; the attribute and minimal-API "
-        "routes derive no facet",
+        "per file, so its members do not fold across files; a controller with no `[Route]` "
+        "of its own whose base class is not `Controller` or `ControllerBase` records only "
+        "its absolute route templates, since the `[Route]` it may inherit is not read; a "
+        "`Map*` call on a `RouteGroupBuilder` parameter records no route, since the prefix "
+        "its caller gives the group is not read",
     ),
     Lane(
         "fbs/",
@@ -189,7 +193,9 @@ LANES: tuple[Lane, ...] = (
         "class extending the base and using the trait, a function declared behind "
         "`function_exists`, calls bound within the file and across it, `new` and static "
         "calls, `use` and `require_once __DIR__` includes resolved to files, a script's "
-        "top-level calls bound from the file, and a template's PHP blocks in HTML",
+        "top-level calls bound from the file, a template's PHP blocks in HTML, Laravel route "
+        "registrations under a group prefix and `routes/api.php`'s, and Symfony route "
+        "attributes",
         limits="names bind as written, though PHP resolves function and class names "
         "whatever their case; a call on a class (`A::b()`) binds a method of any class: the "
         "class it names is not read, as a receiver's type is not, so a facade call such as "
@@ -197,8 +203,8 @@ LANES: tuple[Lane, ...] = (
         "guessing PSR-4's path, without the autoload map, so a class from a package the "
         "repository does not hold resolves to nothing, unless a file at the end of its path "
         "(`Eloquent/Model.php` or `Model.php` for `Illuminate\\Database\\Eloquent\\Model`) is "
-        "under the importing file's directory, an ancestor or the root; the Laravel route "
-        "registrations and Symfony route attributes derive no facet",
+        "under the importing file's directory, an ancestor or the root; a resource route "
+        "expands to every action, whatever `only` or `except` keep",
     ),
     Lane("prisma/", "prisma", "models, relations, an enum and attributes of the vendored schema"),
     Lane("proto/", "proto", "a package, an import, messages, an enum, a service and its RPCs"),
@@ -418,6 +424,9 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(cell_facets(pf.source))
         elif pf.lang in ("go", "java", "ruby"):
             facets = _code_units(pf).facets
+        elif pf.lang in LANE_UNIT_LANGS and hasattr(_lane_module(pf.lang), "facets"):
+            # the routes of a C# or PHP file
+            facets = _lane_module(pf.lang).facets(pf)
         elif pf.lang in ts_langs:
             # The island statement symbols join the parse's,
             # as `ingest._chunks_for` makes them

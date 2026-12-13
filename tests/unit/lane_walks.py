@@ -433,6 +433,61 @@ def _ts_routes(text: str) -> object:
     )
 
 
+def _routes(path: str) -> Callable[[str], object]:
+    """The route facets of a C# or PHP file. The parse is kept per text, as in `_edges`, so
+    the pairs `walk_cost` judges time the route walk alone."""
+    parsed: dict[str, object] = {}
+
+    def walk(text: str) -> object:
+        from server.code.app.index.ingest_parse import _lane_module, parse_for_ingest
+        from server.settings import settings
+
+        if text not in parsed:
+            settings.code_parse_timeout_s = 600  # the walk's child process only
+            pf, err = parse_for_ingest(path, text.encode())
+            assert pf is not None and pf.tree is not None, err
+            parsed[text] = pf
+        pf = parsed[text]
+        return _lane_module(pf.lang).facets(pf)  # type: ignore[attr-defined]
+
+    return walk
+
+
+def _cs_route_product(prefix: str) -> Callable[[int], str]:
+    """About n characters of a controller: k `[Route]`s of `prefix` (`{}` numbered) on the
+    class, and one action with k `AcceptVerbs` strings and k `[Route]`s, k cubed routes."""
+
+    def text(n: int) -> str:
+        k = n // 45
+        return (
+            "".join(f"[Route({prefix.format(i)})]\n" for i in range(k))
+            + "class AController {\n[AcceptVerbs("
+            + ", ".join(f'"V{i}"' for i in range(k))
+            + ")]\n"
+            + "".join(f'[Route("b{i}")]\n' for i in range(k))
+            + "void M() { }\n}\n"
+        )
+
+    return text
+
+
+def _php_route_product(prefix: str) -> Callable[[int], str]:
+    """About n characters of a Symfony controller: k `#[Route]`s of `prefix` (`{}` numbered)
+    on the class, and one method with k `#[Route]`s of three `methods:` each."""
+
+    def text(n: int) -> str:
+        k = n // 70
+        return (
+            "<?php\n"
+            + "".join(f"#[Route({prefix.format(i)})]\n" for i in range(k))
+            + "class A {\n"
+            + "".join(f"#[Route('/b{i}', methods: ['GET', 'POST', 'PUT'])]\n" for i in range(k))
+            + "public function m() {}\n}\n"
+        )
+
+    return text
+
+
 def _inline_templates(n: int) -> str:
     return "".join(f"@Component({{template:`<a-b{i}>`}})class A{i}{{}}\n" for i in range(n // 40))
 
@@ -611,6 +666,55 @@ WALKS: list[tuple[str, Callable[[str], object], Callable[[int], str]]] = [
             + _run("", "@Get('a') a(){}\n")(n // 2)
         ),
     ),
+    # a receiver chain is read once, not again from each call on it
+    (
+        "csharp-map-group-chain",
+        _routes("Program.cs"),
+        lambda n: "app" + '.MapGroup("/a")' * (n // 15) + '.MapGet("/x", h);\n',
+    ),
+    (
+        "csharp-chained-maps",
+        _routes("Program.cs"),
+        lambda n: "app" + '.MapGet("/a", h)' * (n // 16),
+    ),
+    (
+        "csharp-controller-actions",
+        _routes("Api/AController.cs"),
+        lambda n: (
+            '[Route("api/[controller]/[action]")]\nclass AController {\n'
+            + _numbered('[HttpGet("a")] void M{}() {{ }}\n')(n)
+            + "}\n"
+        ),
+    ),
+    # a cross product of attributes stops with the file's routes, and one that names no route
+    # (a class route that is not a literal) at the file's steps
+    ("csharp-route-cross-product", _routes("Api/AController.cs"), _cs_route_product('"a{}"')),
+    (
+        "csharp-unread-route-cross-product",
+        _routes("Api/AController.cs"),
+        _cs_route_product("R.A{}"),
+    ),
+    (
+        "php-route-prefix-chain",
+        _routes("routes/web.php"),
+        lambda n: "<?php\nRoute::prefix('a')" + "->prefix('a')" * (n // 13) + "->get('/x', h);\n",
+    ),
+    (
+        "php-chained-gets",
+        _routes("routes/web.php"),
+        lambda n: "<?php\n$router" + "->get('/a', h)" * (n // 14),
+    ),
+    (
+        "php-route-annotations",
+        _routes("src/A.php"),
+        lambda n: (
+            "<?php\nclass A {\n/**\n"
+            + ' * @Route("/a", methods={"GET"})\n' * (n // 34)
+            + " */\npublic function m() {}\n}\n"
+        ),
+    ),
+    ("php-route-cross-product", _routes("src/A.php"), _php_route_product("'/a{}'")),
+    ("php-unread-route-cross-product", _routes("src/A.php"), _php_route_product("R::A{}")),
     ("python-unclosed-add-url-rule", _py_routes, _run("", "a.add_url_rule('a'")),
     ("python-unclosed-route", _py_routes, _run("import starlette.routing\n", "Route('a'")),
     ("python-env-reads", _env, _run("", "os.environ['A']\n")),

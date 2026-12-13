@@ -358,6 +358,14 @@ class CodeOps:
             "_ops.CodeHistoryOutput", await self._agent.call("code.history", body, **options)
         )
 
+    async def hook_events(
+        self, body: _ops.CodeHookEventsBody | None = None, /, **options: Any
+    ) -> _ops.CodeHookEventsOutput:
+        """`code.hook_events`."""
+        return cast(
+            "_ops.CodeHookEventsOutput", await self._agent.call("code.hook_events", body, **options)
+        )
+
     async def impact(
         self, body: _ops.CodeImpactBody | None = None, /, **options: Any
     ) -> _ops.CodeImpactOutput:

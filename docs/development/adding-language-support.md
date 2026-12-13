@@ -56,6 +56,7 @@ The shared chunker and edge walker are in the stamp and know only the stamped la
 - **Call edges** bind same-file-unique names first, then repository-unique ones at lower confidence, and nothing when a name is ambiguous (`lane_units.bind_sites` does this for the `LANE_UNIT_LANGS` lanes).
 - **Container kinds** (a class, an impl block) belong in the lane. Registering one in the chunker's per-language table changes `chunker.py` and moves the stamp.
 - **Chunks.** `CHUNK_OPTIONS["unit_kinds"]` makes each bodied symbol of those kinds a chunk of its own (a method, not the class around it), and `leaf_kinds` adds each type that holds none (an enum, a record, an interface), so a file of data types is not one leftover window.
+- **Facets.** A lane module's `facets(pf)` returns the file's facet rows, which are written only for a language `ingest_parse._facets_ride_symbols` names. A lane whose files serve HTTP routes collects them in `lane_tree.RouteFacets` (`cs_routes.py`, `php_routes.py`), which names each `http_route` facet `<METHOD> <path>` as the TypeScript and Python route facets are named.
 
 Register the lane:
 
