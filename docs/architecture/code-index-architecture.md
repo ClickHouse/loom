@@ -1017,13 +1017,18 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   64,000 tokens. The read grows with the budget, not with the scope, and the summary
   names the file it stopped at; later files have no outline. Outlines and units are
   built from the rows in a worker thread, as the plan and the exact pass are. A file
-  larger than `code_ingest_max_file_bytes` is never read whole: the read stops at the
-  first blob past that cap, so the plan gives such a file its outline. A notebook is not
-  read either: its lines in the index are those of its code cells, not of its bytes.
-  Every other file with a blob id is read, whatever its chunks: the chunker keeps no run
-  under 40 characters, so an empty `__init__.py` or an `x = 1` module has none, and a
-  generated file declared without its text has none either. Without a mirror, the
-  bundle holds outlines only.
+  larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
+  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  A notebook is not read either: its lines in the index are those of its code cells, not
+  of its bytes. Nor is a generated file the index declares without its text
+  (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
+  40 characters the chunker keeps a run for. The bundle carries its outline only, so its
+  units, which hand-written code calls from everywhere, take no room from the bodies.
+  Every other file with a blob id is read, whatever its chunks: an empty `__init__.py`
+  has none and no declarations, and an `x = 1` module is under 40 characters. A
+  hand-written file of short declarations between blank lines can have no chunk at 40
+  characters or more too, and comes back as its outline. Without a mirror, the bundle
+  holds outlines only.
 - **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
   to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
@@ -1042,9 +1047,9 @@ plans and fits it without I/O; `server/code/store/index/bundle.py` holds its sta
   (`git_mirror: source_unread` without a mirror), which the count does not carry. So a
   count's `fits` is false whenever a bundle at that budget on that server would be
   refused. The statement also counts the files a bundle does not read whole (no blob id,
-  past the cap, a notebook); any one of them makes `fits` false, as the bundle is then
-  never every file whole. The count measures the longest path in SQL
-  from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
+  past the cap, a notebook, declared without its text); any one of them makes `fits`
+  false, as the bundle is then never every file whole. The count measures the longest
+  path in SQL from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
   `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
   pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
   characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come

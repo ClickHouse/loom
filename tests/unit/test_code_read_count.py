@@ -266,15 +266,14 @@ def test_a_count_answers_for_the_mirror_of_the_server_that_reads_it(
 def test_fits_agrees_with_the_bundle_beside_files_without_chunks(
     monkeypatch: pytest.MonkeyPatch, mcp: bool
 ) -> None:
-    # An empty `__init__.py` and a declared-only generated file (its declarations, no
-    # chunks) are read whole as any other file.
+    # An empty `__init__.py` and an `x = 1` module (one declaration) have no chunks and
+    # are read whole as any other file.
     seen = set()
     for size in range(1_000, 2_400, 23):
         world = World()
         _scope(world, 2, 3, size)
         world.add("s/__init__.py", "", chunks=0)
-        text, units_ = py_file(["a", "b"])
-        world.add("s/c000/types_pb2.py", text, units=units_, chunks=0)
+        world.add("s/c000/const.py", "x = 1\n", chunks=0, declarations=1)
         env = install(monkeypatch, world)
         args = {"mcp": mcp, "prefix": "s/", "token_budget": 4_000}
         counts = env.call(**args, count_only=True).counts
@@ -285,7 +284,9 @@ def test_fits_agrees_with_the_bundle_beside_files_without_chunks(
     assert seen == BOTH
 
 
-@pytest.mark.parametrize("unreadable", ["notebook", "past_the_cap", "without_a_blob"])
+@pytest.mark.parametrize(
+    "unreadable", ["notebook", "past_the_cap", "without_a_blob", "declared_only"]
+)
 def test_a_file_no_bundle_reads_whole_never_fits(
     monkeypatch: pytest.MonkeyPatch, unreadable: str
 ) -> None:
@@ -296,9 +297,12 @@ def test_a_file_no_bundle_reads_whole_never_fits(
     elif unreadable == "past_the_cap":  # the cap lowered after the file was indexed
         monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 1_000)
         world.add("s/c000/big.py", "x" * 1_500 + "\n")
-    else:  # a row written before blob ids were recorded
+    elif unreadable == "without_a_blob":  # a row written before blob ids were recorded
         world.add("s/c000/old.py", "x = 1\n")
         world.files["s/c000/old.py"]["blob_sha"] = ""
+    else:  # a generated file the index declares without its text
+        text, units_ = py_file(["a", "b"])
+        world.add("s/c000/types_pb2.py", text, units=units_, chunks=0)
     env = install(monkeypatch, world)
     counts = env.call(prefix="s/", count_only=True).counts
     assert counts is not None and counts.fits is False

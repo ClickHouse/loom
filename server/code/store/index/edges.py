@@ -19,7 +19,7 @@ from server.code.store.index.sql import _batched
 # Python predicate in server/code/domain/extract/registration.py.
 REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
 
-# The ids `caller_counts` reads in one statement; a caller batches past it.
+# not a setting: the ids one caller_counts statement binds; callers batch past it
 CALLER_COUNT_IDS_MAX = 800
 
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the

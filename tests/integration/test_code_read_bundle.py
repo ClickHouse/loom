@@ -254,28 +254,49 @@ async def test_the_scope_reads_keep_to_the_entrys_indexed_prefixes() -> None:
 
 
 async def test_a_count_finds_the_files_no_bundle_reads_whole() -> None:
-    # A notebook in any case, a file past the cap and a row without a blob id; an empty
-    # file without chunks is read whole. The statement counts as the bundle reads a row.
+    # A notebook in any case, a file past the cap, a row without a blob id and a file
+    # declared without its text (no chunks, declarations, 40 bytes or more); an empty
+    # file without chunks, or a smaller one with declarations, is read whole. The
+    # statement counts as the bundle reads a row.
     org, namespace = unique_org("read-count-unreadable"), "code-bundle"
     cap = 5_000  # below _CAP: the statement takes the cap it is given
+    floor = bundle.DECLARED_ONLY_MIN_BYTES
+    chunkless = {"loc": 2, "chunk_count": 0}
     files = [
         {"path": "ok/a.py", "size_bytes": 100, "loc": 4},
         {"path": "ok/__init__.py", "size_bytes": 0, "loc": 1, "chunk_count": 0},
         {"path": "ok/at_cap.py", "size_bytes": cap, "loc": 4},
+        {"path": "ok/const.py", "size_bytes": floor - 1, "symbol_count": 2, **chunkless},
+        {"path": "ok/no_decl.sh", "size_bytes": 2_000, **chunkless},
         {"path": "nb/Run.IPYNB", "size_bytes": 100, "loc": 4},
         {"path": "big/data.py", "size_bytes": cap + 1, "loc": 4},
         {"path": "old/x.py", "size_bytes": 100, "loc": 4, "blob_sha": ""},
+        {"path": "gen/at_floor.py", "size_bytes": floor, "symbol_count": 1, **chunkless},
+        {"path": "gen/types_pb2.py", "size_bytes": 2_000, "symbol_count": 40, **chunkless},
     ]
     await _seed(org, namespace, files, [])
     async with _repo() as repo:
-        for prefix, unreadable in (("ok/", 0), ("nb/", 1), ("big/", 1), ("old/", 1), ("", 3)):
+        for prefix, unreadable in (
+            ("ok/", 0),
+            ("nb/", 1),
+            ("big/", 1),
+            ("old/", 1),
+            ("gen/", 2),
+            ("", 5),
+        ):
             _, totals = await repo.prefix_token_counts(
                 org, namespace, prefix=prefix, base=prefix, indexed=(), max_file_bytes=cap
             )
             assert totals["unreadable_files"] == unreadable, prefix
         rows, _ = await repo.files_under_prefix(org, namespace, prefix="", indexed=(), limit=10)
     unread = sorted(r["path"] for r in rows if not read_bundle._file_plan(r, cap).readable)
-    assert unread == ["big/data.py", "nb/Run.IPYNB", "old/x.py"]
+    assert unread == [
+        "big/data.py",
+        "gen/at_floor.py",
+        "gen/types_pb2.py",
+        "nb/Run.IPYNB",
+        "old/x.py",
+    ]
 
 
 # Each kind of character JSON escapes differently: a quote, a backslash, \b \f \n \r \t (2

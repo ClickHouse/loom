@@ -10,6 +10,7 @@ from typing import Any
 
 from server.code.domain.bundle import (
     ASTRAL_RE,
+    DECLARED_ONLY_MIN_BYTES,
     ESCAPE,
     ESCAPES_SHORT_RE,
     ESCAPES_TO_TWO_RE,
@@ -39,7 +40,7 @@ class BundleReadsMixin(CodeRepoBase):
         beside them, which a bundle counts and leaves out)."""
         rows = await self._ch.query_all(
             f"""
-            SELECT path, lang, size_bytes, loc, chunk_count, blob_sha,
+            SELECT path, lang, size_bytes, loc, chunk_count, symbol_count, blob_sha,
                    countIf(lang != '{REFERENCE_LANG}') OVER () AS scope_files,
                    countIf(lang = '{REFERENCE_LANG}') OVER () AS expected_output_files
             FROM loom.code_files FINAL
@@ -62,6 +63,7 @@ class BundleReadsMixin(CodeRepoBase):
                 "size_bytes": int(r.get("size_bytes") or 0),
                 "loc": int(r.get("loc") or 0),
                 "chunk_count": int(r.get("chunk_count") or 0),
+                "symbol_count": int(r.get("symbol_count") or 0),
                 "blob_sha": _hex(r.get("blob_sha")),
             }
             for r in rows
@@ -117,9 +119,10 @@ class BundleReadsMixin(CodeRepoBase):
         `prefix` whole, summed per child directory of `base` (`base` itself for the files
         directly in it), most tokens first, and `scope_files`, `scope_tokens`,
         `widest_path` (the longest path's `bundle.escaped_len`), `unreadable_files` (those
-        a bundle does not read whole: no blob id, past `max_file_bytes`, or a notebook)
-        and `children_total` over all of them. A file costs `bundle.file_cost_estimate`,
-        its rates and constants passed in, so the statement and the planner agree."""
+        a bundle does not read whole: no blob id, past `max_file_bytes`, a notebook, or
+        declared without its text by `bundle.declared_only`) and `children_total` over all
+        of them. A file costs `bundle.file_cost_estimate`, its rates and constants passed
+        in, so the statement and the planner agree."""
         exts, rates = rate_table()
         rows = await self._ch.query_all(
             f"""
@@ -144,9 +147,11 @@ class BundleReadsMixin(CodeRepoBase):
                         + 5 * (lengthUTF8(path) - countMatches(path, {{short:String}}))
                         + 6 * countMatches(path, {{astral:String}})) AS widest,
                     countIf(blob_sha = '' OR size_bytes > {{max_file_bytes:UInt64}}
-                            OR endsWith(lower(path), '.ipynb')) AS unreadable
+                            OR endsWith(lower(path), '.ipynb')
+                            OR (chunk_count = 0 AND symbol_count > 0
+                                AND size_bytes >= {{declared_min:UInt32}})) AS unreadable
                 FROM (
-                    SELECT path, size_bytes, blob_sha,
+                    SELECT path, size_bytes, blob_sha, chunk_count, symbol_count,
                            substring(path, length({{base:String}}) + 1) AS rel
                     FROM loom.code_files FINAL
                     WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -176,6 +181,7 @@ class BundleReadsMixin(CodeRepoBase):
                 "short": ESCAPES_SHORT_RE,
                 "astral": ASTRAL_RE,
                 "max_file_bytes": max_file_bytes,
+                "declared_min": DECLARED_ONLY_MIN_BYTES,
                 "limit": limit,
             },
         )

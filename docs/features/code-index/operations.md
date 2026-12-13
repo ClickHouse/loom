@@ -504,8 +504,9 @@ against o200k_base, and `tokenizer` says that other tokenizers count differently
 per child directory, most first (up to 200), and `fits`, whether every file whole fits
 the effective budget (`token_budget` × 0.85 over MCP, at most 12,000) by its size
 estimate. A bundle reads every indexed file whole, an empty one included, except a
-notebook (its outline), a file larger than `code_ingest_max_file_bytes` and a row
-without a blob id; while the scope holds any of them, `fits` is false. A bundle then
+notebook and a generated file the index declares without its text (each its outline), a
+file larger than `code_ingest_max_file_bytes` and never one past 8 MB, and a row without
+a blob id; while the scope holds any of them, `fits` is false. A bundle then
 reads each file whole when the server holds its source, though a file whose JSON-escaped
 text runs longer than the estimate (tabs, quotes, non-ASCII) can still come back as an
 outline. A budget without room for a bundle's own fields (its summary at its longest for
@@ -515,7 +516,8 @@ when no budget of the transport has room, says to read a narrower prefix; `fits`
 false at any budget the bundle refuses. A scope of more than 2,000 files answers with
 its counts and an empty bundle (and `fits` false): read a child directory. Vendored and
 excluded paths are never indexed, so no bundle holds them; a generated file, whose
-declarations the index holds without its text, is read as any other file.
+declarations the index holds without its text, comes back as its outline, never with
+bodies or whole.
 Expected-output fixtures are counted in the summary and left out. A bundle carries no
 lessons. On a server without a mirror of the repository, a bundle holds outlines only
 and says so.

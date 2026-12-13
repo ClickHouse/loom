@@ -86,8 +86,9 @@ class BundleLeftOut(BaseModel):
     # The whole file's estimated tokens.
     tokens: int
     # `budget`: it did not fit; `unreadable`: its source could not be read here (a
-    # notebook, a file past the per-file read cap, no mirror on this server, or a blob the
-    # read did not return) and it has no declarations to outline.
+    # notebook, a file past the per-file read cap, a generated file the index declares
+    # without its text, a row without a blob id, no mirror on this server, or a blob the
+    # read did not return) and the bundle holds no outline of it.
     reason: Literal["budget", "unreadable"] = "budget"
 
 
@@ -124,11 +125,11 @@ class CountBlock(BaseModel):
     budget: int
     # Whether every file whole fits the effective budget (`budget` x 0.85 over MCP, at most
     # 12000) by its size estimate, the scope is within 2000 files and holds no file a
-    # bundle does not read whole (a notebook, a file past the per-file read cap, a row
-    # without a blob id), and the budget leaves a bundle room for its own fields (else the
-    # bundle is a 422). A bundle then reads each whole, given its source; a file whose
-    # JSON-escaped text runs longer than the estimate (tabs, quotes, non-ASCII) can still
-    # come back as an outline.
+    # bundle does not read whole (a notebook, a file past the per-file read cap, a
+    # generated file the index declares without its text, a row without a blob id), and
+    # the budget leaves a bundle room for its own fields (else the bundle is a 422). A
+    # bundle then reads each whole, given its source; a file whose JSON-escaped text runs
+    # longer than the estimate (tabs, quotes, non-ASCII) can still come back as an outline.
     fits: bool
 
 

@@ -69,6 +69,7 @@ class World:
         fan_in: dict[str, int] | None = None,
         lang: str = "python",
         chunks: int = 1,
+        declarations: int | None = None,  # the row's symbol_count; default, its units
         stored: bool = True,
     ) -> str:
         raw = text.encode() if isinstance(text, str) else text
@@ -79,6 +80,7 @@ class World:
             "size_bytes": len(raw),
             "loc": raw.count(b"\n") + (not raw.endswith(b"\n")),
             "chunk_count": chunks,
+            "symbol_count": len(units) if declarations is None else declarations,
             "blob_sha": blob,
         }
         if stored:
@@ -143,7 +145,7 @@ class FakeRepo:
             "scope_files": sum(f["lang"] != REFERENCE_LANG for f in rows),
             "expected_output_files": sum(f["lang"] == REFERENCE_LANG for f in rows),
         }
-        keys = ("path", "size_bytes", "loc", "chunk_count", "blob_sha")
+        keys = ("path", "size_bytes", "loc", "chunk_count", "symbol_count", "blob_sha")
         files = [{k: f[k] for k in keys} for f in rows[:limit] if f["lang"] != REFERENCE_LANG]
         return files, totals
 
@@ -177,13 +179,15 @@ class FakeRepo:
         self.w.indexed.append(indexed)
         sums: dict[str, list[int]] = {}
         sources = [f for f in self._live(prefix) if f["lang"] != REFERENCE_LANG]
-        # As the statement: no blob id, past the cap, or a notebook (any case).
+        # As the statement: no blob id, past the cap, a notebook (any case), or declared
+        # without its text.
         unreadable = [
             f
             for f in sources
             if not f["blob_sha"]
             or f["size_bytes"] > max_file_bytes
             or f["path"].lower().endswith(".ipynb")
+            or bundle.declared_only(f["chunk_count"], f["symbol_count"], f["size_bytes"])
         ]
         for f in sources:
             row = sums.setdefault(bundle.child_of(base, f["path"]), [0, 0])
@@ -337,10 +341,10 @@ def test_a_scope_under_budget_is_every_file_whole(env: Env) -> None:
 
 def test_a_file_without_chunks_is_read_whole(env: Env) -> None:
     # The chunker keeps no run under 40 characters, so an empty `__init__.py` and an
-    # `x = 1` module index no chunk; their blobs are read as any other.
+    # `x = 1` module (one declaration) index no chunk; their blobs are read as any other.
+    env.world.add("pkg/__init__.py", "", chunks=0)
+    env.world.add("pkg/const.py", "x = 1\n", chunks=0, declarations=1)
     texts = {"pkg/__init__.py": "", "pkg/const.py": "x = 1\n"}
-    for path, text in texts.items():
-        env.world.add(path, text, chunks=0)
     text, units = py_file(["f"])
     env.world.add("pkg/a.py", text, units=units)
     texts["pkg/a.py"] = text
@@ -353,6 +357,35 @@ def test_a_file_without_chunks_is_read_whole(env: Env) -> None:
     assert "every file in full; 0 left out" in out.bundle.summary
     counts = env.call(prefix="pkg/", count_only=True).counts
     assert counts is not None and counts.fits is True
+
+
+def _declared_only(world: World, path: str, fan_in: int) -> None:
+    """A generated file the index declares without its text: its units, no chunks."""
+    names = [f"get{i}" for i in range(12)]
+    text, units = py_file(names, body=30, width=40)
+    world.add(path, text, units=units, fan_in=dict.fromkeys(names, fan_in), chunks=0)
+
+
+def test_a_file_declared_without_its_text_is_its_outline(env: Env) -> None:
+    # Its units are called most, yet it carries no body; the empty `__init__.py` and the
+    # files with chunks beside it are read whole.
+    _declared_only(env.world, "pkg/types_pb2.py", 1_000)
+    env.world.add("pkg/__init__.py", "", chunks=0)
+    text, units = py_file(["f"])
+    env.world.add("pkg/a.py", text, units=units, fan_in={"f": 1})
+    out = env.call(prefix="pkg/")
+    assert out.bundle is not None and out.bundle.left_out_count == 0
+    files = {f.path: f for f in out.bundle.files}
+    assert {p: f.mode for p, f in files.items()} == {
+        "pkg/__init__.py": "full",
+        "pkg/a.py": "full",
+        "pkg/types_pb2.py": "outline",
+    }
+    lines = files["pkg/types_pb2.py"].text.split("\n")
+    assert len(lines) == 12 and not [line for line in lines if line.startswith("--- body")]
+    assert files["pkg/__init__.py"].text == "" and files["pkg/a.py"].text == text
+    counts = env.call(prefix="pkg/", count_only=True).counts
+    assert counts is not None and counts.fits is False  # not every file whole
 
 
 def test_a_file_outside_the_entrys_prefixes_is_left_out_of_the_bundle(
@@ -433,6 +466,24 @@ def test_over_budget_every_kept_file_has_its_outline_and_bodies_go_by_fan_in(env
     assert uncarried and max(uncarried) <= min(b[0] for b in bodies)
     summary = out.bundle.summary
     assert "outline with" in summary and "bodies by fan-in" in summary
+
+
+def test_over_budget_a_file_declared_without_its_text_takes_no_body(env: Env) -> None:
+    over_budget_world(env.world)
+    _declared_only(env.world, "pkg/gen/types_pb2.py", 1_000)
+    out = env.call(prefix="pkg/", token_budget=2_500)
+    assert out.bundle is not None
+    assert_within(out, bundle.budget_for(2_500, mcp=False))
+    files = {f.path: f for f in out.bundle.files}
+    generated = files["pkg/gen/types_pb2.py"]
+    assert generated.mode == "outline" and "--- body" not in generated.text
+    bodies = [
+        line.split(" ")[3]
+        for f in files.values()
+        for line in f.text.split("\n")
+        if line.startswith("--- body ")
+    ]
+    assert "b0" in bodies  # the most-called hand-written unit
 
 
 def test_left_out_rows_give_path_tokens_and_reason(env: Env) -> None:

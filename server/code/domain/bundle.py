@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Literal
 
+from server.code.domain.extract.chunker import _MIN_CHUNK_CHARS
 from server.code.domain.units import (
     CHARS_PER_TOKEN,
     MCP_REPLY_MAX_CHARS,
@@ -25,21 +26,26 @@ from server.code.domain.units import (
     reply_chars,
 )
 
-DEFAULT_BUDGET = 16_000
-MIN_BUDGET = 500
-MCP_MAX = 20_000
-HTTP_MAX = 64_000
+DEFAULT_BUDGET = 16_000  # not a setting: the token_budget field publishes it as its default
+MIN_BUDGET = 500  # not a setting: the request schema publishes it as token_budget's least
+MCP_MAX = 20_000  # not a setting: the token_budget field publishes it as MCP's most
+HTTP_MAX = 64_000  # not a setting: the request schema publishes it as token_budget's most
 MCP_FILL = 0.85
 # 4.0 is the largest CHARS_PER_TOKEN rate, so a plan within this many estimated tokens is
 # close to MCP_REPLY_MAX_CHARS characters and seldom needs a character demotion.
 MCP_EFFECTIVE_MAX = MCP_REPLY_MAX_CHARS // 4
-# not a setting: a bundle reads at most this many files; a larger scope answers with its
-# per-directory counts, so the caller picks a child.
+# A bundle reads at most this many files; a larger scope answers with its per-directory
+# counts, so the caller picks a child.
+# not a setting: the count's schema publishes it, and the summary bound derives from it
 BUNDLE_MAX_FILES = 2_000
-LEFT_OUT_MAX = 500
-CHILDREN_MAX = 200
+LEFT_OUT_MAX = 500  # not a setting: the most left_out rows a reply lists, as its schema says
+CHILDREN_MAX = 200  # not a setting: the most children a count lists, as its schema says
 # not a setting: units whose callers a bundle counts, about ten caller reads.
 FAN_IN_UNITS_MAX = 4_000
+# The least size of a file `declared_only` reads as declared without its text: the
+# characters the chunker keeps a run for. A smaller file can have declarations and no
+# chunk however it is indexed (an `x = 1` module).
+DECLARED_ONLY_MIN_BYTES = _MIN_CHUNK_CHARS
 # The fewest characters an outline line takes in a reply: `1-1 job x` (the shortest
 # outline kind) and its escaped "\n".
 OUTLINE_LINE_MIN_CHARS = 11
@@ -88,6 +94,14 @@ def child_of(base: str, path: str) -> str:
     or `base` for a file directly under it."""
     seg, slash, _ = path[len(base) :].partition("/")
     return f"{base}{seg}/" if slash else base
+
+
+def declared_only(chunk_count: int, symbol_count: int, size_bytes: int) -> bool:
+    """A file the index declares without its text (the generated rule,
+    `ingest._declared_not_searched`): no chunks, yet declarations, in a file large enough
+    to chunk. An empty `__init__.py` has neither chunks nor declarations. A bundle carries
+    such a file as its outline; `prefix_token_counts` applies the same test in SQL."""
+    return not chunk_count and symbol_count > 0 and size_bytes >= DECLARED_ONLY_MIN_BYTES
 
 
 @dataclass(frozen=True)
@@ -212,7 +226,7 @@ class FilePlan:
     size_bytes: int
     loc: int
     # its blob is one a bundle reads whole: an id within the per-file read cap, not a
-    # notebook
+    # notebook, not a file the index declares without its text (`declared_only`)
     readable: bool
     outline: list[str] = field(default_factory=list)  # `outline_line`s, source order
     units: list[Unit] = field(default_factory=list)

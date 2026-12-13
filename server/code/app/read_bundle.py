@@ -76,17 +76,23 @@ def _read_cap() -> int:
 
 
 def _file_plan(row: dict[str, Any], cap: int) -> FilePlan:
-    """A file row as the plan reads it. Readable when `read_blobs` serves its blob: an id
-    within `cap` bytes, not a notebook, whose lines in the index are its code cells, not
-    its bytes (`prefix_token_counts` counts the files that are not). Chunks do not
-    matter: an empty `__init__.py` has none. The range read also needs them, so only a
-    readable file with chunks is named as the next call."""
-    path = row["path"]
-    readable = bool(row["blob_sha"]) and row["size_bytes"] <= cap and not is_notebook_path(path)
+    """A file row as the plan reads it. Readable when `read_blobs` serves its blob, an id
+    within `cap` bytes, and the file is neither a notebook, whose lines in the index are
+    its code cells, nor declared without its text (`bundle.declared_only`), which the
+    bundle carries as its outline. `prefix_token_counts` counts the files that are not
+    readable. An empty `__init__.py` has no chunks and is read; the range read also needs
+    chunks, so only a readable file with chunks is named as the next call."""
+    path, size = row["path"], row["size_bytes"]
+    readable = (
+        bool(row["blob_sha"])
+        and size <= cap
+        and not is_notebook_path(path)
+        and not bundle.declared_only(row["chunk_count"], row["symbol_count"], size)
+    )
     return FilePlan(
         path=path,
         blob=row["blob_sha"],
-        size_bytes=row["size_bytes"],
+        size_bytes=size,
         loc=row["loc"],
         readable=readable,
         ranged=readable and row["chunk_count"] > 0,
