@@ -31,8 +31,10 @@ def test_page_requests_reconstruct_the_anchored_source(source: str) -> None:
 
 
 class _Span(NamedTuple):
-    """A code span as Markdown reads it: the lines the pipeline's span must start on, the
-    block-quote depth whose markers Markdown dropped from it, and its code."""
+    """A span the pipeline's pairing must match: a code span Markdown reads, or a pair the
+    pipeline makes inside a code or HTML block, where Markdown reads none. It holds the lines
+    the pipeline's span must start on, the block-quote depth whose markers Markdown dropped,
+    and the code."""
 
     first: int
     last: int
@@ -54,7 +56,8 @@ def _first_mispaired_line(text: str) -> int | None:
     pipeline span matches only with the same code inside the same block; a span Markdown reads
     inline counts at its block's first line, so the line never comes after the difference.
     Backticks Markdown reads as no span outside code and HTML (escaped, or in a link
-    destination or title, an autolink or a link reference definition) count as a difference."""
+    destination or title, an autolink, a link reference definition or a table cell past the
+    header's column count) count as a difference."""
     _, tokens = chunks._github_parse(text)
     without_code_blocks = list(text)
     for a, b in chunks._code_blocks(text):
@@ -141,7 +144,9 @@ def _first_mispaired_line(text: str) -> int | None:
         pytest.param(
             "    x = `\n\nStray ` here.\n\nThen `b`.\n", 1, id="earlier-line-of-the-two-maskings"
         ),
+        pytest.param("Text\n```` ``` ```` more.\n", 1, id="false-fence-opener-inside-a-paragraph"),
         pytest.param("[`x`]: /url\n\nSee [`x`].\n", 1, id="reference-definition-label"),
+        pytest.param("| A | B |\n| --- | --- |\n| `a` | b | `c` |\n", 3, id="cell-past-the-header"),
         pytest.param("Type \\`x\\` to quote.\n", 1, id="escaped-backticks"),
         pytest.param("```\na ` b\n\nc\n```\n\nText `d`.\n", None, id="lone-backtick-in-a-fence"),
         pytest.param(
@@ -174,9 +179,10 @@ def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
     assert line is None, (
         f"{source}:{line}: backticks pair from here unlike Markdown. Balance or remove a stray "
         "one; write a literal one as a code span, not escaped; keep them out of link targets, "
-        "titles and reference definitions; fence an indented code block that holds one; rewrap "
-        "a line Markdown reads as HTML, or one at or above this line that starts with ``` or ~~~ "
-        "but opens no fence. In a generated reference, fix the source."
+        "titles, reference definitions and table cells past the header's column count; fence "
+        "an indented code block that holds one; rewrap a line Markdown reads as HTML, or one "
+        "in this line's block or above it that starts with ``` or ~~~ but opens no fence. In a "
+        "generated reference, fix the source."
     )
 
 
