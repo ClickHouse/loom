@@ -286,7 +286,9 @@ holds it back. With the option off the worker follows at once.
 #### Automatic anchors, exclusions and body-only changes
 
 The same call holds three switches for every document the repository scopes, in its own
-documents and in any namespace's (each one left out of the call keeps its value):
+documents and in any namespace's. A switch left out of the call keeps its value, but
+the call still sets `enabled`, `paths` and `link_template` as sent: a call that changes
+only a switch sends those three again, as `code.repos` serves them in `documents`.
 
 - `auto_anchors`: whether names the documents write as code become anchors (default
   on).
