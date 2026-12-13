@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from server.knowledge.domain.sources import json_object
 
-# The largest revision a guard names: a Postgres head stores it as an int4.
+# not a setting: the largest revision a guard names; a Postgres head stores it as an int4.
 REVISION_MAX = 2_147_483_647
 
 # What one document write did: a new revision is live (`published`), the call stored

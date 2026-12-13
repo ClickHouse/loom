@@ -4927,6 +4927,8 @@ export interface Correction {
   reason?: string;
   /** The person who cancelled the correction, or accepted or rejected its plan, or that token's own subject when no person stands behind it; '-' with no token, empty */
   decided_by?: string;
+  /** Why the plan was rejected, in the rejecter's words; empty unless plan_state is rejected, and once a redaction or the rejecter's erasure removed it. */
+  decision_reason?: string;
   /** The change plan of a correction closed awaiting_review, one entry per change; empty with no plan. */
   plan?: CorrectionPlanItemServed[];
   /** The hash of the stored plan: what a reviewer approves. */
@@ -13327,7 +13329,7 @@ export interface OrgCreateInput {
 export interface OrgClaimed {
   /** The org's name. */
   name: string;
-  /** `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). */
+  /** `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`) */
   state: string;
   /** The name shown for the org. */
   display_name: string;
@@ -13351,21 +13353,29 @@ export interface OrgClaimed {
   claimed_at: string | null;
   /** When the org was suspended (ISO 8601); null while it is active. */
   suspended_at?: string | null;
+  /** When org.delete started the org's deletion (ISO 8601); null before. */
+  deleting_at?: string | null;
+  /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
+  deleted_at?: string | null;
   /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
   owner_claim: string;
   /** Where the owner posts the claim. */
   claim_url: string;
 }
 
-export interface OrgGetInput {
+export interface OrgDeleteInput {
   /** The org's name. */
   name: string;
+  /** Delete now, before the grace after the suspension (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`. */
+  immediate?: boolean;
+  /** Why the org is deleted, kept in the audit rows; needed with `immediate`. */
+  reason?: string;
 }
 
-export interface OrgGetOutput {
+export interface Org {
   /** The org's name. */
   name: string;
-  /** `active` or `suspended`: a suspended org, or one in a state a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`). */
+  /** `active`, `suspended`, `deleting` or `deleted`: every state but `active`, and one a later build writes, refuses every call and worker pass (403 `ORG_SUSPENDED`) */
   state: string;
   /** The name shown for the org. */
   display_name: string;
@@ -13389,6 +13399,15 @@ export interface OrgGetOutput {
   claimed_at: string | null;
   /** When the org was suspended (ISO 8601); null while it is active. */
   suspended_at?: string | null;
+  /** When org.delete started the org's deletion (ISO 8601); null before. */
+  deleting_at?: string | null;
+  /** When nothing of the org was left and it became `deleted` (ISO 8601); null before. */
+  deleted_at?: string | null;
+}
+
+export interface OrgGetInput {
+  /** The org's name. */
+  name: string;
 }
 
 export interface OrgListInput {
@@ -13408,7 +13427,7 @@ export interface OrgListInput {
 
 export interface OrgListOutput {
   /** The page, in name order. */
-  orgs: OrgGetOutput[];
+  orgs: Org[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
 }
@@ -16375,6 +16394,7 @@ export type OpName =
   | "ops.projection_failures.resolve"
   | "ops.projection_failures.retry"
   | "org.create"
+  | "org.delete"
   | "org.get"
   | "org.list"
   | "org.model_calls"
@@ -16865,7 +16885,8 @@ export interface OpMap {
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
-  "org.get": { input: OrgGetInput; output: OrgGetOutput };
+  "org.delete": { input: OrgDeleteInput; output: Org };
+  "org.get": { input: OrgGetInput; output: Org };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
@@ -17355,6 +17376,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.resolve", group: "ops", method: "projectionFailuresResolve", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
+  { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },

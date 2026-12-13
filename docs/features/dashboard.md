@@ -1987,8 +1987,9 @@ list are read again.
 A correction with a change plan shows the plan under its stages. Accepting a plan
 publishes its text to every reader of the rows it changes, so the page shows what the
 accept covers. The plan's head holds its state with how many of its
-changes are published, who decided it, and the first 12 characters of the plan's hash,
-which is what an accept approves. Each item shows, in the plan's order:
+changes are published, who decided it, on a rejected plan the rejecter's reason, and the
+first 12 characters of the plan's hash, which is what an accept approves. Each item
+shows, in the plan's order:
 
 - its name, what it does (**Revise**, **Add** or **Revise procedure**) and who reads the
   result: "Everyone who reads this namespace" or "One user";
@@ -2045,7 +2046,7 @@ document must accept; any other refusal is shown in the server's words.
 **Reject plan…** is shown to the correction's opener or an admin of the namespace while
 the plan awaits review or is published in part. It asks for a reason of at most 500
 characters. What the plan published stays, and the plan reads **Rejected** with its
-published count.
+published count and the reason under who decided it.
 
 When an accept or a rejection sent from the page leaves the plan with neither button, the
 keyboard focus moves to the **Plan** heading.

@@ -32,7 +32,7 @@ const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["
 export const AGENT_TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "agent" })}.sig`;
 
 // A flusher job, or a payload handed to the recording launcher.
-const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d+-\d+\.json$/;
+const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+|code-events-job)-\d+-\d+\.json$/;
 
 /** The row the stub's code.repos lists for the repository example/app. */
 export const LISTED = {

@@ -4255,35 +4255,36 @@ type CopyRuleSchedule struct {
 
 // Correction is a model used by Loom operations.
 type Correction struct {
-	CorrectionID  string                      `json:"correction_id"`
-	Version       int64                       `json:"version"`
-	Namespace     string                      `json:"namespace"`
-	Agent         string                      `json:"agent"`
-	UserID        string                      `json:"user_id"`
-	SessionID     string                      `json:"session_id"`
-	OpenedBy      string                      `json:"opened_by"`
-	Attempt       int64                       `json:"attempt"`
-	RunID         *string                     `json:"run_id,omitempty"`
-	State         string                      `json:"state"`
-	Result        *string                     `json:"result,omitempty"`
-	Reason        *string                     `json:"reason,omitempty"`
-	DecidedBy     *string                     `json:"decided_by,omitempty"`
-	Plan          *[]CorrectionPlanItemServed `json:"plan,omitempty"`
-	PlanSHA256    *string                     `json:"plan_sha256,omitempty"`
-	PlanState     *string                     `json:"plan_state,omitempty"`
-	PlanItems     *int64                      `json:"plan_items,omitempty"`
-	AppliedItems  *int64                      `json:"applied_items,omitempty"`
-	Outcomes      *[]CorrectionOutcome        `json:"outcomes,omitempty"`
-	Reports       *[]CorrectionReportLine     `json:"reports,omitempty"`
-	CostUsd       *float64                    `json:"cost_usd,omitempty"`
-	Limits        CorrectionLimits            `json:"limits"`
-	Inputs        *[]CorrectionInput          `json:"inputs,omitempty"`
-	Stages        *[]CorrectionStage          `json:"stages,omitempty"`
-	Interrupted   *bool                       `json:"interrupted,omitempty"`
-	Actions       *[]string                   `json:"actions,omitempty"`
-	ActionReasons *map[string]string          `json:"action_reasons,omitempty"`
-	OpenedAt      string                      `json:"opened_at"`
-	UpdatedAt     string                      `json:"updated_at"`
+	CorrectionID   string                      `json:"correction_id"`
+	Version        int64                       `json:"version"`
+	Namespace      string                      `json:"namespace"`
+	Agent          string                      `json:"agent"`
+	UserID         string                      `json:"user_id"`
+	SessionID      string                      `json:"session_id"`
+	OpenedBy       string                      `json:"opened_by"`
+	Attempt        int64                       `json:"attempt"`
+	RunID          *string                     `json:"run_id,omitempty"`
+	State          string                      `json:"state"`
+	Result         *string                     `json:"result,omitempty"`
+	Reason         *string                     `json:"reason,omitempty"`
+	DecidedBy      *string                     `json:"decided_by,omitempty"`
+	DecisionReason *string                     `json:"decision_reason,omitempty"`
+	Plan           *[]CorrectionPlanItemServed `json:"plan,omitempty"`
+	PlanSHA256     *string                     `json:"plan_sha256,omitempty"`
+	PlanState      *string                     `json:"plan_state,omitempty"`
+	PlanItems      *int64                      `json:"plan_items,omitempty"`
+	AppliedItems   *int64                      `json:"applied_items,omitempty"`
+	Outcomes       *[]CorrectionOutcome        `json:"outcomes,omitempty"`
+	Reports        *[]CorrectionReportLine     `json:"reports,omitempty"`
+	CostUsd        *float64                    `json:"cost_usd,omitempty"`
+	Limits         CorrectionLimits            `json:"limits"`
+	Inputs         *[]CorrectionInput          `json:"inputs,omitempty"`
+	Stages         *[]CorrectionStage          `json:"stages,omitempty"`
+	Interrupted    *bool                       `json:"interrupted,omitempty"`
+	Actions        *[]string                   `json:"actions,omitempty"`
+	ActionReasons  *map[string]string          `json:"action_reasons,omitempty"`
+	OpenedAt       string                      `json:"opened_at"`
+	UpdatedAt      string                      `json:"updated_at"`
 }
 
 // CorrectionExternal is a model used by Loom operations.
@@ -13834,6 +13835,8 @@ type Org struct {
 	OwnerClaimExpiresAt *string          `json:"owner_claim_expires_at"`
 	ClaimedAt           *string          `json:"claimed_at"`
 	SuspendedAt         Optional[string] `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string] `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string] `json:"deleted_at,omitempty"`
 }
 
 // OrgClaimed is a model used by Loom operations.
@@ -13855,6 +13858,8 @@ type OrgClaimed struct {
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
 	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 	OwnerClaim          string             `json:"owner_claim"`
 	ClaimURL            string             `json:"claim_url"`
 }
@@ -13867,6 +13872,16 @@ type OrgCreateInput struct {
 
 // OrgCreateOutput is the response from org.create.
 type OrgCreateOutput = OrgClaimed
+
+// OrgDeleteInput is the request to org.delete.
+type OrgDeleteInput struct {
+	Name      string  `json:"name"`
+	Immediate *bool   `json:"immediate,omitempty"`
+	Reason    *string `json:"reason,omitempty"`
+}
+
+// OrgDeleteOutput is the response from org.delete.
+type OrgDeleteOutput = OrgHTTPResponse
 
 // OrgGetInput is the request to org.get.
 type OrgGetInput struct {
@@ -13895,6 +13910,8 @@ type OrgHTTPResponse struct {
 	OwnerClaimExpiresAt *string            `json:"owner_claim_expires_at"`
 	ClaimedAt           *string            `json:"claimed_at"`
 	SuspendedAt         Optional[string]   `json:"suspended_at,omitempty"`
+	DeletingAt          Optional[string]   `json:"deleting_at,omitempty"`
+	DeletedAt           Optional[string]   `json:"deleted_at,omitempty"`
 }
 
 // OrgListInput is the request to org.list.

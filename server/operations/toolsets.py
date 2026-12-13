@@ -93,6 +93,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "instance.bundle.get_part",
         # A platform admin's org administration, from the API or an SDK, never an agent's.
         "org.create",
+        "org.delete",
         "org.get",
         "org.list",
         "org.update",

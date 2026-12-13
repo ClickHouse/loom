@@ -594,6 +594,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.resolve",
             "ops.projection_failures.retry",
             "org.create",
+            "org.delete",
             "org.set_model_calls",
             "org.set_retention",
             "org.update",

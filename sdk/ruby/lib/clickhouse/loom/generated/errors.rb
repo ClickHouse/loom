@@ -730,6 +730,11 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
+    # `ORG_DELETE_GRACE`: HTTP 409. 409 — `org.delete` names an org suspended less than `LOOM_ORG_DELETE_GRACE_DAYS` ago, with no `immediate` (docs/architecture/cells.md, "Deleting an org").
+    class OrgDeleteGrace < Error
+      CODE = "ORG_DELETE_GRACE"
+    end
+
     # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
     class OrgExists < Error
       CODE = "ORG_EXISTS"
@@ -740,6 +745,11 @@ module ClickHouse
       CODE = "ORG_MISMATCH"
     end
 
+    # `ORG_NAME_RETIRED`: HTTP 409. 409 — `org.create`, a sign-up or an import names an org that was deleted or is being deleted: a deleted org's name is never used again (docs/architecture/cells.md, "Deleting an org").
+    class OrgNameRetired < Error
+      CODE = "ORG_NAME_RETIRED"
+    end
+
     # `ORG_NOT_FOUND`: HTTP 404. 404 — the org a call acts in has no row in this cell's org registry, which is required here (docs/architecture/cells.md, "The org registry").
     class OrgNotFound < Error
       CODE = "ORG_NOT_FOUND"
@@ -748,6 +758,16 @@ module ClickHouse
     # `ORG_NOT_PLACED`: Server code
     class OrgNotPlaced < Error
       CODE = "ORG_NOT_PLACED"
+    end
+
+    # `ORG_NOT_SUSPENDED`: HTTP 409. 409 — `org.delete` names an org that is not suspended: a platform admin suspends an org with org.update before deleting it (docs/architecture/cells.md, "Deleting an org").
+    class OrgNotSuspended < Error
+      CODE = "ORG_NOT_SUSPENDED"
+    end
+
+    # `ORG_REGISTRY_REQUIRED`: HTTP 409. 409 — `org.delete` on a first cell whose org registry is not required yet: a deleted org has no live row, and only a required registry refuses an org with none (docs/architecture/cells.md, "The org…
+    class OrgRegistryRequired < Error
+      CODE = "ORG_REGISTRY_REQUIRED"
     end
 
     # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
@@ -1357,10 +1377,14 @@ module ClickHouse
       "ORDER_RECENT_NEEDS_A_WORD" => OrderRecentNeedsAWord,
       "ORDER_RECENT_NEEDS_LEXICAL" => OrderRecentNeedsLexical,
       "ORDER_RECENT_NO_RERANK" => OrderRecentNoRerank,
+      "ORG_DELETE_GRACE" => OrgDeleteGrace,
       "ORG_EXISTS" => OrgExists,
       "ORG_MISMATCH" => OrgMismatch,
+      "ORG_NAME_RETIRED" => OrgNameRetired,
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
+      "ORG_NOT_SUSPENDED" => OrgNotSuspended,
+      "ORG_REGISTRY_REQUIRED" => OrgRegistryRequired,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
       "ORG_SIGNUP_NEEDS_QUOTA" => OrgSignupNeedsQuota,

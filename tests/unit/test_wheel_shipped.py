@@ -48,3 +48,12 @@ def test_the_wheel_puts_its_files_where_the_server_reads_them() -> None:
 
 def test_the_wheel_ships_the_pages_help_reads() -> None:
     assert _hook_literal("DOCS_SKIPPED") == docs._SKIPPED_DIRS
+
+
+def test_the_wheel_ships_the_code_hook_bundle() -> None:
+    """The code hook bundle the plugin sync writes, for a client that runs no Loom
+    plugin, is in the wheel whole."""
+    assert "integrations/code-hook" in _hook_literal("SHIPPED")
+    bundle = paths.REPO_ROOT / "integrations" / "code-hook"
+    for need in ("hooks/loom-code-shunt.mjs", "hooks/loom-code-events-flush.mjs", "code-hook.json"):
+        assert (bundle / need).is_file(), need
