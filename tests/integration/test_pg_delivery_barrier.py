@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import json
 from collections.abc import AsyncIterator
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -373,12 +374,13 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
             await conn.close()
 
 
-async def test_the_oldest_owed_row_is_of_a_delivery_postgres_will_still_publish(
+async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The relink sweep begins no later than this commit. Fails when a settled delivery, one
-    # owing no memory row, or one parked for good holds the sweep back, or when a leased
-    # one, one held by `loom reconcile` or one parked while its last send may land does not.
+    # owing no memory row or one parked with its payload cleared holds the sweep back, or
+    # when a leased one, one held by `loom reconcile` or one parked out of attempts (an
+    # operator's retry sends it) does not.
     import asyncpg
 
     from server.core import pg_lease
@@ -390,12 +392,7 @@ async def test_the_oldest_owed_row_is_of_a_delivery_postgres_will_still_publish(
             monkeypatch.setattr(pg, "fetchval", conn.fetchval)
 
             async def owe(
-                seq: int,
-                hours: float,
-                targets: int,
-                lease: str,
-                fence: str = "now()",
-                error: str = "",
+                seq: int, hours: float, targets: int, lease: str, error: str = ""
             ) -> None:
                 await conn.execute(
                     "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
@@ -409,33 +406,32 @@ async def test_the_oldest_owed_row_is_of_a_delivery_postgres_will_still_publish(
                 await conn.execute(
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
                     f"lease_until, fenced_until, last_error) VALUES ($1, 'a', $2, $3, {lease}, "
-                    f"{fence}, $4)",
+                    "now() - interval '1 day', $4)",
                     ORG,
                     seq,
                     targets,
                     error,
                 )
 
-            async def committed(seq: int) -> Any:
+            async def committed(seq: int) -> datetime:
                 return to_naive_utc(
                     await conn.fetchval(
                         "SELECT committed_at FROM loom.memory_revisions WHERE seq = $1", seq
                     )
                 )
 
-            leased = "now() + interval '30 seconds'"
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
             row, doc = pg_memory.MEMORY_ROW, pg_memory.SEARCH_DOC
             assert await pg_memory.oldest_owed_row_commit() is None
             await owe(1, 9, 0, "now()")
             await owe(2, 8, doc, leased)
-            await owe(3, 7, row, "'infinity'", fence="now() - interval '1 day'")
+            await owe(3, 7, row, parked, error=pg_memory.PAYLOAD_CLEARED)
             assert await pg_memory.oldest_owed_row_commit() is None
             await owe(4, 1, row | doc, leased)
             assert await pg_memory.oldest_owed_row_commit() == await committed(4)
-            day_old = "now() - interval '1 day'"
-            await owe(5, 2, row, "'infinity'", fence=day_old, error=pg_lease.HELD_BY_RECONCILE)
+            await owe(5, 2, row, parked, error=pg_lease.HELD_BY_RECONCILE)
             assert await pg_memory.oldest_owed_row_commit() == await committed(5)
-            await owe(6, 3, row, "'infinity'")
+            await owe(6, 3, row, parked, error="ClickHouseError code 241")
             assert await pg_memory.oldest_owed_row_commit() == await committed(6)
         finally:
             await conn.close()

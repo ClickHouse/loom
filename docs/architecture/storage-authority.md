@@ -1030,13 +1030,15 @@ cell's is after an outage, a pass publishes a namespace at a time and stops star
 lease into it, so the time one namespace's publish takes sets the rate
 ([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
 
-A memory row reaches ClickHouse after its commit and carries the time it was written.
-The `graph_relink` worker's later sweeps read the rows written since the sweep before
-began, so a sweep begins no later than the commit of the oldest memory row Postgres still
-owes ClickHouse and will publish (`pg_memory.oldest_owed_row_commit`: a delivery leased,
-held by `loom reconcile`, or parked while its last send may still land). A row published
-after a sweep passed its namespace is then read by the next one. Under the ClickHouse
-authority a write is in ClickHouse when it answers, and a sweep begins at its own start.
+A memory row reaches ClickHouse after its commit and carries the time it was written. The
+`graph_relink` worker's later sweeps read the rows written since the sweep before began, so
+a sweep begins no later than the commit of the oldest memory row Postgres still owes
+ClickHouse (`pg_memory.oldest_owed_row_commit`). A row published after a sweep passed its
+namespace is then read by the next one. A parked delivery counts too, since a retry sends
+it, and holds every sweep's start back until it is retried or deleted (`parked_deliveries`
+counts them); one parked because its payload was cleared never sends and does not count.
+Under the ClickHouse authority a write is in ClickHouse when it answers, and a sweep begins
+at its own start.
 
 ### Only durable revisions are published
 

@@ -1701,27 +1701,22 @@ async def parked_audits_count() -> int:
     )
 
 
-# A delivery on alias `d` that Postgres will still publish: leased, held by `loom
-# reconcile` ($1) or parked while its last send may still land ($2, the insert bound).
-_WILL_PUBLISH = (
-    "NOT d.settled AND (d.lease_until < 'infinity' OR d.last_error = $1 "
-    "OR d.fenced_until > now() - make_interval(secs => $2))"
-)
-
-
 async def oldest_owed_audit_ts() -> datetime | None:
     """The oldest `ts` of an audit row Postgres owes ClickHouse and will publish, or
-    None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that
-    Postgres will still publish. One statement, so a row `defer_audits` moves from a
-    delivery to the outbox is read in one place or the other. A migrated revision's
-    audit has no `ts` and is no row."""
+    None: those waiting in the outbox, and those of a delivery owing AUDIT_ROW that is
+    leased, held by `loom reconcile` or parked while its last send may still land (the
+    insert bound). One statement, so a row `defer_audits` moves from a delivery to the
+    outbox is read in one place or the other. A migrated revision's audit has no `ts`
+    and is no row."""
     value = await pg.fetchval(
         "SELECT min((audit->>'ts')::timestamptz) FROM ("
         "  SELECT o.audit FROM loom.audit_outbox o WHERE o.due_at < 'infinity' AND o.audit ? 'ts' "
         "  UNION ALL "
         "  SELECT r.audit FROM loom.memory_deliveries d "
         "  JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        f"  WHERE {_WILL_PUBLISH} AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts') owed",
+        f"  WHERE NOT d.settled AND d.targets & {AUDIT_ROW} <> 0 AND r.audit ? 'ts' "
+        "    AND (d.lease_until < 'infinity' OR d.last_error = $1 "
+        "      OR d.fenced_until > now() - make_interval(secs => $2))) owed",
         pg_lease.HELD_BY_RECONCILE,
         pg.insert_bound_s(),
     )
@@ -1729,15 +1724,16 @@ async def oldest_owed_audit_ts() -> datetime | None:
 
 
 async def oldest_owed_row_commit() -> datetime | None:
-    """The commit time (naive UTC) of the oldest revision whose memory row Postgres owes
-    ClickHouse and will publish, or None. A row published later is still dated near
-    its commit, so a reader of ClickHouse rows written from a time starts no later."""
+    """The commit time (naive UTC) of the oldest revision whose memory row Postgres still
+    owes ClickHouse, or None. Every unsettled delivery owing MEMORY_ROW counts, parked ones
+    too (an operator's retry sends them), except one parked with PAYLOAD_CLEARED, which
+    never sends. A row lands dated near its commit, so a ClickHouse reader that filters on
+    `updated_at` must start no later than this."""
     value = await pg.fetchval(
         "SELECT min(r.committed_at) FROM loom.memory_deliveries d "
         "JOIN loom.memory_revisions r USING (org, namespace, seq) "
-        f"WHERE {_WILL_PUBLISH} AND d.targets & {MEMORY_ROW} <> 0",
-        pg_lease.HELD_BY_RECONCILE,
-        pg.insert_bound_s(),
+        f"WHERE NOT d.settled AND d.targets & {MEMORY_ROW} <> 0 AND d.last_error <> $1",
+        PAYLOAD_CLEARED,
     )
     return to_naive_utc(value) if isinstance(value, datetime) else None
 

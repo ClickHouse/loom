@@ -29,9 +29,7 @@ runs seven legs in each:
   that sends no entities keeps them (`set_entities.revision_entities`).
 
 The last three read a row's text. A first sweep reads every row for them; a later one
-reads the rows whose head was written since the sweep before it began. Under Postgres a
-sweep begins no later than the commit of the oldest memory row Postgres still owes
-ClickHouse, so a row published after the sweep passed its namespace is read by the next.
+reads the rows whose head was written since the sweep before it began.
 
 The judgement is the write path's, read where the write path reads it. A fact of a row
 that was erased gets no link: the candidates are read from the rows as they are."""
@@ -125,11 +123,11 @@ async def relink(
     pages were read. A sweep that ends leaves the cursor at the start of the next."""
     budget = _Budget(None if seconds is None else time.monotonic() + seconds, pages)
     progress = Progress(cursor)
-    if not cursor.began:
-        progress.cursor = replace(cursor, began=await _began())
     refused = await org_registry.work_refused()
     if refused is None:  # a shut cell gate: nothing may be taken
         return progress
+    if not cursor.began:
+        progress.cursor = replace(cursor, began=await _sweep_start())
     while True:
         at = progress.cursor
         names = await store.namespaces_from(
@@ -154,12 +152,12 @@ async def relink(
             return progress
 
 
-async def _began() -> str:
+async def _sweep_start() -> str:
     """When a sweep starting now begins: now, or under Postgres the commit of the oldest
-    memory row Postgres still owes ClickHouse when that is earlier. A row published
-    after the sweep passed its namespace is then within the next sweep's window; one
-    whose commit the read could not see yet was written just before the read, inside
-    the window's clock margin."""
+    memory row Postgres still owes ClickHouse when that is earlier. A row published after
+    the sweep passed its namespace is then within the next sweep's window; one whose commit
+    the read could not see yet was written just before the read, inside the window's clock
+    margin."""
     began = naive_utc_now()
     if pg.enabled():
         owed = await pg_memory.oldest_owed_row_commit()
