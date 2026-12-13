@@ -676,6 +676,9 @@ async def _receipts_from(ch: Any, now: datetime) -> datetime:
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
 
+    # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
+    # request (the recovery worker after an outage, `erasure-re-verify --resume`) completes
+    # after a point the ledger no longer reaches by the export.
     age_ms, _live = await instances.read_below(ch, SESSION_RECEIPTS_MIGRATION)
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
     return now - timedelta(milliseconds=age_ms) + timedelta(seconds=after)

@@ -166,7 +166,7 @@ RECOVERY_WORKER_ACTOR = "erasure-recovery-worker"
 
 # The first schema whose builds write a session saga's audit rows before its ledger rows,
 # failing the step when one is not written (`begin_erasure`, `audit.receipt`).
-SESSION_RECEIPTS_MIGRATION = 224
+SESSION_RECEIPTS_MIGRATION = 224  # tests/unit/test_erasure_session_scope.py ties it to the file
 
 
 def audit_actor(row: Mapping[str, Any]) -> str:

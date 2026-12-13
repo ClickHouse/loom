@@ -692,7 +692,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   than the session erasures the audit log kept, or than the last run of such an older
   build, is refused too;
   `--past-erasure-window` carries every other kind and the session erasures the ledger
-  still held, and says the others are not carried. The apply names each
+  or a receipt still held, and says the others are not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,
   one requested before the file's window, by the line of the file that holds its user or
   namespace: its deletes are not carried. It then exits 3 once nothing failed: start the
