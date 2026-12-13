@@ -226,9 +226,11 @@ def test_coding_descriptions_derive_from_the_core_texts():
         "code.symbol",
         "code.grep",
     }
-    # derived: every replace took effect and the rest of the text is the core text
-    assert "native memory" not in CODING_TOOL_DESCRIPTIONS["memory.set"]
-    assert "native memory" in TOOL_DESCRIPTIONS["memory.set"]
+    # memory.set names Loom, not native memory, as the home of durable facts
+    assert "native memory" not in TOOL_DESCRIPTIONS["memory.set"]
+    # derived: the replace took effect and the rest of the text is the core text
+    assert "Cite the response's" in TOOL_DESCRIPTIONS["memory.set"]
+    assert "Cite the response's" not in CODING_TOOL_DESCRIPTIONS["memory.set"]
     assert "Other writes" in CODING_TOOL_DESCRIPTIONS["memory.set"]
     # the removal pick line on memory.delete: listed paths by tool, the rest marked
     expected = {

@@ -123,10 +123,10 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 /** The SessionStart hook saves, for the status and setup scripts, what the
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
- *  prompt's context off leaves the answer as it is), the `prompt_context` and
- *  `prompt_recall` options as written, and whether Claude Code ran the hook as
- *  its plugin's. A session whose Claude entry is not in use removes a stale
- *  file. */
+ *  prompt's context off leaves the answer as it is), the `prompt_context`,
+ *  `prompt_recall` and `native_memory` options as written, and whether Claude
+ *  Code ran the hook as its plugin's. A session whose Claude entry is not in
+ *  use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
   if (!claudeEntryInUse(env)) {
@@ -148,6 +148,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
   });
 }
 
@@ -196,6 +197,11 @@ export function installContext({ tmp } = {}) {
 /** The saved `prompt_recall` option, "" when no session saved one. */
 export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
+}
+
+/** The saved `native_memory` option, "" when no session saved one. */
+export function installNative({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).native || "");
 }
 
 /** Whether Claude Code ran the last SessionStart hook as its plugin's. */

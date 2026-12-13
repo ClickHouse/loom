@@ -497,6 +497,9 @@ with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
+`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` gives `memory_usage_events` one window for every
+namespace, with no stamps and no warm tier, and its readers count credits by it
+([the usage ledger](../features/memory/retention-and-erasure.md#the-usage-ledger)).
 The worker leader applies them at boot and
 `retention_reconcile` keeps them in step, skipping unchanged tables because each
 `MODIFY TTL` is a mutation. When the last window on a table is cleared, the same pass
@@ -2064,6 +2067,20 @@ instance transfer's stored bundle and older versions.
   earliest deadline and every unanswered send, so a later holder cannot rewrite raw
   history while an older send may still append to it. An insufficient claim window
   refuses before publishing.
+- **An import's undo** (`conversation.undo_import`,
+  `server/knowledge/store/conversation_batches.py`) tombstones one page of an import
+  batch per call with one `ALTER TABLE loom.conversations UPDATE tombstoned_at` and waits
+  for it on every replica (`mutations_sync = 2`). A page is at most 10 threads and the turn
+  keys one 64 KiB bound parameter carries (about 700), sent as one
+  `Array(Tuple(String, String, String))` parameter. `thread_id IN` the page's threads lets
+  the primary key `(org, namespace, thread_id)` make each part's check cheap, and a part
+  with no matching row is not rewritten. The predicate repeats the read's writer, batch,
+  live and unsaved conditions, so a turn saved or tombstoned since the read stays as it
+  is. The call waits because the next call reads the next page: an unwaited mutation
+  would hand the same page back and its turns would be counted twice. A batch takes
+  max(⌈turns/700⌉, ⌈threads/10⌉) calls, one mutation each, sent one after another by
+  `loom ingest-transcript --undo`, so at most one of a batch's mutations is unfinished at
+  a time.
 - **Remaining `ALTER … UPDATE/DELETE` call sites** are listed in
   `tests/unit/test_clickhouse_mutation_inventory.py`, which fails on a new one until it is
   classified there.

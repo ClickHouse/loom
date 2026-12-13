@@ -2010,6 +2010,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
+  A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
+  `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
+  `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
+  carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
+  from a read by key.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any

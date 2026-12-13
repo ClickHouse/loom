@@ -502,7 +502,7 @@ def test_code_search_prices_each_shape() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["code.search"]
-    assert set(op.shape_budgets_p99_ms) == {"hybrid", "hybrid_hyde"}
+    assert set(op.shape_budgets_p99_ms) == {"group", "hybrid", "hybrid_hyde"}
     # the base prices the exact symbol route: the cheapest shape
     assert (
         op.budget_p99_ms
