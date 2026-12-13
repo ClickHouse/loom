@@ -1,6 +1,7 @@
-"""The dashboard's words for the server's codes (frontend/src/lib/agentUseWords.ts) cover each
-closed set the server answers with, no more and no fewer: a code the server adds without
-words fails here rather than reaching a person as a code. The reasons table of the docs page
+"""The dashboard's words for the server's codes (frontend/src/lib/agentUseWords.ts, and
+frontend/src/lib/diagramWords.ts for code.diagram) cover each closed set the server answers
+with, no more and no fewer: a code the server adds without words fails here rather than
+reaching a person as a code. The reasons table of the docs page
 (docs/features/code-index/agent-use.md) says what those words say."""
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import pytest
 
 from server.code.domain.agent_use import EMPTY_REASONS, NEW_OP_KEYS, NOTE_CODES
 from server.code.domain.clients import CLIENT_IDS, CLIENT_LABELS, REPORT_CLIENTS
+from server.code.domain.diagram import REPLY_CAUSES, REPLY_TIERS
 from server.code.domain.hook_events import (
     DECISIONS,
     FOLLOWS,
@@ -22,6 +24,7 @@ from server.code.domain.hook_events import (
 )
 
 WORDS = "frontend/src/lib/agentUseWords.ts"
+DIAGRAM_WORDS = "frontend/src/lib/diagramWords.ts"
 DOCS = "docs/features/code-index/agent-use.md"
 # An entry's key at exactly two spaces, bare or quoted; Biome may wrap its value onto the
 # lines below, which sit deeper.
@@ -41,33 +44,35 @@ def _read(rel: str) -> str:
     return (Path(__file__).resolve().parents[2] / rel).read_text()
 
 
-def _block(name: str) -> str:
-    """The lines of one exported map, up to its closing brace (`};` or `} as const;`)."""
-    text = _read(WORDS)
+def _block(name: str, rel: str = WORDS) -> str:
+    """The lines of one exported map in `rel`, up to its closing brace (`};` or `} as const;`)."""
+    text = _read(rel)
     start = text.index(f"export const {name}")
     return text[start : text.index("\n}", start)]
 
 
-def _keys(name: str) -> set[str]:
-    return set(_KEY.findall(_block(name)))
+def _keys(name: str, rel: str = WORDS) -> set[str]:
+    return set(_KEY.findall(_block(name, rel)))
 
 
 @pytest.mark.parametrize(
-    ("name", "server"),
+    ("name", "server", "rel"),
     [
-        ("DECISION_WORDS", DECISIONS),
-        ("DECISION_STATE", DECISIONS),
-        ("REASON_WORDS", {r for rs in REASONS_BY_DECISION.values() for r in rs if r}),
-        ("FOLLOW_WORDS", FOLLOWS),
-        ("EMPTY_WORDS", EMPTY_REASONS),
-        ("NOTE_PLACEMENT", NOTE_CODES),
-        ("NEW_OP_WORDS", NEW_OP_KEYS),
+        ("DECISION_WORDS", DECISIONS, WORDS),
+        ("DECISION_STATE", DECISIONS, WORDS),
+        ("REASON_WORDS", {r for rs in REASONS_BY_DECISION.values() for r in rs if r}, WORDS),
+        ("FOLLOW_WORDS", FOLLOWS, WORDS),
+        ("EMPTY_WORDS", EMPTY_REASONS, WORDS),
+        ("NOTE_PLACEMENT", NOTE_CODES, WORDS),
+        ("NEW_OP_WORDS", NEW_OP_KEYS, WORDS),
+        ("DIAGRAM_CAUSE_WORDS", REPLY_CAUSES, DIAGRAM_WORDS),
+        ("TIER_WORDS", REPLY_TIERS, DIAGRAM_WORDS),
     ],
 )
-def test_each_code_the_server_answers_has_words(name: str, server: Iterable[str]) -> None:
-    keys = _keys(name)
+def test_each_code_the_server_answers_has_words(name: str, server: Iterable[str], rel: str) -> None:
+    keys = _keys(name, rel)
     missing, extra = sorted(set(server) - keys), sorted(keys - set(server))
-    assert not missing and not extra, f"edit {name} in {WORDS}: missing {missing}, extra {extra}"
+    assert not missing and not extra, f"edit {name} in {rel}: missing {missing}, extra {extra}"
 
 
 def test_each_client_reads_as_the_server_labels_it_in_its_order() -> None:

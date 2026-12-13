@@ -74,7 +74,7 @@ export const HOOK_TOOLS = Object.freeze({
   "claude-code": { judged: ["Read", "Grep", "Bash"], observed: [] },
   codex: { judged: ["Bash"], observed: [] },
   cursor: { judged: ["Shell", "Grep"], observed: ["Read"] },
-  copilot: { judged: ["view", "grep", "rg", "bash"], observed: [] },
+  copilot: { judged: ["bash"], observed: ["view", "grep", "rg"] },
   gemini: { judged: ["read_file", "grep_search", "search_file_content", "run_shell_command"], observed: [] },
   opencode: { judged: ["read", "grep", "shell"], observed: [] },
 });

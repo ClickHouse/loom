@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { getMemory, type MemoryDetail } from "../api";
 import { getKnowledge, type KnowledgeDocument } from "../api/knowledge";
-import { CLOSED_STATES, PROBLEM_MAX, reportsAbsent } from "../api/reports";
+import { CLOSED_STATES, PROBLEM_MAX } from "../api/reports";
 import {
   getStewardship,
   reportCorrection,
@@ -22,7 +22,7 @@ import { ApiError } from "../lib/errors";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
-import { isOpAbsent } from "../lib/opAbsent";
+import { isOpAbsent, isOpAbsentNotMissing } from "../lib/opAbsent";
 import { ABSENT, coverageLine, DOCUMENT_REVIEW_COVERS, resultLabel, stewardName, targetName } from "../lib/stewardship";
 
 const CHOICES: readonly ChoiceOption<ReviewResult>[] = [
@@ -230,7 +230,7 @@ export function StewardshipReviewDialog({
         setChoice("");
         setAgain((n) => n + 1);
       } else if (reported) setFailure(isOpAbsent(e) ? ABSENT : errorLine(e));
-      else if (reportsAbsent(e)) setNoReports(true);
+      else if (isOpAbsentNotMissing(e)) setNoReports(true);
       else setFailure(errorLine(e));
     } finally {
       if (mounted.current) setBusy(false);

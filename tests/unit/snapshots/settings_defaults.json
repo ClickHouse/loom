@@ -81,6 +81,7 @@
  "ch_database": "loom",
  "ch_host": "localhost",
  "ch_keepalive_timeout": 5.0,
+ "ch_log_comment_seq_site": false,
  "ch_log_comment_statement_digest": false,
  "ch_pool_maxsize": 64,
  "ch_pool_wait_ms": 500,

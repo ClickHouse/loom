@@ -318,6 +318,7 @@ _INSTEAD: dict[str, str] = {
     "code.agent_sessions": (
         "a person's list of the coding-agent sessions on the code index; nothing to call"
     ),
+    "code.session_timeline": "a person's replay of one coding-agent session; nothing to call",
     "code.coverage.watch": (
         "a bot's watch on its own inbox; for the commit the index has reached, call "
         "code.index_status"
