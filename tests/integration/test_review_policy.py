@@ -2069,8 +2069,10 @@ async def _offers(space: _Space, ch: Any) -> dict[str, str]:
 
 async def _accept_offers(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     """The service account accepts an offer of its own corrections for itself and another
-    for the namespace. Each accept writes its memory through `memory.set` into the shared
-    scope, so the rule stores the new key as a proposal and the accept answers `proposed`."""
+    for the namespace. The body names no `user_id`, so the `me` row is written at the
+    shared identity too, tagged `scope:person`, and the rule, which reads only the
+    identity, covers both: each accept's `memory.set` stores the new key as a proposal and
+    the accept answers `proposed`."""
     for apply_to, offer_id in (await _offers(space, ch)).items():
         body = {"agent": AGENT, "offer_id": offer_id, "apply_to": apply_to}
         accepted = _bot(space, "memory.user_corrections.accept", body)
