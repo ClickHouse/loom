@@ -4818,8 +4818,7 @@ full stop covers it.
      store alone and a projection in flight in each store alone, and
      `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
      one Postgres; the mixed-version gate does not check this rule.
-
-246. **Document writes record their sections and anchors** (`loom.document_parses` and
+247. **Document writes record their sections and anchors** (`loom.document_parses` and
      `loom.document_anchors`, migrations `218_document_parses.sql` and
      `219_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
      rows for each document it publishes or deletes, under the source's claim; N-1 writes
