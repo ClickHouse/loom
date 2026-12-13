@@ -4,17 +4,10 @@ knowledge head applies its change to the org's usage counters (`server.core.usag
 from __future__ import annotations
 
 import ast
-import functools
 import re
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
-
-
-@functools.cache
-def _parsed(path: Path) -> tuple[str, ast.Module]:
-    source = path.read_text()
-    return source, ast.parse(source)
 
 
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
@@ -55,7 +48,8 @@ def pg_head_writes(root: Path = SERVER) -> dict[tuple[str, str], bool]:
     holds it → whether the function applies a usage change."""
     found: dict[tuple[str, str], bool] = {}
     for path in sorted(root.rglob("*.py")):
-        source, tree = _parsed(path)
+        source = path.read_text()
+        tree = ast.parse(source)
         parents = _parents(tree)
         constants = {
             t.id

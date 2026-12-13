@@ -124,8 +124,8 @@ def test_every_migration_is_additive() -> None:
 
 def names_object(obj: str, server_src: str) -> bool:
     """`loom.<obj>` in SQL, or `<obj>` as a quoted literal (a table map's key).
-    A bare word is not enough: a Python module can share the table's name, and a
-    metric can be `loom.<obj>.<name>`."""
+    A bare word is not enough: a Python module can share the table's name.
+    `loom.<obj>.<name>` is a metric, not the table."""
     return re.search(rf"\bloom\.{obj}\b(?!\.\w)|[\"']{obj}[\"']", server_src) is not None
 
 
