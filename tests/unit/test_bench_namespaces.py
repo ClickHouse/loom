@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from typing import Any
 
 import pytest
@@ -80,15 +81,62 @@ def test_register_body_registers_the_namespace_as_bench_traffic() -> None:
     assert kept["kind"] == "memory" and kept["traffic_class"] == "bench"
 
 
-def test_erasure_bodies_batch_the_names_into_list_scoped_purges() -> None:
+def test_erasure_bodies_batch_the_names_into_list_scoped_erasures() -> None:
     bodies = erasure_bodies("dev", ["a", "b", "c"], batch=2)
     assert [json.loads(b["scope_value"]) for b in bodies] == [
-        {"namespaces": ["a", "b"], "purge": True},
-        {"namespaces": ["c"], "purge": True},
+        {"namespaces": ["a", "b"]},
+        {"namespaces": ["c"]},
     ]
     assert {b["scope_type"] for b in bodies} == {"namespace_list"}
     assert {b["external"] for b in bodies} == {False}
     assert erasure_bodies("dev", []) == []
+
+
+def test_namespace_scope_erases_each_name_on_its_own() -> None:
+    # Admin on a namespace may erase it; the server takes no `external` there.
+    assert erasure_bodies("dev", ["a", "b"], scope="namespace") == [
+        {
+            "org": "dev",
+            "scope_type": "namespace",
+            "scope_value": "a",
+            "requester": BENCH_OWNER_EMAIL,
+        },
+        {
+            "org": "dev",
+            "scope_type": "namespace",
+            "scope_value": "b",
+            "requester": BENCH_OWNER_EMAIL,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_erase_on_exit_with_namespace_scope_and_its_refusals(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[dict[str, Any]] = []
+
+    async def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
+        calls.append(body)
+        if body["scope_value"] == "lme-scope-refused":
+            raise RuntimeError("403 admin required")
+        return {}
+
+    async with erase_on_exit(_post, org="dev", scope="namespace"):
+        remember_bench_namespace("dev", "lme-a")
+        remember_bench_namespace("dev", "lme-scope-refused")  # logged, the next one still goes
+        remember_bench_namespace("dev", "lme-b")
+    assert [(c["scope_type"], c["scope_value"]) for c in calls] == [
+        ("namespace", "lme-a"),
+        ("namespace", "lme-scope-refused"),
+        ("namespace", "lme-b"),
+    ]
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="bench.bench_namespaces"):
+        assert (
+            await erase_bench_namespaces(_post, org="dev", namespaces=["x"], scope="namespace") == 1
+        )
+    assert "erased 1 bench namespace(s) in dev (scope=namespace)" in caplog.text
 
 
 def _names_sent(bodies: list[dict[str, Any]]) -> list[list[str]]:
@@ -157,8 +205,13 @@ def test_every_namespace_is_in_exactly_one_body() -> None:
 
 def test_gc_command_names_the_real_cli_and_includes_registered_rows() -> None:
     cmd = gc_command("dev", ["lme-1", "lme-2"])
-    assert cmd.startswith("loom namespaces-gc --org dev --include-registered --erase")
-    assert "--namespace lme-1 --namespace lme-2" in cmd
+    # --idle-hours 0: the default 24 would skip a namespace the run wrote today.
+    assert cmd.startswith(
+        "loom namespaces-gc --org dev --include-registered --idle-hours 0 --erase"
+    )
+    assert cmd.endswith("--namespace lme-1 --namespace lme-2")
+    names = [f"lme-{i}" for i in range(7)]
+    assert gc_command("dev", names).endswith("--namespace lme-4 …")
 
 
 @pytest.mark.asyncio

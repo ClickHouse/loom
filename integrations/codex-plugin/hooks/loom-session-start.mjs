@@ -117,7 +117,15 @@ import {
   recordingStopLine,
   writeRecording,
 } from "../lib/recording.mjs";
-import { compose, conflictsAttention, endedScopeAttention, resetShown, serverGaps } from "../lib/attention.mjs";
+import {
+  compose,
+  conflictsAttention,
+  dueNotice,
+  endedScopeAttention,
+  resetShown,
+  serverGaps,
+} from "../lib/attention.mjs";
+import { outOfDateItems, outOfDateShown } from "../lib/out-of-date.mjs";
 import { captureReviewItems, captureReviewShown, entryKey } from "../lib/capture-review.mjs";
 import { teamRulesLine } from "../lib/file-context.mjs";
 import { userCorrectionsAttention, userCorrectionsReply } from "../lib/user-corrections.mjs";
@@ -283,6 +291,11 @@ async function main() {
   // One namespace.get serves the recording line, the notices and capture
   // review's ownership (`captureReviewItems`), which waits for it.
   const nsRead = memory ? namespaceState(scope, token, serverUrl) : null;
+  // The checkout's repository lookup (LOOM_CODE_MAP=false drops the code block
+  // and the lookup): the code block builds on it, and under Codex the pack
+  // waits for it and the namespace read (`slotDecision`).
+  const codeLookup = code && envSwitch("LOOM_CODE_MAP", true) ? lookupCheckout(token, checkoutDir(payload)) : null;
+  const attentionSlot = slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view });
   const [
     { versionLine, body: healthBody },
     result,
@@ -296,12 +309,14 @@ async function main() {
     providedItems,
   ] = await Promise.all([
     health,
-    memory ? startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) : null,
-    // Code-plane orientation for an indexed checkout (LOOM_CODE_MAP=false
-    // drops it; the map's budget is additive to the primer's).
-    code && envSwitch("LOOM_CODE_MAP", true)
-      ? buildCodeBlock(scope, token, checkoutDir(payload), endpoint, headerMay(payload) ? project : null)
+    memory
+      ? attentionSlot.then((slot) =>
+          startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot: slot }),
+        )
       : null,
+    // Code-plane orientation for an indexed checkout (the map's budget is
+    // additive to the primer's).
+    codeLookup ? buildCodeBlock(scope, token, codeLookup, endpoint, headerMay(payload) ? project : null) : null,
     memory && envSwitch("LOOM_TASK_INBOX_LINE", true) ? taskInboxLine(scope, token) : "",
     memory && briefPrimerEnabled() ? savedBriefsLine(scope, token) : "",
     // Read whenever memory runs, not only where the recording line is
@@ -363,7 +378,11 @@ async function main() {
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
     ended: endedScopeAttention({ scopedEnded: result?.scoped_ended, since: endedSince }),
+    outOfDate: outOfDateItems(result, { scopeKey }),
   });
+  // A printed slot-1 memory takes the session's one question; a printed
+  // once-gap is not shown again in this namespace.
+  outOfDateShown(attention.printed, { sessionId: payload.session_id, scopeKey });
   // After compose, which marks a count whose line printed: none ended is asked again in
   // a week, a count left in "Also waiting" at the next start.
   scopedEndedAnswered(scopeKey, result?.scoped_ended);
@@ -404,12 +423,15 @@ async function main() {
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
  *  (lib/native-memory.mjs), the namespace's notices, what the providers
- *  found, the session and branch memories that ended (`ended`), a start that could not keep an off or copied session's
- *  record (`startWriteLost`), and once the switches where the client's wiring
- *  applies them (`switches`). Only Claude Code's plugin shows the person a
- *  systemMessage; under Codex or a hand-wired client the notice is the
- *  section's first line. The rules offer gives way to the session's one
- *  question when it is taken (`offerYields`). */
+ *  found, the session and branch memories that ended (`ended`), a start that
+ *  could not keep an off or copied session's record (`startWriteLost`), once
+ *  the switches where the client's wiring applies them (`switches`), and the
+ *  user's out-of-date memories with the out-of-date checks' gap (`outOfDate`,
+ *  lib/out-of-date.mjs), after the other slot-6 items so their gaps print
+ *  first. Only Claude Code's plugin shows the person a systemMessage; under
+ *  Codex or a hand-wired client the notice is the section's first line. The
+ *  rules offer gives way to the session's one question when it is taken
+ *  (`offerYields`). */
 function attentionFor(
   scope,
   serverUrl,
@@ -427,6 +449,7 @@ function attentionFor(
     switches,
     native,
     ended,
+    outOfDate,
   },
 ) {
   const conflicts = conflictsAttention({ count: conflictTotal, serverUrl, namespace: scope.namespace });
@@ -440,12 +463,12 @@ function attentionFor(
     ...native.items,
     ...providedItems,
     ...ended,
+    ...outOfDate,
   ];
   return compose({
     items: offerYields(items, sessionId),
     notices: [
-      ...(startWriteLost ? [START_LOST_NOTICE] : []),
-      ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
+      ...startNotices(scope, nsState, startWriteLost),
       ...offers.notices,
       ...conflicts.notices,
       ...(switches ? [SWITCHES_NOTICE] : []),
@@ -455,6 +478,42 @@ function attentionFor(
     systemMessage: ownsMcpEntry(),
     scopeKey,
   });
+}
+
+/** The notices of the start itself and of its namespace: a start that lost
+ *  its record, the recording notice and the scope notices. */
+function startNotices(scope, nsState, startWriteLost) {
+  return [
+    ...(startWriteLost ? [START_LOST_NOTICE] : []),
+    ...namespaceNotices(nsState, { namespace: scope.namespace, recordSessions: recordSessions() }),
+  ];
+}
+
+/** The promise of whether the startup pack may take slot 1's memories out of
+ *  its sections (`attention_slot`); where it is false they stay in the primer
+ *  with their label. Claude Code's plugin shows the notice as a systemMessage,
+ *  outside the section: always true. Elsewhere the notice is the section's
+ *  first line. Under Codex the server lists one item, beside which a
+ *  priority-3 notice fits and a priority-4 one gives way (lib/attention.mjs
+ *  `keptNotice`), but a due priority-1 or -2 notice leaves it no room: the pack
+ *  waits for the namespace read and the repository lookup, which decide the
+ *  start's and the code hook's notices of those priorities. A hand-wired
+ *  client is served as the client it names (Claude Code by default), so the
+ *  server lists two items, which a notice line can leave no room for: false. */
+function slotDecision({ scope, scopeKey, client, nsRead, codeLookup, view }) {
+  if (ownsMcpEntry() || !nsRead) return Promise.resolve(true);
+  if (client !== "codex") return Promise.resolve(false);
+  return Promise.all([nsRead, codeLookup]).then(([state, found]) => {
+    const notices = [...startNotices(scope, state, view.startWriteLost), indexedRecordingNotice(found?.entry)];
+    const due = dueNotice(notices, { scopeKey });
+    return !(due && due.priority <= 2);
+  });
+}
+
+/** The code hook's recording notice where the lookup found the checkout in an
+ *  index (the code block carries it then); null otherwise. */
+function indexedRecordingNotice(entry) {
+  return entry?.indexed && !entry.unresolved ? codeRecordingNotice(entry) : null;
 }
 
 const SYNC_WAIT_MS = 1000;
@@ -477,7 +536,7 @@ function settledWithin(promise, ms) {
  *  prompt recall follows (`recallFollows`) the pack runs no search and lists
  *  the pinned and newest memories; a continued one keeps the search, since
  *  under `first` its recall may be spent. */
-async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince }) {
+async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
   const recallAhead = opensConversation(payload) && recallFollows();
@@ -487,7 +546,7 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const ask = (bookmark) =>
     postBounded(
       "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince }),
+      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
       {
         token,
         serverUrl,
@@ -614,26 +673,39 @@ async function savedBriefsLine(scope, token) {
   return primerLine(result && Array.isArray(result.briefs) ? result.briefs : []);
 }
 
-/** The primer's code block as {text, indexed, entry, bound, notices}:
- *  `indexed` is true when this hook's lookup found the checkout in an index,
- *  `entry` that lookup's answer (what `promptsGetPointers` reads), `bound`
- *  when the MCP connection carries that repository (`project`: null unless
- *  `headerMay`), `notices` the code hook's for the person. */
-async function buildCodeBlock(scope, token, cwd, endpoint, project) {
-  const serverUrl = resolveServerUrl();
-  // `cwd` is the payload's checkout (checkoutDir), never this process's own
-  // directory: the hook's process.cwd() is the plugin's, not the project's.
+/** The checkout's repository lookup as {root, remotes, entry, status}: `cwd`
+ *  is the payload's checkout (checkoutDir), never this process's own
+ *  directory, since the hook's process.cwd() is the plugin's, not the
+ *  project's. The checkout's candidates — origin, upstream, the other remotes
+ *  (or the repository LOOM_CODE_REPO / `code_repo` names, which stands in for
+ *  the checkout's remotes and works outside any checkout) — are resolved by
+ *  the one lookup every hook shares (lib/repo-scope.mjs), which also fills the
+ *  cache the shunt and the MCP headers helper read. A fork resolves to its
+ *  upstream's index. Without a remote nothing is asked: `entry` is null. */
+async function lookupCheckout(token, cwd) {
   const root = gitToplevel(cwd);
-  // The checkout's candidates — origin, upstream, the other
-  // remotes (or the repository LOOM_CODE_REPO / `code_repo` names) — resolved by the one lookup every hook
-  // shares (lib/repo-scope.mjs), which also fills the cache the shunt and the
-  // MCP headers helper read. A fork resolves to its
-  // upstream's index. When the block cannot be built, say
-  // why in one line.
-  // A repository named by LOOM_CODE_REPO / the `code_repo` option stands in
-  // for the checkout's remotes, and works outside any checkout.
   const remotes = checkoutRemotes(root);
-  if (!remotes.length) {
+  if (!remotes.length) return { root, remotes, entry: null, status: null };
+  const serverUrl = resolveServerUrl();
+  const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
+  const { entry, status } = await lookupIndexedRepo(root, {
+    token,
+    post,
+    consumer: "claude-code-session-start",
+    timeoutMs: requestTimeoutMs(),
+  });
+  return { root, remotes, entry, status };
+}
+
+/** The primer's code block as {text, indexed, entry, bound, notices}, from the
+ *  promise of `lookupCheckout`: `indexed` is true when this hook's lookup found
+ *  the checkout in an index, `entry` that lookup's answer (what
+ *  `promptsGetPointers` reads), `bound` when the MCP connection carries that
+ *  repository (`project`: null unless `headerMay`), `notices` the code hook's
+ *  for the person. When the block cannot be built, it says why in one line. */
+async function buildCodeBlock(scope, token, lookup, endpoint, project) {
+  const { root, remotes, entry, status } = await lookup;
+  if (!entry) {
     // No index can hold a checkout without a remote: the entry every other
     // hook's lookup would write, so setup writes no block here either.
     if (root) writeCache(root, { ts: Date.now(), indexed: false });
@@ -643,13 +715,6 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
         "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
     return { text, indexed: false };
   }
-  const post = (op, body, o) => postBounded(op, body, { ...o, serverUrl });
-  const { entry, status } = await lookupIndexedRepo(root, {
-    token,
-    post,
-    consumer: "claude-code-session-start",
-    timeoutMs: requestTimeoutMs(),
-  });
   // Whether the headers helper gave the session's connection this repository.
   const key = entry.indexed ? projectReceiptKey(project, endpoint?.url) : null;
   const bound = key ? await awaitHeaderCarries(key, entry) : false;
@@ -666,7 +731,7 @@ async function buildCodeBlock(scope, token, cwd, endpoint, project) {
     prewarmLocalChanges(root, entry),
   ]);
   const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [codeRecordingNotice(entry), codeBaseNotice(root, local)];
+  const notices = [indexedRecordingNotice(entry), codeBaseNotice(root, local)];
   return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 

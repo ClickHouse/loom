@@ -7099,7 +7099,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": ""},
+    "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }
@@ -11484,6 +11484,7 @@ class ContextPackInput(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackBody(TypedDict, total=False):
@@ -11535,6 +11536,7 @@ class ContextPackBody(TypedDict, total=False):
     reviewed_only: NotRequired[bool]
     deadline_ms: NotRequired[int]
     scoped_ended_since: NotRequired[Optional[str]]
+    attention_slot: NotRequired[bool]
 
 
 class ContextPackOutput(TypedDict, total=False):
@@ -11557,6 +11559,7 @@ class ContextPackOutput(TypedDict, total=False):
     partial: NotRequired[bool]
     partial_reason: NotRequired[str]
     scoped_ended: NotRequired[Optional["ScopedEnded"]]
+    out_of_date: NotRequired[Optional["OutOfDateSlot"]]
 
 
 class ContextBlock(TypedDict, total=False):
@@ -11580,6 +11583,49 @@ class ContextUseGuidance(TypedDict, total=False):
 class ScopedEnded(TypedDict, total=False):
     count: NotRequired[int]
     keys: NotRequired[list[str]]
+
+
+class OutOfDateSlot(TypedDict, total=False):
+    "Slot 1 of the plugins' \"Loom: needs attention\" section: the caller's own memories of"
+
+    items: NotRequired[list["OutOfDateItem"]]
+    total: NotRequired[int]
+    instruction: NotRequired[str]
+    gap: NotRequired[Optional["OutOfDateGap"]]
+    coverage: Required["EventCoverage"]
+
+
+class OutOfDateItem(TypedDict, total=False):
+    "One of the caller's own out-of-date memories, as slot 1 prints it."
+
+    memory_key: Required[str]
+    memory_id: Required[str]
+    line: Required[str]
+    event: Required["EventFlag"]
+
+
+class EventFlag(TypedDict, total=False):
+    "The event that makes a served memory out of date."
+
+    ref: Required[str]
+    kind: Required[Literal["pr", "issue", "branch"]]
+    state: Required[Literal["merged", "closed"]]
+    state_reason: NotRequired[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    title: NotRequired[str]
+    cue: Required[str]
+    pr: NotRequired[int]
+    writer: NotRequired[str]
+
+
+class OutOfDateGap(TypedDict, total=False):
+    "The startup gap line: why out-of-date checks are off or partial here, and who fixes"
+
+    state: Required[Literal["off", "partial"]]
+    feature: Required[str]
+    cause: Required[str]
+    fix: Required[str]
+    once: NotRequired[bool]
 
 
 class ConversationAppendInput(TypedDict, total=False):
@@ -13083,6 +13129,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
 
 
 class ErasureStepResult(TypedDict, total=False):
@@ -14299,6 +14346,8 @@ class KnowledgeAddOutput(TypedDict, total=False):
     embedding_dim: Required[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14306,6 +14355,25 @@ class DocumentCurrent(TypedDict, total=False):
     content_sha256: Required[str]
     actor: Required[str]
     written_at: Required[Optional[str]]
+
+
+class AnchorWarningOut(TypedDict, total=False):
+    "What is wrong with one anchor or with the document's anchors; the document is"
+
+    code: Required[
+        Literal[
+            "bad_syntax",
+            "no_repository_scope",
+            "limit_exceeded",
+            "glob_matches_nothing",
+            "repository_unknown",
+            "symbol_unresolved",
+        ]
+    ]
+    declared: NotRequired[str]
+    channel: NotRequired[Union[Literal["frontmatter", "inline", "automatic"], Literal[""]]]
+    section: NotRequired[str]
+    detail: NotRequired[str]
 
 
 class KnowledgeBulkAddInput(TypedDict, total=False):
@@ -14380,6 +14448,8 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15238,6 +15308,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    properties: NotRequired[Optional[dict[str, str]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15746,6 +15817,7 @@ class KnowledgeListInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15766,6 +15838,7 @@ class KnowledgeListBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15795,6 +15868,8 @@ class KnowledgeListEntry(TypedDict, total=False):
     content_preview: NotRequired[str]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    anchor_warnings: NotRequired[int]
+    properties: NotRequired[Optional[dict[str, str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -15864,6 +15939,11 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     sections: NotRequired[list["OutlineEntry"]]
     section_content: NotRequired[Optional[str]]
     section_chunk_idxs: NotRequired[list[int]]
+    document_anchors: NotRequired[list["AnchorOut"]]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default"]]
+    repositories: NotRequired[list[str]]
+    anchors_current: NotRequired[bool]
 
 
 class OutlineEntry(TypedDict, total=False):
@@ -15872,6 +15952,33 @@ class OutlineEntry(TypedDict, total=False):
     depth: Required[int]
     chunk_idxs: Required[list[int]]
     chars: Required[int]
+    section_key: NotRequired[str]
+    address: NotRequired[str]
+    section_sha256: NotRequired[str]
+    anchors: NotRequired[list["AnchorOut"]]
+
+
+class AnchorOut(TypedDict, total=False):
+    "One anchor of a document: what a section declares it describes, and how the code"
+
+    anchor_key: Required[str]
+    section: Required[str]
+    section_key: Required[str]
+    channel: Required[Literal["frontmatter", "inline", "automatic"]]
+    kind: Required[Literal["symbol", "file", "glob"]]
+    declared: Required[str]
+    state: Required[Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]]
+    reason: NotRequired[str]
+    tracks: Required[bool]
+    coverage_only: NotRequired[Literal["", "glob", "file_no_names", "auto_off"]]
+    code_details: NotRequired[bool]
+    repo_id: NotRequired[str]
+    path: NotRequired[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    anchored_commit: NotRequired[str]
+    checked_commit: NotRequired[str]
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
@@ -18487,6 +18594,8 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     duplicate_chunk_count: NotRequired[int]
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
+    anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
@@ -19398,20 +19507,6 @@ class CodeLink(TypedDict, total=False):
     suggestion: NotRequired[str]
     was_path: NotRequired[str]
     was_symbol: NotRequired[str]
-
-
-class EventFlag(TypedDict, total=False):
-    "The event that makes a served memory out of date."
-
-    ref: Required[str]
-    kind: Required[Literal["pr", "issue", "branch"]]
-    state: Required[Literal["merged", "closed"]]
-    state_reason: NotRequired[str]
-    at: Required[str]  # date-time as ISO-8601 text
-    title: NotRequired[str]
-    cue: Required[str]
-    pr: NotRequired[int]
-    writer: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):

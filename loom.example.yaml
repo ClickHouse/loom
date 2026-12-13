@@ -5918,6 +5918,16 @@ settings:
   # [live]
   # cost_budget_alert_share: 0.8
 
+  # Seconds a namespace's caps and spend, read in one statement, answer this process's
+  # cost checks before they are read again; also the longest a failed read backs off
+  # before the next. 0 reads on every check. [live]
+  # budget_spend_cache_seconds: 60.0
+
+  # Seconds the last read still answers a check that goes ahead uncapped when its read
+  # fails (a request's paid call) while the next reads fail; at least
+  # budget_spend_cache_seconds. [live]
+  # budget_spend_stale_seconds: 600.0
+
   # True: reads call no LLM (ask synthesis: 409), skip the spelling-fix and
   # set-expansion embeddings, and rerank only as named, since a reranker is a model
   # call. [restart]

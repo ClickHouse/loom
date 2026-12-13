@@ -41,6 +41,7 @@ from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
     overrides_adopted_sync,
+    registry_change_adopted,
     wait_until,
 )
 from tests.integration._resources import (
@@ -2264,6 +2265,44 @@ def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace
         ):
             assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
             assert not seed.leaked(r.text), (who, seed.leaked(r.text))
+
+
+def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, tokens) -> None:
+    """`property_equals` keeps documents of the namespaces the list reads only. A's
+    document holds a property whose value is a nonce: B's list of its own namespace by
+    that pair answers no row and no nonce, and naming namespace A, by `namespace` or in
+    `namespaces`, is a 403. A, listing by the same pair, finds its document, so the check
+    is not vacuous."""
+    nonce = _canary()
+    uri, pair = f"props://owned-{nonce}", {"owner": nonce}
+    r = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "knowledge.add",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_a,
+            "source_uri": uri,
+            "content": f"---\nowner: {nonce}\n---\n# Owned\n",
+        },
+    )
+    assert r.status_code == 200, r.text[:200]
+
+    def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, "property_equals": pair, **extra}
+        return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
+
+    a_list = listed("a_writer", seed.ns_a)
+    assert a_list.status_code == 200, a_list.text[:200]
+    assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
+    for who in ("b_writer", "b_viewer"):
+        r = listed(who, seed.ns_b)
+        assert r.status_code == 200, r.text[:200]
+        assert r.json()["rows"] == [] and nonce not in r.text, (who, r.text[:200])
+    for who in ("b_writer", "b_viewer", "other_org"):
+        for r in (listed(who, seed.ns_b, namespaces=[seed.ns_a]), listed(who, seed.ns_a)):
+            assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
+            assert nonce not in r.text, (who, r.text[:200])
 
 
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
@@ -5051,6 +5090,175 @@ def test_loom_search_under_a_code_scope_serves_no_decision_to_a_non_reader(
     r = _loom_search_in_checkout(control_plane_url, tok, d)
     assert r.status_code == 200, r.text
     assert d.nonce not in r.text, f"{who} read the repository's decision"
+
+
+# ---- anchor_warnings and the outline: an unreadable repository answers as an unknown one ----
+
+
+def _anchored(frontmatter: str = "") -> str:
+    """A missing file and two symbols nothing defines, under one frontmatter block that
+    starts with `frontmatter`: a reader of the repository is told the commit each was
+    checked at."""
+    return (
+        f"---\n{frontmatter}paths: [src/gone.py]\n---\n# Guide\n\n"
+        "<!-- loom:covers src/billing.py#charge #nowhere -->\n"
+    )
+
+
+_ANCHORED = _anchored()
+_NO_REPO = "0a1b2c3d4e"  # a repository id no registry holds
+
+
+@dataclasses.dataclass
+class _AnchoredRepo:
+    org: str
+    code_ns: str
+    name: str  # owner/name
+    rid: str
+    head: str  # its indexed commit
+
+
+@pytest.fixture(scope="module")
+def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
+    """A repository of a fresh org that members join by approval, registered in
+    `loom.code_repos` at an indexed head with no file, once every server process has
+    read the registry again; its row is deleted afterwards."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import repo_tag
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:8]
+    org, code_ns, name = unique_org("leak-anchors"), f"code-anchors-{tag}", f"acme/anchors-{tag}"
+    repo = _AnchoredRepo(org, code_ns, name, "", uuid.uuid4().hex + uuid.uuid4().hex[:8])
+    repo.rid = repo_tag(repo_registry.remote_for(name)).removeprefix("repo:")
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="approval",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+        await CodeRepo().set_state(org, code_ns, "git_head", repo.head)
+
+    async def unregister() -> None:
+        from server.core.ch import get_client
+
+        await get_client().execute(
+            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
+        )
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    yield repo
+    _in_process.run(unregister)
+
+
+def _anchor_warnings(base: str, token: str, op: str, body: dict[str, Any]) -> list[Any]:
+    r = _post(base, token, op, {"content": _ANCHORED, "title": "Guide", **body})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["anchor_warnings"]
+
+
+def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_unknown_one(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """A writer who cannot read the repository is answered what a repository Loom does
+    not know draws, on `knowledge.add`, `upsert` and `bulk_add`: on a first write, over
+    the record a reader's write of the same text left, and over a new title. The outline
+    serves them no path, name, line or commit."""
+    r, base = anchored_repo, control_plane_url
+    ns, tag = f"docs-{uuid.uuid4().hex[:6]}", uuid.uuid4().hex[:6]
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    writer = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="writer")
+    at, tagged = {"org": r.org, "namespace": ns}, [f"repo:{r.rid}"]
+    read_uri = f"doc://read-{tag}"
+
+    # Positive control: the reader is told the commit each anchor was checked at.
+    shown = _anchor_warnings(
+        base, reader, "knowledge.add", {**at, "source_uri": read_uri, "tags": tagged}
+    )
+    assert {w["detail"] for w in shown} == {r.head, f"not_found@{r.head}"}, shown
+    known = _post(base, reader, "knowledge.outline", {**at, "source_uri": read_uri}).json()
+    assert known["repositories"] == [r.name] and r.head in json.dumps(known)
+
+    unknown = _anchor_warnings(
+        base,
+        writer,
+        "knowledge.add",
+        {**at, "source_uri": f"doc://unknown-{tag}", "tags": [f"repo:{_NO_REPO}"]},
+    )
+    assert unknown == [
+        {
+            "code": "repository_unknown",
+            "declared": f"repo:{_NO_REPO}",
+            "channel": "",
+            "section": "",
+            "detail": "tag",
+        }
+    ]
+    alike = [{**w, "declared": f"repo:{r.rid}"} for w in unknown]
+    over = {**at, "source_uri": read_uri, "tags": tagged}
+    assert _anchor_warnings(base, writer, "knowledge.upsert", over) == alike
+    outline = _post(base, writer, "knowledge.outline", {**at, "source_uri": read_uri})
+    assert outline.status_code == 200, outline.text[:300]
+    assert (
+        _anchor_warnings(base, writer, "knowledge.upsert", {**over, "title": "Billing guide"})
+        == alike
+    )
+    fresh = {**at, "source_uri": f"doc://fresh-{tag}", "tags": tagged}
+    assert _anchor_warnings(base, writer, "knowledge.add", fresh) == alike
+    bulk = _post(
+        base,
+        writer,
+        "knowledge.bulk_add",
+        {
+            **at,
+            "entries": [
+                {"source_uri": f"doc://bulk-r-{tag}", "content": _ANCHORED, "tags": tagged},
+                {
+                    "source_uri": f"doc://bulk-u-{tag}",
+                    "content": _ANCHORED,
+                    "tags": [f"repo:{_NO_REPO}"],
+                },
+            ],
+        },
+    )
+    assert bulk.status_code == 200, bulk.text[:300]
+    assert [o["anchor_warnings"] for o in bulk.json()["outcomes"]] == [alike, unknown]
+    by_name = {
+        ref: _anchor_warnings(
+            base,
+            writer,
+            "knowledge.add",
+            {
+                **at,
+                "source_uri": f"doc://named-{ref}-{tag}",
+                "content": _anchored(f"loom-repo: {ref}\n"),
+            },
+        )
+        for ref in (r.name, "acme/nothing")
+    }
+    assert [
+        {**w, "declared": w["declared"].replace(r.name, "acme/nothing")} for w in by_name[r.name]
+    ] == by_name["acme/nothing"]
+
+    # The outline of the reader's record: states and declarations, no code detail.
+    body = outline.json()
+    assert r.head not in json.dumps(body)
+    served = [a for e in body["sections"] for a in e["anchors"]] + body["document_anchors"]
+    assert len(served) == 3
+    for a in served:
+        assert (a["code_details"], a["repo_id"], a["path"], a["name"]) == (False, "", "", "")
+    assert body["repositories"] == []
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----

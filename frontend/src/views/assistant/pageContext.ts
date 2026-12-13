@@ -33,6 +33,7 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:usage": "Usage",
   "admin:agents": "Agents",
   "admin:users": "Users",
+  "admin:orgs": "Orgs",
   "admin:settings": "Deployment settings",
   "admin:transfers": "Instance transfers",
 };

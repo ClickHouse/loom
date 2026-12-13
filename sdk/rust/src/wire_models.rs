@@ -2878,6 +2878,142 @@ pub struct ScopedEnded {
     pub keys: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventFlagKind {
+    #[serde(rename = "pr")]
+    Pr,
+    #[serde(rename = "issue")]
+    Issue,
+    #[serde(rename = "branch")]
+    Branch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventFlagState {
+    #[serde(rename = "merged")]
+    Merged,
+    #[serde(rename = "closed")]
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EventFlag {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub kind: EventFlagKind,
+    pub state: EventFlagState,
+    #[serde(default = "default_event_flag_state_reason")]
+    pub state_reason: String,
+    pub at: String,
+    #[serde(default = "default_event_flag_title")]
+    pub title: String,
+    pub cue: String,
+    #[serde(default = "default_event_flag_pr")]
+    pub pr: Integer,
+    #[serde(default = "default_event_flag_writer")]
+    pub writer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateItem {
+    pub memory_key: String,
+    pub memory_id: String,
+    pub line: String,
+    pub event: EventFlag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OutOfDateGapState {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "partial")]
+    Partial,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateGap {
+    pub state: OutOfDateGapState,
+    pub feature: String,
+    pub cause: String,
+    pub fix: String,
+    #[serde(default = "default_out_of_date_gap_once")]
+    pub once: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventCoverageState {
+    #[serde(rename = "on")]
+    On,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EventCoverageCause {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "repo_not_indexed")]
+    RepoNotIndexed,
+    #[serde(rename = "forge_unsupported")]
+    ForgeUnsupported,
+    #[serde(rename = "pr_history_off")]
+    PrHistoryOff,
+    #[serde(rename = "link_worker_off")]
+    LinkWorkerOff,
+    #[serde(rename = "awaiting_first_index")]
+    AwaitingFirstIndex,
+    #[serde(rename = "forge_merged_only")]
+    ForgeMergedOnly,
+    #[serde(rename = "no_github_token")]
+    NoGithubToken,
+    #[serde(rename = "added_without_token")]
+    AddedWithoutToken,
+    #[serde(rename = "issue_sync_off")]
+    IssueSyncOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EventCoverage {
+    pub repo: String,
+    pub repo_tag: String,
+    pub state: EventCoverageState,
+    #[serde(default = "default_event_coverage_cause")]
+    pub cause: EventCoverageCause,
+    #[serde(default = "default_event_coverage_reason")]
+    pub reason: String,
+    #[serde(default = "default_event_coverage_setting")]
+    pub setting: String,
+    #[serde(default = "default_event_coverage_action")]
+    pub action: String,
+    #[serde(default = "default_event_coverage_line")]
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OutOfDateSlot {
+    #[serde(default = "default_out_of_date_slot_items")]
+    pub items: Vec<OutOfDateItem>,
+    #[serde(default = "default_out_of_date_slot_total")]
+    pub total: Integer,
+    #[serde(default = "default_out_of_date_slot_instruction")]
+    pub instruction: String,
+    #[serde(default = "default_out_of_date_slot_gap")]
+    pub gap: Option<OutOfDateGap>,
+    pub coverage: EventCoverage,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ContextPackOutput {
@@ -2915,6 +3051,8 @@ pub struct ContextPackOutput {
     pub partial_reason: String,
     #[serde(default = "default_context_pack_output_scoped_ended")]
     pub scoped_ended: Option<ScopedEnded>,
+    #[serde(default = "default_context_pack_output_out_of_date")]
+    pub out_of_date: Option<OutOfDateSlot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3158,6 +3296,12 @@ pub struct ContextPackInput {
         deserialize_with = "present_nullable"
     )]
     pub scoped_ended_since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub attention_slot: Option<bool>,
 }
 impl Default for ContextPackInput {
     fn default() -> Self {
@@ -3196,6 +3340,7 @@ impl ContextPackInput {
             reviewed_only: None,
             deadline_ms: None,
             scoped_ended_since: None,
+            attention_slot: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3332,6 +3477,10 @@ impl ContextPackInput {
         self.scoped_ended_since = Some(None);
         self
     }
+    pub fn attention_slot(mut self, attention_slot: bool) -> Self {
+        self.attention_slot = Some(attention_slot);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -3366,6 +3515,76 @@ pub struct DocumentCurrent {
     pub written_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutCode {
+    #[serde(rename = "bad_syntax")]
+    BadSyntax,
+    #[serde(rename = "no_repository_scope")]
+    NoRepositoryScope,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+    #[serde(rename = "glob_matches_nothing")]
+    GlobMatchesNothing,
+    #[serde(rename = "repository_unknown")]
+    RepositoryUnknown,
+    #[serde(rename = "symbol_unresolved")]
+    SymbolUnresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutChannel0 {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorWarningOutChannel1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AnchorWarningOutChannel {
+    Variant0(AnchorWarningOutChannel0),
+    Variant1(AnchorWarningOutChannel1),
+}
+impl<'de> Deserialize<'de> for AnchorWarningOutChannel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<AnchorWarningOutChannel0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<AnchorWarningOutChannel1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for AnchorWarningOutChannel",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorWarningOut {
+    pub code: AnchorWarningOutCode,
+    #[serde(default = "default_anchor_warning_out_declared")]
+    pub declared: String,
+    #[serde(default = "default_anchor_warning_out_channel")]
+    pub channel: AnchorWarningOutChannel,
+    #[serde(default = "default_anchor_warning_out_section")]
+    pub section: String,
+    #[serde(default = "default_anchor_warning_out_detail")]
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
@@ -3389,6 +3608,10 @@ pub struct KnowledgeAddOutput {
     pub namespace: String,
     #[serde(default = "default_knowledge_add_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_add_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_add_output_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3834,6 +4057,8 @@ pub struct KnowledgeGetOutput {
     pub source_link: Option<String>,
     #[serde(default = "default_knowledge_get_output_source_modified_at")]
     pub source_modified_at: Option<String>,
+    #[serde(default = "default_knowledge_get_output_properties")]
+    pub properties: Option<std::collections::HashMap<String, String>>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -5552,45 +5777,6 @@ pub enum MemorySearchHitSince {
 pub enum MemorySearchHitWithheld {
     #[serde(rename = "refused")]
     Refused,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventFlagKind {
-    #[serde(rename = "pr")]
-    Pr,
-    #[serde(rename = "issue")]
-    Issue,
-    #[serde(rename = "branch")]
-    Branch,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventFlagState {
-    #[serde(rename = "merged")]
-    Merged,
-    #[serde(rename = "closed")]
-    Closed,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct EventFlag {
-    #[serde(rename = "ref")]
-    pub r#ref: String,
-    pub kind: EventFlagKind,
-    pub state: EventFlagState,
-    #[serde(default = "default_event_flag_state_reason")]
-    pub state_reason: String,
-    pub at: String,
-    #[serde(default = "default_event_flag_title")]
-    pub title: String,
-    pub cue: String,
-    #[serde(default = "default_event_flag_pr")]
-    pub pr: Integer,
-    #[serde(default = "default_event_flag_writer")]
-    pub writer: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14746,60 +14932,6 @@ pub struct CodeWorkerStatus {
     pub total_runs: Integer,
     #[serde(default = "default_code_worker_status_last_error")]
     pub last_error: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventCoverageState {
-    #[serde(rename = "on")]
-    On,
-    #[serde(rename = "partial")]
-    Partial,
-    #[serde(rename = "off")]
-    Off,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum EventCoverageCause {
-    #[serde(rename = "")]
-    Empty,
-    #[serde(rename = "repo_not_indexed")]
-    RepoNotIndexed,
-    #[serde(rename = "forge_unsupported")]
-    ForgeUnsupported,
-    #[serde(rename = "pr_history_off")]
-    PrHistoryOff,
-    #[serde(rename = "link_worker_off")]
-    LinkWorkerOff,
-    #[serde(rename = "awaiting_first_index")]
-    AwaitingFirstIndex,
-    #[serde(rename = "forge_merged_only")]
-    ForgeMergedOnly,
-    #[serde(rename = "no_github_token")]
-    NoGithubToken,
-    #[serde(rename = "added_without_token")]
-    AddedWithoutToken,
-    #[serde(rename = "issue_sync_off")]
-    IssueSyncOff,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct EventCoverage {
-    pub repo: String,
-    pub repo_tag: String,
-    pub state: EventCoverageState,
-    #[serde(default = "default_event_coverage_cause")]
-    pub cause: EventCoverageCause,
-    #[serde(default = "default_event_coverage_reason")]
-    pub reason: String,
-    #[serde(default = "default_event_coverage_setting")]
-    pub setting: String,
-    #[serde(default = "default_event_coverage_action")]
-    pub action: String,
-    #[serde(default = "default_event_coverage_line")]
-    pub line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26780,6 +26912,8 @@ pub struct ErasureRequestOutput {
     pub failure_reason: String,
     #[serde(default = "default_erasure_request_output_steps_completed")]
     pub steps_completed: Vec<String>,
+    #[serde(default = "default_erasure_request_output_ignored_args")]
+    pub ignored_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30372,6 +30506,10 @@ pub struct KnowledgeBulkEntryOutcome {
     pub current: Option<DocumentCurrent>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34074,6 +34212,18 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub source_modified_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub anchor_warnings: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub properties: Option<Option<std::collections::HashMap<String, String>>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34178,6 +34328,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub property_equals: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub order: Option<KnowledgeListInputOrder>,
     #[serde(
         default,
@@ -34222,6 +34378,7 @@ impl KnowledgeListInput {
             until: None,
             uri_prefix: None,
             include_superseded: None,
+            property_equals: None,
             order: None,
             limit: None,
             cursor: None,
@@ -34275,6 +34432,13 @@ impl KnowledgeListInput {
     }
     pub fn include_superseded(mut self, include_superseded: bool) -> Self {
         self.include_superseded = Some(include_superseded);
+        self
+    }
+    pub fn property_equals(
+        mut self,
+        property_equals: std::collections::HashMap<String, String>,
+    ) -> Self {
+        self.property_equals = Some(property_equals);
         self
     }
     pub fn order(mut self, order: KnowledgeListInputOrder) -> Self {
@@ -34402,6 +34566,91 @@ impl KnowledgeMoveInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutChannel {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutKind {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutState {
+    #[serde(rename = "fresh")]
+    Fresh,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "unresolved")]
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchorOutCoverageOnly {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "glob")]
+    Glob,
+    #[serde(rename = "file_no_names")]
+    FileNoNames,
+    #[serde(rename = "auto_off")]
+    AutoOff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchorOut {
+    pub anchor_key: String,
+    pub section: String,
+    pub section_key: String,
+    pub channel: AnchorOutChannel,
+    pub kind: AnchorOutKind,
+    pub declared: String,
+    pub state: AnchorOutState,
+    #[serde(default = "default_anchor_out_reason")]
+    pub reason: String,
+    pub tracks: bool,
+    #[serde(default = "default_anchor_out_coverage_only")]
+    pub coverage_only: AnchorOutCoverageOnly,
+    #[serde(default = "default_anchor_out_code_details")]
+    pub code_details: bool,
+    #[serde(default = "default_anchor_out_repo_id")]
+    pub repo_id: String,
+    #[serde(default = "default_anchor_out_path")]
+    pub path: String,
+    #[serde(default = "default_anchor_out_name")]
+    pub name: String,
+    #[serde(default = "default_anchor_out_start_line")]
+    pub start_line: Integer,
+    #[serde(default = "default_anchor_out_end_line")]
+    pub end_line: Integer,
+    #[serde(default = "default_anchor_out_anchored_commit")]
+    pub anchored_commit: String,
+    #[serde(default = "default_anchor_out_checked_commit")]
+    pub checked_commit: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OutlineEntry {
@@ -34410,6 +34659,29 @@ pub struct OutlineEntry {
     pub depth: Integer,
     pub chunk_idxs: Vec<Integer>,
     pub chars: Integer,
+    #[serde(default = "default_outline_entry_section_key")]
+    pub section_key: String,
+    #[serde(default = "default_outline_entry_address")]
+    pub address: String,
+    #[serde(default = "default_outline_entry_section_sha256")]
+    pub section_sha256: String,
+    #[serde(default = "default_outline_entry_anchors")]
+    pub anchors: Vec<AnchorOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeOutlineOutputScopeVia {
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "trunk")]
+    Trunk,
+    #[serde(rename = "tag")]
+    Tag,
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "default")]
+    Default,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34429,6 +34701,16 @@ pub struct KnowledgeOutlineOutput {
     pub section_content: Option<String>,
     #[serde(default = "default_knowledge_outline_output_section_chunk_idxs")]
     pub section_chunk_idxs: Vec<Integer>,
+    #[serde(default = "default_knowledge_outline_output_document_anchors")]
+    pub document_anchors: Vec<AnchorOut>,
+    #[serde(default = "default_knowledge_outline_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_outline_output_scope_via")]
+    pub scope_via: KnowledgeOutlineOutputScopeVia,
+    #[serde(default = "default_knowledge_outline_output_repositories")]
+    pub repositories: Vec<String>,
+    #[serde(default = "default_knowledge_outline_output_anchors_current")]
+    pub anchors_current: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42424,6 +42706,10 @@ pub struct KnowledgeUpsertOutput {
     pub namespace: String,
     #[serde(default = "default_knowledge_upsert_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_upsert_output_anchor_warnings")]
+    pub anchor_warnings: Vec<AnchorWarningOut>,
+    #[serde(default = "default_knowledge_upsert_output_properties_skipped")]
+    pub properties_skipped: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84130,6 +84416,51 @@ fn default_scoped_ended_keys() -> Vec<String> {
 fn default_context_pack_output_scoped_ended() -> Option<ScopedEnded> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_event_flag_state_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_flag_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_flag_pr() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_event_flag_writer() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_out_of_date_slot_items() -> Vec<OutOfDateItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_out_of_date_slot_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_out_of_date_slot_instruction() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_out_of_date_gap_once() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_out_of_date_slot_gap() -> Option<OutOfDateGap> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_event_coverage_cause() -> EventCoverageCause {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_setting() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_action() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_event_coverage_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_context_pack_output_out_of_date() -> Option<OutOfDateSlot> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_outcome() -> Option<KnowledgeAddOutputOutcome> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -84153,6 +84484,24 @@ fn default_knowledge_add_output_namespace() -> String {
 }
 fn default_knowledge_add_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_declared() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_channel() -> AnchorWarningOutChannel {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_section() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_warning_out_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_add_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_add_output_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -84197,6 +84546,9 @@ fn default_knowledge_get_output_source_link() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_source_modified_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_properties() -> Option<std::collections::HashMap<String, String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
@@ -84609,18 +84961,6 @@ fn default_memory_search_hit_verified() -> bool {
 }
 fn default_memory_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_event_flag_state_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_flag_title() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_flag_pr() -> Integer {
-    serde_json::from_str("0").expect("schema default")
-}
-fn default_event_flag_writer() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_search_hit_event() -> Option<EventFlag> {
     serde_json::from_str("null").expect("schema default")
@@ -86567,21 +86907,6 @@ fn default_code_index_status_output_chunks_embedded() -> Integer {
 fn default_code_index_status_output_embedding_coverage() -> f64 {
     serde_json::from_str("1.0").expect("schema default")
 }
-fn default_event_coverage_cause() -> EventCoverageCause {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_reason() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_setting() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_action() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_event_coverage_line() -> String {
-    serde_json::from_str("\"\"").expect("schema default")
-}
 fn default_code_index_status_output_event_coverage() -> Option<EventCoverage> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -88179,12 +88504,15 @@ fn default_erasure_request_output_census() -> Option<std::collections::HashMap<S
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_request_output_purge() -> bool {
-    serde_json::from_str("false").expect("schema default")
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_erasure_request_output_failure_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_erasure_request_output_steps_completed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_request_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {
@@ -88537,6 +88865,12 @@ fn default_knowledge_entry_refusal_reason() -> String {
 }
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
     serde_json::from_str("null").expect("schema default")
@@ -89331,6 +89665,48 @@ fn default_knowledge_outline_output_structured() -> bool {
 fn default_knowledge_outline_output_chunk_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_outline_entry_section_key() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_section_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_coverage_only() -> AnchorOutCoverageOnly {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_code_details() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_anchor_out_repo_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_start_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_end_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_anchor_out_anchored_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchor_out_checked_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_outline_entry_anchors() -> Vec<AnchorOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_outline_output_sections() -> Vec<OutlineEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -89339,6 +89715,21 @@ fn default_knowledge_outline_output_section_content() -> Option<String> {
 }
 fn default_knowledge_outline_output_section_chunk_idxs() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_document_anchors() -> Vec<AnchorOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_scope_via() -> KnowledgeOutlineOutputScopeVia {
+    serde_json::from_str("\"none\"").expect("schema default")
+}
+fn default_knowledge_outline_output_repositories() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_anchors_current() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
     serde_json::from_str("[]").expect("schema default")
@@ -90463,6 +90854,12 @@ fn default_knowledge_upsert_output_namespace() -> String {
 }
 fn default_knowledge_upsert_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_anchor_warnings() -> Vec<AnchorWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_upsert_output_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
     serde_json::from_str("\"\"").expect("schema default")

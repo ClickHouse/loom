@@ -13,7 +13,6 @@ import contextvars
 import hashlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Iterator, Sequence
@@ -289,16 +288,16 @@ async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = 
     )
 
 
-# A purge of a WIDE table is a lightweight DELETE, not a part rewrite.
-# `ALTER TABLE … DELETE` rewrites every column of every part the predicate
-# touches and rebuilds its skip indexes (a minute per mutation on a large
-# `memory_embeddings`). `DELETE FROM` writes only the
-# `_row_exists` mask: the rows vanish from every read (FINAL included) at
-# once and the bytes leave at the part's next merge
-# (`vertical_merge_optimize_lightweight_delete`). The narrow tables keep the
-# mutation: their rewrite is cheap and their bytes matter less.
-# `read_receipts` is narrow but large, and one reader's rows sit in every monthly
-# part, so a mutation rewrites the whole table for one erasure.
+# An erasure's delete of a table here is a lightweight DELETE, not a part rewrite.
+# `ALTER TABLE … DELETE` rewrites every column of every part the predicate touches and
+# rebuilds its skip indexes (a minute per mutation on a large `memory_embeddings`).
+# `DELETE FROM` writes only the `_row_exists` mask: the rows vanish from every read (FINAL
+# included) at once, and their bytes stay in the part until a merge rewrites it or the
+# reclaim worker applies the mask. The tables here are wide, hold large rows (a vector, a
+# document, a message, an offloaded blob), or are narrow but large (`read_receipts`, where
+# one reader's rows sit in every monthly part, and `chunk_terms`). Every other table keeps
+# the mutation: its rewrite is cheap, and the bytes leave when it finishes.
+# No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
@@ -311,6 +310,7 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.session_summaries",
+        "loom.entity_summaries",
         "loom.memory_evidence",
         # A session saga's turns: one session's rows sit in a few parts of a wide table.
         "loom.conversations",
@@ -321,6 +321,12 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         # A code hook's events: one user's rows sit in every monthly part, and the
         # table has no projection.
         "loom.code_hook_events",
+        # Derived from document text; a user's go by whole key, versions and all.
+        "loom.document_parses",
+        "loom.document_anchors",
+        "loom.memory",
+        "loom.documents",
+        "loom.context_blobs",
     }
 )
 
@@ -441,37 +447,6 @@ async def wait_for_mutation(
         )
 
 
-# Set around a saga, and the census that verifies it, for an erasure requested with
-# purge=true; read through purge_mode(). A step may switch it off to stamp rows later
-# steps still read.
-_PURGE: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_erasure_purge", default=False)
-
-
-def purge_mode() -> bool:
-    return bool(_PURGE.get())
-
-
-@contextlib.contextmanager
-def purge_scope(on: bool) -> Iterator[None]:
-    """Inside the block the tombstone steps purge (`on`) or tombstone."""
-    token = _PURGE.set(bool(on))
-    try:
-        yield
-    finally:
-        _PURGE.reset(token)
-
-
-# The tombstone steps count and mutate live rows only. A purge removes every
-# row of the scope, tombstoned ones included — otherwise a re-run in purge mode
-# after a tombstoning pass finds "0 live rows" and leaves every byte in the
-# parts.
-_LIVE_PRED_RE = re.compile(r"\s+AND\s+tombstoned_at IS NULL\b")
-
-
-def _strip_live_predicate(where: str) -> str:
-    return _LIVE_PRED_RE.sub("", where)
-
-
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
     column name too (`memory_namespace`)."""
@@ -491,7 +466,6 @@ async def count_then_mutate(
     params: dict[str, Any],
     final: bool = True,
     set_now_param: str = "now",
-    lightweight: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """Generic erasure step: count, then ALTER UPDATE/DELETE.
@@ -499,9 +473,7 @@ async def count_then_mutate(
     `mutation` is the body after `ALTER TABLE {table}` — e.g.
     `UPDATE tombstoned_at = {now:DateTime}` or `DELETE`. Adds `now` to
     params automatically if `set_now_param` is referenced. Returns row count.
-    `lightweight` runs a `DELETE` as a lightweight delete in every mode, not
-    only under a purge: a wide derived table's rows leave every read at once
-    and the bytes leave at the next merge.
+    A `DELETE` of a table in `LIGHTWEIGHT_PURGE_TABLES` is a lightweight delete.
     """
     ch = ch or _default_client()
     # A list of namespaces in `ns`: the same predicate, once, over every
@@ -511,13 +483,6 @@ async def count_then_mutate(
         count_where = ns_list_predicate(count_where)
         mutation_where = ns_list_predicate(mutation_where)
         params = {**params, "ns": [str(x) for x in params["ns"]]}
-    # Purge: a throwaway namespace's rows leave the parts, not just the
-    # readable set — a tombstone keeps the bytes in every FINAL read and
-    # merge for good.
-    if purge_mode() and mutation.startswith("UPDATE tombstoned_at"):
-        mutation = "DELETE"
-        count_where = _strip_live_predicate(count_where)
-        mutation_where = _strip_live_predicate(mutation_where)
     final_clause = "FINAL" if final else ""
     row = await ch.query_one(
         f"""
@@ -529,7 +494,7 @@ async def count_then_mutate(
     n = int(row["n"]) if row else 0
     if n == 0:
         return 0
-    if mutation == "DELETE" and (purge_mode() or lightweight) and table in LIGHTWEIGHT_PURGE_TABLES:
+    if mutation == "DELETE" and table in LIGHTWEIGHT_PURGE_TABLES:
         await run_lightweight_delete(table, where=mutation_where, params=params, ch=ch)
     else:
         stamp = {}
@@ -548,11 +513,11 @@ async def tombstone_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
-    final: bool = True,
 ) -> int:
-    """`final=False` for a plain MergeTree that carries `tombstoned_at`
-    (loom.conversations): FINAL is illegal there (code 181) and there is no
-    version to collapse — the count reads the parts as they are."""
+    """Stamp `tombstoned_at` on the scope's live rows of a version table. An erasure
+    deletes every row it reaches; a user erasure stamps the user's `loom.memory` rows
+    first so no read serves them while its later steps still find the user's keys in
+    them, and `memory.retire` deletes them."""
     where = f"org = {{org:String}} AND tombstoned_at IS NULL AND {scope_where}"
     return await count_then_mutate(
         table,
@@ -560,9 +525,13 @@ async def tombstone_scoped(
         mutation="UPDATE tombstoned_at = {now:DateTime}",
         mutation_where=where,
         params={"org": org, **params},
-        final=final,
         ch=ch,
     )
+
+
+# A row tombstoned at or before `{cut}`: what an older build's erasure stamped
+# (`stamped.py`).
+TOMBSTONED_BY = "tombstoned_at <= {cut:DateTime}"
 
 
 async def delete_scoped(
@@ -572,9 +541,14 @@ async def delete_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
-    lightweight: bool = False,
+    tombstoned_by: datetime | None = None,
 ) -> int:
+    """Delete every row of the scope, a tombstoned one too: counted without FINAL, as
+    the census counts them. With `tombstoned_by`, only the rows tombstoned by then."""
     where = f"org = {{org:String}} AND {scope_where}"
+    if tombstoned_by is not None:
+        where += f" AND {TOMBSTONED_BY}"
+        params = {**params, "cut": tombstoned_by}
     return await count_then_mutate(
         table,
         count_where=where,
@@ -582,6 +556,5 @@ async def delete_scoped(
         mutation_where=where,
         params={"org": org, **params},
         final=False,
-        lightweight=lightweight,
         ch=ch,
     )

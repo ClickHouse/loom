@@ -153,6 +153,7 @@ stops counting [user corrections](../memory/user-corrections.md) on this machine
 | hooks run through `$SHELL -lc`, and through `cmd.exe` on Windows | each command starts its script through `bin/loom-node`, which finds Node 18+ on `PATH`, under a version manager or in the usual install directories; on Windows `commandWindows` runs `node` from the system `PATH`. Codex reads it from 0.131; an earlier build on Windows runs the `sh` command through `cmd.exe`, where it fails, so Windows needs Codex 0.131 or later |
 | no install-time option                                           | `LOOM_MODE=memory` or `LOOM_MODE=code` runs one plane's hooks ([modes](claude-code.md#modes)); the bundled MCP entry lists the same tools in every mode; `LOOM_TEST_GATE=stop` turns on the [test gate](claude-code.md#the-test-gate)'s hold of a stop, which is off by default                                                                                            |
 | a hook's `systemMessage` is not shown                            | the session-start notice is the first line of the primer's needs-attention section, `Tell the user once: …`, for the agent to pass on ([needs attention at session start](claude-code.md#needs-attention-at-session-start))                                                                                                                                                |
+| out-of-date memories                                             | one out-of-date memory prints in the needs-attention section, under its question; where a due recording, `record_sessions`, lost-start-write or code-recording notice takes the section's first line, the memories stay in the primer with their label ([needs attention](claude-code.md#needs-attention-at-session-start))                                                |
 | Codex's own memories                                             | with `features.memories` on and rollout summaries in its memories folder, session start counts them and tells the user once how to switch them off; `LOOM_NATIVE_MEMORY=both` or `"native_memory": "both"` in `~/.loom/config.json` drops the line and keeps the notice for a new turn-on ([needs attention](claude-code.md#needs-attention-at-session-start))             |
 | no `capture_review` option                                       | [capture review](claude-code.md#capture-review) is turned on by `LOOM_CAPTURE_REVIEW=on`, by `capture_review` in `~/.loom/config.json`, or by saying "hold Loom memories" in a session; its notice is the section's `Tell the user once: …` line, then the agent's waiting line and, at most once a session, the line a reply ends with                                    |
 | identity                                                         | run ids are `cx-<session_id>`, the default agent is `codex`, session memories carry `source:codex`                                                                                                                                                                                                                                                                         |
@@ -221,9 +222,9 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
-Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
-default output limit unless the run also passes
-`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
+Codex cuts a long `loom_code_read` or `loom_op` reply to its default output limit unless
+the run also passes `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each
+of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
@@ -247,6 +248,10 @@ line about memories waiting for review, which costs the run one more model reque
   is on for the namespace), `run.get` on `cx-<session_id>` shows the run's observations,
   and the next primer starts from the working-memory note, unless a new session's
   checkout is on another branch than the note names.
+- In an indexed checkout, the code shunt's decisions show under the client `codex` on the
+  repository's **Agent use** tab on the dashboard's **Repositories** page and in
+  `loom agent-use --client codex`
+  ([agent use and session timelines](../code-index/agent-use.md)).
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
   `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
   `loom doctor --client` (operator CLI) adds the wiring checks.

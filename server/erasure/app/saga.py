@@ -48,11 +48,9 @@ from server.erasure.app.saga_steps import (
 )
 from server.erasure.domain.receipts import audit_subject, receipt_version
 from server.erasure.domain.scopes import (
-    applied_purge,
     census_scope_type,
     parse_external_flag,
     parse_namespace_list,
-    parse_purge_flag,
     parse_session_scope,
     shown_scope,
 )
@@ -151,15 +149,14 @@ def audit_namespace(scope_type: str, scope_value: str) -> str:
 
 def input_from_ledger_row(row: Mapping[str, Any]) -> ErasureRequestInput:
     """The request a saga's ledger row records, for a resume. `external` is
-    not a ledger column: a `namespace_list` scope_value carries it (and
-    `purge` too), and the saga reads it back from there."""
+    not a ledger column: a `namespace_list` scope_value carries it, and the
+    saga reads it back from there."""
     return ErasureRequestInput(
         org=row["org"],
         scope_type=row["scope_type"],
         scope_value=row["scope_value"],
         requester=row["requester"],
         urgency=row["urgency"] or "normal",
-        purge=bool(row.get("purge")),
     )
 
 
@@ -193,9 +190,9 @@ def request_row_template(
         "requester": input.requester,
         "actor": actor,
         "urgency": input.urgency,
-        # The scope's mode (a single namespace's: tombstone, whatever was asked); a scope
-        # that holds a mirror is purged anyway (`saga_steps.erased_scope`).
-        "purge": applied_purge(input.scope_type, input.scope_value, bool(input.purge)),
+        # Every saga deletes its scope's rows; a row an older build wrote may say it did
+        # not (`loom erasure-re-verify --purge`).
+        "purge": True,
         "attempts": attempts,
         "mirror_marked": mirror_marked,
         "requested_at": requested_at,
@@ -242,22 +239,14 @@ async def begin_erasure(
     erasure_id = str(uuid.uuid4())
     now = datetime.now(UTC).replace(tzinfo=None)
     if input.scope_type == "namespace_list":
-        # A `purge` already inside the scope_value object (the CLI writes it
-        # there) wins over the field default; otherwise a namespaces-gc run
-        # would tombstone the rows it means to delete. `external` travels the
-        # same way.
-        _purge = parse_purge_flag(input.scope_value, default=bool(input.purge))
+        # An `external` already inside the scope_value object wins over the field
+        # default, and the object keeps it for a resume.
         _external = parse_external_flag(input.scope_value, default=bool(input.external))
         input = input.model_copy(
             update={
-                "purge": _purge,
                 "external": _external,
                 "scope_value": json.dumps(
-                    {
-                        "namespaces": parse_namespace_list(input.scope_value),
-                        "purge": _purge,
-                        "external": _external,
-                    }
+                    {"namespaces": parse_namespace_list(input.scope_value), "external": _external}
                 ),
             }
         )
@@ -417,7 +406,6 @@ class _Run:
     row: RequestRow
     erasure_id: str
     requested_at: datetime
-    purge: bool
     # The steps done: the checkpointed ones it does not run again, then each one it ends.
     completed: set[str]
     # What the census counts: the scope, a `namespace_list`'s names once parsed.
@@ -441,9 +429,8 @@ async def run_saga(
     `residue` is the last census over this saga's scope (the ledger's `residue` column,
     or a fresh count): the steps that own its tables are re-run even if
     `previously_completed` names them. A checkpoint is a claim that a step ran; the
-    census is evidence of what it left. Without this, a purge saga whose tombstone steps
-    were checkpointed before it switched to purging would fail `verify.residue` on every
-    resume.
+    census is evidence of what it left. Without this, a saga an older build tombstoned
+    would fail `verify.residue` on every resume, its tombstone steps checkpointed.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -458,7 +445,6 @@ async def run_saga(
         row=row,
         erasure_id=erasure_id,
         requested_at=requested_at,
-        purge=applied_purge(input.scope_type, input.scope_value, bool(input.purge)),
         completed=set(previously_completed),
         scope_value=input.scope_value,
     )
@@ -490,7 +476,6 @@ def _in_progress(run: _Run) -> ErasureRequestOutput:
         status="in_progress",
         steps=[],
         requested_at=run.requested_at,
-        purge=run.purge,
         steps_completed=sorted(run.completed),
     )
 
@@ -524,16 +509,13 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     ):
         try:
             if input.scope_type == "user_id":
-                # A user's erasure purges when asked: the rows leave the parts, not just
-                # the readable set.
-                with erasure_mutations.purge_scope(run.purge):
-                    run.steps = await _saga_user_id(
-                        input.org,
-                        input.scope_value,
-                        completed=run.completed,
-                        row=row,
-                        verify=run.verify,
-                    )
+                run.steps = await _saga_user_id(
+                    input.org,
+                    input.scope_value,
+                    completed=run.completed,
+                    row=row,
+                    verify=run.verify,
+                )
             elif input.scope_type == "namespace":
                 run.steps = await _saga_namespace(
                     input.org,
@@ -545,20 +527,16 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
             elif input.scope_type == "namespace_list":
                 # One saga over a list of namespaces — every step
                 # runs its predicate as `namespace IN (...)`, one mutation per
-                # table; `purge` (kept in the ledger's scope_value so a resumed
-                # saga honours it) turns the tombstone steps into deletes.
+                # table.
                 run.scope_value = parse_namespace_list(input.scope_value)
-                with erasure_mutations.purge_scope(run.purge):
-                    run.steps = await _saga_namespace(
-                        input.org,
-                        run.scope_value,
-                        completed=run.completed,
-                        row=row,
-                        verify=run.verify,
-                        external=parse_external_flag(
-                            input.scope_value, default=bool(input.external)
-                        ),
-                    )
+                run.steps = await _saga_namespace(
+                    input.org,
+                    run.scope_value,
+                    completed=run.completed,
+                    row=row,
+                    verify=run.verify,
+                    external=parse_external_flag(input.scope_value, default=bool(input.external)),
+                )
             elif input.scope_type == "session":
                 run.steps = await _saga_session(
                     input.org,
@@ -600,7 +578,6 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
                     census_scope,
                     run.scope_value,
                     run.verify,
-                    purge=run.purge,
                     row=row,
                     completed=run.completed,
                 )
@@ -654,7 +631,6 @@ async def _record_failed(run: _Run, error: Exception) -> ErasureRequestOutput:
         residue={t: n for t, n in (run.verify.get("per_table") or {}).items() if n},
         verified_at=run.verify.get("verified_at"),
         census=census,
-        purge=run.purge,
         failure_reason=reason[:512],
         steps_completed=sorted(run.completed),
     )
@@ -695,7 +671,6 @@ async def _record_completed(run: _Run) -> ErasureRequestOutput:
         residue={},
         verified_at=run.verify.get("verified_at"),
         census=census,
-        purge=run.purge,
         steps_completed=sorted(run.completed),
     )
 
@@ -768,7 +743,6 @@ async def _census_tail(
     scope_value: str | Sequence[str],
     verify: dict[str, Any],
     *,
-    purge: bool,
     row: RequestRow,
     completed: set[str],
 ) -> None:
@@ -779,13 +753,12 @@ async def _census_tail(
         return
     try:
         spellings = await census_spellings(org, scope_type, scope_value)
-        with erasure_mutations.purge_scope(purge):
-            async with erased_scope(org, scope_type, scope_value) as scope:
-                if scope_type == "namespace":
-                    await _mark_mirrored(row, scope, completed)
-                per_table, unread = await erasure_census.evidence_census(
-                    org, scope_type, scope, spellings=spellings
-                )
+        async with erased_scope(org, scope_type, scope_value) as scope:
+            if scope_type == "namespace":
+                await _mark_mirrored(row, scope, completed)
+            per_table, unread = await erasure_census.evidence_census(
+                org, scope_type, scope, spellings=spellings
+            )
     except Exception as e:  # noqa: BLE001 — the step's error is the reason; this is a footnote
         log.warning("erasure: census tail failed after a step failure: %s", error_summary(e))
         return
@@ -1017,9 +990,7 @@ async def _saga_session(
             await _do_step(step_name=name, step_fn=lambda: fn(*args), completed=completed, row=row)
         )
 
-    # One session's raw turns always leave the parts (`applied_purge`).
-    with erasure_mutations.purge_scope(True):
-        for name, fn in SESSION_STEPS:
-            await _step(name, fn, org, session.namespace, session.session_id)
-        await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
+    for name, fn in SESSION_STEPS:
+        await _step(name, fn, org, session.namespace, session.session_id)
+    await _step("verify.residue", _step_verify_residue, org, "session", scope_value, verify)
     return results

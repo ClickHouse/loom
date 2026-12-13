@@ -3942,6 +3942,16 @@ fn knowledge_add() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.add:source_uri"
     );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:anchor_warnings"
+    );
+    assert_eq!(
+        encoded["properties_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:properties_skipped"
+    );
 }
 #[test]
 fn knowledge_reads() {
@@ -4016,6 +4026,16 @@ fn knowledge_upsert() {
         encoded["source_uri"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.upsert:source_uri"
+    );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:anchor_warnings"
+    );
+    assert_eq!(
+        encoded["properties_skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:properties_skipped"
     );
 }
 #[test]
@@ -4343,6 +4363,11 @@ fn knowledge_get() {
         "knowledge.get:source_modified_at"
     );
     assert_eq!(
+        encoded["properties"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:properties"
+    );
+    assert_eq!(
         encoded["as_recorded"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.get:as_recorded"
@@ -4424,6 +4449,31 @@ fn knowledge_outline() {
         encoded["section_chunk_idxs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.outline:section_chunk_idxs"
+    );
+    assert_eq!(
+        encoded["document_anchors"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:document_anchors"
+    );
+    assert_eq!(
+        encoded["anchor_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:anchor_warnings"
+    );
+    assert_eq!(
+        encoded["scope_via"],
+        serde_json::from_str::<serde_json::Value>("\"none\"").unwrap(),
+        "knowledge.outline:scope_via"
+    );
+    assert_eq!(
+        encoded["repositories"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:repositories"
+    );
+    assert_eq!(
+        encoded["anchors_current"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.outline:anchors_current"
     );
 }
 #[test]
@@ -6856,6 +6906,11 @@ fn context_pack() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "context.pack:scoped_ended"
     );
+    assert_eq!(
+        encoded["out_of_date"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "context.pack:out_of_date"
+    );
 }
 #[test]
 fn context_offload() {
@@ -7513,7 +7568,7 @@ fn erasure_request() {
     );
     assert_eq!(
         encoded["purge"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "erasure.request:purge"
     );
     assert_eq!(
@@ -7525,6 +7580,11 @@ fn erasure_request() {
         encoded["steps_completed"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "erasure.request:steps_completed"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.request:ignored_args"
     );
 }
 #[test]

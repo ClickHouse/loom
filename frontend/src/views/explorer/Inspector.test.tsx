@@ -246,6 +246,34 @@ describe("Inspector hints", () => {
       "with how each was found (extracted, inferred or from a facet), when it was last seen and the source rows behind it.",
     );
   });
+
+  it("says what a bracketed type is on a selected edge's rows, naming the end the edge is stored on", async () => {
+    // The walk reached mergetree from another spelling of the seed: the hint names that
+    // spelling, as the pane's header does.
+    const spelled = fromTraverse({
+      seed: "logical",
+      seed_community_id: null,
+      truncated: false,
+      nodes: [
+        {
+          entity: "mergetree",
+          hop: 1,
+          cumulative_weight: 0,
+          via_co_occur: 12,
+          via_relation: "",
+          via_direction: "",
+          community_id: null,
+          path: ["logic", "mergetree"],
+        },
+      ],
+    });
+    mount({ model: spelled, selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const about = await screen.findByRole("button", { name: "About Rows behind this edge" });
+    act(() => about.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "The facts between logic and mergetree, in both directions. An entity with an accepted entity type has it after its name, in brackets.",
+    );
+  });
 });
 
 describe("Inspector failed reads", () => {
@@ -301,5 +329,67 @@ describe("Inspector failed reads", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.getByText("Couldn't load the facts")).toBeInTheDocument();
     expect(screen.queryByText("Loading facts")).toBeNull();
+  });
+});
+
+// An entity's accepted type (facts.list's subject_type and object_type) is named after the
+// entity in each fact and after the selected entity's name; an untyped end, or a server a
+// release behind that sends no type, shows none.
+describe("Inspector entity types", () => {
+  const typed = (subject_type?: string, object_type?: string) => ({
+    subject: "mergetree",
+    relation: "uses",
+    object: "keeper",
+    co_occur: 1,
+    provenance: "",
+    last_seen: "",
+    stale: false,
+    source_keys: [],
+    sources: [],
+    ...(subject_type === undefined ? {} : { subject_type }),
+    ...(object_type === undefined ? {} : { object_type }),
+  });
+  const serve = (rows: unknown[]) =>
+    vi.mocked(listFacts).mockImplementation(async () => ({ rows, truncated: false }) as never);
+  /** The selected entity's name in the pane's heading. */
+  const heading = (entity: string) => screen.getByText(entity, { selector: ".font-semibold" });
+
+  it("names the other end's type in the fact and the selected entity's after its name", async () => {
+    serve([typed("table_engine", "service")]);
+    const { container } = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.nextElementSibling).toHaveTextContent(/^\(service\)$/);
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree \(table_engine\)$/);
+    expect(screen.getByLabelText("Node detail")).not.toHaveTextContent("table_engine");
+    expect(await axeViolations(container)).toEqual([]);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names both ends' types in a selected edge's rows", async () => {
+    vi.mocked(listFacts).mockImplementation(async (_id, opts = {}) =>
+      opts.subject === "logical"
+        ? ({ rows: [{ ...typed("concept", "table_engine"), subject: "logical", object: "mergetree" }] } as never)
+        : ({ rows: [] } as never),
+    );
+    mount({ selection: { kind: "edge", parent: "logical", child: "mergetree" } });
+    const logical = await screen.findByRole("button", { name: "logical" });
+    expect(logical.nextElementSibling).toHaveTextContent(/^\(concept\)$/);
+    const row = logical.closest("li") as HTMLElement;
+    expect(row).toHaveTextContent("(table_engine)");
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
+  });
+
+  it("names no type for an untyped end or a server that sends none", async () => {
+    serve([typed("", "")]);
+    const view = mount();
+    const keeper = await screen.findByRole("button", { name: "keeper" });
+    expect(keeper.closest("li")).not.toHaveTextContent("(");
+    expect(heading("mergetree")).toHaveTextContent(/^mergetree$/);
+    serve([typed()]);
+    view.rerender(inspector({ selection: { kind: "node", entity: "keeper" } }));
+    const mergetree = await screen.findByRole("button", { name: "mergetree" });
+    expect(mergetree.closest("li")).not.toHaveTextContent("(");
+    expect(heading("keeper")).toHaveTextContent(/^keeper$/);
+    vi.mocked(listFacts).mockImplementation(async () => facts as never);
   });
 });

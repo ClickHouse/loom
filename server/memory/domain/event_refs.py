@@ -456,3 +456,17 @@ def _cut(text: str, width: int) -> str:
     """`text` in at most `width` characters (at least one), ending in `…` when cut."""
     width = max(width, 1)
     return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def instruction(single_user: bool, n: int) -> str:
+    """The line under the session-start lines of `n` out-of-date memories: when to ask the
+    user about them, once, and how to keep one. On a server without sign-in
+    (`single_user`) an MCP call carries no token, so the keep names the actor the one
+    user's agent writes as; with sign-in the token decides and the keep names none."""
+    them, each = ("it", "it") if n == 1 else ("these", "each")
+    actor = 'actor "process:you" and ' if single_user else ""
+    return (
+        f"Before relying on {them}, or at the end of the task, ask the user once whether to "
+        f"update, delete or keep {each} (keep: loom_op memory.verify with {actor}the memory_id "
+        "and content_sha256 from loom_memory_get); change nothing without an answer."
+    )

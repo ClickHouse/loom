@@ -1,6 +1,6 @@
-# Agent use of the code index
+# Agent use and session timelines
 
-A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the sessions behind it and the timeline of one session, the dashboard tab that shows it, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
+A coding agent reaches the code index in two ways: it calls a code op itself, or its code hook checks a local file read or search before the agent runs it and answers it from the index when it can. Loom records each code op call with the client and the person behind it, and with the session when the call names one. A code hook that records its decisions posts them to `code.hook_events`, which stores each one with its session, client and person. This page covers what a hook event holds, which clients have a code hook, the adoption report built from those records, the sessions behind it and the timeline of one session, the dashboard tab that shows them, the dashboard page for one session's timeline, and how to turn recording off. How the server stamps, stores and erases these rows is in [agent-use telemetry](../../architecture/agent-use-telemetry.md).
 
 ## What a code hook records
 
@@ -53,20 +53,24 @@ A batch posted again, after a reply that did not arrive, stores each event once.
 
 ## Clients with a code hook
 
-The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build) and Copilot CLI hooks are experimental: their adapters are in the code hook bundle (`integrations/code-hook/`), which the server package ships, and no Loom command installs their hook entries yet. Cursor leaves a `Read`'s line range out of the hook's payload, so a ranged read would be judged as a whole-file one, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`: those calls are only observed. So are a Cursor `Shell` command that names no directory and a Copilot CLI `bash` command run in an earlier shell (`shellId`): an earlier `cd` may have moved that shell, and the payload does not say where it stands.
+The Claude Code and Codex hooks ship with the Loom plugin. The Cursor (Grok Build), Copilot CLI, Gemini CLI and OpenCode hooks are experimental: their adapters are in the code hook bundle (`integrations/code-hook/`), which the server package ships, and no Loom command installs their hook entries yet. Cursor leaves a `Read`'s line range out of the hook's payload, so a ranged read would be judged as a whole-file one, and Copilot CLI does not document the arguments of `view`, `grep` and `rg`: those calls are only observed. So are a Cursor `Shell` command that names no directory and a Copilot CLI `bash` command run in an earlier shell (`shellId`): an earlier `cd` may have moved that shell, and the payload does not say where it stands. A call a Copilot CLI program makes (`run_program`) is judged like any other call, since no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the program, not the model.
+
+Gemini CLI starts the bundle's entry before `read_file`, `grep_search` and `run_shell_command`, and before a call of the Loom tool an answer named, and OpenCode loads its plugin module, `opencode/plugin.mjs`, in its own process. Under OpenCode a subagent's calls are judged under the subagent's own session, and the model calls the Loom tools through Code Mode, OpenCode's default for an MCP server, so a refusal names them as `tools.loom.<tool>`.
 
 <!-- client-table:start -->
 
-| Client              | Code hook    | Calls refused          | Calls observed only  | MCP calls attributed           | Versions checked |
-| ------------------- | ------------ | ---------------------- | -------------------- | ------------------------------ | ---------------- |
-| Claude Code         | yes          | `Read`, `Grep`, `Bash` | —                    | client and session             | —                |
-| Codex               | yes          | `Bash`                 | —                    | client; session not attributed | 0.177.3          |
-| Cursor (Grok Build) | experimental | `Shell`, `Grep`        | `Read`               | client; session not attributed | 3.32.10          |
-| GitHub Copilot CLI  | experimental | `bash`                 | `view`, `grep`, `rg` | client; session not attributed | 1.0.125          |
+| Client              | Code hook    | Calls refused                                                          | Calls observed only  | MCP calls attributed                                                  | Versions checked |
+| ------------------- | ------------ | ---------------------------------------------------------------------- | -------------------- | --------------------------------------------------------------------- | ---------------- |
+| Claude Code         | yes          | `Read`, `Grep`, `Bash`                                                 | —                    | client and session                                                    | —                |
+| Codex               | yes          | `Bash`                                                                 | —                    | client; session not attributed                                        | 0.177.3          |
+| Cursor (Grok Build) | experimental | `Shell`, `Grep`                                                        | `Read`               | client if the MCP entry sends `X-Loom-Client`; session not attributed | 3.32.10          |
+| GitHub Copilot CLI  | experimental | `bash`                                                                 | `view`, `grep`, `rg` | client if the MCP entry sends `X-Loom-Client`; session not attributed | 1.0.125          |
+| Gemini CLI          | experimental | `read_file`, `grep_search`, `search_file_content`, `run_shell_command` | —                    | client if the MCP entry sends `X-Loom-Client`; session not attributed | 0.73.0           |
+| OpenCode            | experimental | `read`, `grep`, `shell`                                                | —                    | client if the MCP entry sends `X-Loom-Client`; session not attributed | 2.5.1            |
 
 <!-- client-table:end -->
 
-"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. "Versions checked" are the client versions the hook was tested against. Cursor (Grok Build) and GitHub Copilot CLI were checked only against their hook references at those versions; the hook has not run in either.
+"Calls refused" are the tools whose calls the hook can answer from the index in place of the local call. "Calls observed only" are recorded and never refused. "MCP calls attributed" says what the server learns of a code op the agent calls over MCP: the client and the session, or the client alone, whose calls then have no session. A client whose cell names `X-Loom-Client` is named only by an MCP entry that sends that header with its id (`cursor`, `copilot`, `gemini`, `opencode`), which no Loom command writes; without it its calls count as "Other MCP client". "Versions checked" are the client versions whose hook input and output the hook was checked against: recorded sessions of Gemini CLI and OpenCode, and the hook references of Cursor (Grok Build) and GitHub Copilot CLI, in which the hook has not run.
 
 ## The adoption report
 
@@ -138,7 +142,19 @@ An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repos
 
 ## One session's timeline
 
-[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`; `-`, which marks a call that named no session, is refused with a 422), or a run whose session it is (`run_id`). `since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client. A run is read from an hour before it began to an hour after it ended, but no further back than `since_hours`: a run that ended more than an hour before then answers `no_such_session`.
+[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`) or a run whose session it is (`run_id`), not both. `-` in either field names nothing: it is the identity tuple's value for no session or run, and an SDK `Agent` and `loom call` send it in whichever of the two you leave out:
+
+```bash
+loom call code.session_timeline session_id=<session>
+loom call code.session_timeline run_id=<run>
+```
+
+```python
+await agent.client.code.session_timeline({"session_id": session_id})
+await agent.client.code.session_timeline({"run_id": run_id})
+```
+
+`since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client. A run is read from an hour before it began to an hour after it ended, but no further back than `since_hours`: a run that ended more than an hour before then answers `no_such_session`.
 
 You see a session's steps on a namespace you maintain (admin on it) and your own steps elsewhere, as in the session list. A session you see no step of answers as a missing one, with `empty_reason` `no_such_session` (`trace_log_off` when the deployment records no code calls), never a refusal; for a run, `session_id` is then `''`, so the answer does not name the run's session.
 
@@ -185,7 +201,7 @@ A repository's **Agent use** tab on the dashboard's **Repositories** page (`/rep
 - **Branch**: every branch, or one.
 - **Client**: every coding agent client, or one; a client's name in the **By client** table picks it too. People's own code calls from the dashboard are not part of the report.
 
-**Refresh** reads the report again; the server caches it for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
+**Refresh** reads the report and the **Sessions** list again; the server caches the report for 60 seconds. When the repository has too much activity to report in time and nothing is on screen, the tab offers **Last 28 days** when the window is longer, and **Retry**; with a report on screen, it keeps that report and says the read was too big.
 
 The funnel draws three steps: the reads and searches the code hook checked, the share of them the index could have answered, and the share it answered. Under it come the calls that ran locally by design, the calls the index had no full answer for, the answers the agent re-ran or worked around, the estimated tokens saved (with how they are estimated), the sessions, and the calls only recorded, when there are any.
 
@@ -236,11 +252,25 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 **Code tool calls** counts the calls the agent made to the code tools itself, not through the code hook: the calls and their sessions, the times the index abstained, the answers after which the agent read a returned file, the searches it ran after the index abstained, and the calls from a client whose connection does not say which session they belong to.
 
-**Newer tools** counts the agent's own calls of rename plans (`code.rename_plan`), diagrams (`code.diagram`) and scope reads (`code.read` on a directory).
+**Newer tools** counts the agent's own calls of diagrams (`code.diagram`) and scope reads (`code.read` on a directory). Its **Rename plans** row reads 0: the server serves no rename-plan op.
 
 **Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. It leaves out a restricted namespace's files and a search that named no path; when it can list none of those answers, the section says why.
 
 An empty report says why: no code hook event or code call in the window, with a link to [the clients with a code hook](#clients-with-a-code-hook); a deployment that records no code lookups; or no repository you can read. With a client or branch filter set, it says nothing from that client or on that branch was recorded, and offers to clear the filter.
+
+**Sessions**, at the bottom of the tab, lists the [sessions](#sessions) behind the report with the tab's window, branch and client, latest activity first: each row's session id, client, latest activity, who ran it, its branches, the reads and searches checked and answered, the answers re-ran or worked around, and its code tool calls. A maintainer of the repository sees everyone's sessions; anyone else sees their own, and a line above the list says so. Open a row for [its timeline](#a-sessions-timeline), or select two rows and choose **Compare** to open the first with the second compared. **Load more** reads the next page. A filter change clears the rows and the selection; **Refresh** keeps them on screen until the new list arrives, and when it fails the list keeps them and says so.
+
+## A session's timeline
+
+The dashboard draws [one session's timeline](#one-sessions-timeline) at `/repositories?session=<id>`. Open it from a row of the **Sessions** list on the Agent use tab, or from **Code lookups in this session** on a run's detail on the **Runs** page, for a run that names its session. **Back** returns to the list or the run it was opened from. Opened from the list or a run, the page reads back to the session's first activity or the run's start; an address without `hours` reads the last 30 days.
+
+Each row is one step, in order: its time after the session's first step, the operation or tool, and the query or the path with its line span. A local step whose tool is a shell command reads as a shell read or search with the program's name. The line under it holds the hook's decision and reason, what the agent did after an answer, how many results a code call returned, a mark when the index abstained, and the repository when the steps and the **Session unknown** calls are on more than one. Open a row for its details: its time, repository and operation; on a code call its route, returned files and symbols and its trace id; on a local step its decision, reason and the answer it follows, which opens that answer's row when it is on the page. A query only its author and the repository's maintainers read says so in place of the text, and a restricted repository's step shows neither its path nor its query.
+
+**Session unknown**, folded under the steps, lists the code tool calls the session's person made in its time window that named no session. They may belong to this session or to another one that ran at the same time, so they are never counted or compared with the steps.
+
+**Compare with…** picks a second session from the sessions of this repository or of every repository you read over the last 28 days, filtered by person or branch, or takes a pasted session id. The page then lists the files and symbols only one of the two sessions touched, and marks each step that touched one the other did not "only in this session". **Stop comparing** on the compared session's chip removes it, and **Open** opens the compared session's own timeline.
+
+When the page shows no step, it says why: the deployment records no code lookups, or nothing of the session is recorded in the repositories you read within the window, with **Look back 180 days** to read further back. When a read fails after the page has shown the session, the page keeps what it showed, says the read failed, and offers **Try again**.
 
 ## What the numbers do not say
 
@@ -248,9 +278,10 @@ The tab describes how agents used the index, not whether their tasks succeeded: 
 
 ## Who sees what
 
-- Every reader of a repository sees its tab: counts, never a session id or a person.
-- The paths list leaves out a restricted namespace's files.
-- Code lookups and the paths of local reads and searches are recorded per session, with the client and the person; the repository's maintainers (admin on its namespace) see every session.
+- Every reader of a repository sees its tab's counts, which include everyone's sessions.
+- The **Sessions** list and the timeline show your own sessions; a repository's maintainers (admin on its namespace) see every session on it.
+- A code call's query text is shown only to its author and the repository's maintainers.
+- The paths list leaves out a restricted namespace's files, and a timeline shows no path or query of a restricted repository's steps.
 
 ## Turning it off
 

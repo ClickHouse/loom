@@ -70,13 +70,14 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write), each namespace's last write (`namespace_write_keys`) and the supervisor lease
-are in ClickHouse too, so a new Loom pointed at this ClickHouse (and its Postgres, under
-the Postgres memory authority), and the document bucket while rows name objects in it,
-gets every feature back. On the filesystem: the code plane's git mirrors under
-`var/code_repos`, a cache of the remotes ClickHouse records that a host without them
-re-clones. The root secret `LOOM_JWT_SECRET`, which seals the signing keys and stored
-credentials, is in the env. Process caches and file locks are listed in
+write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
+Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
+and the document bucket while rows name objects in it, gets every feature back. On the
+filesystem: the code plane's git mirrors under `var/code_repos`, a cache of the remotes
+ClickHouse records that a host without them re-clones. The root secret
+`LOOM_JWT_SECRET`, which seals the signing keys and stored credentials, is in the env.
+Process caches and file locks are listed in
 [system overview](system-overview.md#deployment-topology).
 
 ## Conventions every table follows
@@ -1579,12 +1580,12 @@ namespace's `memory_embeddings` rows once an hour and gives the largest of each 
 rows with no tombstone, at or above `memory_vector_index_min_rows` of them, an index, up
 to `memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
 drops every partition). A namespace keeps its index down to half the floor, so the
-choice does not flap. An erasure tombstones every version, so an erased namespace counts
-no live row. The selection writes nothing while a process below the index's migration is
-live: such a process writes search documents with no index row. A failed count is tried
-again an hour later, and the build runs either way. The partitions are bounded by the
-cap times the orgs times the two scopes, and the build's cache check sums the graphs of
-both index tables, which share ClickHouse's index cache.
+choice does not flap. An erasure deletes every row, so an erased namespace counts none.
+The selection writes nothing while a process below the index's migration is live: such a
+process writes search documents with no index row. A failed count is tried again an hour
+later, and the build runs either way. The partitions are bounded by the cap times the
+orgs times the two scopes, and the build's cache check sums the graphs of both index
+tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
@@ -1997,11 +1998,11 @@ each text, not the text.
 ## Deletes and mutations
 
 Loom deletes memory by writing a tombstone version (`tombstoned_at` set, every other column
-carried). It is visible to the next `FINAL` read, keeps prior versions in
-`memory_versions`. Only automatic retirement without permanent refusal has a restore window. Physical removal is for erasure
-with `purge=true`, stale vector caches, runner state, the supersession rows
-`knowledge.restore` removes, the retired chunk versions of imported documents, and an
-instance transfer's stored bundle and older versions.
+carried). It is visible to the next `FINAL` read, keeps prior versions in `memory_versions`.
+Only automatic retirement without permanent refusal has a restore window. Physical removal
+is for erasure, stale vector caches, runner state, the supersession rows `knowledge.restore`
+removes, the retired chunk versions of imported documents, and an instance transfer's stored
+bundle and older versions.
 
 - **`knowledge.restore`** runs a lightweight `DELETE FROM loom.chunk_supersessions` for the
   rows one delete wrote: the document's `source_uri`, the ingestions of its revision and
@@ -2009,8 +2010,8 @@ instance transfer's stored bundle and older versions.
   The chunks then read as live through
   [the live-chunk predicate](#the-live-chunk-predicate), on builds N-1 and N alike. No
   materialized view writes the table, and a row another retirement wrote stays. When it
-  takes itself back under a purge that may cover the document, it also deletes the one
-  `loom.documents` row it wrote (by its `version`), so the purge leaves no copy of the
+  takes itself back under an erasure that may cover the document, it also deletes the one
+  `loom.documents` row it wrote (by its `version`), so the erasure leaves no copy of the
   content.
 
 - **The retired-version purge** (`knowledge_retired_purge`,
@@ -2108,23 +2109,24 @@ instance transfer's stored bundle and older versions.
   with `lightweight_deletes_sync = 0`, which no caller reads back. A read that
   names no table computes the versions' ids, and the statements bind them as a literal
   set: the oldest release Loom runs on takes no array computed inside a delete as the
-  set of an `IN`. The `chunk_terms.erase` step of an erasure follows `chunks.supersede`,
-  in purge mode and outside it (`server/erasure/store/steps_memory.py`). For a namespace
-  it deletes by `(org, namespace)`. For a user it reads the user's chunk rows, a page of
-  at most 10,000 at a time, and deletes each namespace's postings by literal sets of
+  set of an `IN`. The `chunk_terms.erase` step of an erasure follows `chunks.supersede`
+  (`server/erasure/store/steps_memory.py`). For a namespace it deletes by
+  `(org, namespace)`. For a user it reads the user's chunk rows, a page of at most
+  10,000 at a time, and deletes each namespace's postings by literal sets of
   `(version_id, chunk_idx)`, as many as one bound parameter carries: a mutation on a
-  replicated table takes no subquery. It reads no row of `chunks`, whose rows a purge
-  has deleted by then. The residue census counts chunk rows, so chunk rows the step
-  kept, or a run that stopped between the two deletes, fail the saga with the table in
-  its residue and run the step again, and the table is in `LIGHTWEIGHT_PURGE_TABLES`, so
-  `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
-  without removing its chunk rows, and the version's postings stay with them. The
-  retired-version purge deletes the postings of its versions by the same statements,
-  after their chunks and before their supersession rows. A retention that drops chunks
-  deletes no posting: the [postings fill](#postings) removes the postings of such a
-  chunk at its next check, once two reads 120 s apart find the version without a chunk.
-  The `chunk_terms.erase`
-  step waits out a fill statement that started less than 130 s before it.
+  replicated table takes no subquery. It reads no row of `chunks`, whose rows the step
+  before has deleted. The residue census counts every row of a namespace, and for a
+  user the chunk rows that carry their `user_id`, as term rows carry none. A row the
+  step kept, or a run that stopped between the two deletes, fails the saga with the
+  table in its residue and runs the step again, and the table is in
+  `LIGHTWEIGHT_PURGE_TABLES`, so `erasure_reclaim` applies its deleted mask.
+  `knowledge.delete` retires a version without removing its chunk rows, and the
+  version's postings stay with them. The retired-version purge deletes the postings of
+  its versions by the same statements, after their chunks and before their supersession
+  rows. A retention that drops chunks deletes no posting: the [postings fill](#postings)
+  removes the postings of such a chunk at its next check, once two reads 120 s apart
+  find the version without a chunk. The `chunk_terms.erase` step waits out a fill
+  statement that started less than 130 s before it.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one
@@ -2244,13 +2246,16 @@ instance transfer's stored bundle and older versions.
   fold, and there is nothing to repair. The usage events remain authoritative; the
   totals are their sum.
 
-- **Erasure purges** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES` (vector,
-  chunk, summary and evidence tables, read receipts and code hook events) a purge uses
-  lightweight `DELETE FROM`, which writes only the row mask: rows vanish from every read at
-  once and bytes leave at the next merge. `loom.code_hook_events` takes it in every erasure,
-  purge or not: one user's events sit in every monthly part of a table with no projection,
-  so a mask is cheaper than rewriting each part.
-  Narrow tables keep `ALTER TABLE … DELETE`. The
+- **Erasure deletes** remove rows. On `erasure/store/mutations.py::LIGHTWEIGHT_PURGE_TABLES`
+  an erasure uses lightweight `DELETE FROM`, which writes only the row mask: rows vanish
+  from every read at once, and their bytes stay in the part until a merge rewrites it or
+  `erasure_reclaim` applies the mask, past `LOOM_ERASURE_RECLAIM_MIN_DEAD_FRACTION` and
+  `LOOM_ERASURE_RECLAIM_MIN_DEAD_BYTES`. Those tables are wide, hold large rows (a vector, a
+  document, a message, an offloaded blob), are narrow but large (`loom.read_receipts`), or
+  hold one user's rows in every monthly part (`loom.code_hook_events`), so an
+  `ALTER TABLE … DELETE`, which rewrites every column of each part it touches, would
+  rewrite much of the table for one erasure. The other tables are narrow and keep
+  `ALTER TABLE … DELETE`: its rewrite is cheap, and the bytes leave when it finishes. The
   saga polls each mutation by an embedded tag, and a residue census checks the result.
 - **A refused knowledge write's own chunks**: under the Postgres authority, a write
   refused because an erasure removed the document it was built from deletes the chunk
@@ -2302,11 +2307,12 @@ instance transfer's stored bundle and older versions.
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
-  even an empty marker would recreate residue after a purge. Admission fences stay held
-  until the synchronous lightweight delete is acknowledged; equal and newer versions stay.
+  even an empty marker would recreate residue after an erasure. Admission fences stay
+  held until the synchronous lightweight delete is acknowledged; equal and newer
+  versions stay.
 - **Shared canonical retirement** uses the same bounded lightweight deletion when its
   shared head is absent, source identities are unproven or erasure policy matches. The
-  cutoff preserves a later promotion and avoids writing a tombstone after a purge.
+  cutoff preserves a later promotion and avoids writing a tombstone after an erasure.
 - **Refused extraction jobs** end through a control-only `ALTER TABLE … UPDATE` on the
   exact identity, queue id, source version and payload hash. It writes a fixed reason and
   terminal status without copying transcript bytes or creating a row. Unrelated jobs in
@@ -2354,7 +2360,10 @@ instance transfer's stored bundle and older versions.
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL.
+  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
+  build that knows only this table may serve beside it
+  ([rolling upgrades](rolling-upgrades.md), rule 246).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own

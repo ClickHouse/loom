@@ -56,29 +56,38 @@ def _changed_sources(root, pins):
     return {
         path
         for path, digest in pins.items()
-        if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest
+        if not (root / path).is_file()
+        or hashlib.sha256((root / path).read_bytes()).hexdigest() != digest
     }
 
 
 def test_shipped_automatic_senders_have_an_admission_class_or_reviewed_exception():
     classified = {name for name, op in OPERATIONS_BY_NAME.items() if op.session_content}
-    assert FLOOR <= classified
+    assert FLOOR <= classified, "Ops in FLOOR not registered with session_content"
     sites = collect(ROOT)
     reviewed = json.loads(Path(__file__).with_name("session_content_senders.json").read_text())
     exceptions = reviewed["sites"]
-    assert not _unclassified(sites, classified, exceptions), "Review new sender content provenance"
-    assert set(exceptions) == {site.key for site in sites if site.op not in classified}
+    assert not _unclassified(sites, classified, exceptions), (
+        "Sends of ops not marked session_content with no entry in the JSON's sites"
+    )
+    assert set(exceptions) <= {site.key for site in sites if site.op not in classified}, (
+        "Entries in the JSON's sites that match no send of an op not marked session_content"
+    )
     assert not _changed_sources(ROOT, reviewed["reviewed_source_sha256"]), (
-        "Review changed sender and body-builder provenance before renewing an exception"
+        "Pinned files whose digest differs or that are gone"
     )
     assert {site.path for site in sites if site.key in exceptions} <= set(
         reviewed["reviewed_source_sha256"]
+    ), "Files of sends with an entry in the JSON's sites and no pin"
+    categories = ("bootstrap", "delivery", "explicit", "reference", "scope")
+    bad = sorted(
+        key
+        for key, entry in exceptions.items()
+        if not isinstance(entry, dict)
+        or not entry.get("reason")
+        or entry.get("category") not in categories
     )
-    assert all(
-        entry["reason"]
-        and entry["category"] in {"scope", "reference", "explicit", "delivery", "bootstrap"}
-        for entry in exceptions.values()
-    )
+    assert not bad, f"Entries in the JSON's sites without a reason or a category in {categories}"
 
 
 def test_independent_delivery_roots_are_present_in_the_actual_census():
@@ -90,10 +99,12 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         "integrations/generic/ingest.sh",
         "server/cli/_ingest_http.py",
         "sdk/python/loom/memory.py",
-    } <= paths
-    for plugin in ("claude-code-plugin", "codex-plugin"):
-        assert f"integrations/{plugin}/hooks/loom-capture.mjs" in paths
-        assert f"integrations/{plugin}/lib/flush-job.mjs" in paths
+        *(
+            f"integrations/{plugin}/{file}"
+            for plugin in ("claude-code-plugin", "codex-plugin")
+            for file in ("hooks/loom-capture.mjs", "lib/flush-job.mjs")
+        ),
+    } <= paths, "A delivery root has no send the census finds"
 
 
 @pytest.mark.parametrize(
@@ -184,7 +195,9 @@ def test_session_capture_producers_keep_their_named_operations_in_the_census():
         "conversation.append",
         "memory.set_from_messages",
         "conversation.create",
-    } <= {site.op for site in sites}
+    } <= {site.op for site in sites}, (
+        "An op in this set has no send the census finds in sdk/python/loom/session.py"
+    )
 
 
 def test_cli_urllib_request_collects_the_formatted_url_operation():
@@ -208,4 +221,12 @@ def test_unchanged_call_with_changed_argument_provenance_invalidates_source_revi
     path.write_text(
         'query = messages[-1].content\nclient.call("knowledge.search", {"query": query})\n'
     )
+    assert _changed_sources(tmp_path, pins) == {path.name}
+
+
+def test_a_deleted_pinned_file_reads_as_changed(tmp_path):
+    path = tmp_path / "adapter.py"
+    path.write_text('client.call("knowledge.search", {"query": query})\n')
+    pins = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    path.unlink()
     assert _changed_sources(tmp_path, pins) == {path.name}

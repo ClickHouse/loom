@@ -74,6 +74,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("code.verify_citations", "base_namespace"): "server.code.app.citations._readable_namespaces",
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (

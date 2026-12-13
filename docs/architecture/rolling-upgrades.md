@@ -4796,8 +4796,103 @@ full stop covers it.
      `tests/unit/test_user_corrections_ops.py` and
      `tests/unit/test_user_contradicted_mark.py` check N's side, and the mixed-version gate
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
+246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
+     `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
+     authority, N records each graph projection in flight and each graph write in both
+     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
+     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
+     So each build waits on the other's projections and a write on either retires the
+     other's remembered walks. Each stamp is compared only with its own store's clock: a
+     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
+     Postgres write with the Postgres clock, and a remembered walk is served only while
+     the Postgres write generation is the one it was read at. What must count as a write
+     at the walk (a write of this process not recorded yet, a projection still in flight
+     after the wait, or one waited out before) is a flag, never a stamp. A failure in
+     either store is non-fatal, as before: a begin that recorded nothing in one store
+     counts as a write in both before the `memory.set` answers. Under the ClickHouse
+     authority N writes and reads the KeeperMap alone, as N-1 does. Under the Postgres
+     authority N+1 reads and writes the two Postgres tables alone; `loom.graph_projections`
+     stays, because the ClickHouse authority reads and writes it. A rollback needs no
+     step: the KeeperMap stays written throughout N.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
+     store alone and a projection in flight in each store alone, and
+     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
+     one Postgres; the mixed-version gate does not check this rule.
+247. **Document writes record their sections and anchors** (`loom.document_parses` and
+     `loom.document_anchors`, migrations `219_document_parses.sql` and
+     `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
+     rows for each document it publishes or deletes, under the source's claim; N-1 writes
+     neither and reads neither. A document N-1 wrote last keeps the record of its last
+     N write, or none: its outline answers `anchors_current: false` (or no anchors) until
+     N writes it again, and a delete N-1 serves leaves its record and rows behind until N
+     writes the address. N's `knowledge.add`, `upsert` and `bulk_add` answers carry
+     `anchor_warnings`, its `knowledge.list` entries their count and its outline the
+     anchor fields, which N-1's lack. A list entry carries a count above 0 whatever
+     `fields` names, so no reader names the field, which N-1 refuses with a 422. N-1's
+     erasure has no step for the two tables, so an erasure it completes leaves their rows
+     in its scope: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes them (the versions written before the saga's census: a namespace's, and for
+     a user every such version of each key holding one of theirs, so a document written
+     since keeps its own) and counts them again. A rollback leaves both tables, which N-1
+     ignores.
 
-246. **A Go module the tier moved past without building** (no migration): N's
+248. **Frontmatter properties are served and filtered** (no migration; the
+     `properties` column of rule 247): N's `knowledge.get` answers `properties`, its
+     `knowledge.list` rows carry them whatever `fields` names, and its `knowledge.add`,
+     `upsert` and `bulk_add` answers carry `properties_skipped`; N-1's lack all three,
+     and each has a default on the wire, so a generated SDK of N decodes N-1's answer with
+     `properties` null. N-1 names `property_equals` in `ignored_args` and answers the
+     list unfiltered; the Python and TypeScript SDKs raise `NotAppliedError` on such an
+     answer. A document last written by a build without parse records (rule 247) keeps
+     the record of its last write by a build with them: its list row serves `null`, and
+     it matches no filter, from the time its text changes until N writes it again. N-1
+     records a float property to six decimals (`0.1234567` as `0.123457`, `1e-7` as
+     `0`), N every digit of its shortest repr. N reuses the record of unchanged text,
+     so a record N-1 wrote keeps N-1's text in list rows and the filter, while
+     `knowledge.get`, which reads the document, serves every digit, until N parses the
+     document again. A rollback changes no data.
+
+249. **Every erasure deletes, and none tombstones** (no migration): N's saga deletes every
+     row of its scope in every table, and its census counts every row of the scope. N-1
+     stamps `tombstoned_at` on the soft-delete tables for a request without `purge` and for
+     any single namespace, and then counts only the rows a read serves. N records `purge`
+     true on every ledger row; its `erasure.request` accepts the removed `purge`, as a field
+     or as a key of a namespace list's object, applies nothing from it and names it in
+     `ignored_args`. An N dashboard sends no `purge`, so an erasure N-1 serves for it
+     tombstones. N-1 resuming a saga N started reads `purge` true and deletes, except a
+     single namespace's, which it tombstones. N resuming a saga N-1 started deletes what its
+     remaining steps reach. A checkpoint of `memory_embeddings.tombstone` N-1 wrote covers
+     only the user's own search rows, where N's step also takes those of the summaries and
+     the shared copies; the summaries' search rows go in whichever build's
+     `consolidated.tombstone` ran, and the copies' in N's `shared.tombstone`, before the
+     copies, so neither is left. When the row records `purge` false, the recovery worker
+     also runs again the finished steps that own a table N-1 stamps, so the first attempt
+     deletes their tombstones. A saga N-1 completes during the rollout or after a rollback
+     leaves its tombstones. Once N serves alone, run `loom erasure-re-verify --purge`, then
+     again with `--resume`: for every completed saga that may have tombstoned (its row
+     records `purge` false, or it erased a single namespace before the ledger kept a census)
+     it counts and deletes the rows of its scope stamped at or before its census, in the
+     tables the census counts and, for a namespace, the entity alias map. A row written
+     since, served or stamped later, stays. A `memory.delete` tombstones its row on both
+     builds. `tests/integration/test_erasure.py`,
+     `tests/integration/test_erasure_re_verify_completed_ch.py`,
+     `tests/integration/test_erasure_summary_derived_live_ch.py`,
+     `tests/unit/test_erasure_census_tail.py` and `tests/unit/test_erasure_detached.py`
+     check it, and the mixed-version gate does not check this rule.
+
+250. **The Library guards its writes** (no migration, dashboard only): N's dashboard
+     sends `expected_revision` on each Library write of one document, `0` on an add and
+     on a delete that finds nothing live, and reads a revision, its `ingested_at`, title
+     and tags with a `knowledge.get` of one line (`lines`). An N-1 replica ignores the
+     guard on `knowledge.add`, `upsert`, `delete` and `update_metadata` (rule 238), stores
+     the write and answers without `outcome`, which N's dashboard reads as stored: while
+     N-1 serves, an add can replace the document at a taken address and a replace, an
+     edit or a delete can land over a revision written since, as from N-1's own
+     dashboard. N-1's `knowledge.ingest` already applies the guard. An N-1 replica that
+     predates `lines` answers the whole text, of which the dashboard reads only those
+     four fields. A rollback serves N-1's dashboard, which sends no guard.
+
+251. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -4845,7 +4940,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-247. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+252. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror (`scip_stale:<tier>:<path>`,

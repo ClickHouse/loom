@@ -7,12 +7,16 @@ import {
   byChecked,
   byWeek,
   decisionBadge,
+  elapsedLabel,
+  elapsedText,
+  followBadge,
   isReportTooBig,
   ofText,
   share,
   sumRows,
   tokensText,
 } from "./agentUse";
+import { opWords, toolWords } from "./agentUseWords";
 import { ApiError } from "./errors";
 
 // The Agent use tab's arithmetic: every rate is a pair of counts, so sums stay exact, and a
@@ -190,5 +194,71 @@ describe("isReportTooBig and branchLabel", () => {
     ];
     expect(branchLabel("code-app-dev", siblings)).toBe("dev");
     expect(branchLabel("code-gone", siblings)).toBe("code-gone");
+  });
+});
+
+describe("followBadge", () => {
+  it("is none for nothing related or nothing recorded", () => {
+    expect(followBadge("none")).toBeNull();
+    expect(followBadge("")).toBeNull();
+  });
+
+  it("marks re-ran and worked around as warnings, followed as a success, with the code in the tip", () => {
+    expect(followBadge("re_ran")).toEqual({
+      text: "re-ran",
+      tip: "The agent repeated the refused call, and the hook let it run. Code: re_ran.",
+      state: "warning",
+    });
+    expect(followBadge("worked_around")?.state).toBe("warning");
+    expect(followBadge("followed")).toMatchObject({ text: "followed", state: "success" });
+    expect(followBadge("fell_back")).toMatchObject({ text: "searched after a miss", state: "neutral" });
+  });
+
+  it("shows a follow-up it has no words for as its code", () => {
+    expect(followBadge("rewrote")).toEqual({ text: "rewrote", tip: "Code: rewrote.", state: "neutral" });
+  });
+});
+
+describe("toolWords and opWords", () => {
+  it("words each client's read and search tools", () => {
+    for (const t of ["Read", "read_file", "view", "read"])
+      expect(toolWords(t)).toEqual({ words: "Read", kind: "read" });
+    for (const t of ["Grep", "grep_search", "search_file_content", "grep", "rg"])
+      expect(toolWords(t)).toEqual({ words: "Search", kind: "search" });
+  });
+
+  it("words a shell call by its program: a search program searches, any other reads, as the server counts", () => {
+    expect(toolWords("Bash:cat")).toEqual({ words: "Shell read (cat)", kind: "shell-read" });
+    expect(toolWords("Shell:rg")).toEqual({ words: "Shell search (rg)", kind: "shell-search" });
+    expect(toolWords("Bash:git-grep")).toEqual({ words: "Shell search (git-grep)", kind: "shell-search" });
+    expect(toolWords("Bash:sed")).toEqual({ words: "Shell read (sed)", kind: "shell-read" });
+  });
+
+  it("words a Loom tool call by the operation it names, a name it does not know as itself", () => {
+    expect(toolWords("mcp__plugin_loom_loom__loom_code_symbol")).toEqual({ words: "Symbol lookup", kind: "tool" });
+    expect(toolWords("loom_code_callers")).toEqual({ words: "Callers", kind: "tool" });
+    expect(toolWords("loom_code_nope")).toEqual({ words: "Code lookup", kind: "tool" });
+    expect(toolWords("Glob")).toEqual({ words: "Glob", kind: "other" });
+    expect(opWords("code.search")).toBe("Code search");
+    expect(opWords("code.nope")).toBe("Code lookup");
+  });
+});
+
+describe("elapsedText and elapsedLabel", () => {
+  const start = "2026-12-10T10:00:00Z";
+  it("print a step's time after the start, and say it", () => {
+    const at = (s: number) => new Date(Date.parse(start) + s * 1000).toISOString();
+    expect([42, 12 * 60 + 4, 3723].map((s) => elapsedText(start, at(s)))).toEqual(["+0:42", "+12:04", "+1:02:03"]);
+    expect([42, 12 * 60 + 4, 3723].map((s) => elapsedLabel(start, at(s)))).toEqual([
+      "42 s after the session started",
+      "12 min 4 s after the session started",
+      "1 h 2 min 3 s after the session started",
+    ]);
+  });
+
+  it("read a step before the start as the start, and cut milliseconds", () => {
+    expect(elapsedText(start, "2026-12-10T09:59:58Z")).toBe("+0:00");
+    expect(elapsedLabel(start, "2026-12-10T09:59:58Z")).toBe("0 s after the session started");
+    expect(elapsedText(start, "2026-12-10 10:00:05.987")).toBe("+0:05");
   });
 });

@@ -18,7 +18,6 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from server.core import leases
-from server.core.ch import own_write_reads
 from server.core.errors import OverloadedError
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
@@ -179,22 +178,23 @@ class Heads:
 async def heads_under_claim(
     org: str, namespace: str, read: Mapping[str, DocumentRow | None]
 ) -> Heads:
-    """Each source's head, read under its claim with sequential consistency, for a write
-    that read `read` before the claim (source_uri -> the row it read, None for none): one
-    narrow read of every source's version, without its text, and the whole row read again
-    only for the sources whose version differs. A source that did not move answers the
-    row the caller read."""
+    """Each source's head, read under its claim as an own write (`own_write` of
+    `documents.get_many_by_uris`), for a write that read `read` before the claim
+    (source_uri -> the row it read, None for none): one narrow read of every source's
+    version, without its text, and the whole row read again only for the sources whose
+    version differs. A source that did not move answers the row the caller read."""
     uris = list(read)
-    with own_write_reads():
-        versions = await documents_repo.document_heads(org, namespace, uris, deleted=True)
-        moved = [
-            u
-            for u in uris
-            if (versions[u].version if u in versions else 0) != documents_repo.version_of(read[u])
-        ]
-        fresh = await documents_repo.get_many_by_uris(
-            org, namespace, moved, include_superseded=True
-        )
+    versions = await documents_repo.document_heads(
+        org, namespace, uris, deleted=True, own_write=True
+    )
+    moved = [
+        u
+        for u in uris
+        if (versions[u].version if u in versions else 0) != documents_repo.version_of(read[u])
+    ]
+    fresh = await documents_repo.get_many_by_uris(
+        org, namespace, moved, include_superseded=True, own_write=True
+    )
     again = {d.source_uri: d for d in fresh}
     return Heads(
         rows={u: again.get(u) if u in moved else read[u] for u in uris},

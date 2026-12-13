@@ -277,12 +277,12 @@ saga step in the `namespace` and `user_id` scopes, `code_search_trace.delete`
   hook can post an event it judged before the erasure after it.
 - The trace and outcome tables are plain MergeTree tables with no projection, deleted
   with `ALTER TABLE … DELETE`.
-- `loom.code_hook_events` is deleted with a lightweight `DELETE FROM` in every erasure,
-  purge or not (`LIGHTWEIGHT_PURGE_TABLES` in `server/erasure/store/mutations.py`). One
-  user's events sit in every monthly part, so a mutation would rewrite most of the
-  table; the lightweight delete writes a row mask, the rows leave every read at once,
-  and the bytes leave at the next merge. The table has no projection, which a
-  lightweight delete would refuse.
+- `loom.code_hook_events` is deleted with a lightweight `DELETE FROM`
+  (`LIGHTWEIGHT_PURGE_TABLES` in `server/erasure/store/mutations.py`). One user's events
+  sit in every monthly part, so a mutation would rewrite most of the table; the
+  lightweight delete writes a row mask, the rows leave every read at once, and the bytes
+  leave at the part's next merge or when the reclaim worker applies the mask. The table
+  has no projection, which a lightweight delete would refuse.
 
 A row an older build wrote has `actor = ''` and is reached by its `user_id` or by its
 namespace only. An erasure the older build runs deletes trace rows by `user_id` alone
@@ -338,7 +338,7 @@ when to file such an erasure again.
 
 ## Related
 
-- [Agent use of the code index](../features/code-index/agent-use.md)
+- [Agent use and session timelines](../features/code-index/agent-use.md)
 - [Code index architecture](code-index-architecture.md#storage)
 - [Retention and erasure](../features/memory/retention-and-erasure.md)
 - [Rolling upgrades](rolling-upgrades.md)

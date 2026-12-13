@@ -23,15 +23,22 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
+from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.frontmatter import (
+    PROPERTY_FILTERS_MAX,
+    PROPERTY_KEY_CHARS_MAX,
+    PROPERTY_VALUE_CHARS_MAX,
+)
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
@@ -150,6 +157,11 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -180,6 +192,11 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -625,6 +642,11 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     current: DocumentCurrent | None = None
     # With `refused`: why.
     refused: _KnowledgeEntryRefusal | None = None
+    # Anchors the written entry could not track; the entry is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values of the written entry not served as properties, each `key: why`;
+    # the entry is stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class DocumentChecksHeld(BaseModel):
@@ -750,6 +772,16 @@ class _OutlineEntry(BaseModel):
     depth: int
     chunk_idxs: list[int]
     chars: int
+    # The section's stable key, which survives a rename of its heading; '' when the
+    # document has no current parse record.
+    section_key: str = ""
+    # How to name the section to Loom: its title when no other heading has it, else its
+    # heading path, with ` [n]` for the n-th of same-named siblings.
+    address: str = ""
+    # The hash of the section's text as the parse record holds it.
+    section_sha256: str = ""
+    # The anchors this section declares.
+    anchors: list[AnchorOut] = Field(default_factory=list)
 
 
 class KnowledgeOutlineOutput(BaseModel):
@@ -770,6 +802,20 @@ class KnowledgeOutlineOutput(BaseModel):
     section_content: str | None = None
     # Chunk indices `section_content` was assembled from; empty when none matched.
     section_chunk_idxs: list[int] = Field(default_factory=list)
+    # The anchors of the whole document, of its preamble and of sections no entry of
+    # `sections` lists, each naming its `section`.
+    document_anchors: list[AnchorOut] = Field(default_factory=list)
+    # What is wrong with the anchors the document's last write declared.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Where the repository scope comes from: the namespace's repository (`trunk`), a
+    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
+    # `default` (a namespace's default repository) is reserved, not served yet.
+    scope_via: ScopeVia = "none"
+    # The names of the scope's repositories the caller reads.
+    repositories: list[str] = Field(default_factory=list)
+    # True when the anchors were recorded from the document's current text; False while
+    # its parse is behind, or for a document read from a source.
+    anchors_current: bool = False
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -922,6 +968,10 @@ class KnowledgeGetOutput(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
+    # keys of 64 characters, values of up to 256. None for a copy of a source and on an
+    # `identified` answer, which returns no text.
+    properties: dict[str, str] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is the passages an
     # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
@@ -979,6 +1029,13 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
+    # Only documents whose frontmatter property equals the value exactly, for every pair
+    # (up to 4); reads no document text. Empty (the default) filters nothing. Does not
+    # combine with `delimiter`.
+    property_equals: dict[
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
+    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
     # (`recent`), so an import written in one hour lists by its sources' dates.
     order: Literal["ingested", "recent"] = "ingested"
@@ -992,13 +1049,15 @@ class KnowledgeListInput(BaseModel):
     # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
     # lists the top) and, in `prefixes`, each next path segment with its document count,
     # in path order and cursor pages. Combines with the tag, date, namespace and
-    # include_superseded filters, not with `order` (filter_combination).
+    # include_superseded filters, not with `order` or `property_equals`
+    # (filter_combination).
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link` and `source_modified_at` a document has. The Library page names the
-    # eleven fields its rows render and drops the 24 kB of content_preview.
+    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
+    # has. The Library page names the eleven fields its rows render and drops the 24 kB of
+    # content_preview.
     fields: list[str] | None = None
 
 
@@ -1026,6 +1085,14 @@ class _KnowledgeListEntry(ProjectedRow):
     # When the document's source last changed, ISO 8601 in UTC; None when it has no
     # source date.
     source_modified_at: str | None = None
+    # How many anchor warnings the document's latest parse record holds, 0 without one;
+    # the record can be of an older text (knowledge.outline's `anchors_current`).
+    anchor_warnings: int = 0
+    # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
+    # has none; None while its text is not parsed yet (written by an older server), for a
+    # deleted document and for a copy of a source. Rides whatever `fields` names unless
+    # None.
+    properties: dict[str, str] | None = None
 
 
 class DirectoryPrefix(BaseModel):

@@ -1,7 +1,8 @@
 """The reads that serve out-of-date memories (docs/architecture/memory-architecture.md,
 "Memories made stale by an event"): the event flag every memory read serves on an
 out-of-date revision (`guidance_event_flags`), `memory.get`'s `events`,
-`memory.health`'s `staleness.event_*` and `namespace.validate`'s `event_stale`.
+`memory.health`'s `staleness.event_*`, `namespace.validate`'s `event_stale` and the slot a
+session-start context.pack carries (`out_of_date_slot`).
 
 A memory is out of date when a PR or issue its current text calls unfinished merged or
 closed after the text was written, or a PR from a branch it calls unfinished merged then
@@ -12,8 +13,9 @@ only the refs of repositories the caller may read, before any item is read.
 
 `configured_repos()` raises `RegistryUnread` until the self-service registry has been read
 since the process started. `guidance_event_flags` reads it through `guidance_candidates`,
-which leaves such a row out, and `events_of` inside its own catch; `marked_memories`,
-`event_staleness` and `event_stale_skip_cause` raise it, and their callers catch.
+which leaves such a row out, and `events_of` and `out_of_date_slot` inside their own catch;
+`marked_memories`, `event_staleness` and `event_stale_skip_cause` raise it, and their
+callers catch.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ from typing import Any, NamedTuple
 
 from server.code.app import memory_links as code
 from server.code.app.event_coverage import event_coverage
-from server.code.domain.event_coverage import NO_REPOSITORY, EventCoverage
+from server.code.domain.event_coverage import NO_REPOSITORY, EventCoverage, OutOfDateGap, gap_of
 from server.code.domain.index import remote
 from server.code.domain.index.repos import (
     RegistryUnread,
@@ -36,6 +38,8 @@ from server.code.domain.index.repos import (
     derived_once,
 )
 from server.memory.api.models_admin import EventStaleSample
+from server.memory.api.models_context import OutOfDateItem, OutOfDateSlot
+from server.memory.app.code_link_pass import text_of
 from server.memory.app.code_link_reads import (
     code_namespace_for,
     guidance_candidates,
@@ -43,7 +47,8 @@ from server.memory.app.code_link_reads import (
     memory_inputs,
     readable_namespaces,
 )
-from server.memory.app.provenance import others_writer
+from server.memory.app.provenance import others_writer, writer_actor
+from server.memory.domain import memory_stage
 from server.memory.domain.event_refs import (
     CUE_CLASSES,
     EventFlag,
@@ -51,13 +56,16 @@ from server.memory.domain.event_refs import (
     ItemState,
     branch_state,
     closed_after_write,
+    instruction,
     item_state,
     marks,
     phrase,
+    slot_line,
     to_event_ref,
     to_flag,
 )
 from server.memory.domain.fact_scope import ascii_lower
+from server.memory.domain.request_repo import current_request_client
 from server.memory.store import code_links as link_store
 from server.memory.store import event_refs as store
 from server.observability import degradations
@@ -411,6 +419,111 @@ async def event_staleness(org: str, ns: str, *, repo_tag: str = "") -> EventStal
         event_flagged_rows=[sample_of(m) for m in marked[:_HEALTH_SAMPLES]],
         event_coverage=list(coverage),
     )
+
+
+# --- context.pack's startup slot -----------------------------------------------------------
+
+# The caller's own out-of-date memories the slot counts.
+_SLOT_MARKED = 50  # not a setting: OutOfDateSlot.total's wire comment states this bound
+
+
+def slot_items() -> int:
+    """How many out-of-date memories slot 1 prints: what fits the attention section's 150
+    tokens beside the instruction. Codex prints a notice as the section's first line, so
+    it gets one; Claude Code shows notices outside the section and gets two."""
+    return 1 if current_request_client() == "codex" else 2
+
+
+async def out_of_date_slot(org: str, ns: str, *, repo_tag: str) -> OutOfDateSlot | None:
+    """Slot 1 of a session start in the checkout of `repo_tag` (the request's X-Loom-Repo):
+    the newest of the caller's own memories of that repository that an event made out of
+    date, or, with none, the coverage gap when one is worth a line. None with no tag,
+    while the registry is unread, or when the caller's grant on the repository could not
+    be read: then no memory leaves the pack. Any other failed read raises."""
+    from server.auth.authz import row_reach
+    from server.operations.base import Role
+
+    if not repo_tag:
+        return None
+    try:
+        cfg = code.entry_for_tag(org, repo_tag)
+        if cfg is not None:
+            # The header is the client's: an entry the caller may not read answers as a
+            # repository no entry names, so neither its name nor its host is shown.
+            reach = await row_reach(org, cfg.namespace, Role.VIEWER)
+            if reach is None:  # never a false "not indexed" line for one who may read it
+                degradations.partial("identity", "code_links_unverified")
+                return None
+            if not reach:
+                cfg = None
+        trunk = cfg.namespace if cfg else ""
+        coverage = await event_coverage(org, repo_tag, cfg=cfg)
+        mine = await _own_marked(org, ns, trunk, repo_tag) if trunk else []
+    except RegistryUnread:
+        return None
+    items = [
+        OutOfDateItem(
+            memory_key=str(m.head["memory_key"]),
+            memory_id=str(m.head["mid"]),
+            line=slot_line(str(m.head["memory_key"]), text_of(m.head["value"]), m.flag),
+            event=m.flag,
+        )
+        for m in mine[: slot_items()]
+    ]
+    # An entry the caller may not read has no trunk here: its refs are never consulted.
+    gap = None if mine else await _slot_gap(org, ns, coverage, [c for c in (trunk, repo_tag) if c])
+    return OutOfDateSlot(
+        items=items,
+        total=len(mine),
+        instruction=instruction(not settings.auth_actually_required(), len(items)) if items else "",
+        gap=gap,
+        coverage=coverage,
+    )
+
+
+async def _own_marked(org: str, ns: str, trunk: str, repo_tag: str) -> list[Marked]:
+    """The caller's own out-of-date memories of the repository indexed in `trunk`, newest
+    event first: tagged `repo_tag`, the caller's by writer or in a namespace that is the
+    caller's own, not sensitive, and decided (the primer never prints an undecided one).
+    With sign-in a memory that records no writer is nobody's; without it every memory is
+    the one user's, and a direct write records no writer."""
+    from server.identity.app.namespace import namespace_is_own
+
+    single_user = not settings.auth_actually_required()
+    own_namespace = await namespace_is_own(org, ns)
+    me = writer_actor()
+
+    def own(head: Mapping[str, Any]) -> bool:
+        actor = str(head["actor"] or "")
+        return (
+            repo_tag in (head["tags"] or ())
+            and bool(actor or single_user)
+            and (own_namespace or actor == me)
+            and head["sensitivity"] != "high"
+            # the head names its hash `sha`; row_stage reads `content_sha256`
+            and memory_stage.row_stage({**head, "content_sha256": head["sha"]}) != "undecided"
+        )
+
+    mine, _ = await marked_memories(org, ns, cns=trunk, limit=_SLOT_MARKED, where=own)
+    return mine
+
+
+async def _slot_gap(
+    org: str, ns: str, coverage: EventCoverage, code_namespaces: list[str]
+) -> OutOfDateGap | None:
+    """The slot's coverage gap when nothing is listed: only for a coverage that is not on
+    and whose cause someone can fix, and only when a memory here names this repository's
+    PRs or issues, since otherwise nothing would be checked anyway. Where no such ref can
+    exist yet (the org indexes no repository, or the link worker, which writes every ref,
+    is off), it is shown once per namespace and cause instead. `code_namespaces`: the
+    repository's readable trunk and its tag, where those refs would be."""
+    gap = gap_of(coverage)
+    if gap is None:
+        return None
+    if not _org_indexes_any(org) or not settings.memory_code_links_enabled:
+        gap.once = True
+        return gap
+    return gap if await store.has_cued_refs(org, ns, code_namespaces) else None
 
 
 async def event_stale_skip_cause(org: str, ns: str) -> str:

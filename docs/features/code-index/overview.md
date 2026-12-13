@@ -20,16 +20,18 @@ default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`
 
 ## What it answers
 
-| You want to know                                               | Ask                                                     |
-| -------------------------------------------------------------- | ------------------------------------------------------- |
-| Where is the code that does X?                                 | `code.search`, or `code.ask` for a cited answer         |
-| Where is this exact string, message or identifier?             | `code.grep` (`mode: "message"` for a printed log line)  |
-| What is `Foo::bar`, and what does its body say?                | `code.symbol`                                           |
-| Who calls it, and what does it call?                           | `code.callers`, `code.callees`                          |
-| What does my change reach, and which tests must run?           | `code.impact`, `code.test_gate`                         |
-| Which merged PR touched this line, and what did reviewers say? | `code.blame_range`, `code.history`, `code.review_brief` |
-| Does a PR like the one I am about to open already exist?       | `code.pr_check`                                         |
-| Is the index current enough to answer?                         | `code.index_status`, `as_of` when returned              |
+| You want to know                                                               | Ask                                                     |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Where is the code that does X?                                                 | `code.search`, or `code.ask` for a cited answer         |
+| Where is this exact string, message or identifier?                             | `code.grep` (`mode: "message"` for a printed log line)  |
+| What is `Foo::bar`, and what does its body say?                                | `code.symbol`                                           |
+| What does this directory hold, read as one bundle within a token budget?       | [`code.read` with `prefix`](operations.md#find)         |
+| Who calls it, and what does it call?                                           | `code.callers`, `code.callees`                          |
+| What does my change reach, and which tests must run?                           | `code.impact`, `code.test_gate`                         |
+| Can you draw this change, a symbol's calls, a directory or a group's services? | [`code.diagram`](operations.md#draw-a-mermaid-diagram)  |
+| Which merged PR touched this line, and what did reviewers say?                 | `code.blame_range`, `code.history`, `code.review_brief` |
+| Does a PR like the one I am about to open already exist?                       | `code.pr_check`                                         |
+| Is the index current enough to answer?                                         | `code.index_status`, `as_of` when returned              |
 
 Every op, grouped by task, is on [operations.md](operations.md).
 
@@ -178,8 +180,11 @@ trusting callers or impact for a language. Each language row carries `tier`: `co
 `fast` or `text_search_only`. `text_languages` names the source languages present only as
 text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
 symbol or caller does. A language read as text before this build parsed it is listed as
-"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
-language: [adding language support](../../development/adding-language-support.md).
+"(not re-read yet)", and its `next_step` is the command that re-reads it. A repository's
+**Health** tab in the dashboard shows the same: a Tier column in its coverage table, the
+languages searched only as text below it, and the re-read command beside a language not
+re-read yet. Adding a language:
+[adding language support](../../development/adding-language-support.md).
 
 A C# `using` names a namespace and a Swift `import` names a module, not a file, so
 neither lane records import edges. A C# partial class is one symbol per file that

@@ -102,6 +102,37 @@ type AnalysisColumn struct {
 	Type string `json:"type"`
 }
 
+// AnchorOut is a model used by Loom operations.
+type AnchorOut struct {
+	AnchorKey      string  `json:"anchor_key"`
+	Section        string  `json:"section"`
+	SectionKey     string  `json:"section_key"`
+	Channel        string  `json:"channel"`
+	Kind           string  `json:"kind"`
+	Declared       string  `json:"declared"`
+	State          string  `json:"state"`
+	Reason         *string `json:"reason,omitempty"`
+	Tracks         bool    `json:"tracks"`
+	CoverageOnly   *string `json:"coverage_only,omitempty"`
+	CodeDetails    *bool   `json:"code_details,omitempty"`
+	RepoID         *string `json:"repo_id,omitempty"`
+	Path           *string `json:"path,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	StartLine      *int64  `json:"start_line,omitempty"`
+	EndLine        *int64  `json:"end_line,omitempty"`
+	AnchoredCommit *string `json:"anchored_commit,omitempty"`
+	CheckedCommit  *string `json:"checked_commit,omitempty"`
+}
+
+// AnchorWarningOut is a model used by Loom operations.
+type AnchorWarningOut struct {
+	Code     string          `json:"code"`
+	Declared *string         `json:"declared,omitempty"`
+	Channel  json.RawMessage `json:"channel,omitempty"`
+	Section  *string         `json:"section,omitempty"`
+	Detail   *string         `json:"detail,omitempty"`
+}
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry struct {
 	MemoryKey   string           `json:"memory_key"`
@@ -3805,6 +3836,7 @@ type ContextPackInput struct {
 	ReviewedOnly         *bool             `json:"reviewed_only,omitempty"`
 	DeadlineMs           *int64            `json:"deadline_ms,omitempty"`
 	ScopedEndedSince     Optional[string]  `json:"scoped_ended_since,omitempty"`
+	AttentionSlot        *bool             `json:"attention_slot,omitempty"`
 }
 
 // ContextPackOutput is the response from context.pack.
@@ -3832,6 +3864,7 @@ type ContextPackOutput struct {
 	Partial               *bool                                  `json:"partial,omitempty"`
 	PartialReason         *string                                `json:"partial_reason,omitempty"`
 	ScopedEnded           Optional[ScopedEnded]                  `json:"scoped_ended,omitempty"`
+	OutOfDate             Optional[OutOfDateSlot]                `json:"out_of_date,omitempty"`
 }
 
 // ContextUseGuidance is a model used by Loom operations.
@@ -6976,22 +7009,24 @@ type KnowledgeAddInput struct {
 
 // KnowledgeAddOutput is the response from knowledge.add.
 type KnowledgeAddOutput struct {
-	IgnoredArgs    *[]string                 `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string        `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                     `json:"mirrored,omitempty"`
-	Degraded       *[]string                 `json:"degraded,omitempty"`
-	Outcome        Optional[string]          `json:"outcome,omitempty"`
-	Revision       Optional[int64]           `json:"revision,omitempty"`
-	Written        Optional[bool]            `json:"written,omitempty"`
-	Conflict       *bool                     `json:"conflict,omitempty"`
-	Current        Optional[DocumentCurrent] `json:"current,omitempty"`
-	Note           *string                   `json:"note,omitempty"`
-	DocID          string                    `json:"doc_id"`
-	ChunksCreated  int64                     `json:"chunks_created"`
-	EmbeddingModel string                    `json:"embedding_model"`
-	EmbeddingDim   int64                     `json:"embedding_dim"`
-	Namespace      *string                   `json:"namespace,omitempty"`
-	SourceURI      *string                   `json:"source_uri,omitempty"`
+	IgnoredArgs       *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                     `json:"mirrored,omitempty"`
+	Degraded          *[]string                 `json:"degraded,omitempty"`
+	Outcome           Optional[string]          `json:"outcome,omitempty"`
+	Revision          Optional[int64]           `json:"revision,omitempty"`
+	Written           Optional[bool]            `json:"written,omitempty"`
+	Conflict          *bool                     `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent] `json:"current,omitempty"`
+	Note              *string                   `json:"note,omitempty"`
+	DocID             string                    `json:"doc_id"`
+	ChunksCreated     int64                     `json:"chunks_created"`
+	EmbeddingModel    string                    `json:"embedding_model"`
+	EmbeddingDim      int64                     `json:"embedding_dim"`
+	Namespace         *string                   `json:"namespace,omitempty"`
+	SourceURI         *string                   `json:"source_uri,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkAddInput is the request to knowledge.bulk_add.
@@ -7057,13 +7092,15 @@ type KnowledgeBulkEntry struct {
 
 // KnowledgeBulkEntryOutcome is a model used by Loom operations.
 type KnowledgeBulkEntryOutcome struct {
-	SourceURI string                          `json:"source_uri"`
-	Outcome   string                          `json:"outcome"`
-	Revision  int64                           `json:"revision"`
-	Written   bool                            `json:"written"`
-	Conflict  *bool                           `json:"conflict,omitempty"`
-	Current   Optional[DocumentCurrent]       `json:"current,omitempty"`
-	Refused   Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	SourceURI         string                          `json:"source_uri"`
+	Outcome           string                          `json:"outcome"`
+	Revision          int64                           `json:"revision"`
+	Written           bool                            `json:"written"`
+	Conflict          *bool                           `json:"conflict,omitempty"`
+	Current           Optional[DocumentCurrent]       `json:"current,omitempty"`
+	Refused           Optional[KnowledgeEntryRefusal] `json:"refused,omitempty"`
+	AnchorWarnings    *[]AnchorWarningOut             `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped *[]string                       `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeBulkEntryResult is a model used by Loom operations.
@@ -7461,6 +7498,7 @@ type KnowledgeGetOutput struct {
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
+	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
 	AsRecorded       *string                              `json:"as_recorded,omitempty"`
 	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
@@ -7622,21 +7660,23 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
-	Namespace        *string          `json:"namespace,omitempty"`
-	SourceURI        *string          `json:"source_uri,omitempty"`
-	Title            *string          `json:"title,omitempty"`
-	Description      *string          `json:"description,omitempty"`
-	Tags             *[]string        `json:"tags,omitempty"`
-	IngestedAt       *string          `json:"ingested_at,omitempty"`
-	ChunkCount       *int64           `json:"chunk_count,omitempty"`
-	Superseded       *bool            `json:"superseded,omitempty"`
-	HasBlob          *bool            `json:"has_blob,omitempty"`
-	BlobSize         *int64           `json:"blob_size,omitempty"`
-	BlobContentType  *string          `json:"blob_content_type,omitempty"`
-	OriginalFilename *string          `json:"original_filename,omitempty"`
-	ContentPreview   *string          `json:"content_preview,omitempty"`
-	SourceLink       Optional[string] `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string] `json:"source_modified_at,omitempty"`
+	Namespace        *string                     `json:"namespace,omitempty"`
+	SourceURI        *string                     `json:"source_uri,omitempty"`
+	Title            *string                     `json:"title,omitempty"`
+	Description      *string                     `json:"description,omitempty"`
+	Tags             *[]string                   `json:"tags,omitempty"`
+	IngestedAt       *string                     `json:"ingested_at,omitempty"`
+	ChunkCount       *int64                      `json:"chunk_count,omitempty"`
+	Superseded       *bool                       `json:"superseded,omitempty"`
+	HasBlob          *bool                       `json:"has_blob,omitempty"`
+	BlobSize         *int64                      `json:"blob_size,omitempty"`
+	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
+	OriginalFilename *string                     `json:"original_filename,omitempty"`
+	ContentPreview   *string                     `json:"content_preview,omitempty"`
+	SourceLink       Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
+	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
+	Properties       Optional[map[string]string] `json:"properties,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -7651,6 +7691,7 @@ type KnowledgeListInput struct {
 	Until             Optional[string]   `json:"until,omitempty"`
 	URIPrefix         *[]string          `json:"uri_prefix,omitempty"`
 	IncludeSuperseded *bool              `json:"include_superseded,omitempty"`
+	PropertyEquals    *map[string]string `json:"property_equals,omitempty"`
 	Order             *string            `json:"order,omitempty"`
 	Limit             *int64             `json:"limit,omitempty"`
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
@@ -7723,18 +7764,23 @@ type KnowledgeOutlineInput struct {
 
 // KnowledgeOutlineOutput is the response from knowledge.outline.
 type KnowledgeOutlineOutput struct {
-	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored         *bool              `json:"mirrored,omitempty"`
-	Degraded         *[]string          `json:"degraded,omitempty"`
-	Found            bool               `json:"found"`
-	SourceURI        string             `json:"source_uri"`
-	Title            *string            `json:"title,omitempty"`
-	Structured       *bool              `json:"structured,omitempty"`
-	ChunkCount       *int64             `json:"chunk_count,omitempty"`
-	Sections         *[]OutlineEntry    `json:"sections,omitempty"`
-	SectionContent   Optional[string]   `json:"section_content,omitempty"`
-	SectionChunkIdxs *[]int64           `json:"section_chunk_idxs,omitempty"`
+	IgnoredArgs      *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored         *bool               `json:"mirrored,omitempty"`
+	Degraded         *[]string           `json:"degraded,omitempty"`
+	Found            bool                `json:"found"`
+	SourceURI        string              `json:"source_uri"`
+	Title            *string             `json:"title,omitempty"`
+	Structured       *bool               `json:"structured,omitempty"`
+	ChunkCount       *int64              `json:"chunk_count,omitempty"`
+	Sections         *[]OutlineEntry     `json:"sections,omitempty"`
+	SectionContent   Optional[string]    `json:"section_content,omitempty"`
+	SectionChunkIdxs *[]int64            `json:"section_chunk_idxs,omitempty"`
+	DocumentAnchors  *[]AnchorOut        `json:"document_anchors,omitempty"`
+	AnchorWarnings   *[]AnchorWarningOut `json:"anchor_warnings,omitempty"`
+	ScopeVia         *string             `json:"scope_via,omitempty"`
+	Repositories     *[]string           `json:"repositories,omitempty"`
+	AnchorsCurrent   *bool               `json:"anchors_current,omitempty"`
 }
 
 // KnowledgeQueryHistoryAddInput is the request to knowledge.query_history.add.
@@ -9136,6 +9182,8 @@ type KnowledgeUpsertOutput struct {
 	DuplicateChunkCount *int64                    `json:"duplicate_chunk_count,omitempty"`
 	Namespace           *string                   `json:"namespace,omitempty"`
 	SourceURI           *string                   `json:"source_uri,omitempty"`
+	AnchorWarnings      *[]AnchorWarningOut       `json:"anchor_warnings,omitempty"`
+	PropertiesSkipped   *[]string                 `json:"properties_skipped,omitempty"`
 }
 
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
@@ -14210,6 +14258,32 @@ type OtherClaim struct {
 	Body          *string           `json:"body"`
 }
 
+// OutOfDateGap is a model used by Loom operations.
+type OutOfDateGap struct {
+	State   string `json:"state"`
+	Feature string `json:"feature"`
+	Cause   string `json:"cause"`
+	Fix     string `json:"fix"`
+	Once    *bool  `json:"once,omitempty"`
+}
+
+// OutOfDateItem is a model used by Loom operations.
+type OutOfDateItem struct {
+	MemoryKey string    `json:"memory_key"`
+	MemoryID  string    `json:"memory_id"`
+	Line      string    `json:"line"`
+	Event     EventFlag `json:"event"`
+}
+
+// OutOfDateSlot is a model used by Loom operations.
+type OutOfDateSlot struct {
+	Items       *[]OutOfDateItem       `json:"items,omitempty"`
+	Total       *int64                 `json:"total,omitempty"`
+	Instruction *string                `json:"instruction,omitempty"`
+	Gap         Optional[OutOfDateGap] `json:"gap,omitempty"`
+	Coverage    EventCoverage          `json:"coverage"`
+}
+
 // Outcomes is a model used by Loom operations.
 type Outcomes struct {
 	Followed     *int64 `json:"followed,omitempty"`
@@ -14228,11 +14302,15 @@ type OutlineCommunity struct {
 
 // OutlineEntry is a model used by Loom operations.
 type OutlineEntry struct {
-	Path      []string `json:"path"`
-	Title     string   `json:"title"`
-	Depth     int64    `json:"depth"`
-	ChunkIdxs []int64  `json:"chunk_idxs"`
-	Chars     int64    `json:"chars"`
+	Path          []string     `json:"path"`
+	Title         string       `json:"title"`
+	Depth         int64        `json:"depth"`
+	ChunkIdxs     []int64      `json:"chunk_idxs"`
+	Chars         int64        `json:"chars"`
+	SectionKey    *string      `json:"section_key,omitempty"`
+	Address       *string      `json:"address,omitempty"`
+	SectionSHA256 *string      `json:"section_sha256,omitempty"`
+	Anchors       *[]AnchorOut `json:"anchors,omitempty"`
 }
 
 // OutlineHub is a model used by Loom operations.

@@ -238,7 +238,7 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
         return [
             await saga._do_step(
                 step_name="memory.tombstone",
-                step_fn=lambda: memory_steps.tombstone_memory_by_namespace(org, namespace, ch=ch),
+                step_fn=lambda: memory_steps.delete_memory_by_namespace(org, namespace, ch=ch),
                 completed=completed,
                 row=row,
             )
