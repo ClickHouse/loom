@@ -306,9 +306,12 @@ memory_verify = Operation(
     # An attestation is a statement about truth made by a named actor —
     # the audit row is the record of who said so.
     audit=True,
-    # memory_id addressing carries no namespace for the transport to check;
-    # the handler re-checks access against the resolved row's namespace.
+    # A transport may fill `namespace` on a call by memory_id, so the transport
+    # authorizes none; the handler authorizes the named namespace for a key and the
+    # id's own namespace for an id. `row_scoped` admits a token scoped to namespaces
+    # on its best namespace role, which has no namespace to show the transport.
     skip_namespace_authz=True,
+    row_scoped=True,
 )
 
 

@@ -85,17 +85,19 @@ async def _link_writes(batch: int, result: PassResult) -> None:
     """Link the queued writes, the backfill's next page and the event backfill's next
     pages, and sweep unlinkable memories' links and refs."""
     from server.code.app import memory_links as code
-    from server.memory.app import code_link_pass, code_links, event_refs
+    from server.code.app.anchor_reads import Cursor
+    from server.memory.app import code_links, event_refs
     from server.memory.store import code_links as store
 
     # One read for the whole pass; a shut gate takes nothing and keeps every cursor.
     refused = await org_registry.work_refused()
     if refused is None:
         return
-    queue_cursor = code_link_pass.Cursor[list[Any] | None]("queue", None)
-    backfill_cursor = code_link_pass.Cursor[dict[str, Any]]("backfill", {})
-    repos_cursor = code_link_pass.Cursor[list[list[str]]]("repos", [])
-    sweep_cursor = code_link_pass.Cursor[dict[str, Any]]("sweep", {})
+    ns = code.MEMORY_CURSOR_NS
+    queue_cursor = Cursor[list[Any] | None]("queue", None, namespace=ns)
+    backfill_cursor = Cursor[dict[str, Any]]("backfill", {}, namespace=ns)
+    repos_cursor = Cursor[list[list[str]]]("repos", [], namespace=ns)
+    sweep_cursor = Cursor[dict[str, Any]]("sweep", {}, namespace=ns)
     queue = await queue_cursor.read()
     stored = backfill = Backfill.from_json(await backfill_cursor.read())
     if queue is None:
@@ -140,7 +142,7 @@ async def _link_writes(batch: int, result: PassResult) -> None:
     swept, dropped = await code_links.sweep_unlinkable(await sweep_cursor.read(), batch, result)
     result.unlinked += dropped
     await sweep_cursor.write(swept)
-    event_sweep = code_link_pass.Cursor[dict[str, Any]]("event_sweep", {})
+    event_sweep = Cursor[dict[str, Any]]("event_sweep", {}, namespace=ns)
     swept, dropped = await code_links.sweep_unlinkable(
         await event_sweep.read(), batch, result, table=store.REFS_TABLE
     )

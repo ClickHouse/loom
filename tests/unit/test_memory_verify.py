@@ -18,6 +18,7 @@ from fastapi import HTTPException
 from server.auth import authz
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_crud import MemoryVerifyInput, MemoryVerifyOutput
@@ -67,6 +68,10 @@ def _token(subject: str, sa: bool = False, allowed: bool = True) -> AuthInfo:
     )
 
 
+def past_expiry(row: MemoryRow) -> bool:
+    return row.expires_at is not None and to_naive_utc(row.expires_at) <= naive_utc_now()
+
+
 class _CH:
     def __init__(self) -> None:
         self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
@@ -108,7 +113,11 @@ def _wire(monkeypatch: pytest.MonkeyPatch, row: MemoryRow | None) -> _CH:
 
     async def _by_key(identity: Any, key: str, **kw: Any) -> MemoryRow | None:
         assert kw.get("strong")
-        return row if row is not None and key == row.memory_key else None
+        if row is None or key != row.memory_key:
+            return None
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        return None if not kw.get("include_expired", True) and past_expiry(row) else row
 
     async def _holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
         assert strong  # an attestation acts on the holder it finds
@@ -513,6 +522,67 @@ async def test_a_missing_row_answers_not_found_whatever_the_hash(
     assert foreign == MemoryVerifyOutput(found=False) and ch.inserted == []
 
 
+# ---------------- a row past its expiry ----------------
+
+
+def _address(row: MemoryRow, by_id: bool) -> dict[str, str]:
+    if by_id:
+        return {"memory_id": row.memory_id}
+    return {"namespace": row.namespace, "agent": row.agent, "memory_key": row.memory_key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [True, False], ids=["by id", "by key"])
+@pytest.mark.parametrize("revoke", [False, True], ids=["attest", "revoke"])
+@pytest.mark.parametrize("read", ["live", "stale"])
+async def test_a_row_past_its_expiry_reads_as_not_found(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool, revoke: bool, read: str
+) -> None:
+    """Fails when the op attests, revokes or answers 409 on a row `memory.get` no longer
+    finds: nothing is written and no mirror is scheduled, whatever hash is sent."""
+    sha = _sha("Tue and Thu only; never Friday.")
+    row = _row(
+        expires_at=naive_utc_now() - timedelta(seconds=1),
+        verified_by="human:alice",
+        verified_sha256=sha,
+        verified_at=_NOW,
+    )
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    out = await mv.handle_memory_verify(
+        MemoryVerifyInput(
+            org="o",
+            **_address(row, by_id),
+            revoke=revoke,
+            if_match_sha256=sha if read == "live" else _sha("an earlier text"),
+        )
+    )
+
+    assert out == MemoryVerifyOutput(found=False)
+    assert ch.inserted == [] and scheduled == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("by_id", [True, False], ids=["by id", "by key"])
+async def test_a_row_with_a_later_expiry_attests(
+    monkeypatch: pytest.MonkeyPatch, by_id: bool
+) -> None:
+    row = _row(expires_at=naive_utc_now() + timedelta(hours=1))
+    ch = _wire(monkeypatch, row)
+    scheduled = _record_mirrors(monkeypatch)
+    set_current_auth(_token("alice"))
+
+    out = await mv.handle_memory_verify(MemoryVerifyInput(org="o", **_address(row, by_id)))
+
+    assert out.found and out.changed and out.verification == "human"
+    ((table, rows),) = ch.inserted
+    assert table == "loom.memory" and len(rows) == 1
+    assert to_naive_utc(rows[0]["expires_at"]) == row.expires_at  # the expiry is carried
+    assert len(scheduled) == 1
+
+
 # ---------------- surfaces ----------------
 
 
@@ -523,7 +593,9 @@ def test_registered_audited_and_callable_by_name_over_mcp() -> None:
 
     op = OPERATIONS_BY_NAME["memory.verify"]
     assert op.required_role.name == "WRITER" and op.audit is True and op.idempotent is True
-    assert op.skip_namespace_authz is True  # memory_id addressing; handler re-checks
+    # A transport may fill `namespace` on a call by id: the handler authorizes, and a
+    # token scoped to namespaces is admitted on its best namespace role.
+    assert op.skip_namespace_authz is True and op.row_scoped is True
     assert "memory.verify" not in toolsets._MCP_HIDDEN_OPS
     assert "memory.verify" not in toolsets._MCP_CORE_OPS  # a human act, not a chat-loop verb
     assert "stale" in mcp_descriptions.TOOL_DESCRIPTIONS["memory.verify"]

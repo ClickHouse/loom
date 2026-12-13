@@ -500,6 +500,8 @@ with who verified each and when
   (`changed=false`). Every attestation writes a version dated now, a repeat by the same
   actor on an unchanged row too, so a "still true" after a PR merges keeps a memory that
   names it ([memories made stale by an event](../../architecture/memory-architecture.md#memories-made-stale-by-an-event)).
+- A row whose `expires_at` has passed answers `found=false`, as `memory.get` reads its
+  key: it takes no attestation and no revoke.
 - Without sign-in, a call with no `actor` attests as `human:you` only when it is the
   single user's own HTTP call from this machine; otherwise (over MCP, or on a server with
   no single user) it is refused with 422, and an agent passes `actor: "process:you"`.

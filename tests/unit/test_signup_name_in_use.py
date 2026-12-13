@@ -396,8 +396,9 @@ def test_a_row_a_request_wrote_about_itself_counts_unless_the_caller_skips_them(
     table: str,
 ) -> None:
     """A lookup that ran over its latency budget writes a `loom.events` row under the name
-    it asked about, registered or not; the other four tables are written the same way."""
-    traced = _local_ch(f"INSERT INTO {table} (org, namespace) VALUES ('dev', 'team')")
+    it asked about, registered or not; the other tables are written the same way. The row
+    is a recent one, inside every table's TTL."""
+    traced = _local_ch(f"INSERT INTO {table} (org, namespace, ts) VALUES ('dev', 'team', now())")
     assert _directory_in_use(traced)
     assert not _directory_in_use(traced, skip_request_traces=True)
 

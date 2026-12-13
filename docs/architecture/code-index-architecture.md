@@ -816,20 +816,21 @@ after one on N. Other processes keep the rows they read for up to
 
 ## Storage
 
-| Table                                                          | Engine and key                                                                                | Notes                                                                                         |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                   |
-| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.    |
-| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name. |
-| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                 |
-| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
-| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                   |
-| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                        |
-| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                          |
-| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
-| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                |
-| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
-| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                  |
+| Table                                                          | Engine and key                                                                                | Notes                                                                                                 |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                           |
+| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.            |
+| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name.         |
+| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                         |
+| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
+| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
+| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
+| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
+| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
+| `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal
@@ -1413,10 +1414,10 @@ insert takes. Each link row has a `covered` flag. A writer that holds the lease 
 its links covered, because the pass that follows sees them. A recheck writes every link
 it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
-at the head, from its own checked commit, and writes it covered. It reads a page of
-`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
-cursor, which it clears after the last page. A lost link keeps its commit and is
+The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
+not checked at the head, from its own checked commit, and writes it covered. It reads a
+page of `memory_code_links_batch` links in key order per pass and keeps its place in the
+`seen/` cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
 The read side trusts a link only if it is checked at the checked head or covered at a

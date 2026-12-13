@@ -1707,6 +1707,30 @@ type CodeHistoryOutput struct {
 	TraceRunID  *string                       `json:"trace_run_id,omitempty"`
 }
 
+// CodeHookEventsInput is the request to code.hook_events.
+type CodeHookEventsInput struct {
+	Org         *string                      `json:"org,omitempty"`
+	Namespace   *string                      `json:"namespace,omitempty"`
+	Agent       *string                      `json:"agent,omitempty"`
+	UserID      *string                      `json:"user_id,omitempty"`
+	Consumer    *string                      `json:"consumer,omitempty"`
+	SessionID   string                       `json:"session_id"`
+	Client      *string                      `json:"client,omitempty"`
+	HookVersion *string                      `json:"hook_version,omitempty"`
+	Events      []map[string]json.RawMessage `json:"events"`
+}
+
+// CodeHookEventsOutput is the response from code.hook_events.
+type CodeHookEventsOutput struct {
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	Recorded       int64              `json:"recorded"`
+	Dropped        int64              `json:"dropped"`
+	DroppedReasons *map[string]int64  `json:"dropped_reasons,omitempty"`
+}
+
 // CodeImpactInput is the request to code.impact.
 type CodeImpactInput struct {
 	IncludeLessons   *bool              `json:"include_lessons,omitempty"`

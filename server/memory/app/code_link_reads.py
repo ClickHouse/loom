@@ -13,12 +13,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_follow import unparsed_cursor
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.api.models_crud import CodeLink
-from server.memory.app.code_link_pass import unparsed_cursor
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -164,7 +164,7 @@ async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str]]:
     """The head the repository's links were last checked at and the paths still owed a
     recheck."""
     checked = await code.checked_head(org, cns)
-    owed = set(await unparsed_cursor(org, cns).read()) if checked else set()
+    owed = set(await unparsed_cursor(code.MEMORY_CURSOR_NS, org, cns).read()) if checked else set()
     return checked, owed
 
 

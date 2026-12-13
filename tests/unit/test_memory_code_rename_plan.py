@@ -1180,7 +1180,7 @@ async def test_an_old_path_past_the_store_reads_cap_is_still_asked_for(
 
 TEXT = "`read_rows` retries twice."
 # the repository's reads of the pass that revises
-FILES = code_link_pass.RepoReads("o", "code")
+FILES = code_link_pass.repo_reads("o", "code")
 
 
 @pytest.fixture

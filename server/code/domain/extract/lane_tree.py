@@ -9,16 +9,20 @@ Qualified names are file-scoped, `<dotted file scope>::<Type>[::<Nested>]::<memb
 `::` as the only separator: the shape `members_of` and the dispatch hierarchy walk read, and
 two files that declare one namespace and class keep apart in `code_symbols`, whose sort key
 holds no path.
+
+The route modules of these lanes (`cs_routes`, `php_routes`) collect a file's `http_route`
+facets in a `RouteFacets` and read call and attribute arguments with `arguments`.
 """
 
 from __future__ import annotations
 
 import codecs
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from server.code.domain.extract.lane_units import OwnedSite, dotted_scope
+from server.code.domain.extract.lang_sql_model import Facet
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, node_text
 
 MAX_DOC = 2000  # not a setting: the cut every doc_comment of these lanes takes
@@ -26,6 +30,15 @@ MAX_SIGNATURE = 300  # not a setting: a longer parameter list is cut, ids stay s
 
 SITE_CALL, SITE_BARE, SITE_NEW, SITE_HERITAGE = "call", "bare", "new", "heritage"
 KIND_FUNCTION = "function"
+
+FACET_ROUTE = "http_route"
+# not a setting: changing it renames the stored route facets it cuts (as ts_routes)
+MAX_ROUTE_NAME = 200
+# not a setting: a path is cut to this before it is read, so a prefix that every route of a
+# class or group joins costs each route a constant
+MAX_ROUTE_PATH = 2 * MAX_ROUTE_NAME
+MAX_ROUTE_FACETS = 400  # not a setting: a file's route facets are cut here, as py_routes'
+MAX_ROUTE_STEPS = 16 * MAX_ROUTE_FACETS  # not a setting: loops that add no route stop here too
 
 
 class Skip:
@@ -170,9 +183,109 @@ def squash(text: str) -> str:
     return " ".join(text.split())
 
 
+class RouteFacets:
+    """The `http_route` facets of one file, in the order they are added: each named
+    `<METHOD> <path>` with the path as `route_path` writes it, cut at `MAX_ROUTE_NAME`; one
+    name on one line is one facet, and ordinals count from 1. A file keeps its first
+    `MAX_ROUTE_FACETS`, and every loop that adds routes steps through `each`, so the loops of
+    a cross product stop together once the file is full."""
+
+    def __init__(self) -> None:
+        self.facets: list[Facet] = []
+        self._seen: set[tuple[str, int]] = set()
+        self._steps = 0
+
+    @property
+    def full(self) -> bool:
+        """Whether the file takes no more routes: `MAX_ROUTE_FACETS` kept or `MAX_ROUTE_STEPS`
+        taken."""
+        return len(self.facets) >= MAX_ROUTE_FACETS or self._steps >= MAX_ROUTE_STEPS
+
+    def each[T](self, items: Iterable[T]) -> Iterator[T]:
+        """`items` one step apiece, until the file is full."""
+        for item in items:
+            if self.full:
+                return
+            self._steps += 1
+            yield item
+
+    def add(self, method: str, path: str, line: int, confidence: float) -> None:
+        if self.full:
+            return
+        name = f"{method.upper()} {route_path(path[:MAX_ROUTE_PATH])}"[:MAX_ROUTE_NAME]
+        if (name, line) in self._seen:
+            return
+        self._seen.add((name, line))
+        self.facets.append(Facet(FACET_ROUTE, name, len(self.facets) + 1, line, confidence))
+
+
+def arguments(args: Any, kind: str, source: bytes) -> tuple[list[Any], dict[str, Any]]:
+    """The values of an argument list's `kind` children: the positional ones in order, and the
+    named ones (`Route = "…"`, `methods: […]`) by name, the first of each name kept."""
+    positional: list[Any] = []
+    named: dict[str, Any] = {}
+    for arg in args.named_children if args is not None else ():
+        if arg.type != kind or not arg.named_children:
+            continue
+        name = arg.child_by_field_name("name")
+        if name is None:
+            positional.append(arg.named_children[-1])
+        else:
+            named.setdefault(node_text(name, source), arg.named_children[-1])
+    return positional, named
+
+
+def route_join(prefix: str, path: str) -> str:
+    """`path` under `prefix`, cut at `MAX_ROUTE_PATH`; `route_path` settles the slashes."""
+    if not path:
+        return prefix[:MAX_ROUTE_PATH]
+    return f"{prefix[:MAX_ROUTE_PATH]}/{path[:MAX_ROUTE_PATH]}"[:MAX_ROUTE_PATH]
+
+
+def route_path(path: str) -> str:
+    """A route template as a facet names it: one `/` between segments, a leading `/` and no
+    trailing one, `~/` read as `/`, and each parameter written `{name}`, its constraint,
+    default, optional mark and catch-all stars dropped (`{id:int}`, `{id?}`, `{**rest}`,
+    `{id<\\d+>}`, `{page=1}`). Braces inside a constraint nest; an unclosed `{` stays as
+    written."""
+    path = path.strip()
+    if path.startswith("~/"):
+        path = path[1:]
+    out: list[str] = []
+    i, n = 0, len(path)
+    while i < n:
+        start = path.find("{", i)
+        if start < 0:
+            out.append(path[i:])
+            break
+        out.append(path[i:start])
+        end, depth = start, 0
+        while end < n:
+            if path[end] == "{":
+                depth += 1
+            elif path[end] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            end += 1
+        if end == n:
+            out.append(path[start:])
+            break
+        body = path[start + 1 : end].lstrip("*")
+        cut = min((k for k in map(body.find, ":?=<") if k >= 0), default=len(body))
+        out.append(f"{{{body[:cut]}}}")
+        i = end + 1
+    return "/" + "/".join(s for s in "".join(out).split("/") if s)
+
+
 __all__ = [
+    "FACET_ROUTE",
     "KIND_FUNCTION",
     "MAX_DOC",
+    "MAX_ROUTE_FACETS",
+    "MAX_ROUTE_NAME",
+    "MAX_ROUTE_PATH",
+    "MAX_ROUTE_STEPS",
     "MAX_SIGNATURE",
     "SITE_BARE",
     "SITE_CALL",
@@ -181,6 +294,10 @@ __all__ = [
     "SKIP",
     "Frame",
     "LaneWalk",
+    "RouteFacets",
     "Skip",
+    "arguments",
+    "route_join",
+    "route_path",
     "squash",
 ]

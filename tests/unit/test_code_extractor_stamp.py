@@ -117,7 +117,18 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
     "lane_tree.py": (
         "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
         "lang_kotlin.py, lang_swift.py, lang_php.py): declarations, reference sites and "
-        "include specifiers; its rows arrive with its lanes' backfills"
+        "include specifiers, and the route facet collector of cs_routes.py and php_routes.py; "
+        "its rows arrive with its lanes' backfills"
+    ),
+    "cs_routes.py": (
+        "ASP.NET Core attribute routes and minimal-API registrations as `http_route` facets "
+        "of the C# lane (lang_csharp.facets); rows arrive by `loom code backfill "
+        "--languages csharp --embed`, which re-reads every C# file"
+    ),
+    "php_routes.py": (
+        "Laravel route registrations and Symfony route attributes and annotations as "
+        "`http_route` facets of the PHP lane (lang_php.facets); rows arrive by `loom code "
+        "backfill --languages php --embed`, which re-reads every PHP file"
     ),
     "lang_php.py": (
         "PHP types, functions, call sites, `new`, bases, trait uses and use / require "

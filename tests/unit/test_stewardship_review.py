@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.auth import authz
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     OverloadedError,
@@ -38,7 +38,7 @@ from server.operations.base import Role
 from tests.unit import test_stewardship_documents as documents
 from tests.unit.principals import acting_as, principal
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import _row, past_expiry
 from tests.unit.test_stewardship_assign import ANA, BO, NS, ORG, Postgres, _get, _World
 from tests.unit.test_stewardship_assign import world as world  # the table and the grants
 from tests.unit.test_stewardship_documents import library as library  # the documents
@@ -72,7 +72,12 @@ class _Memory:
     async def get_by_key(self, identity: Any, key: str, **kw: Any) -> MemoryRow | None:
         assert kw.get("strong") and kw.get("fresh")
         shared = (identity.user_id, identity.session_id) == ("-", "-")
-        return self.row if self.row is not None and shared and key == self.row.memory_key else None
+        if self.row is None or not shared or key != self.row.memory_key:
+            return None
+        # As the store's keyed read: a row past its expiry is hidden from a read that
+        # asks for none.
+        hidden = not kw.get("include_expired", True) and past_expiry(self.row)
+        return None if hidden else self.row
 
     async def live_revisions(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
         if self.row is None:
@@ -198,6 +203,29 @@ async def test_a_review_of_an_older_hash_is_refused_with_the_current_hash(
     assert memory.verification == "none"
     # The hash the 409 carried records the review of the content as it is now.
     assert (await _review(memory.sha)).state == "current"
+
+
+@pytest.mark.usefixtures("as_ana")
+@pytest.mark.parametrize("result", ["confirmed", "correction_requested"])
+async def test_a_review_that_would_write_to_a_memory_past_its_expiry_is_refused(
+    world: _World, memory: _Memory, result: str
+) -> None:
+    """A memory past its expiry takes no attestation and no revoke: a confirm of it, and
+    another result on one that holds a live attestation, answer the refusal of an item
+    that cannot be reviewed, and no review row follows."""
+    await _assign()
+    if result != "confirmed":
+        await _review(memory.sha)  # the attestation the result would remove
+    assert memory.row is not None
+    memory.row = memory.row.model_copy(
+        update={"expires_at": naive_utc_now() - timedelta(seconds=1)}
+    )
+    before = (list(memory.log), list(_reviews(world)), memory.verification)
+    with pytest.raises(ValidationError) as refused:
+        await _review(memory.sha, result)
+    assert refused.value.message == f"{KEY} is unavailable for review"
+    assert (memory.log, _reviews(world), memory.verification) == before
+    assert before[0] == (["assign"] if result == "confirmed" else ["assign", "attest", "review"])
 
 
 async def test_a_service_account_cannot_review(world: _World, memory: _Memory) -> None:
