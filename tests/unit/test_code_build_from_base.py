@@ -845,6 +845,16 @@ async def test_the_copy_leaves_the_cards_to_the_branch_worker() -> None:
     assert "loom.code_summaries" not in [t.table for t in seed_tables()]
 
 
+async def test_the_copy_carries_the_contract_facets_with_the_test_facets() -> None:
+    """`code_contract_facets` holds per-file rows keyed like `code_test_facets`: a branch
+    built from a base serves the base's contract facts for the files it copied."""
+    from server.code.store.index.seed_copy import seed_tables
+
+    tables = [t.table for t in seed_tables()]
+    assert "loom.code_test_facets" in tables
+    assert "loom.code_contract_facets" in tables
+
+
 async def test_the_copy_does_not_carry_the_bases_unindexable_map(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

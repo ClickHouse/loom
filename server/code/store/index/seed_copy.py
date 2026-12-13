@@ -34,6 +34,7 @@ GRAPH: tuple[SeedTable, ...] = (
     SeedTable("loom.code_call_sites_unresolved"),
     SeedTable("loom.code_caller_guards"),
     SeedTable("loom.code_test_facets"),
+    SeedTable("loom.code_contract_facets"),
 )
 
 
