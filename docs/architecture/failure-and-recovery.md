@@ -75,7 +75,7 @@ refused. `memory.reindex` stops embedding its page a minute before the deadline 
 with a minute or less left does not start it and answers 504. A page it stops writes the
 memories embedded by then and answers a `next_cursor` at the last memory it embedded or
 left out, so the next call goes on from there instead of failing the same page again; one
-that decided none answers 504.
+that neither embedded nor left out a memory answers 504.
 
 Three writes are not held to the deadline (`write_deadline.lifted`):
 
