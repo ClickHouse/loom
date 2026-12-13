@@ -636,16 +636,18 @@ async def test_unified_search_runs_memory_only_and_names_the_rest(client, me, ch
 
 async def test_ask_context_only_from_as_of_set(client, me, ch_client) -> None:
     """The answer is written from the hits of the search at K: the fake model echoes
-    its prompt, which holds the text of then and no text recorded after K."""
+    its prompt, which holds the text of then and no text recorded after K. It names the
+    version of the cited key it was written from, the one a run reports as relied on."""
     now = _now()
     t1 = now - _h(3)
-    _put(ch_client, me, "plan", "the launch ships on Tuesday from Berlin", t1)
+    then = _put(ch_client, me, "plan", "the launch ships on Tuesday from Berlin", t1)
     _put(ch_client, me, "plan", "the rollout moved to Friday in Lisbon", now - _h(1), created_at=t1)
     _put(ch_client, me, "new", "the launch party is in Madrid", now - _h(1))
     r = await _call(client, me, "memory.ask", "when does the launch ship", known_as_of=now - _h(2))
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["source"] == "synthesized" and out["memory_keys"] == ["plan"]
+    assert then > 0 and out["memory_key_versions"] == [str(then)]
     assert "Tuesday from Berlin" in out["answer"]
     assert "Lisbon" not in str(out) and "Madrid" not in str(out)
     assert out["coverage"]["todays"] == ["ranking", "vectors", "access"]

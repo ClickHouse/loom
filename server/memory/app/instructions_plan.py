@@ -6,9 +6,10 @@ names the target. The plan reads the memories tagged for the repository in up to
 namespaces, keeps the decided rules a person stated (`_judge`), ranks them by the days they
 were served in the last two weeks, then reinforcement, then recency, and drops the ones a
 file the client loads at session start already states. It rewrites a line Loom wrote
-earlier whose memory changed, removes one whose memory went away, and marks a line that
-already states a rule with that rule's marker. Rules close in meaning to a file line are
-listed, not added: an embedding cannot tell a paraphrase from a contradiction.
+earlier whose memory changed, removes one whose memory went away or is out of date (a PR
+or issue its text calls unfinished merged or closed since), and marks a line that already
+states a rule with that rule's marker. Rules close in meaning to a file line are listed,
+not added: an embedding cannot tell a paraphrase from a contradiction.
 
 It writes nothing. The answer is line edits of the target as received, the new text and a
 diff; the client applies them to its own file while that file still hashes to
@@ -48,9 +49,11 @@ from server.memory.api.models_instructions import (
     RefusalReason,
 )
 from server.memory.app.conflicts import _resolve_threshold
+from server.memory.app.event_ref_reads import marked_memories
 from server.memory.app.instruction_hide import BOTH, CLIENT_BIT, client_mask
 from server.memory.app.instructions import normalise_repo, resolve_namespaces
 from server.memory.domain import served_label
+from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.instruction_lines import (
     NIL_ID,
     REDACTED,
@@ -110,8 +113,21 @@ _SKILL_COMMAND = (
     "loom skill save --from-memory {target} --namespace {namespace} --name <name> "
     "--description '<when to use it>'"
 )
+# The refusal detail of a memory whose namespace's out-of-date check could not be read.
+_OUT_OF_DATE_UNREAD = "out-of-date check unavailable; run the plan again"
+# The X3 cause of a failed out-of-date read, by exception class name, so the memory app
+# needs no import from the code domain (`RegistryUnread`); any other failure reads
+# "the check could not be read".
+_OOD_CAUSE = {
+    "RegistryUnread": "the server has not read its repository list since it started",
+    "IncompleteRead": "too many event references to check",
+}
 
 Key = tuple[str, str]  # (namespace, memory_id)
+
+
+class IncompleteRead(Exception):
+    """The out-of-date read came back full: a memory it left out may be out of date too."""
 
 
 def _gap(feature: str, cause: str, fix: str) -> str:
@@ -138,6 +154,11 @@ class _Files:
     @property
     def old_text(self) -> str:
         return self.texts.get(self.target, "")
+
+    def editable(self, path: str, index: int) -> bool:
+        """Whether the plan edits line `index` of `path`: a target line outside a generated
+        block, which `loom instructions sync` rewrites from its source."""
+        return path == self.target and index not in self.docs[path].generated
 
 
 def _read_files(input: InstructionsPlanInput) -> _Files:
@@ -371,6 +392,10 @@ class _Planner:
         self.rewritten: set[str] = set()
         self.start_lines: list[_FileLine] = []
         self.thresholds: dict[tuple[str, str], float] = {}
+        # The flag of each out-of-date memory the plan read, and the namespaces whose
+        # out-of-date check was read (or had nothing to check).
+        self.out_of_date: dict[Key, EventFlag] = {}
+        self.out_of_date_read: set[str] = set()
 
     # -- 1. find the repository's memories
 
@@ -561,6 +586,47 @@ class _Planner:
         with traced("instructions.heads"):
             self.heads |= await memory_rows_by_identity_keys(keys, include_tombstoned=True)
 
+    async def read_out_of_date(self) -> None:
+        """Which named, pool and cited memories are out of date: one read per namespace
+        that holds any, side by side. A namespace whose read failed stays out of
+        `out_of_date_read`: nothing from it is added, rewritten or removed as out of date,
+        an `unavailable` line names it, and the note `out_of_date_unread` lets a CI plan
+        write nothing."""
+        by_namespace: dict[str, list[_Memory]] = {ns: [] for ns in self.namespaces}
+        for memory in [
+            *(m for _, m in self.named),
+            *self.pool,
+            *(c.memory for c in self.cited),
+        ]:
+            by_namespace.setdefault(memory.namespace, []).append(memory)
+        groups = {ns: memories for ns, memories in by_namespace.items() if memories}
+        # A namespace with nothing to check is read: nothing in it can be out of date.
+        self.out_of_date_read = set(self.namespaces) - groups.keys()
+        with traced("instructions.out_of_date"):
+            results = await asyncio.gather(
+                *(_out_of_date(self.org, ns, memories) for ns, memories in groups.items())
+            )
+        for ns, flags, cause in results:
+            if flags is None:
+                self.out.unavailable.append(
+                    _gap(
+                        "out-of-date check",
+                        cause,
+                        f"run the plan again in a minute (rules from {ns} were left out)",
+                    )
+                )
+                continue
+            self.out_of_date_read.add(ns)
+            self.out_of_date.update(((ns, memory_id), flag) for memory_id, flag in flags.items())
+        if len(self.out_of_date_read) < len(self.namespaces):
+            self.out.notes.append("out_of_date_unread")
+
+    def _out_of_date_words(self, memory: _Memory) -> str:
+        """The label of an out-of-date memory, such as `out of date: PR #812 merged
+        2026-12-09`; empty for any other."""
+        flag = self.out_of_date.get(memory.key)
+        return f"out of date: {phrase(flag)}" if flag is not None else ""
+
     # -- 4. which memories may become rules
 
     def judge_all(self) -> None:
@@ -630,6 +696,10 @@ class _Planner:
             return "declined", ""
         if len(self.by_id12[id12(memory.memory_id)]) > 1:
             return "id_prefix_collision", ""
+        if memory.namespace not in self.out_of_date_read:
+            return "out_of_date", _OUT_OF_DATE_UNREAD
+        if words := self._out_of_date_words(memory):
+            return "out_of_date", words
         return None
 
     def _count_refusal(self, reason: str, head: MemoryRow | None) -> None:
@@ -648,20 +718,24 @@ class _Planner:
 
     def plan_cited(self) -> None:
         """For each cited line, from facts about its memory only: remove the line of a
-        memory that went away, rewrite the line of one that changed, else leave it (the
-        file wins on wording). Only target lines are edited; the others are listed with
+        memory that went away or is out of date, rewrite the line of one that changed,
+        else leave it (the file wins on wording). A line whose namespace's out-of-date
+        check could not be read is neither removed as out of date nor rewritten. Only
+        target lines outside a generated block are edited; the others are listed with
         `applied` false."""
         for cited in self.cited:
             head = self.heads.get(cited.memory.identity)
             ref = self.refs.get(cited.memory.key)
             line_text = self.files.docs[cited.path].lines[cited.index]
-            applied = cited.path == self.files.target
-            reason = _removal(cited.memory, head)
+            applied = self.files.editable(cited.path, cited.index)
+            reason = _removal(cited.memory, head) or self._out_of_date_words(cited.memory)
             if reason:
                 # A reviewer kept this line when a Loom PR proposed removing it.
                 if ref is None or ref.state != "kept" or ref.content_sha8 != cited.sha8:
                     self._remove(cited, line_text, reason, applied=applied)
                 continue
+            if cited.memory.namespace not in self.out_of_date_read:
+                continue  # a rewrite writes the memory's text, which may be out of date
             assert head is not None  # `_removal` answers for a missing head
             read = _reading(head)
             sha8 = read.sha[:8]
@@ -806,12 +880,12 @@ class _Planner:
             self.out.updated.append(entry)
 
     def _stated_in_file(self, rule: _Rule, hit: _FileLine) -> None:
-        """A startup line states the rule: mark it in place when it is a target line the
-        server saw whole and no marker ends it yet."""
+        """A startup line states the rule: mark it in place when it is an editable target line
+        the server saw whole and no marker ends it yet."""
         self.scanned.already_stated += 1
         line_text = self.files.docs[hit.path].lines[hit.index]
         markable = (
-            hit.path == self.files.target
+            self.files.editable(hit.path, hit.index)
             and REDACTED not in line_text
             and not ends_with_marker(line_text)
             and hit.index not in self.edits.mark
@@ -995,6 +1069,32 @@ class _Planner:
         return "all_stated"
 
 
+async def _out_of_date(
+    org: str, ns: str, memories: Sequence[_Memory]
+) -> tuple[str, dict[str, EventFlag] | None, str]:
+    """(ns, {memory_id: flag} for the out-of-date memories among `memories`, ""), or
+    (ns, None, the cause in words) when the check could not be read. `marked_memories`
+    applies the caller's read gate on code namespaces, so a caller who may not read the
+    repository's code namespace gets no flag."""
+    ids = {m.memory_id for m in memories}
+    try:
+        marked, lower = await marked_memories(
+            org,
+            ns,
+            keys=tuple(sorted({m.memory_key for m in memories})),
+            # One past what `where` can keep, so the walk never stops early.
+            limit=len(ids) + 1,
+            # The keys match every identity of the namespace; only these memories count.
+            where=lambda head: str(head["mid"]) in ids,
+        )
+        if lower:  # the refs read came back full: a memory it left out proves nothing
+            raise IncompleteRead("over 10,000 event references")
+    except Exception as e:  # noqa: BLE001 — the out-of-date check must not fail the plan
+        degradations.partial(_PLAN, "out_of_date_unread", e)
+        return ns, None, _OOD_CAUSE.get(type(e).__name__, "the check could not be read")
+    return ns, {str(m.head["mid"]): m.flag for m in marked}, ""
+
+
 def _removal(memory: _Memory, head: MemoryRow | None) -> str:
     """Why a cited line goes, in words, from a fact about its memory; "" when it stays."""
     if head is None or _gone(memory, head):
@@ -1070,6 +1170,7 @@ async def _plan(p: _Planner) -> InstructionsPlanOutput:
     await p.rank()
     p.find_cited()
     await p.read_heads()
+    await p.read_out_of_date()
     p.judge_all()
     p.plan_cited()
     batch = p.select()

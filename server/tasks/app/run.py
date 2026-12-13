@@ -21,7 +21,7 @@ import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -65,7 +65,7 @@ from server.tasks.api.models_run import (
 )
 from server.tasks.app import run_as_served
 from server.tasks.domain.budgets import budgets_exceeded
-from server.tasks.domain.reliance import Reliance, Reported, reliance
+from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -115,7 +115,7 @@ def _metadata_json(meta: dict[str, Any]) -> str:
     text = _dumps(meta)
     keys = meta.get("recalled_keys")
     if len(text) > _METADATA_LIMIT and isinstance(keys, list):
-        # Drop the last recalled keys first: the marker below keeps four keys only
+        # Drop the last recalled keys first: the marker below keeps a few keys only
         # (`_kept_when_cut`).
         over = len(text) - _METADATA_LIMIT
         kept = list(keys)
@@ -128,18 +128,25 @@ def _metadata_json(meta: dict[str, Any]) -> str:
 
 
 def _kept_when_cut(meta: dict[str, Any]) -> dict[str, Any]:
-    """The four keys a cut metadata keeps: `implicit` and `subject`, by which a
-    session's run is found and closed, `retain` when it holds a mode, the one a close
-    applied and a row a deferred extraction inserts under the run later takes, and
-    `session_run` in its session-run form, which ties a run to the reads of the session
-    it was opened in. Every other key goes, `role` and `recalled_keys` included, which
-    the server also reads from the row."""
+    """The keys a cut metadata keeps: `implicit` and `subject`, by which a session's run
+    is found and closed, `retain` when it holds a mode, the one a close applied and a row
+    a deferred extraction inserts under the run later takes, `session_run` in its
+    session-run form, which ties a run to the reads of the session it was opened in, and
+    a coding plugin's off-the-record mark (`off_record`, `off_record_spans`), by which
+    run.list never folds the run. Every other key goes, `role` and `recalled_keys`
+    included, which the server also reads from the row."""
     kept: dict[str, Any] = {k: meta[k] for k in ("implicit", "subject") if k in meta}
     # A begin stores the client's own `retain`, of any size: only a mode is kept.
     if meta.get(RETAIN) in run_retention.RETAIN_MODES:
         kept[RETAIN] = meta[RETAIN]
     if session_run := session_run_of(meta):
         kept[SESSION_RUN] = session_run
+    # The mark only in the shapes the plugin sends (a bool is no span count).
+    if meta.get("off_record") is True:
+        kept["off_record"] = True
+    spans = meta.get("off_record_spans")
+    if type(spans) is int and 0 <= spans <= 1000:
+        kept["off_record_spans"] = spans
     return kept
 
 
@@ -210,11 +217,24 @@ def _row_to_model(r: RunLedgerRow) -> RunRow:
         grade_ref=str(r.get("grade_ref") or ""),
         graded_at=_iso(r.get("graded_at")),
         memories_used=[str(k) for k in (r.get("memories_used") or [])],
+        used_versions=_versions_text(r),
         memories_written=[str(k) for k in (r.get("memories_written") or [])],
         metadata=_parse_metadata(r.get("metadata")),
         budget_usd=float(r.get("budget_usd") or 0.0),
         budget_seconds=int(r.get("budget_seconds") or 0),
     )
+
+
+def _report(r: RunLedgerRow) -> list[Reported]:
+    """The report the run row `r` stores: its keys, each with the version named for it."""
+    return reported_entries(r.get("memories_used") or [], r.get("used_versions") or [])
+
+
+def _versions_text(r: RunLedgerRow) -> list[str]:
+    """The versions of the stored report as decimal text, one for each key; empty when
+    the report names none."""
+    versions = [entry.version for entry in _report(r)]
+    return [str(version) for version in versions] if any(versions) else []
 
 
 def _merge_recalled(existing: Any, incoming: Any, cap: int = 500) -> list[str]:
@@ -599,6 +619,7 @@ async def _open_run(
         "final_response": "",
         "confidence": 0.0,
         "memories_used": [],
+        "used_versions": [],
         "memories_written": [],
         # A re-sent begin keeps a grade the run already has.
         **_grade_columns(existing),
@@ -628,15 +649,29 @@ async def _open_run(
 @dataclass(frozen=True, slots=True)
 class _UsageCredit:
     """What crediting the relied-on memories did: the keys that resolve to a
-    live memory (the ledger keeps only those), their rows, and the usage
-    events written per kind."""
+    live memory (the ledger keeps only those), the version the report named for each
+    (`_kept_versions`), their rows, and the usage events written per kind."""
 
     used_keys: list[str]
     id_rows: list[dict[str, Any]]
+    used_versions: list[int] = field(default_factory=list)
     used: int = 0
     evidence: int = 0
     harm: int = 0
     undelivered: int = 0
+
+
+def _kept_versions(input: RunCompleteInput, kept: list[str]) -> list[int]:
+    """The version the request named for each key of `kept`, the keys a close stores: 0
+    for a key it named none for, and no list when no kept key has one. A version stays
+    with its key whatever the close dropped around it: the request's two lists are
+    read as pairs, by the stripped key, and a key sent twice keeps its first version."""
+    named: dict[str, int] = {}
+    if input.used_versions:
+        for key, version in zip(input.memories_used, input.used_versions, strict=True):
+            named.setdefault(key.strip(), int(version))
+    versions = [named.get(key, 0) for key in kept]
+    return versions if any(versions) else []
 
 
 async def _credit_used(
@@ -720,6 +755,7 @@ async def _credit_used(
     return _UsageCredit(
         used_keys=used_keys,
         id_rows=id_rows,
+        used_versions=_kept_versions(input, used_keys),
         used=used_applied,
         evidence=evidence_applied,
         harm=harm_applied,
@@ -742,6 +778,14 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"run {input.run_id!r} not found in {input.org}/{input.namespace}; "
             "call run.begin first",
             run_id=input.run_id,
+        )
+    # After the run was found in the caller's scope: the refusal says nothing to a
+    # caller that scope would refuse. Before any write.
+    if input.used_versions and len(input.used_versions) != len(input.memories_used):
+        raise ValidationError(
+            f"used_versions has {len(input.used_versions)} entries for "
+            f"{len(input.memories_used)} memories_used: send one version for each key, "
+            "0 for unknown"
         )
     return await _complete(ch, input, existing)
 
@@ -837,6 +881,7 @@ async def _complete(
             "final_response": input.final_response,
             "confidence": float(input.confidence),
             "memories_used": used_keys,
+            "used_versions": credit.used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
         }
@@ -1412,7 +1457,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     if is_request_run_id(input.run_id):
         return _no_reliance(input.namespace)
     ch = get_client()
-    reported: list[str] = []
+    reported: list[Reported] = []
     kept = True
     if input.request_id:
         label = runs_store.request_label(input.request_id)
@@ -1420,7 +1465,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
         if existing is None:
             return _no_reliance(input.namespace)
-        reported = [str(k) for k in (existing.get("memories_used") or [])]
+        reported = _report(existing)
         # A run label is a client's own value, and the stored session run can be a
         # client's too (`session_run_of`): a label chooses which receipts are listed,
         # never whose, inside the namespaces its caller named and may read, and the
@@ -1436,7 +1481,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         )
     if input.keys:
         wanted = set(input.keys)
-        reported = [key for key in reported if key in wanted]
+        reported = [entry for entry in reported if entry.key in wanted]
     served, truncated = await runs_store.receipted_items(
         ch,
         input.org,
@@ -1455,7 +1500,7 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
         )
         if not held:
             return _no_reliance(input.namespace)
-    items = reliance(served, [Reported(key) for key in reported], input.namespace)
+    items = reliance(served, reported, input.namespace)
     content = None
     if input.include_content:
         truncated = truncated or len(items) > run_as_served.CONTENT_ITEMS
@@ -1507,6 +1552,7 @@ def _reliance_item(item: Reliance, content: run_as_served.Content | None) -> Run
         state=item.state,
         revisions=revisions,
         last_served_at=_iso(item.last_served),
+        reported_version=str(item.reported_version or ""),
         now=now,
     )
 
@@ -1529,9 +1575,9 @@ async def handle_run_list(input: RunListInput) -> RunListOutput:
     # The memory-activity fold is a filter, not a client-side slice, so `limit` counts
     # visible runs.
     if input.memory_activity == "with":
-        where.append("(notEmpty(memories_used) OR notEmpty(memories_written))")
+        where.append(runs_store.MEMORY_ACTIVE)
     elif input.memory_activity == "without":
-        where.append("(empty(memories_used) AND empty(memories_written))")
+        where.append(runs_store.HOLLOW)
     # A grader pages the runs it has not graded yet. A curator pass is not one of them.
     if input.grade == "ungraded":
         where += ["grade = ''", runs_store.NOT_A_CURATOR_ROW]
@@ -1675,6 +1721,7 @@ def _curator_row(
         "final_response": "",
         "confidence": 0.0,
         "memories_used": [],
+        "used_versions": [],
         "memories_written": [],
         "metadata": _dumps(metadata),
         "version": PASS_VERSION_BASE + time.time_ns(),

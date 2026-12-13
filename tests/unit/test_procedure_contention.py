@@ -1,6 +1,8 @@
 """A procedure write that other writers of its row beat on every attempt answers the
 retryable 503 `ADMISSION_CONTENDED`. Each attempt is refused by its precondition before
-it stores a version, so the same call can be sent again."""
+it stores a version, so the same call can be sent again. Under the Postgres memory
+authority a write that gives up before its commit answers the same; a contention raised
+after the commit, with the version stored, is not retryable."""
 
 from __future__ import annotations
 
@@ -18,8 +20,9 @@ from server.memory.api.models_procedure import ProcedureEvolveInput, ProcedureRe
 from server.memory.api.ops_procedure import procedure_evolve, procedure_revise
 from server.memory.app.procedure_evolve import handle_procedure_evolve, handle_procedure_revise
 from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
-from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
 from server.operations.base import Operation
+from server.settings import settings
 from tests.unit.test_procedure_found_identity import (
     _ASKED,
     KEY,
@@ -33,6 +36,8 @@ AT = ("reader", "-", "-")
 LONGER = _graph("a", "b", "verify")
 # What each lost attempt waits, the sixth before the error: a quarter second more each time.
 WAITS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5]
+# The passes a write makes under the Postgres memory authority before it gives up.
+ROUNDS = 3
 
 
 def _raced(
@@ -93,6 +98,76 @@ def test_six_lost_writes_answer_the_retryable_503(
     assert "verify" not in body["message"] and "when shipping" not in body["message"]
     # Six attempts, each conditioned on a fresh read, a longer wait after each; no version.
     assert attempts == ["moved"] * 6 and waits == WAITS and landed == []
+
+
+def _gives_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[list[str], list[int], list[float], list[Any]]:
+    """The Postgres memory authority, where the head of the procedure's key moves under
+    every pass of a write with its hash unchanged, as a pin, a lock or a status mark
+    moves it: the precondition holds and the commit's recheck sends the pass back, until
+    the write gives up through the rounds of `_memory_set_phases`. Answers the hash each
+    attempted write was conditioned on, the passes made, the waits and the writes that
+    landed."""
+    attempts, waits, landed = _raced(monkeypatch, SHA)
+    passes: list[int] = []
+
+    async def _once(inp: Any, **_: Any) -> Any:
+        passes.append(1)
+        raise HeadMoved()
+
+    async def _set(inp: Any) -> Any:
+        attempts.append(inp.if_match_sha256)
+        return await memory_write._memory_set_phases(inp)
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_admission_rounds", ROUNDS)
+    monkeypatch.setattr(memory_write, "_memory_set_once", _once)
+    monkeypatch.setattr(memory_write, "handle_memory_set", _set)
+    return attempts, passes, waits, landed
+
+
+@pytest.mark.parametrize("op", [procedure_revise, procedure_evolve], ids=lambda op: op.name)
+def test_a_write_that_gives_up_before_its_commit_answers_the_retryable_503(
+    monkeypatch: pytest.MonkeyPatch, op: Operation
+) -> None:
+    """Fails when a write that gave up before its commit under the Postgres memory
+    authority, having stored no version, is answered as a 503 a client does not send
+    again: when the rounds raise the error a follow-up after the commit raises too, or
+    when the helper leaves the give-up unmarked. Fails too when the helper tries the
+    write again: the rounds bound how long a namespace's admissions queue."""
+    attempts, passes, waits, landed = _gives_up(monkeypatch)
+    with pytest.raises(AdmissionContendedError) as lost:
+        asyncio.run(_call(op))
+    status, body = _answered(lost.value, op)
+    assert (status, body["code"], body["category"]) == (503, "ADMISSION_CONTENDED", "capacity")
+    assert body["retryable"] is True and body["retry_after_s"] == 1
+    # One attempt of every round and no second one, no wait; no version.
+    assert attempts == [SHA] and len(passes) == ROUNDS and waits == [] and landed == []
+
+
+@pytest.mark.parametrize("op", [procedure_revise, procedure_evolve], ids=lambda op: op.name)
+def test_a_contention_raised_after_the_commit_is_raised_as_it_came(
+    monkeypatch: pytest.MonkeyPatch, op: Operation
+) -> None:
+    """Fails when every `ADMISSION_CONTENDED` of the write is marked retryable or tried
+    again: the mark on a conflicting peer runs after the commit and raises the same code
+    with the procedure's version stored, so the same call sent again is not the same
+    write."""
+    _, waits, _ = _raced(monkeypatch, SHA)
+    after_commit = AdmissionContendedError("the memory changed while it was read")
+    attempts: list[Any] = []
+
+    async def _set(inp: Any) -> Any:
+        attempts.append(inp)
+        raise after_commit
+
+    monkeypatch.setattr(memory_write, "handle_memory_set", _set)
+    with pytest.raises(AdmissionContendedError) as raised:
+        asyncio.run(_call(op))
+    status, body = _answered(raised.value, op)
+    assert raised.value is after_commit and len(attempts) == 1 and waits == []
+    assert (status, body["code"], body["retryable"]) == (503, "ADMISSION_CONTENDED", False)
 
 
 def test_a_write_that_lands_on_the_sixth_attempt_answers_its_version(

@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "./IconButton";
-import { isPublicationPending, PUBLICATION_PENDING, writeWarning } from "../lib/errors";
-import { errorRequestId } from "../lib/format";
+import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId } from "../lib/errors";
 
 /**
  * Transient notifications.

@@ -36,6 +36,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
+import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
@@ -77,7 +78,8 @@ async function main() {
   const payload = await readStdinJson();
   const sessionId = String(payload.session_id || "");
   const transcript = String(payload.transcript_path || "");
-  if (!sessionId) {
+  // The note reads the whole session, so one that ever went off the record writes none.
+  if (!sessionId || offView(payload).everOff) {
     scheduleExit(0);
     return;
   }

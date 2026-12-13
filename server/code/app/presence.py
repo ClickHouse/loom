@@ -33,10 +33,10 @@ from typing import Any
 
 from server.code.api.models_grep import CodeGrepInput, CodeGrepOutput
 from server.code.api.models_symbol import CodeSymbolInput, CodeSymbolOutput
+from server.code.app.search_fanout import fanout_cap
 from server.observability import degradations
 from server.settings import settings
 
-MAX_NAMESPACES = 8
 VERDICTS = ("present", "absent", "unknown")
 
 # ns -> (single-op output or None, as_of block, wall ms, error or None)
@@ -133,7 +133,7 @@ def _namespaces_of(inp: Any) -> list[str]:
 def check_cap(op: str, namespaces: list[str]) -> None:
     from server.core.errors import ValidationError
 
-    cap = max(1, min(MAX_NAMESPACES, int(settings.code_search_fanout_max_namespaces)))
+    cap = fanout_cap()
     if len(namespaces) > cap:
         raise ValidationError(
             f"{op}: {len(namespaces)} namespaces exceed this deployment's fan-out cap of {cap}"

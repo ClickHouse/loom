@@ -102,8 +102,10 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     rules, profile = _split(plugin)
     assert profile == _split(full)[1]
     rules = rules.strip()
-    # 320 for the two sentences, and the clause that says what a listed skill is for.
-    assert len(rules) <= 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) and "\n" not in rules
+    # 320 for the two sentences, the clause that says what a listed skill is for, and the
+    # sentence on a switch no hook answered.
+    budget = 320 + len(mcp_primer._PLUGIN_SKILLS_CLAUSE) + len(mcp_primer._PLUGIN_SWITCH_SENTENCE)
+    assert len(rules) <= budget and "\n" not in rules
     for part in (
         "Loom's code tools search and read unchanged indexed code and tests",
         "`loom_search` recalls saved memory",
@@ -135,6 +137,25 @@ def test_a_plugin_connection_gets_one_paragraph_and_the_profile(
     assert text.endswith(
         " No default namespace: pass `namespace` (`code-a`, `mem-b`) on memory and tracker calls."
     )
+
+
+def test_plugin_primer_says_an_unconfirmed_switch_did_not_apply() -> None:
+    """A `loom:` switch is applied by the plugin's prompt hook, which answers it in the
+    session. Fails when the agent on a memory plane of a plugin connection is not told
+    that a switch with no such answer did not take effect and why (Codex runs a hook only
+    once it is trusted; a plugin older than the switches answers none), or when the code
+    plane, which holds no memory, is told it."""
+    sentence = mcp_primer._PLUGIN_SWITCH_SENTENCE.strip()
+    for profile, said in (("plugin", True), ("plugin-memory", True), ("plugin-code", False)):
+        text = asyncio.run(
+            mcp_primer._initialize_instructions(object(), "coding", schema_profile=profile)
+        )
+        assert (sentence in _split(text)[0]) is said, (profile, text)
+    assert "did not take effect" in sentence
+    assert "(`/hooks`)" in sentence and "the plugin is too old" in sentence
+    # The cue is text, not a line: under Codex an answer follows the hook's lead ("Reply
+    # with this line, word for word, …: Loom: back on the record; nothing changed…").
+    assert 'text starting "Loom:" or "Loom could not"' in sentence
 
 
 @pytest.mark.parametrize(

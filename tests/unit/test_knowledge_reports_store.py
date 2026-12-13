@@ -1,13 +1,18 @@
 """loom.knowledge_reports statements: a change reads the report head with sequential
 consistency and writes the next version synchronously, so a writer on another replica
-never checks its expected version against a stale head."""
+never checks its expected version against a stale head. The read of the open
+missing-knowledge reports runs on clickhouse-local."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 from typing import Any
 
+import pytest
+
 from server.knowledge.store import reports as reports_store
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 
 class _CH:
@@ -119,6 +124,81 @@ def test_oldest_first_orders_by_filing_time() -> None:
         assert f"FROM {reports_store.TABLE} FINAL" in sql
         assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
         assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+
+
+def _filed(namespace: str, n: int, **over: Any) -> str:
+    """One report row as a VALUES tuple: `missing`, `open`, no target, filed on minute `n`."""
+    row = {"org": "o", "kind": "missing", "state": "open", "target_kind": "", **over}
+    return (
+        f"('{row['org']}', '{namespace}', 'r{n:03d}', 1, '{row['kind']}', '{row['state']}', "
+        f"'{row['target_kind']}', 'problem {n}', toDateTime64('2030-01-01 00:00:00', 3) + {n * 60})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_missing_report_window_rotates_by_day_in_one_namespace(tmp_path: Any) -> None:
+    """Fails when the window is the oldest reports alone, so reports behind ten no
+    document answers are never read; when the day is read inside the statement, so two
+    reads of one day differ or a test cannot fix it; or when a predicate of the range is
+    dropped, so a report of another org, namespace, kind or state, or one with a target,
+    is read as a question."""
+    mine = [_filed("ns", n) for n in range(30)]
+    others = [
+        _filed("other", 100),
+        _filed("ns", 101, org="p"),
+        _filed("ns", 102, kind="incorrect"),
+        _filed("ns", 103, kind="outdated"),
+        _filed("ns", 104, target_kind="memory"),
+        _filed("ns", 105, state="needs_evidence"),
+        _filed("ns", 106, state="resolved"),
+        _filed("ns", 107, state="dismissed"),
+    ]
+    run(
+        [
+            ddl("knowledge_reports"),
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, "
+            "state, target_kind, problem, created_at) VALUES " + ", ".join(mine + others),
+            # A report taken since it was filed is read at its latest version.
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind, "
+            "state, target_kind, problem, created_at) VALUES "
+            + _filed("ns", 0).replace(", 1, 'missing', 'open'", ", 2, 'missing', 'taken'")
+            + ", "
+            + _filed("ns", 1).replace(", 1, 'missing', 'open'", ", 2, 'missing', 'resolved'"),
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+
+    class _Kept(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            self.sql.append(sql)
+            return run([], sql, params, path=tmp_path)
+
+    ch = _Kept()
+
+    def window(day: date) -> list[str]:
+        rows = asyncio.run(reports_store.open_missing("o", "ns", day, 10, ch=ch))
+        assert [set(r) for r in rows] == [{"report_id", "problem", "created_at"}] * len(rows)
+        return [str(r["report_id"]) for r in rows]
+
+    first, second = window(date(2030, 3, 1)), window(date(2030, 3, 2))
+    eligible = {f"r{n:03d}" for n in range(30)} - {"r001"}
+    for read in (first, second):
+        assert len(read) == 10 and set(read) <= eligible
+        # Oldest filed first: the ids are numbered in filing order.
+        assert read == sorted(read)
+    # Two days give two windows, and neither is the ten oldest.
+    assert set(first) != set(second)
+    oldest = sorted(eligible)[:10]
+    assert first != oldest and second != oldest
+    # The day is bound: the same day reads the same reports.
+    assert window(date(2030, 3, 1)) == first
+    for sql in ch.sql:
+        assert "{day:Date}" in sql and "today()" not in sql and "now()" not in sql
+        assert sql.endswith("SETTINGS select_sequential_consistency = 1")
+    # Another namespace reads its own report and none of these.
+    other = asyncio.run(reports_store.open_missing("o", "other", date(2030, 3, 1), 10, ch=ch))
+    assert [(r["report_id"], r["problem"]) for r in other] == [("r100", "problem 100")]
 
 
 class _Sent(_CH):

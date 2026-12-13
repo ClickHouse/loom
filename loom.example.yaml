@@ -687,6 +687,15 @@ settings:
   # Seconds between recovery worker passes while there is work. [restart]
   # embedding_worker_interval_seconds: 5
 
+  # Stubs one recovery worker pass embeds, and the memories its orphan scans read.
+  # [live]
+  # embedding_worker_batch_size: 100
+
+  # Embedding calls one recovery worker pass has in flight (1: one at a time), each for
+  # one org's stubs; an org with more than a pass's stubs over this value is split up.
+  # [live]
+  # embedding_worker_concurrency: 1
+
   # Sleep after an idle embedding recovery pass (nothing to embed);
   # `embedding_worker_interval_seconds` resumes once a pass writes a row. [restart]
   # embedding_worker_idle_interval_seconds: 30
@@ -1179,8 +1188,9 @@ settings:
   # (code.repo.remove), which only deletes. [restart]
   # code_intel_enabled: true
 
-  # Maximum render attempts for code.map and orientation context packs when the indexed
-  # head advances; at least 1. Exhaustion returns a retryable overload. [restart]
+  # Attempts of a head-stable build (code.map, orientation context packs) when the
+  # indexed head advances during it; at least 1. Exhaustion returns a retryable
+  # overload. [restart]
   # code_map_render_attempts: 3
 
   # code.test_gate run recipes (LOOM_CODE_TEST_GATE_RUN_TEMPLATES): JSON list of
@@ -2297,8 +2307,9 @@ settings:
   # Seconds a memoised response, and a cursor's stored pool, stay replayable. [restart]
   # code_search_memo_ttl_s: 1800
 
-  # Max bytes of a response the memo stores; a larger one is not memoised. 0 = no cap.
-  # [restart]
+  # Max bytes of a response the memo stores, and of a per-commit payload
+  # loom.code_commit_cache stores; a larger one is not stored there (a per-commit
+  # payload stays in the process cache). 0 = no cap. [restart]
   # code_search_memo_max_payload_bytes: 200000
 
   # Seconds the BM25 corpus statistics (term df, chunk count, mean length) are cached
@@ -3193,11 +3204,13 @@ settings:
   # counted, so a burst of abstentions cannot pile up background reads. [live]
   # knowledge_gaps_max_in_flight: 256
 
-  # Namespaces one pass groups, at most: the ones never built first, then the ones whose
-  # latest build is oldest, so when more than this qualify, each still gets a turn. Each
-  # is rebuilt once every ceil(qualifying / this) passes: keep that many intervals and
-  # pass deadlines, plus one of each (a restart can add an interval), within a build's
-  # 7-day life (a pass's `waiting` counts the ones it left for later). [live]
+  # Namespaces one pass groups, at most. The ones that qualify (at least
+  # knowledge_gaps_min_askers distinct askers in the window, or a live gap) come first,
+  # in the order of their last turn, so when more than this qualify, each still gets a
+  # turn. Each is rebuilt once every ceil(qualifying / this) passes: keep that many
+  # intervals and pass deadlines, plus one of each (a restart can add an interval),
+  # within a build's 7-day life (a pass's `waiting` counts the ones it left for later).
+  # [live]
   # knowledge_gaps_max_namespaces: 500
 
   # --- query-history definitions ---
@@ -4172,6 +4185,22 @@ settings:
   # [restart]
   # entity_extract_recent_seconds: 7200
 
+  # Rows one entity extraction pass works on: the recent rows first, then backlog keys.
+  # [live]
+  # entity_extract_pass_rows: 40
+
+  # Values one entity extraction model call carries at most, all of one namespace, user
+  # and session. [live]
+  # entity_extract_call_rows: 20
+
+  # Entity extraction model calls one pass has in flight at once. [live]
+  # entity_extract_call_concurrency: 1
+
+  # Seconds an entity extraction pass may run before the supervisor cancels it; it sends
+  # no new group of values to the model in the second half and cuts the calls still
+  # running at three quarters. 0 = four intervals, kept between 60 and 900 s. [restart]
+  # entity_extract_max_pass_seconds: 0.0
+
   # --- dedup and expiry ---
 
   # Bulk-path exact dedup. "session" = a byte-identical value is skipped only under the
@@ -4538,6 +4567,16 @@ settings:
   # queue nobody is deciding, not a page. A decision whose keys hold more pending
   # proposals than this is refused with a 422. [live]
   # memory_proposals_scan_cap: 2000
+
+  # Days a session memory waiting for its writer's review (capture review) is kept once
+  # it has been offered to them; older offered ones are rejected as `expired` at the
+  # writer's next capture. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_ttl_days: 14
+
+  # Offered session memories one writer keeps waiting in a namespace: past it the oldest
+  # are rejected as `backlog` at the next capture, and past three times it the oldest of
+  # all waiting ones. A deployment setting, not a namespace one. [live]
+  # memory_capture_proposal_cap: 30
 
   # Seconds the entity vocabulary of a namespace's summaries is cached for the summary
   # read leg. [live]
@@ -5625,8 +5664,9 @@ settings:
   # otel_metrics_export_interval_s: 60
 
   # Most series per metric; past it, new attribute sets join one `otel.metric.overflow`
-  # series. loom.requests and loom.request.duration need operations x 3 transports x 3
-  # status classes; loom.request.errors error codes x 3 transports x 2. [restart]
+  # series. loom.request.duration needs operations x 3 transports x 3 status classes,
+  # loom.requests x 4 (ok within its budget or over it, client, server);
+  # loom.request.errors error codes x 3 transports x 2. [restart]
   # otel_metrics_cardinality_limit: 20000
 
   # Delta temporality for counters and histograms (an idle synchronous series writes no

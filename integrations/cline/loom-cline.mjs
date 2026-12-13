@@ -21,6 +21,7 @@ import {
   redactHead,
   resolveToken,
 } from "../claude-code-plugin/lib/loom-client.mjs";
+import { RECALLED_TAG } from "../claude-code-plugin/lib/prompt-recall.mjs";
 import { resolveIndexedRepo } from "../claude-code-plugin/lib/repo-scope.mjs";
 import { readSessionState, writeSessionState } from "../claude-code-plugin/lib/tmp-state.mjs";
 
@@ -79,15 +80,21 @@ export function contextOf(stdout) {
   return text;
 }
 
-/** The primer without its conversation-recording line (`recordingPrimerLine`, the one
- *  `# Loom: ` line `renderPrimer` ends with): it speaks of the plugin's Stop hook, which
- *  Cline does not run. Only a last line of that shape goes; recalled text stays whole. */
+/** The primer without its conversation-recording line (`recordingPrimerLine`): it speaks
+ *  of the plugin's Stop hook, which Cline does not run. `renderPrimer` puts that line after
+ *  the recalled data and before any attention section, so the last line of its shape after
+ *  the recalled block's end goes, with the blank line before it; recalled text stays whole. */
 export function withoutRecordingLine(text) {
   const lines = String(text || "")
     .trimEnd()
     .split("\n");
-  const last = lines[lines.length - 1] || "";
-  if (last.startsWith("# Loom: ") && last.includes("loom_conversation_append")) lines.pop();
+  for (let i = lines.length - 1; i >= 0 && !lines[i].startsWith(`</${RECALLED_TAG}`); i--) {
+    if (lines[i].startsWith("# Loom: ") && lines[i].includes("loom_conversation_append")) {
+      const from = i > 0 && lines[i - 1] === "" ? i - 1 : i;
+      lines.splice(from, i - from + 1);
+      break;
+    }
+  }
   return lines.join("\n").trim();
 }
 

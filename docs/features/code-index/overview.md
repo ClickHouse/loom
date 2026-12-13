@@ -150,11 +150,15 @@ still gets file-level impact.
 | Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
 | Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
 | Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
+| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
+| Other source languages (PHP, Scala, Dart, Elixir, Zig, Clojure, …)                     | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -168,8 +172,40 @@ on for an existing namespace):
 | `LOOM_CODE_HOST_ISLANDS`          | off     | Dockerfile, Makefile, Jenkinsfile and CI YAML jobs become symbols |
 
 `code.coverage` reports what one namespace holds per language and tier. Read it before
-trusting callers or impact for a language. Adding a language:
-[adding language support](../../development/adding-language-support.md).
+trusting callers or impact for a language. Each language row carries `tier`: `compiler`,
+`fast` or `text_search_only`. `text_languages` names the source languages present only as
+text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
+symbol or caller does. A language read as text before this build parsed it is listed as
+"(not re-read yet)", and its `next_step` is the command that re-reads it. Adding a
+language: [adding language support](../../development/adding-language-support.md).
+
+A C# `using` names a namespace and a Swift `import` names a module, not a file, so
+neither lane records import edges. A C# partial class is one symbol per file that
+declares it, and each holds only the members its own file declares. A Swift extension is
+a symbol of its own, of kind `type_extension`, under the name of the type it extends: its
+members read as the type's, and its protocol conformances inherit from it. An extension in
+another file holds only the members that file declares. A construction or a conformance
+never binds to an extension, so `Date()` in a repository that extends `Date` names no
+repository symbol.
+
+A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
+or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
+a Java class has an include edge to its `.java` file. In a project that leaves its common
+root package out of its directories, as Kotlin recommends for pure Kotlin code
+(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
+package names the file whose path leaves it out the same way. A test's import of a main
+class names no file, and an import of a top-level function names a file only when the file
+is named after the function. An extension function is a member of its receiver type
+(`String::slug`), a companion object's members are members of its class, and code outside
+every definition, such as a Gradle script's top level, calls from no unit.
+
+**After upgrading** to a build with a new language lane, files indexed before the lane
+existed stay text until re-read. Run
+`loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
+namespace (an operator command,
+[code index operations](../../operations/code-index-operations.md)), for C#
+`--languages csharp`, for Kotlin `--languages kotlin` and for Swift `--languages swift`;
+`code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 
@@ -204,9 +240,15 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>`, list `?toolset=coding`, and
-  redirect whole-file reads and tree-wide greps in an indexed checkout to these ops.
-  Files the session modified are read locally.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding`.
+  In an indexed checkout their code hook, by default, refuses two kinds of call with
+  the index's answer: a whole-file read of a file over 800 lines, with the file's
+  declarations, and a one-file grep for a symbol, with its definition, once per symbol
+  per session; targeted reads, tree-wide greps, files with uncommitted changes or that
+  git does not track, and any call the index does not answer in full run locally. With
+  `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
+  declarations in its span, at most twice per file per session. The index holds merged
+  commits, never uncommitted or unpushed work.
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each
@@ -350,6 +392,7 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [operations.md](operations.md): every `code.*` op by task
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
+- [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

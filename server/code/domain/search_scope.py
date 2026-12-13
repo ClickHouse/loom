@@ -49,6 +49,8 @@ LANG_EXTENSIONS: dict[str, tuple[str, ...]] = {
     "rust": (".rs",),
     "java": (".java",),
     "kotlin": (".kt", ".kts"),
+    "csharp": (".cs",),
+    "swift": (".swift",),
     "sql": (".sql",),
     "sh": (".sh", ".bash", ".zsh"),
     "md": (".md", ".markdown"),

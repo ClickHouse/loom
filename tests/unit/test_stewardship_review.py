@@ -91,8 +91,9 @@ class _Memory:
         ]
 
     async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        # The verify handler's fence reads the head's versions before it inserts over them.
-        if "PREWHERE" not in sql or self.row is None:
+        # The verify handler's fence reads the head's versions before it inserts over them;
+        # the refusal policy read, which uses PREWHERE too, lists nothing.
+        if "PREWHERE" not in sql or "loom.memory_refusals" in sql or self.row is None:
             return []
         return [build_memory_version_row(self.row)]
 

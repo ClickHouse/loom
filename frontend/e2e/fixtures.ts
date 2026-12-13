@@ -464,6 +464,26 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   ];
 }
 
+/** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
+ *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
+ *  see, counted. */
+export function repoGroupsFixture(): Record<string, unknown>[] {
+  return [
+    {
+      repo_group: "clickhouse-releases",
+      members: ["code-clickhouse", "code-clickhouse-25-8", "code-clickhouse-25-7"],
+      description: "The trunk and the supported release branches",
+      readable: false,
+      maintainer: false,
+      unreadable: ["code-clickhouse-25-7"],
+      hidden_members: 1,
+      not_indexed: 0,
+      version: 1,
+      updated_at: "2026-09-16T00:00:00+00:00",
+    },
+  ];
+}
+
 /** One document source on the trunk's namespace, as `knowledge.source.list` writes it:
  *  its last turn synced and left one file unconverted. */
 export function knowledgeSourcesFixture(): Record<string, unknown>[] {
@@ -890,6 +910,8 @@ export interface InstallOptions {
   savedNamespace?: string | null;
   /** Answer `code.repos` with these rows (joins flip their standing). Default: none. */
   codeRepos?: CodeRepoFixture[];
+  /** Answer `code.repo_group.list` with these groups. Default: none. */
+  repoGroups?: Record<string, unknown>[];
   /** Answer `memory.list` with this many rows, each carrying a ~600-character preview — a
    *  render-budget fixture. Default: the empty list. */
   memoryRows?: number;
@@ -1193,6 +1215,8 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
         return json({ repos: projectRows(codeRepos, body, "namespace") });
+      case "/v1/code.repo_group.list":
+        return json({ groups: options.repoGroups ?? [] });
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.

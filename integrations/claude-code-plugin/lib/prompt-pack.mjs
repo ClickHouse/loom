@@ -56,6 +56,17 @@ export function shouldRecall(prompt, asksMemory) {
   return !SELF_CONTAINED_RE.test(query) && !CHAT_RE.test(query);
 }
 
+// A prompt that asks about past sessions ("why did we drop Redis", "last time the deploy
+// failed", "have we tried pnpm"): its recall also asks for past-session turns. "why did I"
+// is no cue: "why did I get this error" asks about the present. Nor is "the last time",
+// a noun ("store the last time the user logged in"). The server drops these words from a
+// cue's query (HISTORY_CUE_WORDS, server/knowledge/domain/session_refs.py), and its unit
+// test reads them from this pattern.
+export const HISTORY_CUE_RE =
+  /\bwhy did we\b|\bwhat did (?:we|i) (?:decide|agree|settle|conclude)(?: on)? about\b|(?<!\bthe )\blast time\b|\bin (?:a|an|the|our) (?:previous|earlier|past|prior|last) (?:session|conversation|chat)\b|\bhave (?:we|i) (?:ever )?(?:seen|tried|discussed)\b/i;
+// The same pattern for every cue in a text, to remove them all.
+const EVERY_HISTORY_CUE_RE = new RegExp(HISTORY_CUE_RE.source, "gi");
+
 const MEMORY_QUERY_RES = [
   /\b(?:did|have) (?:we|i) (?:decide|choose|say|save)\b|\bcite (?:the )?saved (?:decision|memory|preference)\b|^(?:remember|recall (?:our|my)|save (?:this|that) (?:fact|decision))\b/i,
   /^(?:recall|retrieve|find|show(?: me)?) (?:(?:the|my|our) )?(?:saved|recorded) (?:decisions?|memor(?:y|ies)|preferences?|conventions?|lessons?)\b/i,
@@ -66,6 +77,19 @@ export function memoryRequested(prompt) {
   const query = searchQuery(prompt);
   return MEMORY_QUERY_RES.some((pattern) => pattern.test(query));
 }
+
+/** Whether the prompt's request asks about past sessions (HISTORY_CUE_RE). */
+export function historyCue(prompt) {
+  return HISTORY_CUE_RE.test(searchQuery(prompt));
+}
+
+/** The search text of a prompt that asks about past sessions: its request without the
+ *  cue phrases, which say when, not what. "" when no word is left. */
+export function historyQuery(prompt) {
+  const rest = searchQuery(prompt).replace(EVERY_HISTORY_CUE_RE, " ").replace(/\s+/g, " ").trim();
+  return /[\p{L}\p{N}]/u.test(rest) ? rest : "";
+}
+
 const NAME = "`?([A-Za-z_]\\w*(?:(?:::|\\.)[A-Za-z_]\\w*)*)`?";
 const END_NAME = "(?=\\s|[?,;]|:(?!:)|\\.(?:\\s|$)|$)";
 const DEFINITION_RES = [

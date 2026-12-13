@@ -141,10 +141,16 @@ async def readable_subset(
     return readable, skipped
 
 
+def fanout_cap() -> int:
+    """The most namespaces one call fans out to: `MAX_NAMESPACES`, lowered by the
+    deployment's `code_search_fanout_max_namespaces`."""
+    return max(1, min(MAX_NAMESPACES, int(settings.code_search_fanout_max_namespaces)))
+
+
 def validate(inp: CodeSearchInput, namespaces: list[str]) -> None:
     from server.core.errors import ValidationError
 
-    cap = max(1, min(MAX_NAMESPACES, int(settings.code_search_fanout_max_namespaces)))
+    cap = fanout_cap()
     if len(namespaces) > cap:
         raise ValidationError(
             f"code.search: {len(namespaces)} namespaces exceed this deployment's fan-out "
