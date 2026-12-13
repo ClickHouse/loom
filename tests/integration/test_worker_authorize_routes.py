@@ -1464,17 +1464,17 @@ async def test_a_person_erased_inside_the_ten_minutes_links_nothing(
     assert await world.accounts(pg_conn) == {}
 
 
-async def _ended_after_the_code_was_sent(world: _World, monkeypatch: pytest.MonkeyPatch) -> str:
-    """A finish that ended once the worker had stored the token, with none of its
-    cleanup run: the connection. The worker holds the token and the account's row is
-    the link's, inactive with its deadline ahead."""
+async def _link_not_completed(world: _World, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A link that did not complete and ran no cleanup: the connection. The worker
+    holds the token and the account's row is the link's, inactive with its deadline
+    ahead."""
     from server.knowledge.app import mcp_worker_authorize
 
-    async def ended(write: Coroutine[Any, Any, None], *, name: str) -> None:
+    async def no_cleanup(write: Coroutine[Any, Any, None], *, name: str) -> None:
         write.close()
 
     task, connection = await _held(world, _FINISH)
-    monkeypatch.setattr(mcp_worker_authorize, "finish_cleanup", ended)
+    monkeypatch.setattr(mcp_worker_authorize, "finish_cleanup", no_cleanup)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1494,16 +1494,16 @@ async def _past_the_deadline(world: _World, conn: Connection) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_finish_that_ended_after_the_code_was_sent_is_undone_by_the_pass(
+async def test_a_link_that_did_not_complete_is_undone_by_the_pass(
     world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The row written before the code was sent names the connection after its finish
-    ended: once the link's deadline has passed, the pass has the worker delete the token
-    and removes the row."""
+    """The row written before the code was sent names the connection of a link that did
+    not complete: once the link's deadline has passed, the pass has the worker delete
+    the token and removes the row."""
     from server.knowledge.app import mcp_worker_credentials as credentials
     from server.knowledge.workers import worker_account_links
 
-    connection = await _ended_after_the_code_was_sent(world, monkeypatch)
+    connection = await _link_not_completed(world, monkeypatch)
     assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
     (left,) = (await world.link_seconds(pg_conn)).values()
     assert left is not None and left > 0
@@ -1531,7 +1531,7 @@ async def test_an_undo_the_worker_does_not_confirm_records_the_connection(
     from server.core.ch import get_client
     from server.knowledge.app import mcp_worker_credentials as credentials
 
-    connection = await _ended_after_the_code_was_sent(world, monkeypatch)
+    connection = await _link_not_completed(world, monkeypatch)
     await _past_the_deadline(world, pg_conn)
     if answer == "refused":
         world.worker.refusing = {_REVOKE: (10**6, 503)}
@@ -1570,7 +1570,7 @@ async def test_an_undo_whose_audit_row_is_not_written_keeps_the_row(
     from server.knowledge.app import mcp_worker_credentials as credentials
     from server.observability import audit
 
-    connection = await _ended_after_the_code_was_sent(world, monkeypatch)
+    connection = await _link_not_completed(world, monkeypatch)
     await _past_the_deadline(world, pg_conn)
     world.worker.revocation = "kept"
     emit = audit.emit
@@ -1601,7 +1601,7 @@ async def test_a_pass_asks_nobody_while_configured_routes_are_not_loaded(
     from server.knowledge.app import mcp_worker_runtime as runtime
     from server.settings import settings
 
-    connection = await _ended_after_the_code_was_sent(world, monkeypatch)
+    connection = await _link_not_completed(world, monkeypatch)
     monkeypatch.setattr(runtime, "_routes", None)
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/etc/loom/routes.json")
     assert await credentials.undo_expired_links() == 0
@@ -1623,7 +1623,7 @@ async def test_a_pass_in_a_deployment_with_no_routes_file_records_the_connection
     from server.knowledge.app import mcp_worker_runtime as runtime
     from server.settings import settings
 
-    connection = await _ended_after_the_code_was_sent(world, monkeypatch)
+    connection = await _link_not_completed(world, monkeypatch)
     await _past_the_deadline(world, pg_conn)
     monkeypatch.setattr(runtime, "_routes", None)
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "")
