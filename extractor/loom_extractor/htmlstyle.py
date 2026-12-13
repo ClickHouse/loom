@@ -2,10 +2,11 @@
 shows, and the styles its text reads under, its own over its ancestors'.
 
 An element's own styles are read once, at its start tag (`declared`): a `hidden`
-attribute (not `until-found`) unless an inline `display` shows the element,
-`display:none`, `opacity:0`, `visibility`, a zero font size (that of `font-size` or a
-`font` shorthand, whichever is declared last), its colour, fill and outline, its
-background, and a background clipped to its text. An element whose `role` is
+attribute (not `until-found`) or an element HTML's own stylesheet hides (`datalist`,
+`noembed`, `noframes`, `rp`, a `dialog` without `open`), unless an inline `display`
+shows the element, `display:none`, `opacity:0`, `visibility`, a zero font size (that
+of `font-size` or a `font` shorthand, whichever is declared last), its colour, fill
+and outline, its background, and a background clipped to its text. An element whose `role` is
 `tabpanel` keeps its own `hidden`, `display` and `visibility` from hiding it (an
 inactive tab). Over its parent's styles they give the element's (`Css.child`), which
 say why its text is hidden (`Css.reason`): text whose fill is transparent or under
@@ -50,6 +51,9 @@ _BACKGROUND = _BGCOLOR - {"marquee"}  # the elements whose `background` attribut
 # a dialog, and the form controls that hold text. A link keeps its parent's background.
 _OWN_COLOR = frozenset({"a", "button", "dialog", "mark", "select", "textarea"})
 _OWN_BACKGROUND = _OWN_COLOR - {"a"}
+# The elements that hold text and HTML's own stylesheet sets to `display: none`, as it
+# does a `dialog` without `open`; an inline `display` shows them.
+_UNDISPLAYED = frozenset({"datalist", "noembed", "noframes", "rp"})
 # The `display` values that show an element over HTML's own `[hidden] { display: none }`;
 # `none`, `revert` and a value CSS drops leave it hidden.
 _SHOWN = frozenset(
@@ -120,7 +124,8 @@ class Declared:
 def declared(tag: str, attrs: dict[str, str]) -> Declared | None:
     """What `tag` with `attrs` sets; None when nothing that changes whether text shows."""
     browser = tag in _OWN_COLOR and (tag != "a" or "href" in attrs)
-    if not browser and attrs.keys().isdisjoint(STYLED):
+    undisplayed = tag in _UNDISPLAYED or (tag == "dialog" and "open" not in attrs)
+    if not (browser or undisplayed) and attrs.keys().isdisjoint(STYLED):
         return None
     style = inline_style(attrs.get("style", ""))
     panel = "tabpanel" in attrs.get("role", "").lower().split()
@@ -128,7 +133,7 @@ def declared(tag: str, attrs: dict[str, str]) -> Declared | None:
     fill = style.get("-webkit-text-fill-color")
     outlined, stroke = _stroke(style)
     return Declared(
-        absolute=_absolute(attrs, style, panel),
+        absolute=_absolute(attrs, style, panel, undisplayed),
         invisible=_invisible(style.get("visibility"), panel),
         zero_size=_zero_size(style),
         color=_color(style, legacy, browser),
@@ -140,14 +145,15 @@ def declared(tag: str, attrs: dict[str, str]) -> Declared | None:
     )
 
 
-def _absolute(attrs: dict[str, str], style: dict[str, str], panel: bool) -> str:
-    """Why the element and all it holds are hidden, '' when they are not."""
+def _absolute(attrs: dict[str, str], style: dict[str, str], panel: bool, undisplayed: bool) -> str:
+    """Why the element and all it holds are hidden, '' when they are not; `undisplayed`
+    when HTML's own stylesheet does not display it."""
     # HTML matches `until-found` exactly: any other value, spaced too, hides
     hidden = "hidden" in attrs and attrs["hidden"].lower() != "until-found"
     display = style.get("display")
     if hidden and not panel and not _shows(display):
         return "hidden_attribute"
-    if display == "none" and not panel:
+    if (display == "none" or (undisplayed and not _shows(display))) and not panel:
         return "display_none"
     opacity = number(style.get("opacity", "1"))
     return "opacity_zero" if opacity is not None and opacity <= 0 else ""

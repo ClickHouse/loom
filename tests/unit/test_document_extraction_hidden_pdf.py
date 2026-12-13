@@ -5,7 +5,11 @@ whose drawing could not be read whole, which leaves the file not checked."""
 
 from __future__ import annotations
 
+from io import BytesIO
+
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import NameObject
 
 from loom_extractor import extract, ocr, pdffile
 from loom_extractor import pdflayout as layout
@@ -270,6 +274,20 @@ def test_tesseract_style_scan_zero_marks() -> None:
     assert not _hidden(a) and words in "\n".join(_shown(a))
     assert a.attrs["hidden_checked"] is True and a.coverage.complete
     assert "images_unread" not in a.attrs and "ocr_pages" not in a.attrs
+
+
+def test_a_scan_whose_size_is_an_indirect_object_keeps_its_text_layer() -> None:
+    # `/Width 9 0 R` is legal PDF: the size is read through the reference
+    words = "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG AND RUNS INTO THE WOODS AGAIN"
+    page = _draw(0, 0, 612, 792) + _layer(40, 740, 50, words)
+    writer = PdfWriter(clone_from=BytesIO(laid_out_pdf([page], image=_image(1700, 2200))))
+    image = writer.pages[0]["/Resources"]["/XObject"]["/Im1"]
+    for key in ("/Width", "/Height"):
+        image[NameObject(key)] = writer._add_object(image[key])
+    out = BytesIO()
+    writer.write(out)
+    a = extract(out.getvalue(), "scan.pdf")
+    assert not _hidden(a) and words in "\n".join(_shown(a))
 
 
 def test_a_stamped_scan_keeps_its_text_layer() -> None:

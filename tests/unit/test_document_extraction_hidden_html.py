@@ -372,6 +372,24 @@ def test_background_image_makes_background_unknown() -> None:
     ]
 
 
+def test_elements_html_does_not_display_are_hidden_unless_an_inline_display_shows_them() -> None:
+    page = (
+        "<p>Shown</p><dialog>closed</dialog><dialog open><p>open</p></dialog>"
+        "<p><datalist><option>listed</option></datalist></p><p><noembed>noembed</noembed></p>"
+        "<p><noframes>noframes</noframes></p><p><ruby>base<rp>(</rp><rt>top</rt></ruby></p>"
+        '<p><rp style="display:inline">shown rp</rp></p>'
+    )
+    a = _html(page)
+    assert _shown(a) == ["Shown", "open", "basetop", "shown rp"]
+    assert _hidden(a) == [
+        ("closed", "display_none"),
+        ("listed", "display_none"),
+        ("noembed", "display_none"),
+        ("noframes", "display_none"),
+        ("(", "display_none"),
+    ]
+
+
 def test_aria_hidden_and_details_are_text() -> None:
     page = '<p aria-hidden="true">decorative</p><details><summary>More</summary><p>closed body</p></details>'
     a = _html(page)
@@ -486,7 +504,8 @@ def test_an_element_html_ends_stops_showing_what_follows_it() -> None:
     }
     ends = [
         "<p {shows}>Intro<table><tr><td>secret</td></tr></table>",
-        *(f"<p {{shows}}>Intro<{t}>secret</{t}>" for t in ("li", "dd", "dt", "center", "dialog")),
+        *(f"<p {{shows}}>Intro<{t}>secret</{t}>" for t in ("li", "dd", "dt", "center")),
+        "<p {shows}>Intro<dialog open>secret</dialog>",
         *(
             f"<p {{shows}}>Intro<{t}>secret</{t}>"
             for t in ("dir", "listing", "search", "summary", "xmp")
@@ -494,7 +513,7 @@ def test_an_element_html_ends_stops_showing_what_follows_it() -> None:
         "<h1 {shows}>Intro<h2>secret",
         "<h1 {shows}>Intro</h2>secret",
         "<button {shows}>Intro<button>secret",
-        "<ruby>base<rp {shows}>Intro<rt>secret</ruby>",
+        "<ruby>base<rt {shows}>Intro<rt>secret</ruby>",
     ]
     for parent, shows, reason in hiding.values():
         for end in ends:

@@ -560,9 +560,11 @@ all it holds, a text box it anchors included. The paragraph mark's properties hi
 
 **HTML.** The `hidden` attribute hides an element unless its value is exactly `until-found` (the browser's find shows
 it) or an inline `display` shows the element: HTML hides it with its own `[hidden] { display: none }`, which an inline
-style overrides, while `revert` and a value CSS drops leave it hidden. `display:none`, `opacity:0` and `hidden` hide the
-whole subtree; a descendant's `visibility:visible` shows it again under `visibility:hidden` or `collapse`, and a
-descendant's own absolute size under a zero font size (one relative to a zero size, `2em` or `150%`, stays zero). The
+style overrides, while `revert` and a value CSS drops leave it hidden. The elements that hold text and HTML's own
+stylesheet does not display (`datalist`, `noembed`, `noframes`, `rp`, a `dialog` without `open`) are hidden as
+`display:none` on the same terms. `display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's
+`visibility:visible` shows it again under `visibility:hidden` or `collapse`, and a descendant's own absolute size
+under a zero font size (one relative to a zero size, `2em` or `150%`, stays zero). The
 size is that of `font-size` or of a `font` shorthand (`font:0/0 a`), whichever is declared last. Text is judged in the
 colour that fills it: a `-webkit-text-fill-color`, else its `color`, set inline or by a `<font color>` or `<body text>`
 read as HTML reads those attributes (`fff` is #0f0f0f). Text a `-webkit-text-stroke` of some width outlines is hidden

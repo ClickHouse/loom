@@ -29,7 +29,8 @@ background (its highlight, its shading, its paragraph's, its table cell's or its
 table's, the page colour when the settings show it, else white). A shading
 paints its fill under a clear pattern and its colour when solid; under any other
 pattern, or in a text box, whose fill is not read, text is not judged by colour.
-A table style's shading is not read. A run's properties resolve as Word resolves
+In a table whose style shades, a cell with no shading of its own is not judged by
+colour: which cells the style shades is not read. A run's properties resolve as Word resolves
 them: its own, then its character style's chain, its paragraph style's (the
 default style's for a paragraph that names none) and the document defaults,
 `w:vanish` a toggle between styles. The artifact says it checked the file

@@ -574,10 +574,10 @@ class Picture:
 
 
 def _dimension(d: Any, *keys: str) -> int:
-    """The first of `keys` an image's dictionary holds as a positive whole number;
-    else 0."""
+    """The first of `keys` an image's dictionary holds as a positive whole number,
+    read through an indirect reference; else 0."""
     for key in keys:
-        v = d.get(key)
+        v = d[key] if key in d else None  # indexing resolves a reference, `get` does not
         if isinstance(v, int) and not isinstance(v, bool) and v > 0:
             return int(v)
     return 0
