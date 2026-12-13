@@ -5,8 +5,9 @@ member's edit leaves its container's own print while its member print moves.
 
 A defect these fail on: a body edit read as a signature change (or the reverse), a
 comment, layout or rename that changes the head, a docstring edit that marks a section,
-a container whose own print moves with every member, and a constructor read as a
-container."""
+a container whose own print moves with every member, a constructor read as a container,
+an inline Rust module read as a leaf, and an unparsed declaration of a name whose edit
+leaves the name's head and docstring-blind prints."""
 
 from __future__ import annotations
 
@@ -127,6 +128,35 @@ def test_a_docstring_only_edit_keeps_the_docstring_blind_print() -> None:
     assert was.doc_blind_hash != code.doc_blind_hash
 
 
+def test_an_unparsed_declaration_beside_a_parsed_one_moves_the_names_prints() -> None:
+    """The index names `charge` on its `def` line and on a line the parser finds no
+    declaration of it on: an edit of that one's code moves the head and the
+    docstring-blind print of the name, so it never reads as a docstring-only change."""
+    from types import SimpleNamespace
+
+    from server.code.domain.definitions import definitions
+
+    def joined(src: str) -> Definition:
+        symbols = [
+            SimpleNamespace(
+                id=f"s{start}",
+                name="charge",
+                qualified_name="a::charge",
+                kind="function",
+                start_line=start,
+                end_line=start + 1,
+            )
+            for start in (1, 4)
+        ]
+        return definitions("a.py", src.encode(), symbols)[0]
+
+    parsed = 'def charge(card):\n    """Charges."""\n'
+    was = joined(parsed + "\nhelper = 1\nhelper += 1\n")
+    now = joined(parsed + "\nhelper = 1\nhelper += 2\n")
+    assert was.body_hash != now.body_hash
+    assert was.doc_blind_hash != now.doc_blind_hash and was.sig_hash != now.sig_hash
+
+
 _CLASS = (
     "class Invoice(Base):\n    rate = 2\n\n    def total(self):\n        return {total}\n\n"
     "    def tax(self):\n        return 1\n"
@@ -144,6 +174,20 @@ def test_a_members_edit_keeps_its_containers_own_print_and_moves_its_member_prin
     assert moved == {"total"}
     rebased = _one("a.py", _CLASS.format(total="1").replace("(Base)", "(Other)"), "a::Invoice")
     assert rebased.own_hash != was.own_hash
+
+
+def test_a_rust_modules_member_edit_keeps_its_own_print() -> None:
+    """`mod_item` is a container: an inline module follows its own items and the members
+    a section cites, not every member."""
+    src = "mod billing {{\n    pub fn charge(x: u32) -> u32 {{\n        x + {n}\n    }}\n\n" + (
+        "    pub fn refund(x: u32) -> u32 {{\n        x\n    }}\n}}\n"
+    )
+    was = _one("a.rs", src.format(n=1), "crate::a::billing")
+    now = _one("a.rs", src.format(n=2), "crate::a::billing")
+    assert was.own_hash and was.own_hash == now.own_hash
+    assert [n for n, _ in was.member_prints] == ["charge", "refund"]
+    assert was.member_prints[0] != now.member_prints[0]
+    assert was.member_prints[1] == now.member_prints[1]
 
 
 def test_a_leaf_has_no_own_print() -> None:

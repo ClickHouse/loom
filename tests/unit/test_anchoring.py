@@ -580,6 +580,18 @@ async def test_every_row_a_write_plans_carries_the_writers_actor(world: _World) 
     assert {r["actor"] for r in plan.anchors} | {plan.parse["actor"]} == {"ada"}
 
 
+def test_only_a_repository_document_names_the_commit_its_close_records() -> None:
+    """The mirror writes the commit that last changed the file into its metadata; a
+    person who writes the same keys names no commit and no author."""
+    from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
+
+    meta = json.dumps({"repo_commit_changed": "c" * 40, "repo_commit_author": "eve"})
+    person = _doc("# Guide\n").model_copy(update={"metadata": meta})
+    mirrored = person.model_copy(update={"actor": REPO_DOCUMENTS_ACTOR})
+    closes = [anchoring.close_of(row, row.actor, T0) for row in (person, mirrored)]
+    assert [(c.commit, c.commit_author) for c in closes] == [("", ""), ("c" * 40, "eve")]
+
+
 async def test_a_document_without_anchors_reads_no_stored_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

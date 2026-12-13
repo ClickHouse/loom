@@ -300,10 +300,6 @@ def mark_of(row: Mapping[str, Any]) -> Mark:
     )
 
 
-def identity_of(row: Mapping[str, Any]) -> DocIdentity:
-    return DocIdentity(str(row["agent"]), str(row["user_id"]), str(row["session_id"]))
-
-
 async def open_of_documents(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[Mark]]:

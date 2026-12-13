@@ -308,6 +308,13 @@ class Member(NamedTuple):
     own: str = ""
     members: tuple[tuple[str, str], ...] = ()
 
+    @classmethod
+    def unparsed(cls, hashed: str, shown: str) -> Member:
+        """A declaration the parser cannot single out: its whole text stands for its head
+        and its docstring-blind print, so any edit of it moves both, also beside parsed
+        declarations of its name."""
+        return cls(hashed, NO_SHAPE, shown, signature=hashed, doc_blind=hashed)
+
 
 class Prints(NamedTuple):
     """A definition's fingerprints, and the text the judge reads of it. `signature`,
@@ -597,7 +604,7 @@ class Declarations:
         indent = self.source[self.source.rfind(b"\n", 0, start) + 1 : start]
         shown = conditions + (indent.decode() if indent.isspace() else "") + own
         if found is None:
-            return Member(_guarded(guard, own), NO_SHAPE, shown)
+            return Member.unparsed(_guarded(guard, own), shown)
         tokens = self._tokens(at, found[0])
         hashed = _guarded(guard, _hashed(tokens))
         shape = self._shape(found, name, guard, tokens) if shapes else NO_SHAPE
@@ -865,11 +872,15 @@ CONTAINER_KINDS = frozenset(
 )
 
 
+# the words a container's node type holds: its kind, or `mod` (Rust's `mod_item`)
+_CONTAINER_WORDS = CONTAINER_KINDS | {"mod"}
+
+
 def _is_container(decl: Any) -> bool:
     """A declaration node of a container kind: one of its type's words is the kind
-    (`class_definition`, `impl_item`, `abstract_class_declaration`), so a
+    (`class_definition`, `impl_item`, `mod_item`, `abstract_class_declaration`), so a
     `constructor_declaration` is not one."""
-    return not CONTAINER_KINDS.isdisjoint(decl.type.split("_"))
+    return not _CONTAINER_WORDS.isdisjoint(decl.type.split("_"))
 
 
 def _guarded(guard: str, text: str) -> str:

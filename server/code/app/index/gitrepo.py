@@ -1285,17 +1285,19 @@ async def last_commits(
             "--no-renames",
             f"--format=%x1e{_COMMIT_FORMAT}",
             "--name-only",
+            "-z",
             rng,
             "--",
             *part,
         )
+        # each block: the commit line, a NUL, a newline, then each name NUL-terminated
         for block in text.split("\x1e"):
-            head_line, _, names = block.partition("\n")
+            head_line, _, names = block.partition("\0")
             ref = _commit_ref(head_line.strip())
             if ref is None:
                 continue
             ranked = CommitRef(ref.sha, ref.author, ref.time, ranks.get(ref.sha, 0))
-            for name in names.splitlines():
+            for name in names.removeprefix("\n").split("\0"):
                 if name and name not in out:
                     out[name] = ranked
     return out

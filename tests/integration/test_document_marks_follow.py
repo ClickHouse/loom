@@ -1,13 +1,14 @@
 """Document marks end to end against a live ClickHouse: a real git repository is indexed
 commit by commit, a document anchored to its code is written in process, and the
 `code_doc_anchors` follow pass marks the section when its code is renamed, its body or
-signature changes, and flags it returned when the code comes back. A commit that changes
-only comments, whitespace or a docstring, or a section rewritten before the pass reached
-its commit, raises nothing; a host without the repository's mirror skips it. A move
-carries an open mark and the anchors' commits to the arrival, a delete closes the marks
-and a restore reopens them with the anchors. A waited `code.refresh` answers once the
-mark of the commit it indexed is written, and every column of the rows a pass writes
-reads back as built.
+signature changes or it is deleted, and flags it returned when the code comes back. A
+section anchoring a class is marked by an edit of a method it cites, not of one it does
+not. A commit that changes only comments, whitespace, layout, a docstring or a JSDoc
+comment, or a section rewritten before the pass reached its commit, raises nothing; a
+host without the repository's mirror skips it. A move carries an open mark and the
+anchors' commits to the arrival, a delete closes the marks and a restore reopens them
+with the anchors. A waited `code.refresh` answers once the mark of the commit it indexed
+is written, and every column of the rows a pass writes reads back as built.
 
 The repository's own guide, brought over by the documents leg, is marked by a push that
 changes its code alone, and not by one that also fixes its section (FR-10): a squash
@@ -130,6 +131,89 @@ async def test_whitespace_comment_and_docstring_commits_raise_no_mark(indexed: A
     await indexed.commit({BILLING: commented.replace("Charge the card.", "Charge it once.")})
     await indexed.follow()
     assert await indexed.marks() == {}
+
+
+INVOICE = "src/invoice.py"
+INVOICE_CODE = """class Invoice:
+    def total(self, amount):
+        return amount + 1
+
+    def tax(self, amount):
+        return amount
+"""
+
+
+async def test_a_class_anchor_marks_an_edit_of_a_method_its_section_cites_alone(
+    indexed: Anchored,
+) -> None:
+    """The section anchors the class and cites its `total`: an edit of `tax` raises
+    nothing, an edit of `total` a body change on the class anchor."""
+    await indexed.commit({INVOICE: INVOICE_CODE})
+    await indexed.write(
+        "# Guide\n\n## Invoices\n\n<!-- loom:covers src/invoice.py#Invoice -->\n\n"
+        "Call `total` on an invoice.\n"
+    )
+    await indexed.follow()
+    assert await indexed.marks() == {}
+    taxed = INVOICE_CODE.replace("        return amount\n", "        return amount * 2\n")
+    await indexed.commit({INVOICE: taxed})
+    await indexed.follow()
+    assert await indexed.marks() == {}
+    edited = await indexed.commit({INVOICE: taxed.replace("amount + 1", "amount + 2")})
+    await indexed.follow()
+    marks = await indexed.marks()
+    assert set(marks) == {"Invoices"}
+    (part,) = marks["Invoices"].parts
+    assert (part["state"], part["change_kind"], part["latest_commit"]) == (
+        "changed",
+        "body",
+        edited,
+    )
+
+
+async def test_deleting_the_cited_function_opens_a_missing_part(indexed: Anchored) -> None:
+    await _written(indexed)
+    deleted = await indexed.commit({BILLING: "def refund(card, amount):\n    return amount\n"})
+    await indexed.follow()
+    marks = await indexed.marks()
+    assert set(marks) == {"Billing"}
+    (part,) = marks["Billing"].parts
+    assert (part["state"], part["latest_commit"]) == ("missing", deleted)
+
+
+PAY = "src/pay.ts"
+PAY_CODE = """/** Pays the card once. */
+export function pay(card: string, amount: number): number {
+  return amount + 1;
+}
+"""
+
+
+async def test_jsdoc_only_and_layout_only_commits_raise_no_mark(indexed: Anchored) -> None:
+    """A JSDoc edit and a reflowed parameter list raise nothing; the body edit after them
+    does, so the anchor is followed throughout."""
+    await indexed.commit({PAY: PAY_CODE})
+    await indexed.write(
+        "# Guide\n\n## Paying\n\n<!-- loom:covers src/pay.ts#pay -->\n\nCall `pay`.\n"
+    )
+    await indexed.follow()
+    await indexed.commit({PAY: PAY_CODE.replace("Pays the card once.", "Pays the card.")})
+    await indexed.follow()
+    reflowed = PAY_CODE.replace(
+        "pay(card: string, amount: number): number {",
+        "pay(\n  card: string,\n  amount: number\n): number {",
+    )
+    await indexed.commit({PAY: reflowed})
+    await indexed.follow()
+    assert await indexed.marks() == {}
+    edited = await indexed.commit({PAY: reflowed.replace("amount + 1", "amount + 2")})
+    await indexed.follow()
+    (part,) = (await indexed.marks())["Paying"].parts
+    assert (part["state"], part["change_kind"], part["latest_commit"]) == (
+        "changed",
+        "body",
+        edited,
+    )
 
 
 async def test_returned_code_keeps_the_mark_open_and_flags_returned(indexed: Anchored) -> None:

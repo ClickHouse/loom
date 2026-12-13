@@ -378,8 +378,10 @@ async def _open_marks(rec: ParseRow) -> list[Mark]:
 
 def close_of(row: DocumentRow, writer: str, at: datetime) -> Close:
     """How a write of `row` by `writer` closes the parts it closes: its revision, and for
-    a repository document the commit that last changed the file and its author."""
-    meta = json.loads(row.metadata or "{}")
+    a repository document the commit that last changed the file and its author. Only the
+    repository documents mirror writes those: another writer's metadata keys of the same
+    names are not read, so no client names the commit a close records."""
+    meta = json.loads(row.metadata or "{}") if row.actor == REPO_DOCUMENTS_ACTOR else {}
     return Close(
         how="text_changed",
         by=writer,

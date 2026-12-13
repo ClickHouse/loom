@@ -357,7 +357,9 @@ def test_a_document_level_container_resolves_again_when_a_section_changes() -> N
 # ------------------------------------------------- marks a write closes (plan_marks)
 
 
-def _open_mark(sections: Sequence[DocSection], row: AnchorRow, title: str = "Billing") -> Any:
+def _open_mark(
+    sections: Sequence[DocSection], row: AnchorRow, title: str = "Billing", mark_id: str = "m1"
+) -> Any:
     from server.knowledge.domain import marks
 
     section = next(s for s in sections if s.path[-1:] == (title,))
@@ -386,14 +388,14 @@ def _open_mark(sections: Sequence[DocSection], row: AnchorRow, title: str = "Bil
         section_path=section.path,
         section_sha256=section.text_hash,
         at=T0,
-        mark_id="m1",
+        mark_id=mark_id,
     )
     assert m is not None
     return m
 
 
 def _marks_of(
-    out: AnchorPlan, edited: Sequence[DocSection], previous: Sequence[DocSection], mark: Any
+    out: AnchorPlan, edited: Sequence[DocSection], previous: Sequence[DocSection], *marks_: Any
 ) -> Any:
     from server.knowledge.domain import marks
     from server.knowledge.domain.anchor_plan import MarkPlanInput, plan_marks
@@ -407,7 +409,7 @@ def _marks_of(
             anchor_plan=out,
             sections_after=edited,
             previous_tokens={s.key: s.token_sha256 for s in previous},
-            open_marks=[mark],
+            open_marks=list(marks_),
             anchor_commit={},
             close=close,
             doc_version=99,
@@ -470,6 +472,39 @@ def test_a_relocated_sections_mark_takes_its_anchors_new_keys() -> None:
     assert after.open and after.section_key == new_key
     assert [p["key"] for p in after.parts] == [w2.anchor_key]
     assert all(r["mark_id"] == "m1" for r in out.rows if r["anchor_key"] == w2.anchor_key)
+
+
+def test_two_gone_sections_of_one_text_relocate_neither() -> None:
+    """Two removed sections hold the text one new section holds: neither claims it, so
+    each mark closes `section_removed` under its own key, and neither mark's close lands
+    on the other's open key at the new section."""
+    text = "# Guide\n\nIntro.\n\n## Billing\n\nCall `charge`.\n\n## Refunds\n\nCall `charge`.\n"
+    sections = _sections(text)
+    billing, refunds = _wanted(_key(sections, "Billing")), _wanted(_key(sections, "Refunds"))
+    first = plan(
+        _input(sections, [billing, refunds]),
+        [_resolved(billing, sections), _resolved(refunds, sections)],
+        at=T0,
+    )
+    row = {r["section_key"]: r for r in first.rows}
+    open_marks = [
+        _open_mark(sections, row[billing.section_key], "Billing", mark_id="m1"),
+        _open_mark(sections, row[refunds.section_key], "Refunds", mark_id="m2"),
+    ]
+    stored = [
+        {**row[billing.section_key], "mark_id": "m1"},
+        {**row[refunds.section_key], "mark_id": "m2"},
+    ]
+    moved = _sections("# Guide\n\nIntro.\n\n## Payments\n\nCall `charge`.\n")
+    w = _wanted(_key(moved, "Payments"))
+    inp = _input(moved, [w], stored, previous=sections, text_changed=True)  # type: ignore[arg-type]
+    out = plan(inp, [_resolved(w, moved)], at=T1)
+    assert out.sections_moved == {} and out.relocated == ()
+    closed = [after for _, after in _marks_of(out, moved, sections, *open_marks).changes]
+    assert sorted((m.mark_id, m.section_key, m.open, m.closed_how) for m in closed) == [
+        ("m1", billing.section_key, False, "section_removed"),
+        ("m2", refunds.section_key, False, "section_removed"),
+    ]
 
 
 def test_a_part_opens_in_the_sections_code_mark_never_in_its_source_mark() -> None:

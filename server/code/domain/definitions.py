@@ -6,7 +6,7 @@ from collections import defaultdict
 from collections.abc import Sequence
 from typing import Any
 
-from server.code.domain.anchor import NO_SHAPE, Definition
+from server.code.domain.anchor import Definition
 from server.code.domain.declaration import Declarations, Member, Prints
 
 
@@ -36,7 +36,7 @@ def definitions(
                 m = decls.member(s.start_line, s.name, shapes=not named) if decls else None
                 if m is None:
                     text = "\n".join(lines[b - 1 : s.end_line])
-                    m = Member(text, NO_SHAPE, text)
+                    m = Member.unparsed(text, text)
                 members.append(m)
             prints = Prints.over(members)
         out.extend(

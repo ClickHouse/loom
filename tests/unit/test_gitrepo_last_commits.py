@@ -4,9 +4,9 @@ commit. A document mark names the commit that changed its code, and a mirrored
 document's close names the commit that last changed its file.
 
 A defect these fail on: a path matched to an older commit than the newest, a renamed
-file found by one of its paths only, a deleted path with no commit, and a merge's
+file found by one of its paths only, a deleted path with no commit, a merge's
 second-parent commits counted as the range's (their ranks and authors are not the
-trunk's)."""
+trunk's), and a path git quotes in its line output read back as another name."""
 
 from __future__ import annotations
 
@@ -88,6 +88,18 @@ def test_a_merge_counts_on_its_first_parent(wt: Path) -> None:
     merge = _git(wt, "rev-parse", "HEAD")
     found = asyncio.run(gitrepo.last_commits(str(wt / ".git"), base, merge, ["a.py"]))
     assert (found["a.py"].sha, found["a.py"].author, found["a.py"].rank) == (merge, "cyd", 0)
+
+
+def test_a_path_git_would_quote_finds_its_commit(wt: Path) -> None:
+    """A quote, a backslash or a tab in a name is C-quoted in git's line output; the
+    names are read NUL-separated, as written."""
+    odd = ['say "hi".py', "back\\slash.py", "tab\there.py"]
+    base = _commit(wt, dict.fromkeys(odd, "1\n"))
+    changed = _commit(wt, dict.fromkeys(odd, "2\n"), author="bob")
+    found = asyncio.run(gitrepo.last_commits(str(wt / ".git"), base, changed, odd))
+    assert {path: (ref.sha, ref.author) for path, ref in found.items()} == dict.fromkeys(
+        odd, (changed, "bob")
+    )
 
 
 def test_last_commit_names_the_newest_commit_at_a_commit(wt: Path) -> None:

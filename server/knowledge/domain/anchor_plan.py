@@ -12,7 +12,7 @@ Pure: no I/O.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -154,14 +154,20 @@ class AnchorPlan:
 
 def sections_moved(inp: PlanInput) -> dict[str, str]:
     """old key -> new key of each previous section that is gone while its text stands
-    unchanged under one new key (`marks.relocated`)."""
+    unchanged under one new key (`marks.relocated`) and under no other gone key: two gone
+    sections of one text would both claim the new one, so neither moved."""
     carried = {s.key for s in inp.sections if s.key in inp.previous_hashes}
-    out = {}
-    for key, text_hash in inp.previous_hashes.items():
-        if key != DOCUMENT_KEY and key not in carried:
-            if moved := relocated(text_hash, inp.sections, carried):
-                out[key] = moved
-    return out
+    gone = {
+        key: text_hash
+        for key, text_hash in inp.previous_hashes.items()
+        if key != DOCUMENT_KEY and key not in carried
+    }
+    held = Counter(gone.values())
+    return {
+        key: moved
+        for key, text_hash in gone.items()
+        if held[text_hash] == 1 and (moved := relocated(text_hash, inp.sections, carried))
+    }
 
 
 def _changed(inp: PlanInput) -> frozenset[str]:
