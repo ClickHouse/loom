@@ -80,11 +80,11 @@ def cursor_verified(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "HOOK_CLIENTS", table)
 
 
-def _install(*argv: str) -> int:
+def _install(*argv: str, token: str = TOKEN) -> int:
     parser = argparse.ArgumentParser()
     cli._add_install_flags(parser)
     return cli._cmd_install(
-        parser.parse_args([*argv, "--token", TOKEN, "--server-url", "https://loom.test"])
+        parser.parse_args([*argv, "--token", token, "--server-url", "https://loom.test"])
     )
 
 
@@ -507,6 +507,62 @@ def test_no_hook_writes_the_mcp_entry_only(home: Path) -> None:
     assert not (home / ".loom").exists()
 
 
+@pytest.mark.parametrize(
+    ("argv", "terminal"),
+    [((), False), ((), True), (("--client", "gemini", "--no-hook"), False)],
+)
+def test_a_run_that_leaves_an_installed_hook_gives_it_the_runs_token(
+    home: Path,
+    argv: tuple[str, ...],
+    terminal: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Auto-detect, which neither offers nor asks about a hook a client has, or --no-hook:
+    the hook stays as it is, and reads the token the new MCP entry carries."""
+    assert _install("--client", "gemini") == 0
+    settings = home / ".gemini" / "settings.json"
+    entries = json.loads(settings.read_text())["hooks"]
+    capsys.readouterr()
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: terminal, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail(prompt))
+    renewed = _token(["team-b"])
+    assert _install(*argv, token=renewed) == 0
+    out = capsys.readouterr().out
+    assert json.loads((home / ".loom" / "config.json").read_text())["token"] == renewed
+    doc = json.loads(settings.read_text())
+    assert doc["mcpServers"]["loom"]["headers"]["Authorization"] == f"Bearer {renewed}"
+    assert doc["hooks"] == entries
+    assert "To add the code hook" not in out
+
+
+def test_a_config_json_that_already_holds_the_run_is_made_owner_only(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = home / ".loom" / "config.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps({"url": "https://loom.test", "token": TOKEN}, indent=2) + "\n")
+    config.chmod(0o644)
+    assert _install("--client", "gemini") == 0
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert f"✓ code hook: made {config} owner-only (0600)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("hook", ["--hook", "--no-hook"])
+def test_a_config_json_that_cannot_be_read_is_named_once_a_run(
+    home: Path, hook: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _install("--client", "gemini", "copilot") == 0
+    (home / ".loom" / "config.json").write_text("not json")
+    capsys.readouterr()
+    assert _install("--client", "gemini", "copilot", hook) == 1
+    err = capsys.readouterr().err
+    assert err.count("ERROR (code hook): could not read") == 1
+    for client in ("gemini", "copilot"):
+        assert f"ERROR ({client}): the hook reads its server and token from that file" in err
+    assert "installed: none; failed: gemini, copilot" in err
+
+
 def test_auto_detect_without_a_terminal_writes_mcp_only_and_says_how_to_add_the_hook(
     home: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -812,6 +868,7 @@ def test_a_config_with_comments_is_refused_with_the_entries_to_add(
     settings.write_text(text)
     failed = hooks.install_hooks(
         ["gemini"],
+        ["gemini"],
         server_url="https://loom.test",
         token=TOKEN,
         dry_run=False,
@@ -884,8 +941,22 @@ def test_remove_goes_on_after_a_client_whose_mcp_file_cannot_be_read(
     assert _remove("copilot", "gemini") == 1
     captured = capsys.readouterr()
     assert "ERROR (copilot): could not read ~/.copilot/mcp-config.json (" in captured.err
+    # Copilot's files are all read before one is changed: its hook file stays.
+    assert (home / ".copilot" / "hooks" / "loom-code-hook.json").is_file()
+    assert "✓ copilot:" not in captured.out
     assert "✓ gemini: removed MCP entry 'loom' from ~/.gemini/settings.json" in captured.out
     assert not (home / ".gemini" / "settings.json").exists()
+
+
+def test_remove_gives_back_a_crlf_opencode_jsonc_byte_for_byte(home: Path) -> None:
+    config = home / ".config" / "opencode" / "opencode.jsonc"
+    config.parent.mkdir(parents=True)
+    text = b'{\r\n  // keep\r\n  "theme": "dark"\r\n}\r\n'
+    config.write_bytes(text)
+    assert _install("--client", "opencode") == 0
+    assert b'"loom": {\r\n' in config.read_bytes()
+    assert _remove("opencode") == 0
+    assert config.read_bytes() == text
 
 
 def test_a_filesystem_error_fails_one_client_and_the_run_goes_on(
@@ -912,6 +983,11 @@ def test_a_filesystem_error_fails_one_client_and_the_run_goes_on(
     [
         # A closing brace on a line of its own: the bytes come back, comment included.
         ('{\n  // keep\n  "theme": "dark"\n}\n', '{\n  // keep\n  "theme": "dark"\n}\n'),
+        # The same with CRLF line endings.
+        (
+            '{\r\n  // keep\r\n  "theme": "dark"\r\n}\r\n',
+            '{\r\n  // keep\r\n  "theme": "dark"\r\n}\r\n',
+        ),
         # A compact object keeps the newline the insert put before its closing brace.
         (
             '{"mcp": {"servers": {"other": {"url": "x"}}}}',

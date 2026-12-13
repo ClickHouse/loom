@@ -384,13 +384,22 @@ def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path
 
 
 def _read(path: Path) -> str:
-    """The text of `path`; "" when there is no file."""
+    """The text of `path`, its line endings as they are; "" when there is no file."""
     try:
-        return path.read_text(encoding="utf-8")
+        return path.read_bytes().decode("utf-8")
     except FileNotFoundError:
         return ""
     except (OSError, UnicodeDecodeError) as e:
         raise HookInstallError(f"could not read {_tilde(path)} ({e})") from e
+
+
+def _installed(client: str) -> bool:
+    """Whether the client's hook configuration names a bundle: an earlier run installed its
+    code hook, or Cursor's transcript capture. A file that cannot be read counts as not."""
+    try:
+        return _OURS.search(_read(hook_config(client))) is not None
+    except HookInstallError:
+        return False
 
 
 def _load(path: Path, text: str, hint: str) -> dict[str, Any]:
@@ -442,12 +451,12 @@ def _render(client: str, path: Path, ours: dict[str, list[dict[str, Any]]]) -> t
 
 
 def _put(path: Path, text: str, *, dry_run: bool) -> None:
-    """Write `text` to `path` (owner-only), or remove `path` when `text` is ""."""
+    """Write `text` to `path` (owner-only) as it is, or remove `path` when `text` is ""."""
     if dry_run:
         return
     try:
         if text:
-            write_private(path, text)
+            write_private(path, text, newline="")
         else:
             path.unlink(missing_ok=True)
     except OSError as e:
@@ -497,7 +506,8 @@ def _only_namespace(token: str) -> str:
 
 class _Install:
     """One `loom install` run's code hooks. Node, the bundle and ~/.loom/config.json are
-    settled once, for the first client that needs them."""
+    settled once, for the first client that needs them; a bundle or config.json that
+    failed fails every later client without being tried again, so its line prints once."""
 
     def __init__(
         self, server_url: str, token: str, *, dry_run: bool, record_sessions: RecordSessions
@@ -508,6 +518,8 @@ class _Install:
         self.record_sessions = record_sessions
         self._node = ""
         self._bundle: tuple[Path, bool] | None = None
+        self._bundle_error: HookInstallError | None = None
+        self._config: bool | None = None
 
     @property
     def bundle_name(self) -> str:
@@ -520,14 +532,27 @@ class _Install:
         return self._node
 
     def bundle(self) -> tuple[Path, bool]:
+        """(the installed bundle, whether this run wrote it), with config.json written."""
+        if self._bundle_error:
+            raise self._bundle_error
         if self._bundle is None:
-            bundle = install_bundle(dry_run=self.dry_run)
-            if not write_loom_config(
-                self.server_url, self.token, label="code hook", dry_run=self.dry_run
-            ):
-                raise HookInstallError("the hook reads its server and token from that file")
+            try:
+                bundle = install_bundle(dry_run=self.dry_run)
+                self.config()
+            except HookInstallError as e:
+                self._bundle_error = e
+                raise
             self._bundle = bundle
         return self._bundle
+
+    def config(self) -> None:
+        """~/.loom/config.json at this run's server and token, where the hook reads them."""
+        if self._config is None:
+            self._config = write_loom_config(
+                self.server_url, self.token, label="code hook", dry_run=self.dry_run
+            )
+        if not self._config:
+            raise HookInstallError("the hook reads its server and token from that file")
 
     def install(self, client: str) -> None:
         path = hook_config(client)
@@ -694,10 +719,10 @@ def chosen_clients(
     clients: Sequence[str], *, named: bool, hook: bool | None, dry_run: bool
 ) -> list[str]:
     """The clients whose code hook this run installs. A client named with --client gets it
-    unless --no-hook. Auto-detect writes MCP entries only: on a terminal it asks once per
-    detected client, `--hook` installs every detected one without asking, and otherwise
-    it prints the command that adds one. On Windows, none: the entries are shell command
-    lines."""
+    unless --no-hook. Auto-detect writes MCP entries only: `--hook` installs every detected
+    client's hook without asking; otherwise, for each detected client without one, it asks
+    on a terminal and else prints the command that adds it. On Windows, none: the entries
+    are shell command lines."""
     if sys.platform == "win32":
         if hook is not False:
             for client in clients:
@@ -726,11 +751,12 @@ def chosen_clients(
             if client not in offered:
                 print(not_verified_line(client))
         return offered
+    new = [c for c in offered if not _installed(c)]
     if dry_run or not sys.stdin.isatty():
-        for client in offered:
+        for client in new:
             print(f"To add the code hook: loom install --client {client}")
         return []
-    return [c for c in offered if _ask(c)]
+    return [c for c in new if _ask(c)]
 
 
 def _ask(client: str) -> bool:
@@ -750,23 +776,30 @@ def _ask(client: str) -> bool:
 
 def install_hooks(
     clients: Sequence[str],
+    chosen: Sequence[str],
     *,
     server_url: str,
     token: str,
     dry_run: bool,
     record_sessions: RecordSessions,
 ) -> list[str]:
-    """Install each client's code hook, printing what each got; the clients that failed.
-    One failing client does not stop the others."""
+    """Install the code hook of each `chosen` client, printing what each got; the clients
+    that failed. One failing client does not stop the others. Another of `clients` whose
+    hook an earlier run installed reads this run's server and token from ~/.loom/config.json
+    too, so the file is written for it as well."""
     run = _Install(server_url, token, dry_run=dry_run, record_sessions=record_sessions)
     failed = []
-    for client in clients:
+    kept = [c for c in clients if c in HOOK_INSTALL_CLIENTS and c not in chosen and _installed(c)]
+    for client in [*chosen, *kept]:
         try:
-            run.install(client)
+            if client in chosen:
+                run.install(client)
+            else:
+                run.config()
         except (HookInstallError, OSError) as e:
             print(f"ERROR ({client}): {e}", file=sys.stderr)
             failed.append(client)
-    if not dry_run:
+    if chosen and not dry_run:
         prune_bundles(keep=run.bundle_name)
     return failed
 
@@ -796,39 +829,50 @@ def remove_hooks(clients: Sequence[str], *, name: str, dry_run: bool) -> int:
 
 
 def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
+    """(a line for each thing removed for `client`, the line for an MCP entry left). Every
+    file is read and parsed before one is changed, so a file that cannot be read leaves
+    them all as they were."""
     verb = "would remove" if dry_run else "removed"
-    done: list[str] = []
     path = hook_config(client)
-    before = ""
     if client == "opencode":
-        if _OURS.search(_read(path)):
-            if not dry_run:
-                shutil.rmtree(path.parent)
-            done.append(f"✓ {client}: {verb} the code hook plugin {_tilde(path.parent)}")
+        # The plugin directory is Loom's whole: it goes when its entry names a bundle.
+        before = _read(path)
+        after = "" if _OURS.search(before) else before
     else:
         before, after = _render(client, path, {})
-        if after != before:
-            _put(path, after, dry_run=dry_run)
-            done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
-    left = ""
     mcp = resolve_install_path(client)
-    text = _read(mcp)
+    # Gemini CLI's MCP entry is in the file that holds its hook entries.
+    text = after if mcp == path else _read(mcp)
+    mcp_after, entry = text, None
     if text:
         try:
-            after, entry = remove_nested_key(text, config_path_keys(client), name)
+            mcp_after, entry = remove_nested_key(text, config_path_keys(client), name)
         except JsoncEditError as e:
             raise HookInstallError(
                 f"{_tilde(mcp)} could not be read ({e.reason}); it was not changed"
             ) from e
-        headers = entry.get("headers") if isinstance(entry, dict) else None
-        if isinstance(headers, dict) and headers.get("X-Loom-Client") == client:
-            _put(mcp, "" if re.fullmatch(r"\s*\{\s*\}\s*", after) else after, dry_run=dry_run)
-            done.append(f"✓ {client}: {verb} MCP entry '{name}' from {_tilde(mcp)}")
-        elif entry is not None:
-            left = (
-                f"left '{name}' in {_tilde(mcp)}: it has no X-Loom-Client: {client} header, "
-                "which `loom install` writes; delete it by hand"
-            )
+    headers = entry.get("headers") if isinstance(entry, dict) else None
+    ours = isinstance(headers, dict) and headers.get("X-Loom-Client") == client
+    done: list[str] = []
+    if after != before:
+        if client == "opencode":
+            if not dry_run:
+                shutil.rmtree(path.parent)
+            done.append(f"✓ {client}: {verb} the code hook plugin {_tilde(path.parent)}")
+        else:
+            if not (ours and mcp == path):  # else the MCP write below carries `after`
+                _put(path, after, dry_run=dry_run)
+            done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
+    left = ""
+    if ours:
+        empty = re.fullmatch(r"\s*\{\s*\}\s*", mcp_after)
+        _put(mcp, "" if empty else mcp_after, dry_run=dry_run)
+        done.append(f"✓ {client}: {verb} MCP entry '{name}' from {_tilde(mcp)}")
+    elif entry is not None:
+        left = (
+            f"left '{name}' in {_tilde(mcp)}: it has no X-Loom-Client: {client} header, "
+            "which `loom install` writes; delete it by hand"
+        )
     for wrapper in _wrappers(before):
         if not dry_run:
             wrapper.unlink(missing_ok=True)

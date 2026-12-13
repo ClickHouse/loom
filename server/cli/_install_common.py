@@ -180,8 +180,9 @@ def write_loom_config(
     """Write url + token into ~/.loom/config.json, the file the hooks of both coding-agent
     plugins and the code hook read when LOOM_BASE_URL / LOOM_API_KEY are not exported (0600,
     merging what exists), and Codex's `record_sessions` answer when `record_sessions` gives
-    one. The file is written, and the line printed, only when its bytes change. False, with
-    an `ERROR (<label>)` line, when the file cannot be read as a JSON object."""
+    one. The file is written, and the line printed, only when its bytes change; a file that
+    already holds them is made owner-only when it is not. False, with an `ERROR (<label>)`
+    line, when the file cannot be read as a JSON object."""
     path = Path(os.path.expanduser("~/.loom/config.json"))
     existing: dict[str, Any] = {}
     before = ""
@@ -218,6 +219,11 @@ def write_loom_config(
     elif rendered != before:
         write_private(path, rendered)
         print(f"✓ {label}: wrote {' + '.join(changes)} → {path} (0600)")
+    elif sys.platform != "win32" and path.stat().st_mode & 0o077:
+        # Windows reports the owner's bits as group and other too, and chmod there sets
+        # only the read-only flag.
+        os.chmod(path, 0o600)
+        print(f"✓ {label}: made {path} owner-only (0600)")
     return True
 
 

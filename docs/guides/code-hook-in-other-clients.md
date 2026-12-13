@@ -53,11 +53,13 @@ the command prints the entries to add by hand and exits 1. `--dry-run` writes no
 prints only Loom's own entries, never the rest of a file that holds credentials.
 
 `--no-hook` writes the MCP entry only. Without `--client`, `loom install` writes the MCP
-entry of every client it finds, then on a terminal asks for each of these clients whether
-to add the hook; `--hook` adds it for every one found without asking. When a client's
-hook fails, for example with no Node 18 on `PATH`, its MCP entry is still written, the
-other clients are still installed, and the run ends with `installed: …; failed: …` and
-exit 1.
+entry of every client it finds, then on a terminal asks for each of these clients that has
+no hook yet whether to add it; `--hook` adds it for every one found without asking. A run
+that leaves an installed hook as it is, with `--no-hook` or without `--client`, still
+writes its server URL and token to `~/.loom/config.json`, so the hook uses the same token
+as the new MCP entry. When a client's hook fails, for example with no Node 18 on `PATH`,
+its MCP entry is still written, the other clients are still installed, and the run ends
+with `installed: …; failed: …` and exit 1.
 
 ### Cursor (Grok Build)
 

@@ -775,17 +775,16 @@ def _cmd_install(args: argparse.Namespace) -> int:
         _install_codex_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=sessions
         )
-    hook_failed: set[str] = set()
-    if chosen:
-        hook_failed.update(
-            install_hooks.install_hooks(
-                chosen,
-                server_url=args.server_url,
-                token=token,
-                dry_run=args.dry_run,
-                record_sessions=sessions,
-            )
+    hook_failed = set(
+        install_hooks.install_hooks(
+            clients,
+            chosen,
+            server_url=args.server_url,
+            token=token,
+            dry_run=args.dry_run,
+            record_sessions=sessions,
         )
+    )
     return _install_summary(
         clients, mcp_failed, hook_failed, server_url=args.server_url, dry_run=args.dry_run
     )
