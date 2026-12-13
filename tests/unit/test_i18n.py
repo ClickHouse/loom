@@ -38,7 +38,8 @@ def _first_mispaired_line(text: str) -> int | None:
     """The first line where backticks, paired page-wide as the chunker (code blocks masked) or
     the translation check (fences masked) pairs them, differ from Markdown's code spans. A
     span Markdown reads inline is placed at its block's first line, so the line never comes
-    after the difference."""
+    after the difference. Backticks in a link destination or title, an autolink or a link
+    reference definition count as a difference: Markdown reads no span there."""
     tokens = MarkdownIt("commonmark").enable("table").parse(text)
     blocks = list(text)
     for a, b in chunks._code_blocks(text):
@@ -49,7 +50,7 @@ def _first_mispaired_line(text: str) -> int | None:
         lines, markdown = masked.split("\n"), []
         for token in tokens:
             # Markdown pairs nothing in a code or HTML block; the pipeline pairs what is unmasked.
-            if token.type in {"fence", "code_block", "html_block"} and token.map:
+            if token.type in {"fence", "code_block", "html_block"}:
                 block = "\n".join(lines[slice(*token.map)])
                 markdown += [
                     (token.map[0] + 1 + block.count("\n", 0, m.start()), m[2])
@@ -88,6 +89,8 @@ def _first_mispaired_line(text: str) -> int | None:
         ("See `a`.\n\n```` ``` ```` is not a fence.\n\nThen `b`.\n", 3),
         ("!!! note\n    Use `a` here.\n\n<!-- From `x`. -->\n\n| `a \\| b` |\n| --- |\n", None),
         ("![The `x` panel](a.png) and <!-- `y` --> then `z`.\n", None),
+        ("Use `` `a` `` and `b\n  c` here.\n", None),
+        ("<div>\n~~~\n</div>\n\nStray ` here.\n\n<div>\n~~~\n</div>\n\nThen `x`.\n", 5),
     ],
 )
 def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int | None) -> None:
@@ -98,8 +101,10 @@ def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int 
 def test_backticks_pair_as_markdown_reads_them(source: str) -> None:
     line = _first_mispaired_line((ROOT / source).read_text())
     assert line is None, (
-        f"{source}:{line}: backticks pair here unlike Markdown: balance or remove a stray one, "
-        "or rewrap a line Markdown reads as HTML (in a generated reference, fix the source)"
+        f"{source}:{line}: backticks pair from here unlike Markdown. Balance or remove a stray "
+        "one, fence an indented code block that holds one, rewrap a line Markdown reads as HTML, "
+        "or rewrap a line at or above this one that starts with ``` or ~~~ but opens no fence "
+        "(in a generated reference, fix the source)"
     )
 
 
