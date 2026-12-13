@@ -732,3 +732,12 @@ async def test_open_session_saga_keeps_name_in_use(tmp_path: Path) -> None:
     assert not await in_use("failed", days_ago=6 + 1 / 24)
     assert not await in_use("completed", days_ago=1)
     assert not await in_use("failed", days_ago=1, namespace="other")
+
+
+def test_the_session_receipts_migration_constant_names_its_file() -> None:
+    """The heartbeats tell a build that writes the receipts strictly by this number: a
+    renumbered file must take the constant with it."""
+    from server.core.paths import MIGRATIONS_DIR
+
+    name = f"{saga.SESSION_RECEIPTS_MIGRATION:03d}_session_erasure_receipts.sql"
+    assert (MIGRATIONS_DIR / name).exists()
