@@ -35,6 +35,7 @@ from server.memory.app import curator_drafts, curator_opinions
 from server.memory.app import curator_gates as gates
 from server.memory.domain import curator as codes
 from server.memory.domain import curator_prompts as prompts
+from server.memory.domain.context_layout import tokens_of
 from server.memory.domain.provenance import CURATOR_ACTOR, pipeline_actor
 from server.observability import cost_accumulator
 from server.observability.budget import BudgetSnapshot
@@ -316,7 +317,7 @@ async def test_a_prepared_plan_names_the_fact_the_document_and_the_report(world:
     assert world.searches == [f"{PROBLEM}\n{FACT}"]
     ((system, user, kw),) = world.prompts
     assert system == prompts.CORRECTION_SYSTEM
-    assert kw["max_tokens"] == LLM_MAX_TOKENS["curator_correction"] == 900
+    assert kw["max_tokens"] == LLM_MAX_TOKENS["curator_correction"] == 1500
     assert user.count("<<memory ") == 3
     for shown in (FACT, PROBLEM, PASSAGE):
         assert shown in user
@@ -719,6 +720,24 @@ async def test_nothing_runs_on_a_fleet_that_stores_no_correction_or_outside_assi
     work = curator_opinions.ModelWork()
     assert await world.step(work) == {"waiting": 1}
     assert work.mode_changed and world.corrections() == [] and world.prompts == []
+
+
+def test_the_largest_valid_answer_fits_the_calls_output_budget() -> None:
+    """Fails when the call's output budget is smaller than the largest answer the parse
+    accepts: the answer would be cut, read as `invalid_output`, and the fact not tried
+    again until its report or its text changed."""
+    quote = "q" * codes.DRAFT_QUOTE_MAX_CHARS
+    largest = json.dumps(
+        {
+            "answer": "revise",
+            "value": "v" * codes.CORRECTION_VALUE_MAX_CHARS,
+            "quotes": [{"passage": 1, "text": quote}] * codes.DRAFT_QUOTES_MAX,
+        }
+    )
+    parsed = prompts.parse_correction(largest, 1)
+    assert isinstance(parsed, prompts.Draft), parsed
+    assert len(parsed.value) == codes.CORRECTION_VALUE_MAX_CHARS
+    assert tokens_of(len(largest)) <= LLM_MAX_TOKENS["curator_correction"]
 
 
 def test_the_newest_correction_decides_by_its_state_and_its_inputs() -> None:

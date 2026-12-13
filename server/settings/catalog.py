@@ -8029,7 +8029,8 @@ LLM_MAX_TOKENS: dict[str, int] = {
     "curator_answer": 900,
     # the curator's `assist` pass: one proposed text of a reported fact as JSON, a value
     # of at most 2,000 characters and up to five quotes of at most 300 characters each.
-    "curator_correction": 900,
+    # The largest answer is about 920 tokens, and one cut short is no JSON.
+    "curator_correction": 1500,
     # loom decisions extract: one window's decisions as JSON (a whole document's, up to
     # memory_decision_extract_window_chars), each claim with its quotes.
     "decision_extract": 12000,
