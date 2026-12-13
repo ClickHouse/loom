@@ -981,9 +981,11 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom-prod]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
         '[mcp_servers.loom]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
     )
-    assert _detail(
-        dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp"
-    ).endswith("Fix: set `enabled = true` or delete the `enabled` key.")
+    detail = _detail(dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp")
+    assert detail.startswith(
+        "[mcp_servers.loom] in ~/.codex/config.toml points at https://elsewhere.test"
+    )
+    assert detail.endswith("Fix: set `enabled = true` or delete the `enabled` key.")
     config.write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'

@@ -1,7 +1,6 @@
 """How the CLI's HTTP clients of a running server find it and authenticate
 (the base URL, the token, the token's unverified claims), and how they
-report a failed call; and the TOML table lookup the installer and the client
-doctor share."""
+report a failed call."""
 
 from __future__ import annotations
 
@@ -29,12 +28,6 @@ AGENT_NO_TOKEN = (
     "Pass --token or set LOOM_API_KEY, or use `loom call`, which exchanges the workload "
     "token itself; to act as a person, unset LOOM_CLIENT_ID first."
 )
-
-
-def toml_table(doc: object, key: str) -> dict[str, Any]:
-    """`doc[key]` when both are TOML tables, else an empty one."""
-    value = doc.get(key) if isinstance(doc, dict) else None
-    return value if isinstance(value, dict) else {}
 
 
 def refused_for_agent(source: str) -> bool:
