@@ -138,7 +138,19 @@ An empty page 1 names why in `empty_reason`: `trace_log_off`, `no_readable_repos
 
 ## One session's timeline
 
-[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`; `-`, which marks a call that named no session, is refused with a 422), or a run whose session it is (`run_id`). `since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client. A run is read from an hour before it began to an hour after it ended, but no further back than `since_hours`: a run that ended more than an hour before then answers `no_such_session`.
+[`code.session_timeline`](../../reference/operations/code.md#codesession_timeline) shows one coding-agent session in order: each code op the agent called (`code_call`) and each local read or search its code hook checked (`local`), across every code namespace you read. It is served over HTTP and the SDKs, not as an MCP tool. Name the session (`session_id`) or a run whose session it is (`run_id`), not both. `-` in either field names nothing: it is the identity tuple's value for no session or run, and an SDK `Agent` and `loom call` send it in whichever of the two you leave out:
+
+```bash
+loom call code.session_timeline session_id=<session>
+loom call code.session_timeline run_id=<run>
+```
+
+```python
+await agent.client.code.session_timeline({"session_id": session_id})
+await agent.client.code.session_timeline({"run_id": run_id})
+```
+
+`since_hours` (1 to 4,320, default 720) sets how far back the timeline reaches, and `client` narrows it to one client. A run is read from an hour before it began to an hour after it ended, but no further back than `since_hours`: a run that ended more than an hour before then answers `no_such_session`.
 
 You see a session's steps on a namespace you maintain (admin on it) and your own steps elsewhere, as in the session list. A session you see no step of answers as a missing one, with `empty_reason` `no_such_session` (`trace_log_off` when the deployment records no code calls), never a refusal; for a run, `session_id` is then `''`, so the answer does not name the run's session.
 
