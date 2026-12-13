@@ -504,15 +504,32 @@ async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version
     ]
     ch, _corpus = _paged(monkeypatch, rows)
     assert await _pages(3) == [[("n", "a"), ("n", "b"), ("n", "twice")], [("n", "e")]]
-    # The first page left out the older versions of `a` and `b` from a full read, so it
-    # was read once more, twice as deep.
-    first, deeper, second = ch.statements(CUT)
-    assert (first.params["page_k"], deeper.params["page_k"]) == (9, 18)
     # The next page starts after the row served, not after its document.
+    [second] = ch.statements(CUT)[1:]
     assert (second.params["c_uri"], second.params["c_version"]) == ("twice", 2)
     [check] = ch.statements(ANSWERED)
     assert sorted(map(tuple, check.params["addresses"])) == [("n", "e"), ("n", "twice")]
     assert check.params["c_version"] == 2
+
+
+async def test_a_document_whose_newer_version_is_dated_earlier_answers_on_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`twice` holds two live versions and the one written last is dated earlier. One
+    read holds both, and the page ends between them: `twice` answers at its version
+    dated latest, on the first page. Fails when the read drops that version for the one
+    written last, whose place is past the page: the next page then reads the dropped
+    version as an answer already given, and `twice` is on no page."""
+    rows = [
+        _page_row("twice", 20, version=1),
+        _page_row("b", 15),
+        _page_row("c", 12),
+        _page_row("twice", 10, version=2),
+        _page_row("e", 5),
+    ]
+    _paged(monkeypatch, rows)
+    pages = await _pages(2)
+    assert pages == [[("n", "twice"), ("n", "b")], [("n", "c"), ("n", "e")]]
 
 
 async def test_more_refused_versions_of_one_date_than_a_page_reads_do_not_stop_the_paging(

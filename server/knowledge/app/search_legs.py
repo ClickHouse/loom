@@ -43,7 +43,9 @@ class LegPools:
         """Filter ordinary heads before they can shadow a checked source copy."""
         ch.set_query_tag("knowledge.search.serving_legs")
         pooled = [hit for pool in self.pools.values() for hit in pool]
-        page, kept = await pg_serving.keep_served_apart(self.query.org, fallback, pooled)
+        page, kept = await pg_serving.keep_served_apart(
+            self.query.org, fallback, pooled, by_date=self.query.recent
+        )
         alive = {id(hit) for hit in kept}
         out: dict[Leg, list[ChunkHit]] = {}
         for leg, pool in self.pools.items():

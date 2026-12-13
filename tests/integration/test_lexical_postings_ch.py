@@ -460,7 +460,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
 
     A lexical page whose ranking ran before a replacement's postings and whose row read
     ran after its retirement holds no passage of the document: the test counts those
-    pages and prints the count."""
+    pages and prints the count, before any assertion, so a failing run reports it too."""
     from server.embedding import get_embedder
 
     org, other_org, run = unique_org("postings-soak"), unique_org("postings-soak-other"), 0
@@ -500,8 +500,24 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         # Pages that held two versions of the replaced document, and pages with none.
         both = dict.fromkeys(searches, 0)
         none = dict.fromkeys(searches, 0)
-        # When each write of the replaced document was sent and answered.
+        # When each write of the replaced document was sent and answered: the send that
+        # was answered, not one the rate limit refused, which wrote nothing.
         replaced: list[list[float]] = []
+
+        async def replace(entries: list[dict[str, str]]) -> None:
+            async def send() -> httpx.Response:
+                replaced.append([time.monotonic(), float("inf")])
+                got = await c.post(
+                    "/v1/knowledge.bulk_add", json={**scope, "entries": entries, "replace": True}
+                )
+                if got.status_code == 429:
+                    replaced.pop()
+                else:
+                    replaced[-1][1] = time.monotonic()
+                return got
+
+            got = await past_rate_limit(send)
+            assert got.status_code == 200, got.text
 
         async def search(started: float, mode: str) -> None:
             floor = live_round["kb://soak/0"]
@@ -538,9 +554,7 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
                     {"source_uri": "kb://soak/0", "title": "Soak", "content": f"zebra round {run}"},
                     {"source_uri": f"kb://soak/{run}", "title": "Soak", "content": "zebra added"},
                 ]
-                replaced.append([time.monotonic(), float("inf")])
-                await _send(c, "knowledge.bulk_add", **scope, entries=entries, replace=True)
-                replaced[-1][1] = time.monotonic()
+                await replace(entries)
                 live_round["kb://soak/0"] = run
                 live_round[f"kb://soak/{run}"] = run
                 if run == 4:
@@ -565,11 +579,11 @@ async def test_ten_searches_a_second_beside_writes_and_deletes(
         await asyncio.gather(*running)
         await writer
 
+        print(f"\npages with two versions of the replaced document: {both}; with none: {none}")
         assert not errors, errors[:3]
         assert not wrong, sorted(set(wrong))[:10]
         assert searches == {"lexical": 600, "semantic": 60, "hybrid": 60}
         assert both == dict.fromkeys(searches, 0), both
-        print(f"\npages with two versions of the replaced document: {both}; with none: {none}")
         # Once the writes stop: every live chunk that holds the word, each once, at its
         # newest version.
         _forget()

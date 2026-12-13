@@ -671,14 +671,15 @@ full stop covers it.
     revision alone, which also serves a refused writer's chunks of that revision until
     the source's next N write that inserts chunks (a delete, a metadata edit or a
     restore keeps the columns as they are). A head N-1 created holds none. N-1's
-    `knowledge.add` and `bulk_add` again keep the earlier version's chunks under either
-    authority, where N's retire them. Under the Postgres authority N does not serve the
-    chunks N-1 kept. Under the ClickHouse authority N's search serves the newest version
-    among the passages it ranked, so it returns the earlier version only for a query the
-    newer one does not match, and N-1's search returns both. Both versions' chunks stay
-    stored until the source's next N write that inserts chunks, which retires the
-    earlier ones. No gate holds the rollout, and the mixed-version gate does not check
-    this rule.
+    `knowledge.add` and `bulk_add` again keep the earlier version's chunks where N's
+    retire them: under the ClickHouse authority, and under the Postgres authority when
+    N-1 does not record a head's chunks. Under the Postgres authority N does not serve
+    the chunks N-1 kept. Under the ClickHouse authority N's search serves the newest
+    version among the passages it ranked, so it returns the earlier version only for a
+    query the newer one does not match, and N-1's search returns both. Both versions'
+    chunks stay stored until the source's next N write that inserts chunks, which
+    retires the earlier ones. No gate holds the rollout, and the mixed-version gate does
+    not check this rule.
 40. **Knowledge ingestion jobs** (`loom.knowledge_jobs`, Postgres migration
     `005_knowledge_jobs.sql`): under the Postgres authority N keeps each job in Postgres
     and projects each committed version into `loom.knowledge_ingestions`, best effort,

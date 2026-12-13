@@ -1694,10 +1694,8 @@ takes the version its writer read (`over`, 0 for none):
    that refusal as `outcome: conflict`, naming the head it reads again, instead of 409.
 3. Under its lease the writer inserts the `loom.documents` row and retires the source's
    older chunk versions (every writer that inserts chunks, and a delete; search serves
-   the head's alone, and under the ClickHouse authority an add and a bulk add without
-   `replace` keep them, both served), then deletes the delivery under its token. A
-   writer stopped after the
-   commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
+   the head's alone), then deletes the delivery under its token. A writer stopped after
+   the commit answers 503 `PUBLICATION_PENDING`; the `knowledge_pg_delivery` worker takes
    the delivery once its lease ran out and publishes it from the stored row, parking it
    after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` refusals
    (`postgres.parked_knowledge_deliveries` in `GET /v1/health?include=postgres`);
@@ -1885,11 +1883,27 @@ which rank the checked copies: the page and the pools are judged apart
 (`keep_served_apart`), so a newer version that ranks in a pool and not on the page takes
 no address off the page. A full page that left one out is fetched once more, twice as
 deep, `stale_dropped` counts what was left out, and fusion keys a chunk by its version
-under this authority too. The rule reads nothing: a search with no write in flight leaves
-nothing out and sends the statements it sends without the rule. `knowledge.outline`, the
-chunks `knowledge.synthesize` reads and `memory.stack`'s knowledge section take the same
-check. A search serves the newest version among the passages it ranked, so a query that
-only the older version matches returns the older one until its retirement lands.
+under this authority too. The rule reads nothing: a search whose ranked addresses each
+hold one live version leaves nothing out and sends the statements it sends without the
+rule. An address that still holds an earlier version's live chunks, as an add of a build
+one release behind leaves it, costs a full page that ranks both one more fetch until a
+write of the address retires them; `knowledge.inspect` lists such addresses as
+`mixed_live_versions`. `knowledge.outline`, the chunks `knowledge.synthesize` reads and
+`memory.stack`'s knowledge section take the same check. A search serves the newest
+version among the passages it ranked, so a query that only the older version matches
+returns the older one until its retirement lands. Under the ClickHouse authority the
+rule compares the versions among the hits, not the published one: chunks left by a write
+that failed before its document row, and whose cleanup also failed, are served in place
+of the published version until the address is written again.
+
+Two searches are outside the rule under the ClickHouse authority. A search ordered by
+date keeps one hit a document itself, the row dated latest, and a later page takes any
+live version at or before its position as the document's answer: a version left out for
+one written later and dated earlier would leave the document on no page. A search with
+`known_as_of` serves every ingestion live at the time asked, each version's passages as
+hits of their own in every mode, as `knowledge.get` with `known_as_of` returns the
+passages of every ingestion live then; under the Postgres authority the newest
+ingestion at that time stands for the document in both.
 
 The statements do not decide it. A newest-version term in the ranking and row-read
 statements costs every search, covers the lexical leg alone, and returns no passage of

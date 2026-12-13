@@ -190,12 +190,12 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
             "usage_heuristic",
             1,
             uncertainty="A write passes through this state: it inserts the new version's "
-            "chunks before it writes the document and retires the old ones. A build one "
-            "release behind keeps the earlier version when a document is added again at its "
-            "source. Under the Postgres authority an older version whose retirement is still "
-            "owed passes through it. An ingestion passes through this state when it "
-            "publishes, and an insert whose outcome it could not confirm leaves both live "
-            "until the job's next run.",
+            "chunks before it writes the document and retires the old ones. Under the "
+            "ClickHouse authority a build one release behind keeps the earlier version when "
+            "a document is added again at its source. Under the Postgres authority an older "
+            "version whose retirement is still owed passes through it. An ingestion passes "
+            "through this state when it publishes, and an insert whose outcome it could not "
+            "confirm leaves both live until the job's next run.",
         ),
         "mixed_versions",
         "Live documents with live chunks of more than one version under the server's "

@@ -2459,13 +2459,13 @@ loom call knowledge.search query="deploy window" search_mode=lexical order=recen
 The date is the one [`since` and `until`](#filtering-by-date) compare, the document's
 `dated_at`, and every filter of a search applies. Documents with the same date come in
 descending order of namespace, then of `source_uri`. A document's hit is the first
-matching chunk of its live version. A document that holds two live versions, which it
-does while a write [replaces it](#limits), answers once: at the newer version when one
-read holds both, and at the version read otherwise. The hits
-are not scored: `score`, `lexical_score` and `similarity` are 0, `distance` is 1, and
-`source` is `knowledge_recent` in place of `knowledge`, so the retrieval-quality metrics
-record no similarity for the page. A query that matches no document answers an empty
-page. A request that sends
+matching chunk of its live version. A document that holds several live versions, which
+it does while a write [replaces it](#limits) or after an add of a build one release
+behind, answers with the live version dated latest, which is not always the one written
+last. The hits are not scored: `score`, `lexical_score` and `similarity` are 0,
+`distance` is 1, and `source` is `knowledge_recent` in place of `knowledge`, so the
+retrieval-quality metrics record no similarity for the page. A query that matches no
+document answers an empty page. A request that sends
 [`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
 lists the documents with a chunk whose text holds the string. `order` applies to the
 stored documents: the `live` section of a request that
@@ -2480,8 +2480,9 @@ keys and `dated_at`: ClickHouse orders the matching chunks, keeps one row per do
 version and cuts the page at three times `top_k`. Each live version of a document
 takes a row of that page, so where documents hold several live versions an answer can
 hold fewer than `top_k` documents while more match: the answer's `next_cursor` reads
-them ([paging](#paging-a-search-ordered-by-date)). Write with `knowledge.upsert`, or
-with `knowledge.bulk_add` and `replace: true`, to keep one live version per document.
+them ([paging](#paging-a-search-ordered-by-date)). Every write of a document keeps one
+live version of it; an address holds several only while a write replaces it or after an
+add of a build one release behind.
 The statement reads no vector and not the `content` column, and the search embeds
 nothing and reads no BM25 statistics. Like the BM25 leg it reads the two text columns
 of every live chunk of the namespaces it searches, so its cost grows with their size.
@@ -3699,12 +3700,14 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | Move documents to another collection                        | `knowledge.move`                                        | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                             |
 | Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                        |
 
-`knowledge.add` at a `source_uri` that holds a document replaces it for search, as
-`knowledge.upsert` does, under both storage authorities: the earlier version's chunks
-are marked superseded and kept for history, and so does each `knowledge.bulk_add`
-entry. While a document is being replaced, a search returns passages of one version of
-its `source_uri`: the older one until the new passages rank, the newer one after, never
-both. Once the write is answered, a search returns the new version
+`knowledge.add` at a `source_uri` that holds a document replaces it for search under
+both storage authorities, as `knowledge.upsert` and each `knowledge.bulk_add` entry do:
+the earlier version's chunks are marked superseded and kept for history. While a
+document is being replaced, a search returns passages of one version of its
+`source_uri`: the older one until the new passages rank, the newer one after, never
+both. A lexical search whose ranking ran before the new version's postings were stored
+and whose row read ran after the earlier version was retired returns no passage of that
+document. Once the write is answered, a search returns the new version
 ([limits](#limits)). `knowledge.upsert` also reports duplicates without
 blocking: `duplicate_of_uri` names a live document under another URI with the same
 title and content hash, and `duplicate_chunk_count` counts new chunks whose hash
@@ -4816,8 +4819,11 @@ reports, facts or documents records the investigation as a
   before it retires the earlier version's, so both are stored as live for a moment.
   Under the ClickHouse authority a search serves, for each `source_uri`, the newest
   version among the passages it ranked: the older one until the new passages rank, the
-  newer one after, never both. Under the Postgres authority it serves the document's
-  current version: a version still being retired, a deleted document whose delete is
+  newer one after, never both. A lexical search whose ranking ran before the new
+  version's postings were stored and whose row read ran after the earlier version was
+  retired returns no passage of that document. A search
+  [ordered by date](#ordering-by-date) serves the live version dated latest. Under the
+  Postgres authority it serves the document's current version: a version still being retired, a deleted document whose delete is
   not published yet and a write not committed are left out, and a document written
   before its namespace had heads serves every version ClickHouse holds, one hit per
   chunk. `knowledge.search` counts the passages it left out in `stale_dropped` under

@@ -530,14 +530,25 @@ async def test_knowledge_search_without_time_field_shape_unchanged(
     assert today == await s.space.get(s.b, known_as_of=None, revision=None)
 
 
-async def test_two_live_ingestions_tie_as_the_live_read(control_plane_url: str) -> None:
-    # Fails when two ingestions live at the time asked are not answered as the live
-    # read answers two live ingestions: both under the ClickHouse authority, in document
-    # order then by stamp; the newer alone under the Postgres authority.
+async def test_two_live_ingestions_tie_as_the_live_read(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    # Fails when two ingestions live at the time asked are not answered as a read at a
+    # past time answers them: both under the ClickHouse authority, by the document read
+    # in document order then by stamp and by a search in every mode; the newer alone
+    # under the Postgres authority.
     space = _Space(control_plane_url)
     uri = "doc://twice"
     await space.call("knowledge.add", source_uri=uri, content=GIRAFFES, title="t")
     await space.call("knowledge.add", source_uri=uri, content=HERONS, title="t")
+    # The second add retired the first ingestion. Two live ingestions are what an add
+    # of a build one release behind leaves: take the retirement back.
+    ch_client.command(
+        "DELETE FROM loom.chunk_supersessions WHERE org = {org:String} AND "
+        "namespace = {ns:String} AND source_uri = {uri:String} "
+        "SETTINGS lightweight_deletes_sync = 2",
+        parameters={"org": space.org, "ns": space.ns, "uri": uri},
+    )
     at = await _quiet_instant()
     # A metadata edit writes the row again and no chunk: the passages answer.
     await space.call("knowledge.update_metadata", source_uri=uri, title="edited")
@@ -549,6 +560,11 @@ async def test_two_live_ingestions_tie_as_the_live_read(control_plane_url: str) 
     stamps = [p["doc_version"] for p in got["passages"]]
     if authority == "clickhouse":
         assert texts == [GIRAFFES, HERONS] and stamps == sorted(stamps)
+        for mode in ("semantic", "lexical", "hybrid"):
+            out = await space.search(
+                "teal giraffes ochre herons", known_as_of=_iso(at), search_mode=mode
+            )
+            assert sorted(h["doc_version"] for h in out["results"]) == stamps, mode
     else:
         assert texts == [HERONS]
     assert got["doc_version"] == max(stamps)

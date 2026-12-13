@@ -285,9 +285,7 @@ async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
     twice with both versions live and dated either side of a page edge, are read in
     pages of three. Fails when a document answers on two pages or on none, when the
     pages are out of the order by date, namespace and address, when the last page
-    carries a cursor, or when a cursor made for two namespaces is taken with one; and
-    when one page that reads both versions answers the document twice or at its older
-    version."""
+    carries a cursor, or when a cursor made for two namespaces is taken with one."""
     org = unique_org("order-recent-pages")
     other = "annex"
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
@@ -309,15 +307,14 @@ async def test_pages_follow_the_cursor_across_namespaces_and_live_versions(
         # Nine documents share the 10th: namespace, then address, both descending.
         assert served[5:] == sorted(served[5:], reverse=True)
         assert [len(page) for page in pages] == [3, 3, 3, 3, 2]
-        # One page of the same request holds the same documents. It reads both versions
-        # of `twice`, so `twice` answers at its newer one, which is dated last; the
-        # pages of three read the older version first, without the newer.
+        # One page of the same request holds the same documents in the same order.
         whole = await _page(c, org, namespaces=[other], top_k=50)
-        assert [(h["namespace"], h["source_uri"]) for h in whole["results"]] == [
-            *served[1:],
-            (NS, "twice"),
-        ]
-        assert whole["next_cursor"] is None and whole["stale_dropped"] == 1
+        assert [(h["namespace"], h["source_uri"]) for h in whole["results"]] == served
+        assert whole["next_cursor"] is None
+        # So do pages of five, whose first read holds both versions of `twice` and
+        # whose first page ends between them.
+        fives = await _all_pages(c, org, namespaces=[other], top_k=5)
+        assert [(h["namespace"], h["source_uri"]) for page in fives for h in page] == served
 
         first = await _page(c, org, **both)
         # The page size may change between pages. The live section is not paged: a

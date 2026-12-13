@@ -165,6 +165,39 @@ async def test_under_clickhouse_a_newer_version_in_a_wider_pool_takes_no_address
 
 
 @pytest.mark.asyncio
+async def test_under_clickhouse_a_search_ordered_by_date_keeps_every_live_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search ordered by date answers a document at its row dated latest, which the
+    version written first can hold, and a later page takes any live version at or before
+    its position as that answer. The rule leaves such a search alone: one fetch, nothing
+    left out, and the page and the pool of a namespace with assigned sources keep the
+    row dated latest. Fails when the version written first is left out for the one
+    written last."""
+    from server.knowledge.app import search_legs
+    from server.knowledge.app.search import HybridSearchQuery
+
+    # In date order: the version written first is dated latest.
+    first, other, last = _hit("n", "a.md", 1, 10), _hit("n", "b.md", 1, 1), _hit("n", "a.md", 2, 20)
+    ranked = [first, other, last]
+    asked: list[int] = []
+
+    async def fetch(k: int) -> list[ChunkHit]:
+        asked.append(k)
+        return ranked[:k]
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await pg_serving.served_search("o", fetch, 3, by_date=True) == (ranked, 0)
+    assert asked == [3]
+    legs = search_legs.LegPools(
+        HybridSearchQuery("o", ("n",), "fake", [1.0], 3, recent=True), {"recent": ranked}, 3, 1.0
+    )
+    pools, page = await legs.serving(ranked)
+    assert page == ranked
+    assert pools == {"recent": [first, other]}  # one hit a chunk position, the first in order
+
+
+@pytest.mark.asyncio
 async def test_one_read_of_the_heads_judges_a_page_and_its_wider_pools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
