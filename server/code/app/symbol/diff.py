@@ -1065,8 +1065,8 @@ class _Run(NamedTuple):
     line: int
     # the old lines it replaces, None for a run that only adds lines
     old: cr.Range | None
-    # the old line a run that only adds lines follows
-    after: int | None
+    # the old line it follows
+    after: int
     # the lines it adds as the hunk shows them, none for a hunk sent without its lines
     added: tuple[str, ...] = ()
 
@@ -1115,21 +1115,18 @@ def _unmapped_runs(hunks: list[Hunk], lines: list[tuple[int, int, Side]]) -> lis
         if not h.blocks:  # one run: the old range it replaces or the line it follows
             first, count = h.new
             span = h.removed[0] if h.removed else None
-            ins = h.inserted[0].after if h.inserted else None
-            if (
-                (span and _meets(old, *span))
-                or ins in after
-                or (count > 0 and _meets(new, first, first + count - 1))
+            above = span[0] - 1 if span else h.inserted[0].after
+            if (_meets(old, *span) if span else above in after) or (
+                count > 0 and _meets(new, first, first + count - 1)
             ):
-                out.append(_Run(span[0] if span else first, span, None if span else ins))
+                out.append(_Run(span[0] if span else first, span, above))
             continue
         for b in h.blocks:
             span = (b.after + 1, b.after + len(b.removed)) if b.removed else None
             if (span and _meets(old, *span)) or (
                 b.added and _meets(new, b.new, b.new + len(b.added) - 1)
             ):
-                ins = None if span else b.after
-                out.append(_Run(span[0] if span else b.new, span, ins, b.added))
+                out.append(_Run(span[0] if span else b.new, span, b.after, b.added))
     return out
 
 
@@ -1147,7 +1144,7 @@ def _held(run: _Run, covered: list[cr.Range], shown: dict[int, str], lang: str) 
     is held, `X = 1` there is not."""
     if run.old is not None:
         return _meets(covered, run.old[0], run.old[0])
-    if run.after is None or _new_statement(run.added, lang):
+    if _new_statement(run.added, lang):
         return False
     top = run.after
     while top in shown and is_blank(shown[top]):

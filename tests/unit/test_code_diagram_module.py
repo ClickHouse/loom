@@ -172,7 +172,8 @@ def test_the_narrowing_prefix_is_whole_when_the_summary_is_cut():
     summary = summary_for(wide)
     assert len(summary) <= SUMMARY_MAX and summary.endswith("…" + lever)
     clauses = summary.removesuffix("…" + lever).split("; ")[1:]
-    assert clauses and clauses == wide.notes[: len(clauses)] != wide.notes
+    assert clauses == wide.notes[: len(clauses)]
+    assert 0 < len(clauses) < len(wide.notes)
     # a prefix too long to quote within the line is named by where to find it
     deep = base * 3
     summary = summary_for(
