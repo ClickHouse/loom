@@ -559,13 +559,15 @@ test("the installed endpoint wins for the server while credentials follow token 
   }
 });
 
-test("every option in the integration page's option table is declared", () => {
+test("the integration page's option table names every declared option and no other", () => {
   const m = JSON.parse(fs.readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
-  const page = fs.readFileSync(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url), "utf8");
+  // A Windows clone can hold the page with CRLF line ends.
+  const page = fs
+    .readFileSync(new URL("../../../docs/features/integrations/claude-code.md", import.meta.url), "utf8")
+    .replaceAll("\r\n", "\n");
   const table = page.split("\n| Option ")[1].split("\n\n")[0];
   const named = [...table.matchAll(/^\| `(\w+)`/gm)].map((x) => x[1]);
-  assert.ok(named.includes("server_url"));
-  assert.deepEqual(named.filter((k) => !(k in m.userConfig)), []);
+  assert.deepEqual(named.sort(), Object.keys(m.userConfig).sort());
 });
 
 test("the manifest declares one complete endpoint for roster and mode", () => {
