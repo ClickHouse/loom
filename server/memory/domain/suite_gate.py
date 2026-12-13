@@ -12,10 +12,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core.hashing import served_row_value
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import content_sha256_of
+from server.memory.domain.trust import row_content_hash
 
 # (org, namespace, memory_key, content hash): one content of one key.
 Pair = tuple[str, str, str, str]
@@ -101,8 +100,13 @@ def served(row: Any) -> bool:
 
 def served_hash(row: Any) -> str:
     """The hash of the value the row serves, the one result sets are recorded under:
-    never the stored `content_sha256` column."""
-    return content_sha256_of(served_row_value(row) if isinstance(row, Mapping) else row.value)
+    never the stored `content_sha256` column. `row_content_hash`, the token a read, a
+    verify and a proposal bind: under `complete` the full served object, null members
+    and whole floats included; under `projection` the `value_json` column rendering,
+    the previous build's served value. A held row's `content_sha256` is this hash and
+    a read asks about the same hash, so the set a write recorded is the set the read
+    of that content finds."""
+    return row_content_hash(row)
 
 
 def newest(rows: Sequence[Any]) -> list[Any]:

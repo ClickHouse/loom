@@ -123,13 +123,14 @@ def test_the_same_served_content_passes_whatever_the_read_answered(over: dict[st
 
 def test_an_unchanged_dotted_key_value_is_skipped_like_any_restating_write() -> None:
     """A value ClickHouse renders differently from the written text (a dotted key, a
-    null member) still restates its key: the gate hashes the raw object both the head
-    and the new version carry, so an unchanged write is not held by the suite."""
+    null member) still restates its key: the version row carries the head's served
+    rendering, so the gate's projection hash is the head's and the write is not held
+    by the suite."""
     value = {"term": "Example", "meta.flag": True, "x": None}
     raw = json.dumps(value, sort_keys=True)
     rendered = '{"meta":{"flag":true},"term":"Example"}'
     head = _row(value=value, value_json=rendered)
-    same = _next(head, value=raw, value_json=raw)
+    same = _next(head, value=raw)
     assert gate.served_hash(head) == gate.served_hash(same)
     admit([same], _heads(head), writer="human:test", rules={}, suite=_answer(same, state="failed"))
     admit([same], _heads(head), writer="human:test", rules={}, suite=SuiteAnswer())
@@ -301,7 +302,7 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field(
     monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
     value = {"window": "weekdays", "until": None}
     head = _row(value=_OLD)
-    new = _next(head, value=value, content_sha256="f" * 64)
+    new = _next(head, value=json.dumps(value), content_sha256="f" * 64)
     served = sha256_value(value)
     assert served != new["content_sha256"]
     assert [p[3] for p in gate.pairs([new])] == [served]
@@ -312,6 +313,30 @@ def test_the_hash_is_the_served_one_for_a_value_with_a_null_field(
     admit([new], _heads(head), writer="human:test", rules={}, suite=_answer(new, state="satisfied"))
     # A head read as a MemoryRow hashes its value the same way.
     assert gate.served_hash(_row(value=value)) == served
+
+
+def test_the_gate_pair_is_the_token_a_read_and_a_proposal_bind_in_both_modes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the write gate hashes the JSON column's rendering while a read and a
+    proposal hash the full served object (a float normalizes, a null member drops):
+    result sets are recorded under the gate's pair, so the pair must be the token a
+    read and a proposal bind in every mode — the satisfied check a write recorded is
+    the one the read of that content finds."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.domain.trust import row_content_hash
+    from server.settings import settings
+
+    value = {"count": 1.0, "note": None}
+    row = {"value": json.dumps(value), "value_json": '{"count":1}'}
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "complete")
+    assert gate.served_hash(row) == row_content_hash(row)
+    assert gate.served_hash(row) == served_content_sha256(value)
+
+    monkeypatch.setattr(settings, "memory_content_hash_mode", "projection")
+    assert gate.served_hash(row) == row_content_hash(row)
+    assert gate.served_hash(row) == served_content_sha256({"count": 1})
 
 
 def test_the_suite_check_runs_after_the_review_permit() -> None:
