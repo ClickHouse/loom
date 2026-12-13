@@ -98,15 +98,16 @@ def _first_mispaired_line(text: str) -> int | None:
     for masked in ("".join(without_code_blocks), without_fences):
         markdown = _markdown_spans(tokens, masked.split("\n"))
         for got, want in itertools.zip_longest(chunks.CODE_SPAN.finditer(masked), markdown):
-            at = bisect.bisect_left(newlines, got.start()) + 1 if got else None
+            # The pipeline span's line, or Markdown's span's once the pipeline has none left.
+            at = bisect.bisect_left(newlines, got.start()) + 1 if got else want.first
             if (
-                want
-                and at
+                got
+                and want
                 and want.first <= at <= want.last
                 and _code(got[2], want.depth) == _code(want.code)
             ):
                 continue
-            reported.append(min(n for n in (at, want.first if want else None) if n))
+            reported.append(min(at, want.first) if want else at)
             break
     return min(reported, default=None)
 
@@ -182,7 +183,7 @@ def _first_mispaired_line(text: str) -> int | None:
         pytest.param("Use `x\n    >= y` here.\n", None, id="wrapped-line-starting-with-gt"),
     ],
 )
-def test_mispaired_backticks_are_found_at_their_first_line(text: str, line: int | None) -> None:
+def test_the_first_mispaired_line_is_reported(text: str, line: int | None) -> None:
     assert _first_mispaired_line(text) == line
 
 
