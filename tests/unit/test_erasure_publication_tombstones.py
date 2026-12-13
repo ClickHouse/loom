@@ -127,14 +127,14 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
         async def execute(self, *args):
             return None
 
-        async def fetch(self, *args):
-            return [{"units": 3}]
+        async def fetch(self, sql, *args):
+            if "AS found" not in sql:
+                return [{"units": 3}]
+            erasure_only = "('identity','erased_identity')" not in sql
+            return [{"found": True}] if scope and (not erasure_only or scope != "identity") else []
 
         async def fetchval(self, sql, *args):
-            if "pg_try_advisory" in sql:
-                return True
-            erasure_only = "('identity','erased_identity')" not in sql
-            return bool(scope and (not erasure_only or scope != "identity"))
+            return "pg_try_advisory" in sql
 
     conn = Connection()
 
@@ -418,19 +418,18 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
             async def execute(self, *args):
                 assert borrowed
 
-            async def fetch(self, *args):
+            async def fetch(self, sql, *args):
                 assert borrowed
-                return [{"units": 3}] if args[3] == (user or "-") else []
+                if args[2] != (user or "-"):
+                    return []
+                if "AS found" not in sql:
+                    return [{"units": 3}]
+                held = scope in {"namespace", "user_id", "erased_identity"}
+                return [{"found": True}] if held else []
 
-            async def fetchval(self, *args):
+            async def fetchval(self, sql, *args):
                 assert borrowed
-                if "pg_try_advisory" in args[0]:
-                    return True
-                return args[3] == (user or "-") and scope in {
-                    "namespace",
-                    "user_id",
-                    "erased_identity",
-                }
+                return "pg_try_advisory" in sql
 
         @asynccontextmanager
         async def transaction():

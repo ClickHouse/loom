@@ -1022,6 +1022,8 @@ class _Policy:
 
     def __init__(self, *values: str) -> None:
         self.rows = {p for value in values for p in fingerprint(value)}
+        # Each statement the Postgres check sent.
+        self.sent: list[str] = []
 
     def _lengths(self, longest: int) -> list[dict]:
         from server.memory.domain.refusals import ANCHOR
@@ -1051,12 +1053,13 @@ class _Policy:
         return [{"found": 1}] if self.rows.intersection(params["candidates"]) else []
 
     async def fetch(self, sql, *args):
+        self.sent.append(sql)
         if "units::bigint" in sql:
             return self._lengths(args[3])
-        return self._hits(args[4], args[3])
-
-    async def fetchval(self, sql, *args):
-        return 1 if self.rows.intersection(zip(args[3], args[4], args[5], strict=True)) else None
+        hits = [{"found": False, **hit} for hit in self._hits(args[7], args[6])]
+        if self.rows.intersection(zip(args[3], args[4], args[5], strict=True)):
+            hits.append({"found": True, "units": 0, "anchor": ""})
+        return hits
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -1081,6 +1084,30 @@ async def test_a_write_holding_no_deleted_value_passes_whatever_was_deleted(
     await check(store, [row(written)])
     with pytest.raises(ValidationError, match="refused"):
         await check(store, [row(f"{written} {values[-1]}")])
+
+
+async def test_the_postgres_check_reads_anchors_with_its_candidates():
+    """Inside the commit's lock hold the candidates statement also returns the anchors
+    the scope holds: after the policy read, a write that holds none of a long deleted
+    value sends one statement, and one that holds it sends that statement and its
+    passage probe."""
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals as policy
+
+    deleted = _words(60, "d")
+    store = _Policy(deleted)
+
+    def row(text: str) -> dict:
+        return policy.content_policy_row({"org": "o", "namespace": "n"}, text)
+
+    written = " ".join(f"w{i % 977}" for i in range(3_000))
+    await policy.check_postgres(store, [row(written)])
+    assert len(store.sent) == 2
+    store.sent.clear()
+    # The deleted literal carries its mark, so only its anchor finds it.
+    with pytest.raises(ValidationError, match="refused"):
+        await policy.check_postgres(store, [row(f"{written} {deleted} {written}")])
+    assert len(store.sent) == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -29,7 +29,10 @@ deleted, one for the anchors, and one full-length hash per anchor match. A long 
 without the mark is looked for at every position. Each run is hashed from one encoding of
 the string, and the work bound counts hash calls, a long run as several. The policy reads
 still scan the scope's literal rows, so their cost grows with the values the scope
-deleted, except in the batched reads of the past under Postgres, below.
+deleted, except in the batched reads of the past under Postgres, below. Under Postgres a
+write's check runs inside the commit's locks: after the policy read, one statement looks
+up the write's hashes and its anchors together, and a second looks up the full-length
+hashes where an anchor matched.
 
 Under Postgres a long literal stored without its mark also has a hint row: the literal's
 own row with kind `unmarked`. Builds before the mark recorded long literals without one,

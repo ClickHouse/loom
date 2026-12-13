@@ -118,6 +118,8 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
+        if "AS found" in sql:
+            return [{"found": True}] if self.refused else []
         if "loom.memory_refusals" in sql:
             unfinished = {"units": -1, "erasure_type": "namespace", "erasure_value": "ns"}
             return [unfinished] if self.erasure else []
@@ -127,7 +129,7 @@ class _Conn:
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
         self.sent.append(sql)
-        return "pg_try_advisory" in sql or (self.refused and "loom.memory_refusals r" in sql)
+        return "pg_try_advisory" in sql
 
     async def execute(self, sql: str, *args: Any) -> None:
         self.sent.append(sql)

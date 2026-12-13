@@ -273,12 +273,11 @@ class _PgLedger:
         self.erasures = erasures
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "AS found" in sql:
+            return []
         # Only a session's value is read as JSON, inside its own CASE branch.
         assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2" in sql
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-
-    async def fetchval(self, sql: str, *args: Any) -> None:
-        return None
 
 
 async def test_the_postgres_ledger_read_waits_for_the_session_s_own_rows_only() -> None:

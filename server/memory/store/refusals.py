@@ -747,40 +747,47 @@ async def _matches_postgres(
     if wait:
         _wait_for_erasures(lengths, key[1], sessions)
     scans = _scans(inspected, _sizes(lengths))
-    if await _found_postgres(conn, key, scope, _candidates(scans)):
+    found, hits = await _found_postgres(
+        conn, key, scope, longest, _candidates(scans), _anchors(scans)
+    )
+    if found:
         return True
-    hits: set[tuple[int, str]] = set()
-    anchors = _anchors(scans)
-    for start in range(0, len(anchors), 2000):
-        rows = await conn.fetch(
-            "SELECT DISTINCT units, digest AS anchor FROM loom.memory_refusals WHERE org=$1 AND "
-            + scope
-            + " AND kind='anchor' AND units<=$4 AND digest = ANY($5::text[])",
-            *key,
-            longest,
-            anchors[start : start + 2000],
-        )
-        hits.update((int(r["units"]), str(r["anchor"])) for r in rows)
-    return await _found_postgres(conn, key, scope, _passages(scans, hits))
+    found, _ = await _found_postgres(conn, key, scope, longest, _passages(scans, hits), [])
+    return found
 
 
 async def _found_postgres(
-    conn: Any, key: tuple[str, str, str], scope: str, candidates: list[Any]
-) -> bool:
-    for start in range(0, len(candidates), 2000):
+    conn: Any,
+    key: tuple[str, str, str],
+    scope: str,
+    longest: int,
+    candidates: list[Any],
+    anchors: list[str],
+) -> tuple[bool, set[tuple[int, str]]]:
+    """Whether the scope holds one of `candidates`, and the `anchors` it holds no longer
+    than `longest`, each with its literal's length: a statement per 2,000 of each, so the
+    anchors take no round trip of their own."""
+    hits: set[tuple[int, str]] = set()
+    for start in range(0, max(len(candidates), len(anchors)), 2000):
         batch = candidates[start : start + 2000]
-        match = await conn.fetchval(
-            "SELECT 1 FROM loom.memory_refusals r JOIN unnest($4::text[], $5::integer[], "
-            "$6::text[]) AS k(kind, units, digest) USING(kind, units, digest) "
-            "WHERE r.org=$1 AND " + scope + " LIMIT 1",
+        rows = await conn.fetch(
+            "(SELECT true AS found, 0 AS units, '' AS anchor FROM loom.memory_refusals r "
+            "JOIN unnest($4::text[], $5::integer[], $6::text[]) AS k(kind, units, digest) "
+            "USING(kind, units, digest) WHERE r.org=$1 AND " + scope + " LIMIT 1) "
+            "UNION ALL SELECT DISTINCT false, units, digest FROM loom.memory_refusals "
+            "WHERE org=$1 AND " + scope + " AND kind='anchor' AND units<=$7 "
+            "AND digest = ANY($8::text[])",
             *key,
             [p[0] for p in batch],
             [p[1] for p in batch],
             [p[2] for p in batch],
+            longest,
+            anchors[start : start + 2000],
         )
-        if match:
-            return True
-    return False
+        if any(r["found"] for r in rows):
+            return True, hits
+        hits.update((int(r["units"]), str(r["anchor"])) for r in rows)
+    return False, hits
 
 
 async def check_postgres(
