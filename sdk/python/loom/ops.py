@@ -52,6 +52,7 @@ OpName = Literal[
     "blacklist.remove",
     "blacklist.sweep",
     "calibration.get",
+    "code.agent_use",
     "code.ask",
     "code.backport_gap",
     "code.backport_gaps",
@@ -541,6 +542,7 @@ OP_NAMES: tuple[str, ...] = (
     "blacklist.remove",
     "blacklist.sweep",
     "calibration.get",
+    "code.agent_use",
     "code.ask",
     "code.backport_gap",
     "code.backport_gaps",
@@ -1126,6 +1128,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         60,
+        False,
+        True,
+    ),
+    "code.agent_use": OpSpec(
+        "code.agent_use",
+        "CodeAgentUseInput",
+        "CodeAgentUseBody",
+        "CodeAgentUseOutput",
+        True,
+        "viewer",
+        "stable",
+        3000,
         False,
         True,
     ),
@@ -7245,6 +7259,113 @@ class CalibrationGetOutput(TypedDict, total=False):
     instruction_close_threshold: NotRequired[float]
     rule_paraphrase_p10: NotRequired[float]
     rule_distractor_p90: NotRequired[float]
+
+
+class CodeAgentUseInput(TypedDict, total=False):
+    "How coding agents used the code index, per repository, client and week."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    branch: NotRequired[str]
+    repo_group: NotRequired[str]
+    since_days: NotRequired[int]
+    client: NotRequired[str]
+
+
+class CodeAgentUseBody(TypedDict, total=False):
+    "How coding agents used the code index, per repository, client and week."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    branch: NotRequired[str]
+    repo_group: NotRequired[str]
+    since_days: NotRequired[int]
+    client: NotRequired[str]
+
+
+class CodeAgentUseOutput(TypedDict, total=False):
+    summary: Required[str]
+    scope: Required[Literal["repository", "repo_group", "readable"]]
+    since: Required[str]  # date as ISO-8601 text
+    first_event: Required[Optional[str]]
+    rows: Required[list["AgentUseRow"]]
+    totals: Required[list["AgentUseRow"]]
+    top_paths: Required[list["TopPath"]]
+    sessions_visible: Required[Literal["all", "own"]]
+    empty_reason: NotRequired[str]
+    notes: NotRequired[list["AgentUseNote"]]
+    method: Required[str]
+
+
+class AgentUseRow(TypedDict, total=False):
+    repo: Required[str]
+    namespaces: Required[list[str]]
+    client: Required[str]
+    week: Required[str]  # date as ISO-8601 text
+    checked: Required[int]
+    eligible: Required[int]
+    answered: Required[int]
+    ran_locally: Required[int]
+    no_full_answer: Required[int]
+    observed: Required[int]
+    ran_locally_reasons: Required[list["ReasonCount"]]
+    no_full_answer_reasons: Required[list["ReasonCount"]]
+    outcomes: Required["Outcomes"]
+    answered_of_eligible: Required["Ratio"]
+    answered_of_checked: Required["Ratio"]
+    re_ran_or_worked_around: Required["Ratio"]
+    tokens_saved_net: Required[Optional[int]]
+    sessions: Required[int]
+    mcp: Required["McpUse"]
+    new_ops: Required[dict[str, int]]
+
+
+class ReasonCount(TypedDict, total=False):
+    reason: Required[str]
+    count: Required[int]
+    tokens: NotRequired[int]
+
+
+class Outcomes(TypedDict, total=False):
+    "Answers by what the agent did next: the highest follow-up of each."
+
+    followed: NotRequired[int]
+    re_ran: NotRequired[int]
+    worked_around: NotRequired[int]
+    none: NotRequired[int]
+
+
+class Ratio(TypedDict, total=False):
+    num: Required[int]
+    den: Required[int]
+
+
+class McpUse(TypedDict, total=False):
+    "The code ops the agent called itself (not through its hook)."
+
+    calls: NotRequired[int]
+    sessions: NotRequired[int]
+    abstained: NotRequired[int]
+    followed: NotRequired[int]
+    fell_back: NotRequired[int]
+    unattributed_calls: NotRequired[int]
+
+
+class TopPath(TypedDict, total=False):
+    "An answered path agents re-ran or worked around; never a restricted namespace's."
+
+    namespace: Required[str]
+    path: Required[str]
+    answers: Required[int]
+    re_ran: Required[int]
+    worked_around: Required[int]
+
+
+class AgentUseNote(TypedDict, total=False):
+    code: Required[str]
+    client: NotRequired[str]
+    text: Required[str]
+    detail: NotRequired[dict[str, str]]
 
 
 class CodeAskInput(TypedDict, total=False):

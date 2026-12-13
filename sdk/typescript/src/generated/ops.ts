@@ -223,6 +223,124 @@ export interface CalibrationGetOutput {
   rule_distractor_p90?: number;
 }
 
+export interface CodeAgentUseInput {
+  org?: string;
+  /** Any branch namespace of the repository; the report covers every indexed branch of it. */
+  namespace?: string;
+  /** One branch namespace of that repository, to report it alone. */
+  branch?: string;
+  /** A repository group to report, exclusive with namespace; with neither, every repository you can read. */
+  repo_group?: string;
+  /** Days back from now the report covers. */
+  since_days?: number;
+  /** Report one client id only. */
+  client?: string;
+}
+
+export interface AgentUseRow {
+  /** The repository's label; '' on a totals row. */
+  repo: string;
+  /** The branch namespaces the row covers. */
+  namespaces: string[];
+  client: string;
+  /** The ISO week's Monday, UTC; `since` on a totals row. */
+  week: string; // date
+  /** Local reads and searches a code hook checked. */
+  checked: number;
+  /** answered + no_full_answer. */
+  eligible: number;
+  answered: number;
+  ran_locally: number;
+  no_full_answer: number;
+  /** Calls recorded and never judged. */
+  observed: number;
+  ran_locally_reasons: ReasonCount[];
+  no_full_answer_reasons: ReasonCount[];
+  outcomes: Outcomes;
+  answered_of_eligible: Ratio;
+  answered_of_checked: Ratio;
+  re_ran_or_worked_around: Ratio;
+  /** null: not measured for this client. */
+  tokens_saved_net: number | null;
+  sessions: number;
+  mcp: McpUse;
+  /** Direct calls of code.rename_plan, code.diagram and code.read with prefix. */
+  new_ops: Record<string, number>;
+}
+
+export interface ReasonCount {
+  reason: string;
+  count: number;
+  /** Estimated tokens of the local results. */
+  tokens?: number;
+}
+
+export interface Outcomes {
+  followed?: number;
+  re_ran?: number;
+  worked_around?: number;
+  none?: number;
+}
+
+export interface Ratio {
+  num: number;
+  /** 0 when there is no rate. */
+  den: number;
+}
+
+export interface McpUse {
+  calls?: number;
+  sessions?: number;
+  abstained?: number;
+  /** Answers a local read of a returned path followed. */
+  followed?: number;
+  /** Answers a grep followed after the index abstained. */
+  fell_back?: number;
+  /** Calls that named no session. */
+  unattributed_calls?: number;
+}
+
+export interface TopPath {
+  namespace: string;
+  path: string;
+  answers: number;
+  re_ran: number;
+  worked_around: number;
+}
+
+export interface AgentUseNote {
+  /** One of NOTE_CODES. */
+  code: string;
+  client?: string;
+  text: string;
+  detail?: Record<string, string>;
+}
+
+export interface CodeAgentUseOutput {
+  /** One sentence on the report, or why it is empty. */
+  summary: string;
+  /** The form of the request's scope: one repository, a group, or all. */
+  scope: "repository" | "repo_group" | "readable";
+  /** The first day the report covers, UTC. */
+  since: string; // date
+  /** The day of the scope's first hook event in the window; null with none. */
+  first_event: string | null;
+  /** One per repository, client and week with any activity. */
+  rows: AgentUseRow[];
+  /** One per client: its rows' counts summed, and its sessions counted once across repositories and weeks. */
+  totals: AgentUseRow[];
+  /** Up to 20 answered paths agents re-ran or worked around most. */
+  top_paths: TopPath[];
+  /** Whose sessions the scope shows the caller: everyone's to a maintainer of every repository in it, else the caller's own. */
+  sessions_visible: "all" | "own";
+  /** Why rows is empty; '' when it is not. */
+  empty_reason?: string;
+  /** What the counts leave out, and the next step. */
+  notes?: AgentUseNote[];
+  /** How the token estimate is computed. */
+  method: string;
+}
+
 export interface CodeAskInput {
   org?: string;
   namespace?: string;
@@ -15864,6 +15982,7 @@ export type OpName =
   | "blacklist.remove"
   | "blacklist.sweep"
   | "calibration.get"
+  | "code.agent_use"
   | "code.ask"
   | "code.backport_gap"
   | "code.backport_gaps"
@@ -16353,6 +16472,7 @@ export interface OpMap {
   "blacklist.remove": { input: BlacklistRemoveInput; output: BlacklistRemoveOutput };
   "blacklist.sweep": { input: BlacklistSweepInput; output: BlacklistSweepOutput };
   "calibration.get": { input: CalibrationGetInput; output: CalibrationGetOutput };
+  "code.agent_use": { input: CodeAgentUseInput; output: CodeAgentUseOutput };
   "code.ask": { input: CodeAskInput; output: CodeAskOutput };
   "code.backport_gap": { input: CodeBackportGapInput; output: CodeBackportGapOutput };
   "code.backport_gaps": { input: CodeBackportGapsInput; output: CodeBackportGapsOutput };
@@ -16842,6 +16962,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "blacklist.remove", group: "blacklist", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "blacklist.sweep", group: "blacklist", method: "sweep", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "calibration.get", group: "calibration", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
+  { name: "code.agent_use", group: "code", method: "agentUse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true },
   { name: "code.ask", group: "code", method: "ask", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "code.backport_gap", group: "code", method: "backportGap", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "code.backport_gaps", group: "code", method: "backportGaps", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
