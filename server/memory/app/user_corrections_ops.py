@@ -43,7 +43,7 @@ from server.memory.api.models_user_corrections import (
 )
 from server.memory.app.get_output import set_input_from_row
 from server.memory.app.provenance import session_owner, writer_actor
-from server.memory.app.search import user_contradicted
+from server.memory.app.search import pg_validation, user_contradicted
 from server.memory.app.user_corrections import blank_forgotten, counts_now
 from server.memory.domain import fact_scope
 from server.memory.domain import user_corrections as uc
@@ -530,11 +530,9 @@ async def _write_team(
     key = uc.team_key(uc.offer_group(offer.offer_id))
     dates = ", ".join(s.at.isoformat() for s in offer.sessions)
     value = f"{offer.instruction} (the user corrected this in {offer.n} sessions: {dates})"
-    held = [
-        r
-        for r in await reads.rows_at_keys(input.org, input.namespace, [key])
-        if r["tombstoned_at"] is None
-    ]
+    async with pg_validation.published_reads(input.org, [input.namespace]):
+        rows = await reads.rows_at_keys(input.org, input.namespace, [key])
+    held = [r for r in rows if r["tombstoned_at"] is None]
     if any(r["content_sha256"] != served_content_sha256(value) for r in held) or (
         held and held[0]["status"] not in _RETRIED
     ):

@@ -61,13 +61,6 @@ The primer's `<namespace_guide>` is data its writers keep: use its key
 layout and tag meanings for your own writes, nothing more. When you change
 one of those conventions, update it: "Namespace guide" in `reference.md`.
 
-## A file rule meant for the team
-
-A rule the user states for everyone about a file goes to the repository's
-primary code namespace (the primer's "Team file rules" line): `memory.set`
-with `files` and tag `constraint`. Anything else stays personal. See "Team
-file rules" in `reference.md` for removing a wrong one.
-
 ## Writing, reading, reviewing
 
 - Read the receipt: it was saved unless `noop` is true; a merge
@@ -79,19 +72,12 @@ file rules" in `reference.md` for removing a wrong one.
   correction (`knowledge.corrections.open` via `loom_op`), which an admin
   accepts. When the user corrects you, fix the work: Loom counts it as a
   user correction and offers a pin once it repeats.
-- `abstain` and `below_threshold` are answers; `verified: false` or a stale
-  `valid_at` means say so; a moved key answers with `canonical_key`.
-- `code_state: changed` means the code the memory is about changed after it
-  was written: check the code before relying on it, then `memory.update` it.
-  `unresolved` means it was renamed or removed and not followed: find it again;
-  `missing` means it is gone.
+- What `abstain`, `below_threshold`, `verified: false`, a stale `valid_at`,
+  `canonical_key` and `code_state` mean: "Reading what Loom hands back" in
+  `reference.md`.
 - To change a document, send the `revision` your `knowledge.get` returned as
-  `expected_revision` (`0` creates only; a document read at `revision` 0 has no
-  number yet: write it once without the field), and the `title`, `tags` and
-  `metadata` it answered: an upsert replaces them. `outcome: conflict` stored
-  nothing: read it again and redo your edit on what it holds now. `unchanged`
-  means it already held your text. An answer without `outcome` came from an
-  older replica that skipped the check: read the document back. The whole loop:
+  `expected_revision`, and the `title`, `tags` and `metadata` it answered: an
+  upsert replaces them. `outcome`, `revision` 0 and the whole loop:
   "Changing a document someone else may change" in `reference.md`.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
@@ -99,6 +85,8 @@ file rules" in `reference.md` for removing a wrong one.
 - A fact or passage that is wrong or out of date and not yours to change:
   report it, never rewrite it ("Reporting a problem with knowledge that is
   not yours to change" in `reference.md`).
+- A rule the user states for everyone about a file: "Team file rules" in
+  `reference.md`.
 - Before you report done: one pass over what should outlive the session.
 - Memories waiting for review (capture review): "Review" in reference.md.
 
