@@ -56,6 +56,32 @@ def test_listed_under_all_column_matches_the_mcp_listing(monkeypatch) -> None:
     assert not wrong, wrong
 
 
+def _tabled_ops(cell: str) -> set[str]:
+    """The ops a reference cell names: `memory.set/update` is two ops of one family, and
+    a bare `grep` after `code.search` is one more op of the family named before it."""
+    ops: set[str] = set()
+    family = ""
+    for span in re.findall(r"`([^`]+)`", cell):
+        head, *leaves = span.split("/")
+        if "." in head:
+            family = head.rsplit(".", 1)[0]
+            ops.add(head)
+        else:
+            ops.add(f"{family}.{head}")
+        ops.update(f"{family}.{leaf}" for leaf in leaves)
+    return ops
+
+
+@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic"])
+def test_the_mcp_reference_names_every_op_each_curated_roster_lists(toolset: str) -> None:
+    from server.operations.toolsets import curated_roster
+
+    page = (gen.REFERENCE / "mcp.md").read_text(encoding="utf-8")
+    rows = dict(re.findall(r"^\| `(\w+)`\s*\|([^|]*)\|", page, re.MULTILINE))
+    missing = curated_roster(toolset, code_tools=False) - _tabled_ops(rows[toolset])
+    assert not missing, f"docs/reference/mcp.md: the `{toolset}` row leaves out {sorted(missing)}"
+
+
 def test_status_switches_list_what_loads_false_not_what_is_declared_false(monkeypatch) -> None:
     """The conflict resolver is declared false and resolved on at load with a real
     provider; the env of the process that renders the page changes nothing."""

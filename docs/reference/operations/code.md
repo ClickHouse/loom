@@ -547,7 +547,7 @@ The repository's recurring maintainer checks as facts over one PR's diff: a sett
 
 ## `code.coverage`
 
-What the index holds per language and how far it reads each: `tier` is `compiler`, `fast` or `text_search_only`.
+What the index holds per language and how far it reads each: a language's `tier` is `compiler`, `fast` or `text_search_only`.
 
 `POST /v1/code.coverage` · MCP `loom_code_coverage` · role `viewer` · read
 

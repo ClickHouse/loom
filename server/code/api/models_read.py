@@ -7,7 +7,14 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field
 
 from server.code.api.models_common import _CodeIdentity, _LessonsOut, _ResultLessons
-from server.code.domain.bundle import HTTP_MAX, MIN_BUDGET
+from server.code.domain.bundle import (
+    DEFAULT_BUDGET,
+    HTTP_MAX,
+    MCP_EFFECTIVE_MAX,
+    MCP_FILL,
+    MCP_MAX,
+    MIN_BUDGET,
+)
 from server.code.domain.units import TOKENIZER_NOTE
 
 # not a setting: the request schema publishes this string length.
@@ -56,8 +63,8 @@ class CodeReadInput(_CodeIdentity, _ResultLessons):
         ge=MIN_BUDGET,
         le=HTTP_MAX,
         description=(
-            "Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled "
-            "to 85% and never over 12000."
+            f"Bundle cap in estimated tokens: default {DEFAULT_BUDGET}; over MCP at most "
+            f"{MCP_MAX}, filled to {MCP_FILL:.0%} and never over {MCP_EFFECTIVE_MAX}."
         ),
     )
     count_only: bool = Field(

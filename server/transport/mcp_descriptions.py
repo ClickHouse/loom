@@ -60,7 +60,7 @@ _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
 # shorter: the compact listing's cut keeps the coding text's `risk` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
-# Where a `repo_group` value comes from, on each text that names the field.
+# Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
 _GROUP_SOURCE = " from code.repo_group.list"
 # The clauses a tool's text carries that point at another op, by the tool's op: (the op
 # pointed at, the clause as the text spells it). A listing whose client can neither call
@@ -2089,13 +2089,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "this project's repo is indexed at all."
     ),
     "code.coverage": (
-        "What the index holds per language and how far it reads each: `tier` is "
-        "`compiler`, `fast` or `text_search_only`. Read it before trusting callers or "
+        "What the index holds per language and how far it reads each: a language's `tier` "
+        "is `compiler`, `fast` or `text_search_only`. Read it before trusting callers or "
         "impact for a language. `text_languages` lists the source languages searched only "
         "as text: code.search and code.grep find them, no symbol or caller does. A name "
         'ending in "(not re-read yet)" is a language this build parses whose files are '
-        "still text, and its `next_step` is the command that re-reads them. `gaps` says "
-        "what the index does not know."
+        "still text, and its `next_step` is the operator command that re-reads them. "
+        "`gaps` says what the index does not know."
     ),
     # The task inbox plane: one durable queue per agent, listed on the
     # `tasks` toolset. Agents push their writes and pull their work; nothing

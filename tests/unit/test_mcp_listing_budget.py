@@ -8,11 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from server.code.domain.bundle import MCP_EFFECTIVE_MAX, MCP_MAX
 from server.code.domain.scope import reset_code_scope, set_code_scope
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import (
@@ -21,7 +21,6 @@ from server.operations.toolsets import (
     _MCP_CODING_OPS,
     _MCP_CORE_OPS,
     _MCP_HIDDEN_OPS,
-    curated_roster,
 )
 from server.settings import settings
 from server.transport import mcp_op
@@ -173,8 +172,8 @@ def test_code_read_describes_its_directory_bundle_on_every_profile(profile):
         assert name in tool["description"], (profile, name)
     properties = tool["inputSchema"]["properties"]
     assert "one bundle" in properties["prefix"]["description"]
-    assert "over MCP at most 20000" in properties["token_budget"]["description"]
-    assert "never over 12000" in properties["token_budget"]["description"]
+    assert f"over MCP at most {MCP_MAX}" in properties["token_budget"]["description"]
+    assert f"never over {MCP_EFFECTIVE_MAX}" in properties["token_budget"]["description"]
     assert "child directory" in properties["count_only"]["description"]
 
 
@@ -559,13 +558,13 @@ def test_code_coverage_names_each_tier_and_the_languages_searched_only_as_text(t
     assert 'A name ending in "(not re-read yet)"' in text
     assert "loom_code_search and loom_code_grep find them" in text
     assert mcp_op._purpose(OPS["code.coverage"]) == (
-        "What the index holds per language and how far it reads each: `tier` is "
-        "`compiler`, `fast` or `text_search_only`."
+        "What the index holds per language and how far it reads each: a language's `tier` "
+        "is `compiler`, `fast` or `text_search_only`."
     )
 
 
 @pytest.mark.parametrize("toolset", ["coding", "coding+tracker"])
-def test_the_texts_that_name_repo_group_say_where_group_names_come_from(toolset: str):
+def test_search_grep_and_symbol_say_where_repo_group_names_come_from(toolset: str):
     """A `repo_group` value names a group code.repo_group.list lists. That op is in no
     curated roster, so the clause names it with loom_op's marker."""
     tools = {t["name"]: t for t in _listing(toolset, False)}
@@ -641,33 +640,6 @@ def test_roster_sizes_derive_from_the_registry():
     ]
     assert len(_listing("all", False)) == len(visible_all) + synthetic
     assert len(visible_all) + synthetic <= 120, "the `all` tier ceiling"
-
-
-_MCP_REFERENCE = Path(__file__).resolve().parents[2] / "docs" / "reference" / "mcp.md"
-
-
-def _tabled_ops(cell: str) -> set[str]:
-    """The ops a reference cell names: `memory.set/update` is two ops of one family, and
-    a bare `grep` after `code.search` is one more op of the family named before it."""
-    ops: set[str] = set()
-    family = ""
-    for span in re.findall(r"`([^`]+)`", cell):
-        head, *leaves = span.split("/")
-        if "." in head:
-            family = head.rsplit(".", 1)[0]
-            ops.add(head)
-        else:
-            ops.add(f"{family}.{head}")
-        ops.update(f"{family}.{leaf}" for leaf in leaves)
-    return ops
-
-
-@pytest.mark.parametrize("toolset", ["core", "coding", "tracker", "tasks", "atomic"])
-def test_the_mcp_reference_names_every_op_each_curated_roster_lists(toolset: str):
-    page = _MCP_REFERENCE.read_text(encoding="utf-8")
-    rows = dict(re.findall(r"^\| `(\w+)`\s*\|([^|]*)\|", page, re.MULTILINE))
-    missing = curated_roster(toolset, code_tools=False) - _tabled_ops(rows[toolset])
-    assert not missing, f"docs/reference/mcp.md: the `{toolset}` row leaves out {sorted(missing)}"
 
 
 # ---------------------------------------------------------------- budget
@@ -1053,7 +1025,7 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # `cross_repo` block it adds (66 tokens).
     # code.impact's pointer at code.diagram kind=change (15 tokens).
     # `loom_code_read`'s scope bundle costs the union the 163 tokens it costs coding, and
-    # the op `repo_group` names come from 31 tokens.
+    # the clause naming code.repo_group.list 31 tokens.
     assert _tok({"tools": union}) <= 12_272
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
