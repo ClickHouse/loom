@@ -536,7 +536,7 @@ Every call that names a namespace draws from token buckets keyed by namespace
 and **op class**: `memory`, `memory.read` (exact-key reads such as
 `memory.get`), `memory.import`, `knowledge.search`, `knowledge.query`,
 `knowledge.read` (the other `read_only` knowledge ops, `knowledge.inspect`,
-`knowledge.schema_checks.list` and `knowledge.citations.check` aside,
+`knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside,
 `knowledge.reports.list`, the writer reads `knowledge.corrections.get`,
 `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the
 admin reads `knowledge.suites.get`, `knowledge.suites.list`,

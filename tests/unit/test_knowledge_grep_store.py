@@ -1,17 +1,21 @@
 """knowledge.grep's statements, run on clickhouse-local against the real `loom.documents`
 table: the next keys in path order, a key range's sizes and hit flags (the live version
-decides, deleted and withheld documents are left out), the byte ceiling, the text of the
+decides, deleted and withheld documents are left out), a withheld copy that none of a
+page's statements returns and no line of a page holds, the byte ceiling, the text of the
 hit keys, and the condition the matcher writes, which folds ASCII only, as `lower` does."""
 
 from __future__ import annotations
 
 import asyncio
+import inspect
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core.ch_errors import TOO_MANY_BYTES_CODE, error_code
+from server.knowledge.app import copy_freshness, grep
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import grep_match
 from server.knowledge.domain.assigned_source import assigned_prefix
@@ -194,6 +198,100 @@ def test_rows_leave_out_deleted_and_withheld_documents(tmp_path: Path) -> None:
         )
     )
     assert list(texts) == [GrepKey("team", "a.md")]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "withheld",
+    [Withheld(pairs=frozenset({("team", SID)})), Withheld(unread=frozenset({"team"}))],
+    ids=["a source past the bound", "stamps unread"],
+)
+def test_no_statement_returns_the_address_or_text_of_a_withheld_copy(
+    tmp_path: Path, withheld: Withheld
+) -> None:
+    """The module's statements, run as one page runs them: the two over a key range take
+    the page's exclusion, and the text is read for the hit keys the second returned. A
+    matching copy between two matching documents comes back from none of the three, by
+    address or by text, and from all three without the exclusion. A statement that drops
+    the term, a text read that answers a key it was not given, and a statement function
+    this case does not name each fail here."""
+    takes_exclusion = {
+        name: "exclude" in inspect.signature(fn).parameters
+        for name, fn in vars(document_grep).items()
+        if inspect.iscoroutinefunction(fn) and fn.__module__ == document_grep.__name__
+    }
+    assert takes_exclusion == {"grep_keys": True, "grep_rows": True, "grep_texts": False}
+    copy = assigned_prefix(SID) + "page.md"
+    ch = _ch(
+        tmp_path,
+        _doc("a.md", "needle a"),
+        _doc(copy, "needle of the copy"),
+        _doc("z.md", "needle z"),
+    )
+
+    def page(exclude: Callable[[dict[str, Any]], str]) -> tuple[list[str], list[str], Any]:
+        keys = _keys(ch, exclude=exclude)
+        rows = _rows(ch, keys[-1], pattern="needle", exclude=exclude)
+        hits = [GrepKey(r.namespace, r.source_uri) for r in rows if r.hit]
+        texts = asyncio.run(document_grep.grep_texts("o", hits, bytes_max=None, ch=ch))
+        return (
+            [uri for _, uri in keys],
+            [r.source_uri for r in rows],
+            {key.source_uri: text for key, (_, text) in texts.items()},
+        )
+
+    served = {"a.md": "needle a", "z.md": "needle z"}
+    assert page(withheld.sql) == (list(served), list(served), served)
+    stored = {"a.md": "needle a", copy: "needle of the copy", "z.md": "needle z"}
+    assert page(_no_exclusion) == (list(stored), list(stored), stored)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("withheld", "found"),
+    [
+        (Withheld(pairs=frozenset({("team", SID)})), ["a.md", "z.md"]),
+        (Withheld(unread=frozenset({"team"})), ["a.md", "z.md"]),
+        (Withheld(), ["a.md", assigned_prefix(SID) + "page.md", "z.md"]),
+    ],
+    ids=["a source past the bound", "stamps unread", "nothing withheld"],
+)
+def test_a_page_returns_no_line_of_a_withheld_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, withheld: Withheld, found: list[str]
+) -> None:
+    """`run_grep` over the real statements, a batch of one document and then the rest:
+    the page reads what is withheld once and returns the matching lines of the documents
+    on each side of a matching copy, and the copy's line only when nothing is withheld. A
+    batch whose key or size statement does not take the page's exclusion fails here."""
+    ch = _ch(
+        tmp_path,
+        _doc("a.md", "needle a"),
+        _doc(assigned_prefix(SID) + "page.md", "needle of the copy"),
+        _doc("z.md", "needle z"),
+    )
+    asked: list[tuple[str, ...]] = []
+
+    async def read_withheld(org: str, namespaces: Any, **_: Any) -> Withheld:
+        asked.append((org, *namespaces))
+        return withheld
+
+    monkeypatch.setattr(document_grep, "_default_client", lambda: ch)
+    monkeypatch.setattr(copy_freshness, "withheld", read_withheld)
+    monkeypatch.setattr(grep, "GREP_FIRST_KEYS", 1)
+    request = grep.GrepRequest(
+        org="o",
+        namespaces=("team",),
+        prefixes=(),
+        matcher=grep_match.build("needle", "literal", False),
+        context=0,
+        limit=100,
+        after=None,
+        scope=("knowledge.grep", "o", "team"),
+    )
+    page = asyncio.run(grep.run_grep(request))
+    assert [line.source_uri for line in page.lines] == found
+    assert (page.scanned_documents, page.truncated) == (len(found), False)
+    assert asked == [("o", "team")]
 
 
 @needs_clickhouse
