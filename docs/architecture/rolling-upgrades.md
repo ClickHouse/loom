@@ -2773,16 +2773,16 @@ full stop covers it.
      `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
      rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
      head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
-     ClickHouse authority; under the Postgres authority `memory.get`, `memory.bulk_get` and
-     `memory.list` by score serve the head with its counter row instead, one fold pass
-     behind the totals, and the newest-first `memory.list` takes the greater. On N-1 the
-     four serve the totals' sums where those are not zero, one evidence fewer than N for a
-     memory with evidence events. A row N-1's fold raised keeps those counts as the floor N
-     serves: a retraction on N lowers the totals but not the row, so `memory.get` and
-     `memory.outcome` on N serve no less than the row's count, and under the Postgres
-     authority each revision built from a head carries the head's folded counts into its
-     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
-     only raise counts N already serves, and both builds read the same cursor in
+     ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
+     serve the head with its counter row instead, and `memory.list` by score the head's
+     counters, one fold pass behind the totals; the newest-first `memory.list` takes the
+     greater. On N-1 the four serve the totals' sums where those are not zero, one evidence
+     fewer than N for a memory with evidence events. A row N-1's fold raised keeps those
+     counts as the floor N serves: a retraction on N lowers the totals but not the row, so
+     `memory.get` and `memory.outcome` on N serve no less than the row's count, and under
+     the Postgres authority each revision built from a head carries the head's folded counts
+     into its `loom.memory` row, which sets that floor again. While an N-1 replica leads,
+     its writes only raise counts N already serves, and both builds read the same cursor in
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
      their totals and raise them again. N's fold also copies the totals it folds into the
      memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
