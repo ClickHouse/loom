@@ -1655,6 +1655,36 @@ async def test_a_link_past_its_deadline_is_refused(world: _World, pg_conn: Conne
 
 
 @pytest.mark.asyncio
+async def test_a_finish_whose_connection_holds_another_row_sends_no_code(
+    world: _World, pg_conn: Connection
+) -> None:
+    """The link's row is written over no row the connection already holds: the finish
+    sends the worker no code, answers `unavailable` and leaves that row as it is."""
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    connection = entry["connection_id"]
+    # A disconnected account on the connection: no link in flight.
+    await pg_conn.execute(
+        "INSERT INTO loom.mcp_worker_accounts (org, namespace, agent, subject, session_id,"
+        " actor, source_class, worker_id, profile_digest, connection_id, generation, active)"
+        " VALUES ($1, $2, '-', 'alice', 'session-alice', 'human:alice', 'asserted',"
+        " $3, $4, $5, 1, false)",
+        world.org,
+        world.namespace,
+        world.worker_id,
+        world.digest,
+        UUID(connection),
+    )
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START] and world.worker.codes == []
+    assert await world.accounts(pg_conn) == {connection: ("alice", 1, False)}
+    assert await world.link_seconds(pg_conn) == {connection: None}
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
 async def test_a_link_in_flight_is_not_listed(world: _World, pg_conn: Connection) -> None:
     """While its link is in flight the row is not an account to its owner: the member
     page shows the profile with no account."""
