@@ -3,8 +3,9 @@ repository with no mirror or a failure leaves in its pass detail, the gate, mark
 samples, globs and never-resolved names.
 
 A defect these fail on: one repository's failure that loses the other repositories'
-details, a trunk with no mirror here that takes the lease, counts as failed or keeps its
-last error, a backlog followed newest first, a closed gate that still advances the
+details, a failed repository's detail that holds the error's text, a trunk with no mirror
+here that takes the lease, counts as failed or keeps its last error, a backlog followed
+newest first, a closed gate that still advances the
 checked commit, mark lag measured for parts no followed range raised, a glob that never
 turns `missing` or back, an automatic name kept pending forever, a container the pending
 sweep resolves that raises on every member edit, and `code.refresh`'s follow reading the
@@ -12,6 +13,7 @@ state of every repository in the deployment."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
@@ -95,10 +97,26 @@ async def test_one_repository_failure_keeps_the_other_details(follow: dict[str, 
     written = {k[1]: PassDetail.from_json(v[1][1]) for k, v in follow["written"].items()}
     assert sorted(written) == ["r1", "r2", "r3"]
     assert (written["r2"].outcome, written["r2"].failures) == ("failed", 1)
-    assert written["r2"].error == "r2 broke"
+    assert written["r2"].error == "RuntimeError"
     assert written["r1"].outcome == written["r3"].outcome == "ok"
     assert {v[0] for v in follow["written"].values()} == {PASS_KEY}
-    assert result.errors == [f"anchors {ORG}/r2: r2 broke"]
+    assert result.errors == [f"anchors {ORG}/r2: RuntimeError"]
+
+
+async def test_a_failed_repository_stores_the_errors_kind_and_logs_its_text(
+    follow: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """`workers.status` answers the stored detail, so it holds the kind of an unexpected
+    error and never its text, which can carry a statement or a host; the log has the text."""
+    follow["fail"].add("r2")
+    with caplog.at_level(logging.WARNING, logger=anchor_pass.log.name):
+        await anchor_pass.follow_all(AnchorPassResult(), until=float("inf"))
+    outcome, detail = follow["written"][(ORG, "r2")][1]
+    assert outcome == "failed" and "r2 broke" not in detail
+    assert PassDetail.from_json(detail).error == "RuntimeError"
+    assert [r.getMessage() for r in caplog.records if r.name == anchor_pass.log.name] == [
+        f"document anchors: {ORG}/r2 failed: RuntimeError: r2 broke"
+    ]
 
 
 async def test_a_repository_row_says_how_many_baselines_were_taken_at_the_head(

@@ -37,6 +37,7 @@ from server.core import leases, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.errors import caller_text
 from server.knowledge.app import anchor_baselines, mark_writes
 from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
 from server.knowledge.domain import anchor_check, anchor_grammar
@@ -205,8 +206,11 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         except TimeoutError:
             return  # resumes from its cursors
         except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass or loses the others' details
-            result.failed(f"anchors {org}/{cns}: {e}", e, f"{cns}:anchors")
-            d = before.failed(str(e), at=naive_utc_now())
+            log.warning("document anchors: %s/%s failed: %s: %s", org, cns, type(e).__name__, e)
+            # `workers.status` answers the detail: the error's kind, its text logged above.
+            shown = caller_text(e)
+            result.failed(f"anchors {org}/{cns}: {shown}", e, f"{cns}:anchors")
+            d = before.failed(shown, at=naive_utc_now())
         if d is not None and d.differs_beyond_at(before):
             changed[(org, cns)] = d
 
