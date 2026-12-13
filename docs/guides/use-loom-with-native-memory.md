@@ -94,7 +94,9 @@ file and the section, never the text, so the next import finds it again. Writes 
 `imported` content tagged `source:native-memory`, `native-type:<the note's type>`, the
 batch (`import-batch:imp_<16 hex>`) and, for a project note, the repository tag the
 plugin's captures carry. Secrets are redacted before anything is sent. Without a git
-remote the project tag is `project:<folder name>`.
+remote the project tag is `project:<folder name>`, and the keys name the main checkout's
+folder, so an import from a linked worktree finds the keys an import from the main
+checkout wrote.
 
 Two kinds of note stay on your machine unless you name a flag:
 
@@ -106,14 +108,15 @@ Two kinds of note stay on your machine unless you name a flag:
   and so is a note whose own session the plugin marks off the record
   (`--include-off-record` writes them anyway).
 
-`--apply` writes the notes and prints how to undo the import:
+`--apply` writes the notes and prints how to undo the import, on stderr when the run
+stops after it began writing:
 
 ```console
 $ loom import-native-memory --client claude-code --apply
 ...
 Total: 2 new, 1 skipped.
 Now served: 2 of 2 entries in coding.
-Undo this import: loom import-native-memory --client claude-code --namespace coding --undo imp_40de03264309814e --apply
+Undo this import: loom import-native-memory --client claude-code --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
 ```
 
 A run writes at most 500 notes; the next run carries on where it stopped. Each line
@@ -156,7 +159,7 @@ created is deleted, a proposal it made is withdrawn, a key it revised gets its e
 value back, and a key changed in Loom since is kept. Without `--apply` it lists them:
 
 ```console
-$ loom import-native-memory --client claude-code --namespace coding --undo imp_40de03264309814e --apply
+$ loom import-native-memory --client claude-code --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
   removed    native/claude-code/aa6c006e85/feedback-testing
   removed    native/claude-code/aa6c006e85/project-layout
 Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.

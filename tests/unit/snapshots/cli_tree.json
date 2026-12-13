@@ -14787,7 +14787,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "also write notes whose key was deleted in Loom (by you, an admin or --undo); the dry run lists them",
+       "help": "also write notes whose key was deleted in Loom, once their text no longer holds the deleted text; the dry run lists them",
        "metavar": null
       },
       {

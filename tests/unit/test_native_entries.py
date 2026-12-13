@@ -131,6 +131,12 @@ def test_codex_v2_sections(tmp_path: Path) -> None:
 
 
 _V1 = """# Task Group: acme server
+applies_to: cwd=/work/other
+
+## Reusable knowledge
+Another project's group of the same name.
+
+# Task Group: acme server
 scope: server work
 applies_to: cwd={project}/server; reuse_rule=same repo
 
@@ -161,7 +167,8 @@ Second group with the same name.
 
 
 def test_codex_v1_groups_under_project_only(tmp_path: Path) -> None:
-    """Fails when another project's task group, or a group's task log, is imported."""
+    """Fails when another project's task group, or a group's task log, is imported, or
+    when another project's group of the same name shifts this project's keys."""
     _note(tmp_path, "MEMORY.md", _V1.format(project=PROJECT))
     got = _by_key(ne.codex_entries(tmp_path, PROJECT, "0123456789"))
     stem = "native/codex/0123456789/MEMORY"
@@ -183,6 +190,20 @@ def test_codex_v1_groups_under_project_only(tmp_path: Path) -> None:
     assert ne.codex_entries(tmp_path, Path("/work/elsewhere"), "p-elsewhere") == []
     # A sibling whose name only starts with the project's is not under it.
     assert ne.codex_entries(tmp_path, Path("/work/acm"), "p-acm") == []
+
+
+def test_symlinked_codex_file_is_timed_by_its_target(tmp_path: Path) -> None:
+    """Fails when a symlinked Codex file's last change is the link's own: an off span
+    that began after the link was made but before the target's last edit would not
+    skip the text."""
+    t1 = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+    target = _note(tmp_path / "dotfiles", "memory_summary.md", "v1\n## General Tips\nx\n", t1)
+    link = tmp_path / "codex" / "memory_summary.md"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    os.utime(link, (T0.timestamp(), T0.timestamp()), follow_symlinks=False)
+    (entry,) = ne.codex_entries(link.parent, PROJECT, "s")
+    assert (entry.value, entry.written_at) == ("x", t1)
 
 
 def test_unknown_codex_format_is_skipped(tmp_path: Path) -> None:

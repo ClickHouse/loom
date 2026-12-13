@@ -27,7 +27,7 @@ from server.memory.domain.okf_bundle import split_frontmatter
 MAX_VALUE_CHARS: Final = 16_000
 # not a setting: memory_key's own bound
 _KEY_CHARS: Final = 200
-TOO_LONG = "longer than 16,000 characters"
+TOO_LONG = f"longer than {MAX_VALUE_CHARS:,} characters"
 UNKNOWN_FORMAT = "unknown format"
 UNREADABLE = "could not be read"
 # Native types that hold how the person likes to work.
@@ -87,7 +87,8 @@ def _unique(names: Iterable[str]) -> list[str]:
 
 
 def _mtime(path: Path) -> datetime:
-    return datetime.fromtimestamp(path.lstat().st_mtime_ns // 1_000_000 / 1000, tz=UTC)
+    # The file read, through a symlink too: the link's own time says nothing of the text.
+    return datetime.fromtimestamp(path.stat().st_mtime_ns // 1_000_000 / 1000, tz=UTC)
 
 
 def _when(value: Any) -> datetime | None:
@@ -259,6 +260,11 @@ def _summary_entries(folder: Path) -> list[NativeEntry]:
     )
 
 
+def _applies_to(lines: list[str]) -> str:
+    """A task group's `applies_to: cwd=…`; "" when it names none."""
+    return next((m.group(1) for line in lines if (m := _APPLIES_TO.match(line.strip()))), "")
+
+
 def _under(cwd: str, project: Path) -> bool:
     if not cwd.strip():
         return False
@@ -284,19 +290,19 @@ def _memory_entries(folder: Path, project: Path, scope: str) -> list[NativeEntry
     if not groups:
         return [_skipped(stem, rel, UNKNOWN_FORMAT, written_at)]
     project = Path(os.path.normpath(project))
+    # Numbered among this project's groups only: another project's never shift its keys.
+    mine = [(name, lines) for name, lines in groups if _under(_applies_to(lines), project)]
     out = []
-    for (_, lines), part in zip(groups, _unique(name for name, _ in groups), strict=True):
-        cwd = next((m.group(1) for line in lines if (m := _APPLIES_TO.match(line.strip()))), "")
-        if _under(cwd, project):
-            out += _section_entries(
-                _sections(lines, "## "),
-                scope=scope,
-                stem="MEMORY",
-                group=(part,),
-                rel=rel,
-                written_at=written_at,
-                known_only=True,
-            )
+    for (_, lines), part in zip(mine, _unique(name for name, _ in mine), strict=True):
+        out += _section_entries(
+            _sections(lines, "## "),
+            scope=scope,
+            stem="MEMORY",
+            group=(part,),
+            rel=rel,
+            written_at=written_at,
+            known_only=True,
+        )
     return out
 
 

@@ -509,11 +509,14 @@ a record without the key reads as `""`, and one whose `main_root` is not a strin
 `loom import-native-memory` (`server/cli/import_native_memory.py`) writes the notes as
 memories, one per Claude Code topic file and one per section of a Codex memory file
 (`server/cli/native_entries.py`). A key names the client, the project scope (the
-repository's `repo:` tag without its prefix, else `p-<folder name>`, Codex's summary
-`global`), the file and the section, never the text, so a later run finds it again and
-compares the live row's `content_sha256` with the note's. Every op goes through one caller
-(`OpCaller`) that waits out a 429 by its `retry_after_s` and sends again; any other answer,
-a 5xx included, is the entry's.
+repository's `repo:` tag without its prefix, else `p-<main checkout's folder name>`, which
+a linked worktree shares, Codex's summary `global`), the file and the section, never the
+text, so a later run finds it again and compares the live row's `content_sha256` with the
+note's. `memory.list` withholds a `high` row's hash, so the import reads that key's with
+`memory.get`; a key whose hash it cannot read is `failed`, never written without a
+precondition. Every op but the ledger's `run.list` (which `ledger_mark` waits out the same
+way) goes through one caller (`OpCaller`) that waits out a 429 by its `retry_after_s` and
+sends again; any other answer, a 5xx included, is the entry's.
 
 A note's text leaves the machine only after three local checks:
 
@@ -539,7 +542,9 @@ nothing. A tombstoned key is not written again without `--include-deleted`, and 
 also makes Loom refuse the deleted text under any key (`memory.delete_version` records it),
 which the import lists as `deleted` rather than failed.
 
-Each run tags its writes `import-batch:imp_<16 hex>`. `--undo` lists the batch's rows and
+Each run tags its writes `import-batch:imp_<16 hex>` and prints the undo command with the
+namespace and agent (and the server and org when they are not the defaults), also on stderr
+when a run with `--apply` stops after sending a write. `--undo` lists the batch's rows and
 reads each key's history: a key changed since the import is kept, one the import revised
 gets the version before it back through `memory.set` with `if_match_sha256`, and one it
 created is deleted with `memory.delete_version` at the version it read.
