@@ -854,9 +854,11 @@ def codex_checks(
                 "resolved by its header helper from `client:token`).",
             )
         )
-    elif off:
-        # After the plugin: beside a plugin that serves this server, an entry turned
-        # off is how the docs avoid listing the tools twice.
+    elif off and (off == "loom" or not plugin):
+        # Checked after the plugin: beside a plugin that serves this server, an entry
+        # turned off is harmless. Beside an enabled plugin, only `loom` replaces the
+        # plugin's entry, so turning on another name would list every tool twice: that
+        # case takes the override fix below.
         out.append(
             (
                 "client:codex:mcp",

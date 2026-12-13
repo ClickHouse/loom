@@ -959,13 +959,29 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "WARN"
-    # The plugin serves loom.test; a manual entry turned off beside it, as the docs
-    # advise against tools listed twice, is no problem.
+    # The plugin serves loom.test, so a manual entry turned off beside it is harmless.
     config.write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
         '[mcp_servers.loom-prod]\nurl = "https://loom.test/mcp"\nenabled = false\n'
     )
     assert _grades(dc.codex_checks(tmp_path, "https://loom.test"))["client:codex:mcp"] == "PASS"
+    # Where the plugin is elsewhere, turning that entry on would run it beside the
+    # plugin's: the fix is the `loom` override, which replaces the plugin's entry.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom-prod]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
+    )
+    assert _detail(
+        dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp"
+    ).endswith("Fix: configure [mcp_servers.loom] for https://elsewhere.test.")
+    # A disabled `loom` itself replaces the plugin's entry, so turning it on is the fix.
+    config.write_text(
+        '[plugins."loom@loom"]\nenabled = true\n'
+        '[mcp_servers.loom]\nurl = "https://elsewhere.test/mcp"\nenabled = false\n'
+    )
+    assert _detail(
+        dc.codex_checks(tmp_path, "https://elsewhere.test"), "client:codex:mcp"
+    ).endswith("Fix: set `enabled = true` or delete the `enabled` key.")
     config.write_text(
         '[plugins."loom@loom"]\nenabled = true\n'
         '[mcp_servers.loom]\nurl = "https://other.test/mcp"\n'
