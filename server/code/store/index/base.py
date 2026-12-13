@@ -403,6 +403,105 @@ class CodeRepoBase:
                 ],
             )
 
+    async def state_rows_for_keys(
+        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, dict[tuple[str, str], StateEntry]], int]:
+        """key -> (org, namespace) -> the `keys` rows (value, detail, version) in every
+        namespace that has one (only the (org, namespace) `pairs`, when given), and
+        ClickHouse's clock in ns, in one read."""
+        sql = """
+            SELECT org, namespace, state_key, state_value, detail, updated_at, version,
+                   toUInt64(toUnixTimestamp64Nano(now64(9))) AS now_ns
+            FROM loom.code_index_state FINAL
+            WHERE state_key IN {keys:Array(String)}
+            """
+        params: dict[str, Any] = {"keys": keys}
+        if pairs is not None:
+            sql += "AND (org, namespace) IN {pairs:Array(Tuple(String, String))}"
+            params["pairs"] = pairs
+        rows = await self._ch.query_all(sql, params)
+        out: dict[str, dict[tuple[str, str], StateEntry]] = {k: {} for k in keys}
+        now_ns = 0
+        for r in rows:
+            out[str(r["state_key"])][(str(r["org"]), str(r["namespace"]))] = StateEntry(
+                value=str(r["state_value"] or ""),
+                detail=str(r["detail"] or ""),
+                updated_at=r["updated_at"],
+                version=int(r["version"]),
+            )
+            now_ns = int(r["now_ns"])
+        if not rows:
+            row = await self._ch.query_one(
+                "SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS now_ns", {}
+            )
+            now_ns = int((row or {}).get("now_ns") or 0)
+        return out, now_ns
+
+    async def write_key_rows(self, key: str, rows: dict[tuple[str, str], tuple[str, str]]) -> None:
+        """The `key` row of many namespaces ((org, namespace) -> (value, detail)) in one
+        insert, at a version past the newest row of the key among them, on ClickHouse's
+        clock: for keys no previous build writes (the anchor worker's pass details and
+        write stamps). The namespaces are read a slice at a time: a pass's details name
+        every repository it followed."""
+        if not rows:
+            return
+        pairs = sorted(rows)
+        version = 0
+        with own_write_reads():
+            for part in chunks(pairs):
+                got = await self._ch.query_one(
+                    """
+                    SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1)
+                           AS v
+                    FROM loom.code_index_state
+                    WHERE state_key = {key:String}
+                      AND (org, namespace) IN {pairs:Array(Tuple(String, String))}
+                    """,
+                    {"key": key, "pairs": part},
+                )
+                assert got is not None  # an aggregate with no GROUP BY answers one row
+                version = max(version, int(got["v"]))
+        now = _now()
+        await self._ch.insert(
+            "loom.code_index_state",
+            [
+                {
+                    "org": org,
+                    "namespace": ns,
+                    "state_key": key,
+                    "state_value": rows[(org, ns)][0],
+                    "detail": rows[(org, ns)][1],
+                    "updated_at": now,
+                    "version": version,
+                }
+                for org, ns in pairs
+            ],
+        )
+
+    async def state_with_prefix(self, org: str, ns: str, prefix: str) -> dict[str, str]:
+        """key -> value of the namespace's non-empty state rows whose key starts with
+        `prefix`: a worker's cursors, the (org, namespace) prefix of the key."""
+        rows = await self._ch.query_all(
+            """
+            SELECT state_key, state_value FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND startsWith(state_key, {p:String}) AND state_value != ''
+            """,
+            {"org": org, "ns": ns, "p": prefix},
+        )
+        return {str(r["state_key"]): str(r["state_value"]) for r in rows}
+
+    async def delete_state_keys(self, org: str, ns: str, keys: list[str]) -> None:
+        """Every version of those state rows: a cursor that named an address leaves no
+        older version behind."""
+        for part in chunks(sorted(keys)):
+            await self._ch.execute(
+                "DELETE FROM loom.code_index_state WHERE org = {org:String}"
+                " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
+                " SETTINGS lightweight_deletes_sync = 2",
+                params={"org": org, "ns": ns, "keys": part},
+            )
+
     async def rewrite_state(
         self, org: str, ns: str, key: str, value: str, detail: str = ""
     ) -> None:

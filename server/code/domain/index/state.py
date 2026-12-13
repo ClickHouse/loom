@@ -17,6 +17,7 @@ class StateEntry(TypedDict, total=False):
     value: str
     detail: str
     updated_at: datetime
+    version: int  # the row's version (ClickHouse's clock in ns): set by the reads that need it
 
 
 # state_key -> entry: what `CodeRepo.all_state` reads for one namespace.

@@ -71,6 +71,8 @@ _instruction_plans: Any = None
 _anchoring: Any = None
 _anchoring_ms: Any = None
 _anchoring_rows: Any = None
+_anchor_marks_raised: Any = None
+_anchor_marks_cleared: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -332,7 +334,7 @@ def _init_memory_instruments(meter: Any) -> None:
 
 def _init_anchor_instruments(meter: Any) -> None:
     """The instruments of documents' anchors."""
-    global _anchoring, _anchoring_ms, _anchoring_rows
+    global _anchoring, _anchoring_ms, _anchoring_rows, _anchor_marks_raised, _anchor_marks_cleared
     # A document write whose anchors could not be recorded is stored anyway (`deferred`);
     # the outcomes tell a parse's cost from a delete's tombstones and a write the record
     # already described, and the time is what anchoring adds inside the write's claim.
@@ -349,6 +351,17 @@ def _init_anchor_instruments(meter: Any) -> None:
     _anchoring_rows = meter.create_counter(
         name="loom.knowledge.anchoring_rows",
         description="Parse records and anchor rows document writes inserted, by outcome",
+        unit="1",
+    )
+    # Parts of document marks: opened by the anchor worker or a write, closed by how.
+    _anchor_marks_raised = meter.create_counter(
+        name="loom.knowledge.anchor_marks_raised",
+        description="Parts of document section marks opened: an anchored definition changed",
+        unit="1",
+    )
+    _anchor_marks_cleared = meter.create_counter(
+        name="loom.knowledge.anchor_marks_cleared",
+        description="Parts of document section marks closed, by how",
         unit="1",
     )
 
@@ -1060,6 +1073,20 @@ def record_document_anchoring(*, outcome: str, ms: float, rows_written: int) -> 
         _anchoring.add(1, attributes=attrs)
         _anchoring_ms.record(float(ms), attributes=attrs)
         _anchoring_rows.add(int(rows_written), attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
+    """Count the mark parts one write wave opened and closed (`how`: a close reason, a
+    closed set)."""
+    if _anchor_marks_raised is None or _anchor_marks_cleared is None:
+        return
+    try:
+        if raised:
+            _anchor_marks_raised.add(raised)
+        for how, n in cleared.items():
+            _anchor_marks_cleared.add(n, attributes={"how": str(how)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

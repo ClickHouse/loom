@@ -1390,8 +1390,12 @@ def test_an_enabled_loom_at_loom_as_listed_is_kept(install, installer_env: dict[
     assert claude.read_text().splitlines() == ["plugin list"]
     assert "loom@loom is installed already" in result.stdout
     assert "keeps clickhouse-loom@loom off, ask whoever sets the managed settings" in result.stdout
-    # The command closes before the caution, so a copied command takes no period.
-    assert 'schema_profile=plugin"`. If your organization' in result.stdout
+    # The command closes before the option note, so a copied command takes no period.
+    assert (
+        'schema_profile=plugin"`, with a `--config` for each other option that was set, '
+        "`token=…` too if one was set (the uninstall deletes them). If your organization"
+        in result.stdout
+    )
 
 
 @pytest.mark.parametrize(
@@ -1428,7 +1432,10 @@ def test_a_disabled_clickhouse_loom_is_told_to_enable(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
     assert result.returncode == 0, result.stderr
     assert "claude plugin enable clickhouse-loom@loom" in result.stdout
-    assert "unless your organization's policy blocks it" in result.stdout
+    assert (
+        "unless your organization's policy blocks it: then ask whoever sets the managed settings "
+        "to turn it on)" in result.stdout
+    )
     assert (
         'claude plugin install clickhouse-loom@loom --config "server_url='
         'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'
@@ -1451,7 +1458,10 @@ def test_a_clickhouse_loom_that_failed_to_load_is_told_to_reinstall(
     assert "claude plugin enable" not in result.stdout
     assert "claude plugin uninstall clickhouse-loom@loom && claude plugin install" in result.stdout
     assert "for this server: `claude plugin marketplace update loom && " in result.stdout
-    assert 'schema_profile=plugin"`\n' in result.stdout
+    assert (
+        'schema_profile=plugin"`, with a `--config` for each other option that was set, '
+        "`token=…` too if one was set (the uninstall deletes them)\n" in result.stdout
+    )
 
 
 def test_an_installed_clickhouse_loom_names_a_failed_loom_at_loom(
@@ -1555,7 +1565,10 @@ def test_codex_on_another_port_is_pointed_at_its_docs(
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT="28977")
     assert result.returncode == 0, result.stderr
     assert "plugin add loom@loom" not in codex.read_text().splitlines()
-    assert "Codex: its Loom plugin always uses http://localhost:7777" in result.stdout
+    assert (
+        "Codex: the Loom plugin from ClickHouse/loom always uses http://localhost:7777"
+        in result.stdout
+    )
     assert "Connected:" not in result.stdout
 
 
@@ -1800,17 +1813,33 @@ def test_loom_connect_none_runs_no_agent_cli(install, installer_env: dict[str, s
     assert [log.read_text() for log in logs] == ["", "", ""]
 
 
-@pytest.mark.parametrize("status", ["installed, enabled ", "installed, disabled"])
+@pytest.mark.parametrize(
+    ("status", "line"),
+    [
+        ("installed, enabled ", "Codex: the Loom plugin is installed already\n"),
+        (
+            "installed, disabled",
+            "Codex: the Loom plugin is installed but disabled, so it loads nothing; "
+            "`codex plugin add loom@loom` turns it on\n",
+        ),
+    ],
+)
+@pytest.mark.parametrize("port", ["7777", "28977"])
 def test_a_codex_plugin_from_before_is_left_as_it_is(
-    install, installer_env: dict[str, str], status: str
+    install, installer_env: dict[str, str], status: str, line: str, port: str
 ) -> None:
     run, _ = install
     _start_stubs(installer_env)
     codex = _agent_cli(installer_env, "codex", f"loom@loom  {status}  1.2.21  /x")
-    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex")
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT=port)
     assert result.returncode == 0, result.stderr
     assert codex.read_text().splitlines() == ["plugin list"]
-    assert "Codex: the Loom plugin is installed already" in result.stdout
+    assert line in result.stdout
+    # Its URL is fixed, so another port is pointed at the docs.
+    assert (
+        "Codex: the Loom plugin from ClickHouse/loom always uses http://localhost:7777"
+        in result.stdout
+    ) == (port != "7777")
     assert "Connected:" not in result.stdout
 
 
@@ -2082,19 +2111,31 @@ def test_a_read_a_lagging_replica_misses_is_tried_again(
     assert len(gets) == 4  # the sign-in read, then two misses and a hit
 
 
+@pytest.mark.parametrize(
+    ("plugins", "line"),
+    [
+        ("", "Codex: a loom MCP server is set up already"),
+        (
+            "loom@loom  installed, enabled  1.2.21  /x",
+            "Codex: the Loom plugin is installed already",
+        ),
+    ],
+)
+@pytest.mark.parametrize("header", ["[mcp_servers.loom]", '  [mcp_servers."loom"]'])
 def test_a_codex_mcp_entry_on_another_port_is_kept(
-    install, installer_env: dict[str, str], tmp_path: Path
+    install, installer_env: dict[str, str], tmp_path: Path, plugins: str, line: str, header: str
 ) -> None:
-    """Set up by its docs' override (in CODEX_HOME here): not told to do it again."""
+    """Set up by its docs' override (in CODEX_HOME here), beside the plugin or
+    alone: not told to do it again."""
     run, _ = install
     _start_stubs(installer_env)
-    _agent_cli(installer_env, "codex")
+    _agent_cli(installer_env, "codex", plugins)
     home = tmp_path / "codex-home"
     home.mkdir()
-    (home / "config.toml").write_text('[mcp_servers.loom]\nurl = "http://localhost:28977/mcp"\n')
+    (home / "config.toml").write_text(f'{header}\nurl = "http://localhost:28977/mcp"\n')
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="codex", LOOM_PORT="28977", CODEX_HOME=str(home))
     assert result.returncode == 0, result.stderr
-    assert "Codex: a loom MCP server is set up already" in result.stdout
+    assert line in result.stdout
     assert "always uses" not in result.stdout
 
 

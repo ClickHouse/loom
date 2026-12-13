@@ -289,6 +289,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
+        "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

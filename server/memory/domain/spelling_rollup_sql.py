@@ -13,7 +13,7 @@ import itertools
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from server.memory.domain.key_range import key_range_where
+from server.core.key_range import key_range_where
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.query_spelling import ROLLUP_WORD_PATTERN
 from server.memory.domain.temporal_sql import served_status_sql

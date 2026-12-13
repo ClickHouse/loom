@@ -54,8 +54,9 @@ REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
 # and the pointer to it that ends the `SKILL.md` bullet on that write.
 GUARD_TITLE = "Changing a document someone else may change"
 GUARD_POINTER = f'"{GUARD_TITLE}" in `reference.md`'
-# What that write sends from its read: an upsert replaces the title, tags and metadata.
-GUARD_FIELDS = {"expected_revision", "title", "tags", "metadata"}
+# What that write sends from its read: an upsert replaces the title, description, tags
+# and metadata.
+GUARD_FIELDS = {"expected_revision", "title", "description", "tags", "metadata"}
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -410,11 +411,12 @@ def _guard_passages() -> dict[str, str]:
 
 def test_memory_skill_names_the_document_guard() -> None:
     """Fails when a copy of the memory skill does not tell an agent to send
-    `expected_revision` with the title, tags and metadata it read, or names a field
-    the document write and read ops do not have, an op the registry lacks, or an
-    `outcome` value no write answers: an agent that follows it sends a guard the
-    server ignores or waits for an answer that never comes, and overwrites what
-    someone wrote since its read, or clears the title, tags and metadata."""
+    `expected_revision` with the title, description, tags and metadata it read, or
+    names a field the document write and read ops do not have, an op the registry
+    lacks, or an `outcome` value no write answers: an agent that follows it sends a
+    guard the server ignores or waits for an answer that never comes, and overwrites
+    what someone wrote since its read, or clears the title, description, tags and
+    metadata."""
     fields = (
         set(KnowledgeUpsertInput.model_fields)
         | set(KnowledgeUpsertOutput.model_fields)

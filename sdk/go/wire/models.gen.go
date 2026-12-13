@@ -7484,6 +7484,7 @@ type KnowledgeGetOutput struct {
 	Found            bool                                 `json:"found"`
 	SourceURI        string                               `json:"source_uri"`
 	Title            Optional[string]                     `json:"title,omitempty"`
+	Description      Optional[string]                     `json:"description,omitempty"`
 	Content          Optional[string]                     `json:"content,omitempty"`
 	LineCount        Optional[int64]                      `json:"line_count,omitempty"`
 	Tags             Optional[[]string]                   `json:"tags,omitempty"`

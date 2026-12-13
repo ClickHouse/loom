@@ -41,8 +41,9 @@ class Server:
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
-    `deleted` (msg ids answered deleted), `conflict` (answer 409), `undo_answers`
-    (scripted `(status, headers, body)`)."""
+    `deleted` (msg ids answered deleted), `not_indexed` (role -> the `not_indexed` a
+    stored turn of that role answers, new or duplicate), `conflict` (answer 409),
+    `undo_answers` (scripted `(status, headers, body)`)."""
 
     def __init__(
         self,
@@ -78,6 +79,7 @@ class Server:
         self.run_list_refused: set[str] = set()
         self.ignored_args: list[str] = []
         self.deleted: set[str] = set()
+        self.not_indexed: dict[str, str] = {}
         self.conflict = False
         self.undo_answers: list[tuple[int, dict[str, str], dict[str, Any]]] = []
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
@@ -156,11 +158,13 @@ class Server:
             return Resp({**answer, "stored": False, "reason": "logging_disabled"})
         if body["msg_id"] in self.deleted:
             return Resp({**answer, "stored": False, "reason": "deleted"})
+        not_indexed = self.not_indexed.get(body["role"], "")
+        answer |= {"stored": True, "indexed": not not_indexed, "not_indexed": not_indexed}
         key = (body["thread_id"], body["msg_id"])
         if key in self.rows:
-            return Resp({**answer, "stored": True, "reason": "duplicate"})
+            return Resp({**answer, "reason": "duplicate"})
         self.rows[key] = body
-        return Resp({**answer, "stored": True, "reason": ""})
+        return Resp({**answer, "reason": ""})
 
     def _conversation_undo_import(self, url: str, body: dict[str, Any]) -> Resp:
         status, headers, answer = self.undo_answers.pop(0)

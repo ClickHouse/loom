@@ -145,14 +145,18 @@ supported client it finds. See [MCP clients](../features/integrations/mcp-client
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
-`loom memory-search` prints each hit's key and excerpt. Under a definition whose name
+`loom memory-search` prints each hit's key and excerpt. The excerpt opens with the
+label `loom_search` prints for the hit, such as `(undecided, said=assistant)` for an idea
+nobody decided or `(out of date: PR #4127 merged 2026-12-09)`, and a section with a label
+opens with one legend line that explains it. Under a definition whose name
 another live definition of the namespace holds with different text it prints each
 other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
 the text on one line cut at 160 characters. When a disputed definition's dispute object
 reads `incomplete`, the last printed of the definitions that share a key with it ends
 with `(disputed: the definitions of this name may not all be shown in full)`
 ([reading the memory section](../features/unified-search.md#reading-the-memory-section));
-`--json-agent` carries each hit's `use_guidance` as served.
+`--json-agent` carries each hit's `use_guidance` as served, `stage` and `said_by` on an
+undecided hit, and `event` on an out-of-date one.
 
 ### Re-embed after changing the embedder
 
