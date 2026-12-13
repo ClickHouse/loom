@@ -426,6 +426,51 @@ describe("the Agent use tab", () => {
     expect(await tipOf(within(tools).getAllByRole("note")[0])).toBe("Calls of code.rename_plan");
   });
 
+  it("names each code tool call figure, the calls without a session with a tip", async () => {
+    show();
+    await screen.findByText("Code tool calls");
+    const tools = section("Code tool calls");
+    expect([...must(tools.querySelector(".grid"), "the figures").children].map((s) => s.textContent)).toEqual([
+      "Calls6",
+      "Sessions2",
+      "Index abstained1",
+      "Read a returned file2",
+      "Searched after a miss1",
+      "Without a session0",
+    ]);
+    expect(await tipOf(within(tools).getByRole("note"))).toBe(
+      "Calls from a client whose connection does not say which session it belongs to.",
+    );
+  });
+
+  it("says there were no hook events once when the report holds code tool calls alone", async () => {
+    const hookless =
+      "No code hook events in this window. Claude Code and Codex: install or enable the Loom plugin; Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client cursor|copilot|gemini|opencode.";
+    const codex = reportRow({
+      client: "codex",
+      mcp: { calls: 3, sessions: 0, abstained: 0, followed: 1, fell_back: 0, unattributed_calls: 3 },
+    });
+    vi.mocked(codeAgentUse).mockResolvedValue(
+      report({
+        rows: [codex],
+        totals: [codex],
+        notes: [
+          reportNote("no_hook_events", hookless),
+          reportNote(
+            "mcp_without_hook",
+            "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+            "codex",
+          ),
+        ],
+      }),
+    );
+    show();
+    await screen.findByText("Code tool calls");
+    expect(screen.getAllByText(/No code hook events in this window/)).toHaveLength(1);
+    expect(screen.getByText(hookless).closest('[class*="alert_state_info"]')).not.toBeNull();
+    expect(screen.getByText(/^Last 28 days · Code lookups/)).toBeInTheDocument();
+  });
+
   it("says a server without the report does not report agent use yet", async () => {
     vi.mocked(codeAgentUse).mockRejectedValue(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
     show();
@@ -451,6 +496,43 @@ describe("the Agent use tab", () => {
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("By client")).toBeInTheDocument();
     expect(asked()).toHaveLength(2);
+  });
+
+  it("reads again on Retry from the skeleton, so a second failure mounts its alert anew", async () => {
+    const user = userEvent.setup();
+    const boom = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+    const again = pending();
+    vi.mocked(codeAgentUse).mockRejectedValueOnce(boom).mockReturnValueOnce(again.promise);
+    show();
+    const first = await screen.findByText("Couldn't load agent use");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("status", { name: "Loading agent use" })).toBeInTheDocument();
+    expect(screen.queryByText("Couldn't load agent use")).toBeNull();
+    await act(async () => again.reject(boom));
+    const second = await screen.findByText("Couldn't load agent use");
+    expect(second).not.toBe(first);
+    expect(screen.getByRole("alert")).toContainElement(second);
+  });
+
+  it("takes the couldn't-refresh line away while a Refresh runs, and puts it back when that fails too", async () => {
+    const user = userEvent.setup();
+    const boom = new ApiError({ status: 500, code: "INTERNAL", message: "boom" });
+    const line = /^Showing the last read; couldn't refresh agent use: /;
+    show();
+    await screen.findByText("By client");
+    const again = pending();
+    vi.mocked(codeAgentUse).mockRejectedValueOnce(boom).mockReturnValueOnce(again.promise);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.queryByText(line)).toBeNull());
+    expect(screen.getByRole("table", { name: "By client" }).closest("[aria-busy]")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    await act(async () => again.reject(boom));
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(screen.getByText("By client")).toBeInTheDocument();
   });
 
   it("offers a shorter window when the report is too big to read in time", async () => {
@@ -481,7 +563,7 @@ describe("the Agent use tab", () => {
     expect(await screen.findByText("By client")).toBeInTheDocument();
   });
 
-  it("at the shortest window offers Retry alone", async () => {
+  it("at the shortest window offers Retry alone, which reads again from the skeleton", async () => {
     const user = userEvent.setup();
     vi.mocked(codeAgentUse).mockRejectedValue(new ApiError({ status: 422, code: "SCOPE_TOO_LARGE" }));
     show();
@@ -489,7 +571,9 @@ describe("the Agent use tab", () => {
     await waitFor(() => expect(lastAsked()).toMatchObject({ since_days: 7 }));
     await screen.findByRole("heading", { name: "Too much activity to report in time" });
     expect(screen.queryByRole("button", { name: "Last 28 days" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    vi.mocked(codeAgentUse).mockReturnValue(pending().promise);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("status", { name: "Loading agent use" })).toBeInTheDocument();
   });
 
   it("drops an answer for a client the tab has left", async () => {

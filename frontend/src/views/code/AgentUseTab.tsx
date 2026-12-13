@@ -29,7 +29,7 @@ import { IconButton } from "../../components/IconButton";
 import { Skeleton } from "../../components/Skeleton";
 import { Alert, ExternalLink, LoadingSkeleton, SectionHeading, Stat, TipTarget } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { ListState } from "../../components/ui/ListState";
+import { focusInMain, ListState } from "../../components/ui/ListState";
 import {
   branchLabel,
   byChecked,
@@ -89,16 +89,17 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
   const ids = useId();
   const branches = useMemo(() => siblings.filter((s) => s.readable !== false).sort(branchOrder), [siblings]);
 
-  // Every change of a filter, Refresh and Retry read again; an answer for filters the tab has
-  // left is dropped (`live`), and the last one stays on screen meanwhile.
+  // Every change of a filter, Refresh and Retry read again, from no error: the skeleton, or the
+  // last answer marked busy, shows meanwhile, so a failure that ends the read is drawn anew. An
+  // answer for filters the tab has left is dropped (`live`).
   useAbortableEffect(
     (signal, live) => {
       setLoading(true);
+      setError(null);
       return codeAgentUse({ org: repo.org, namespace: scopeNs, branch, since_days: days, client }, { signal }).then(
         (data) => {
           if (!live()) return;
           setShown({ branch, days, client, data });
-          setError(null);
           setLoading(false);
         },
         (e: unknown) => {
@@ -117,7 +118,8 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
 
   const reread = () => setReads((n) => n + 1);
   const tooBig = isReportTooBig(error);
-  // A control that leaves with what it sat in hands the focus to the filter it changed.
+  // A link or button that unmounts once its filter changes (a client's name, Clear the client
+  // filter, Show every branch, Last 28 days) moves the focus to that filter.
   const focusFilter = (name: "window" | "branch" | "client") => document.getElementById(`${ids}-${name}`)?.focus();
   const pickClient = (c: string) => {
     setClient(c);
@@ -220,7 +222,15 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
                   {`Last ${AGENT_USE_DEFAULT_DAYS} days`}
                 </Button>
               )}
-              <Button type="empty" htmlType="button" onClick={reread}>
+              <Button
+                type="empty"
+                htmlType="button"
+                onClick={() => {
+                  // Retry leaves with this state: focus goes to the page's heading, as ListState's does.
+                  focusInMain(null);
+                  reread();
+                }}
+              >
                 Retry
               </Button>
             </>
@@ -250,8 +260,12 @@ export function AgentUseTab({ repo, siblings }: { repo: CodeRepoSummary; sibling
 function windowLine({ data, days }: Shown): string {
   const starts = data.notes.find((n) => n.code === "data_starts")?.detail.first_event;
   const recorded = !data.notes.some((n) => n.code === "trace_log_off");
+  // A report of code tool calls alone draws the no_hook_events note, which opens with these words.
+  const hookNoteDrawn = data.empty_reason !== "no_hook_events" && data.notes.some((n) => n.code === "no_hook_events");
   const parts = [
-    data.first_event === null ? "No code hook events in this window" : starts && `Data starts ${utcDay(starts)}`,
+    data.first_event === null
+      ? !hookNoteDrawn && "No code hook events in this window"
+      : starts && `Data starts ${utcDay(starts)}`,
     `last ${days} days`,
     recorded &&
       "Code lookups and local read paths are recorded per session; this repository's maintainers see every session",
@@ -281,12 +295,12 @@ function Report({
   // By client table, so the badges its row would carry are alerts.
   const alerted = (p: NotePlacement) => p.startsWith("alert") || (p === "client-badge" && shown.client !== "");
   const alerts = data.notes.filter((n) => alerted(placement(n)) && n.code !== data.empty_reason);
-  const notes = alerts.map((n) => <NoteAlert key={`${n.code}:${n.client}`} note={n} />);
+  const noteAlerts = alerts.map((n) => <NoteAlert key={`${n.code}:${n.client}`} note={n} />);
   if (data.empty_reason) {
     const filtered = data.empty_reason === "no_hook_events" && (shown.client || shown.branch);
     return (
       <div className="space-y-3">
-        {notes}
+        {noteAlerts}
         {filtered ? (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3 text-sm text-text-muted">
             <span>
@@ -332,7 +346,7 @@ function Report({
   const newOps = Object.entries(NEW_OP_WORDS).map(([op, words]) => ({ op, words, n: sum.new_ops[op] ?? 0 }));
   return (
     <div className="space-y-6">
-      {notes.length > 0 && <div className="space-y-2">{notes}</div>}
+      {noteAlerts.length > 0 && <div className="space-y-2">{noteAlerts}</div>}
       <Funnel sum={sum} />
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <Stat
