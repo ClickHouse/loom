@@ -890,10 +890,17 @@ def test_codex_plugin_mcp_mount_is_checked_without_redundant_user_entry(tmp_path
     assert "plugin" in _detail(checks, "client:codex:mcp")
 
     config.write_text('[plugins."loom@loom"]\nenabled = false\n')
-    disabled = _grades(dc.codex_checks(tmp_path, "https://loom.test"))
-    assert disabled["client:codex:mcp"] == "WARN"
-    assert disabled["client:codex:plugin"] == "WARN"
-    # Installed but disabled: its marketplace is there, and the add alone turns it on.
+    checks = dc.codex_checks(tmp_path, "https://loom.test")
+    assert _grades(checks)["client:codex:mcp"] == "WARN"
+    assert _grades(checks)["client:codex:plugin"] == "WARN"
+    # A cached copy outlives `codex plugin marketplace remove`: the step stays.
+    assert _detail(checks, "client:codex:plugin").endswith(
+        "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`."
+    )
+    # With the marketplace added, the plugin add alone turns the plugin on.
+    config.write_text(
+        '[marketplaces.loom]\nsource = "ClickHouse/loom"\n[plugins."loom@loom"]\nenabled = false\n'
+    )
     assert _detail(dc.codex_checks(tmp_path, "https://loom.test"), "client:codex:plugin").endswith(
         "Fix: `codex plugin add loom@loom`."
     )

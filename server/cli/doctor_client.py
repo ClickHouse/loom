@@ -835,9 +835,14 @@ def codex_checks(
             )
         )
     cached = any(p.is_dir() for p in _codex_plugin_cache(home).glob("*"))
-    # A cached copy came from its marketplace, which is added already; the
-    # add alone turns a disabled plugin on.
-    add = "" if cached else "codex plugin marketplace add ClickHouse/loom && "
+    # With the `loom` marketplace added (a deployment's own included), the
+    # plugin add alone installs or turns on the plugin; a cached copy outlives
+    # `codex plugin marketplace remove`, so it is no sign of one.
+    marketplace_step = (
+        ""
+        if re.search(r"^\[marketplaces\.loom\]", text, re.M)
+        else "codex plugin marketplace add ClickHouse/loom && "
+    )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
         if codex_plugin_enabled(text) and cached
@@ -845,7 +850,7 @@ def codex_checks(
             "client:codex:plugin",
             WARN,
             "the loom plugin is not installed or enabled: no hooks, no primer, no capture. "
-            f"Fix: `{add}codex plugin add loom@loom`.",
+            f"Fix: `{marketplace_step}codex plugin add loom@loom`.",
         )
     )
     return out
@@ -1335,7 +1340,8 @@ def _claude_install(endpoint: str) -> str:
 
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
-    """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
+    """The fix text that replaces `plugin_id`: the command, then the options to
+    give again. Installing `clickhouse-loom@loom`
     beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
     marketplace cloned before it listed `clickhouse-loom` is refreshed. The
     uninstall deletes the plugin's options, its token included, so `server_url`
