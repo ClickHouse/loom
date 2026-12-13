@@ -22,18 +22,18 @@ citation names.
 
 Text the document hides from its reader is lifted out of its paragraph, table or
 note into a paragraph block of its own right after it (`attrs.hidden_text`, its
-reason and its place): a run set vanished, special-vanished or web-hidden (a
-table of contents' page numbers aside), one of 2 points or less, and one whose
-colour is under 1.2:1 against its background (its highlight, its shading, its
-paragraph's, its table cell's or its table's, the page colour when the settings
-show it, else white). A shading paints its fill under a clear pattern and its
-colour when solid; under any other pattern, or in a text box, whose fill is not
-read, text is not judged by colour. A table style's shading is not read. A
-run's properties resolve as Word resolves them: its own, then its character
-style's chain, its paragraph style's (the default style's for a paragraph that
-names none) and the document defaults, `w:vanish` a toggle between styles. The
-artifact says it checked the file (`attrs.hidden_checked`) unless its styles
-could not be read.
+reason and its place): a run set vanished or special-vanished (with all it
+holds, a text box included), or web-hidden (a table of contents' page numbers
+aside), one of 2 points or less, and one whose colour is under 1.2:1 against its
+background (its highlight, its shading, its paragraph's, its table cell's or its
+table's, the page colour when the settings show it, else white). A shading
+paints its fill under a clear pattern and its colour when solid; under any other
+pattern, or in a text box, whose fill is not read, text is not judged by colour.
+A table style's shading is not read. A run's properties resolve as Word resolves
+them: its own, then its character style's chain, its paragraph style's (the
+default style's for a paragraph that names none) and the document defaults,
+`w:vanish` a toggle between styles. The artifact says it checked the file
+(`attrs.hidden_checked`) unless its styles could not be read.
 
 Pure and I/O-free.
 """
@@ -294,13 +294,14 @@ def _run_text(node: Element) -> Iterator[str]:
 @dataclass(frozen=True)
 class _Context:
     """What a run is read against: its paragraph's style chain and shading, the
-    shading of the table cell around it (else of its table), and whether it sits in
-    a text box."""
+    shading of the table cell around it (else of its table), whether it sits in a
+    text box, and why a run holding that text box hides all it holds."""
 
     para: _Look = _UNSET
     shading: str | None = None
     cell: str | None = None
     textbox: bool = False
+    hidden: str = ""  # vanish | spec_vanish of the run a text box is in
 
 
 _BODY = _Context()
@@ -337,14 +338,15 @@ class _Runs:
             elif tag in _PIECES:
                 put(_PIECES[tag], reason)
             elif tag == _P:
-                if last is not None and last != "\n":
-                    put("\n", "")  # parts it from the paragraph read before, hidden or not
                 inner = self.context(node, ctx, textbox=in_paragraph or ctx.textbox)
+                if last is not None and last != "\n":
+                    # parts it from the paragraph read before, hidden with it in a hidden box
+                    put("\n", inner.hidden)
                 for child in node:
                     visit(child, inner, "", True)
             else:
                 if tag == _R:
-                    reason = self.reason(node, ctx)
+                    ctx, reason = self.run(node, ctx)
                 elif tag in _SHADED:
                     ctx = self.within(node, ctx)
                 for child in node:
@@ -366,21 +368,28 @@ class _Runs:
     def context(self, p: Element, around: _Context, *, textbox: bool) -> _Context:
         ppr = p.find(q("w:pPr"))
         look, shading = self.styles.chain("paragraph", _val(ppr, "w:pStyle"))
-        return _Context(look, _shading(ppr) or shading, around.cell, textbox)
+        return _Context(look, _shading(ppr) or shading, around.cell, textbox, around.hidden)
 
-    def reason(self, run: Element, ctx: _Context) -> str:
-        """Why a run's text is hidden, '' when it shows. Spacing alone hides no text."""
-        text = "".join(_run_text(run))
-        if not text.strip():
-            return ""
+    def run(self, run: Element, ctx: _Context) -> tuple[_Context, str]:
+        """What a run's contents are read in, and why its own text is hidden ('' when it
+        shows). A run set vanished or special-vanished hides all it holds (ECMA-376
+        17.3.2.41), a text box's paragraphs included; spacing alone hides no text."""
         rpr = run.find(q("w:rPr"))
         own = _look(rpr)
         char, _ = self.styles.chain("character", _val(rpr, "w:rStyle"))
-        if _vanished(own, char, ctx.para, self.styles.defaults):
-            return "vanish"
         look = _nearest(own, char, ctx.para, self.styles.defaults)
-        if look.spec_vanish:
-            return "spec_vanish"
+        if not ctx.hidden:
+            vanished = _vanished(own, char, ctx.para, self.styles.defaults)
+            hidden = "vanish" if vanished else "spec_vanish" if look.spec_vanish else ""
+            ctx = replace(ctx, hidden=hidden) if hidden else ctx
+        text = "".join(_run_text(run))
+        if not text.strip():
+            return ctx, ""
+        return ctx, ctx.hidden or self._reason(text, look, ctx)
+
+    def _reason(self, text: str, look: _Look, ctx: _Context) -> str:
+        """Why a run's `text`, which nothing vanishes, is hidden under its properties
+        `look`, '' when it shows."""
         if look.web_hidden and not PAGE_NUMBER.fullmatch(text):
             return "web_hidden"
         if (_DEFAULT_SIZE if look.sz is None else look.sz) <= TINY_FONT_HALF_POINTS:

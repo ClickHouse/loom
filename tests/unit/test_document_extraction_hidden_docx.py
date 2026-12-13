@@ -306,6 +306,19 @@ def test_text_box_skips_contrast_keeps_vanish() -> None:
         ("paragraph", "Before\nwhite on its fill", {}),
         ("paragraph", "vanished", {"hidden_text": {"reason": "vanish", "place": "paragraph 1"}}),
     ]
+    # a run set vanished hides all it holds, the text box it anchors included
+    inner = _p(_r("secret"), _r(" too", '<w:color w:val="000000"/>'))
+    for props, reason in (("<w:vanish/>", "vanish"), ("<w:specVanish/>", "spec_vanish")):
+        anchor = f"<w:r><w:rPr>{props}</w:rPr><w:pict><w:txbxContent>{inner}</w:txbxContent></w:pict></w:r>"
+        hidden = extract(docx(_p(_r("Before"), anchor, _r(" after"))), "c.docx")
+        assert _blocks(hidden) == [
+            ("paragraph", "Before after", {}),
+            (
+                "paragraph",
+                "secret too",
+                {"hidden_text": {"reason": reason, "place": "paragraph 1"}},
+            ),
+        ]
 
 
 def test_hidden_checked_true_and_false_without_styles() -> None:

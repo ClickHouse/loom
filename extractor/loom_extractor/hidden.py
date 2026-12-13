@@ -129,7 +129,7 @@ CSS_NAMED: Mapping[str, Rgb] = {
     name: _rgb6(value) for name, value in zip(_NAMED[::2], _NAMED[1::2], strict=True)
 }
 _FUNCTION = re.compile(r"rgba?\(([^()]*)\)")
-_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?(%?)")
+_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(%?)")
 _COMMENT = re.compile(r"/\*.*?(?:\*/|\Z)", re.S)  # one left open runs to the end
 _COLOR_KEYWORDS: Mapping[str, ColorKeyword] = {
     "transparent": "transparent",

@@ -554,36 +554,45 @@ the settings turn `w:displayBackgroundShape` on), else white. A shading paints i
 colour when solid; any other pattern (a blend, stripes) leaves the background unknown, and text over it is not judged.
 Which cells a table style shades is not read, so in a table whose style sets any shading the background of a cell with
 none of its own is unknown. Only a colour with a hex value is judged: `auto` and a theme colour that carries no value
-are not, and neither is text in a text box, whose shape's fill is not read. The paragraph mark's properties hide no text
-(a run-in heading sets `specVanish` there), and a run of spacing alone hides nothing.
+are not, and neither is text in a text box, whose shape's fill is not read. A run set vanished or special-vanished hides
+all it holds, a text box it anchors included. The paragraph mark's properties hide no text (a run-in heading sets
+`specVanish` there), and a run of spacing alone hides nothing.
 
 **HTML.** The `hidden` attribute hides an element unless its value is exactly `until-found` (the browser's find shows
-it). `display:none`, `opacity:0` and `hidden` hide the whole subtree; a descendant's `visibility:visible` shows it again
-under `visibility:hidden` or `collapse`, and a descendant's own absolute size under `font-size:0` (one relative to a
-zero size, `2em` or `150%`, stays zero). Text is judged in the colour that fills it: a `-webkit-text-fill-color`, else
-its `color`, set inline or by a `<font color>` or `<body text>` read as HTML reads those attributes (`fff` is #0f0f0f).
-It is judged against the nearest background an element or an ancestor sets inline: the colour of `background-color` or
-`background`, whichever is declared last (`currentcolor` is the element's text colour), else the `bgcolor` of a table's
-element or the body. The page's background is white only when the page holds no stylesheet: a `<style>` element or a
-stylesheet `<link>` may set any element's colours, so with one a colour is judged only against a background set inline.
-A background image (`background-image`, an image in `background`, the `background` attribute of a table's element or
-the body), a gradient or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it
-is not judged by colour. Neither is text painted other than by its fill: under a background clipped to the text
-(`background-clip: text`, gradient text) or a `-webkit-text-stroke` of some width. An element whose `role` is
-`tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`, as a documentation site's inactive
-tab writes it: its text is the page's. Every declaration of an inline style is read as CSS reads it: comments part
-tokens, escapes are decoded (`n\one` is `none`) and `!important` is dropped. Styles follow the elements as HTML builds
-them: the end tags HTML lets a writer leave out are implied, an end tag or an implied end closes nothing across HTML's
-scopes (a table, a cell, a button, a list, MathML's text elements), so a stray one never ends a hidden element early, an
-`option` ends only an `option` that is the innermost open element, and a slash ends no element that is not void
-(`<span hidden/>` hides what follows it up to `</span>`). A table ends an open `p` unless the page is in quirks mode (no
-doctype, or a transitional HTML 4.01 one without its system identifier). Text and elements a table holds outside its
-cells read under the table's parent, where HTML puts them, and a formatting element (`b`, `font`) that a block closed
-is opened again before the next text, as HTML opens it, until its own end tag or the end of its cell. Where the reader
-does not follow the nesting the page is not checked: a formatting element's end tag that crosses a block (HTML moves
-the block out of it), more than 64 formatting elements left open, a table in an open `p` under a doctype whose mode is
-not known, and past 1,024 open elements, where an element is read under the styles of the deepest one followed and,
-once one reads as hidden, the rest of the page reads as hidden too, since end tags that deep are counted, not matched.
+it) or an inline `display` shows the element: HTML hides it with its own `[hidden] { display: none }`, which an inline
+style overrides, while `revert` and a value CSS drops leave it hidden. `display:none`, `opacity:0` and `hidden` hide the
+whole subtree; a descendant's `visibility:visible` shows it again under `visibility:hidden` or `collapse`, and a
+descendant's own absolute size under a zero font size (one relative to a zero size, `2em` or `150%`, stays zero). The
+size is that of `font-size` or of a `font` shorthand (`font:0/0 a`), whichever is declared last. Text is judged in the
+colour that fills it: a `-webkit-text-fill-color`, else its `color`, set inline or by a `<font color>` or `<body text>`
+read as HTML reads those attributes (`fff` is #0f0f0f). Text a `-webkit-text-stroke` of some width outlines is hidden
+only when its outline, in `-webkit-text-stroke-color` or else the text colour, cannot be seen either. Both are judged
+against the nearest background an element or an ancestor sets inline: the colour of `background-color` or `background`,
+whichever is declared last (`currentcolor` is the element's text colour), else the `bgcolor` of a table's element or the
+body. A page that holds no stylesheet is black on white; a `<style>` element or a stylesheet `<link>` may set any
+element's colours, so with one the text colour and the background are known only where they are set inline. A link (an
+`a` with an `href`), `mark`, a dialog and the form controls that hold text have colours of the browser's own: their text
+colour is known only where it is set inline, and so is their background, a link's aside. A background image
+(`background-image`, an image in `background`, the `background` attribute of a table's element or the body), a gradient
+or a value the reader does not resolve (`var()`) leaves the background unknown, and text over it is not judged by
+colour. Neither is text under a background clipped to the text (`background-clip: text`, gradient text). An element
+whose `role` is `tabpanel` is not hidden by its own `hidden`, `display:none` or `visibility:hidden`, as a documentation
+site's inactive tab writes it: its text is the page's. Every declaration of an inline style is read as CSS reads it:
+comments part tokens, escapes are decoded (`n\one` is `none`) and `!important` is dropped. Styles follow the elements as
+HTML builds them: the end tags HTML lets a writer leave out are implied, an end tag or an implied end closes nothing
+across HTML's scopes (a table, a cell, a button, a list, MathML's text elements), so a stray one never ends a hidden
+element early, an `option` ends only an `option` that is the innermost open element, and a slash ends no element that is
+not void (`<span hidden/>` hides what follows it up to `</span>`). A table ends an open `p` unless the page is in quirks
+mode (no doctype, a doctype naming no `html`, or a transitional HTML 4.01 one without its system identifier). Text and
+elements a table holds outside its cells read under the table's parent, where HTML puts them, and a formatting element
+(`b`, `font`) that a block closed is opened again before the next text, as HTML opens it, until its own end tag or the
+end of its cell. A later `<html>` or `<body>` start tag gives the page's one element of that name each attribute it
+lacks, as HTML does, so its styles hold for the whole page. Where the reader does not follow the nesting the page is not
+checked: a formatting element's end tag that crosses a block (HTML moves the block out of it), more than 64 formatting
+elements left open, a table in an open `p` under a doctype whose mode is not known, a later `<html>` or `<body>` whose
+attributes restyle text already read or elements open, and past 1,024 open elements, where an element is read under the
+styles of the deepest one followed and, once one reads as hidden, the rest of the page reads as hidden too, since end
+tags that deep are counted, not matched.
 
 **PDF.** The render mode is graphics state: `q` and `Q` save and restore it, and a form XObject draws in its own. A `Tr`
 operand written as a real number is cut to a whole one (`3.0` is 3), and one outside 0 to 7 leaves the mode as it was,
@@ -969,3 +978,4 @@ runs alone (`LOOM_EXTRACTOR_CONCURRENCY` 1, the default) ([deployment](../operat
 | SQL                        | `extractor/loom_extractor/sql.py` (`extract_sql`, `detect_dialect`)                             |
 | TOML                       | `extractor/loom_extractor/tomlfile.py`                                                          |
 | Markdown, plain text, HTML | `extractor/loom_extractor/text.py`, heading rules in `markdown.py`                              |
+| HTML hidden text           | `extractor/loom_extractor/htmltree.py` (`Tree`), styles in `htmlstyle.py` (`declared`, `Css`)   |
