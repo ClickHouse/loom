@@ -243,11 +243,12 @@ async def _judged(
     of the decisions people made against a stored opinion. Both read the namespace's
     stored opinions: one read of them a call serves the two. The count is read after
     the opinions, so the two hold no more connections than the opinions alone."""
-    lookback = curator_opinions.LookbackOnce(org, ns)
-    opinions = await curator_opinions.current_opinions(org, ns, lookback)
     if not overridden:
-        return opinions, None
-    return opinions, await curator_opinions.overridden(org, ns, lookback)
+        return await curator_opinions.current_opinions(org, ns), None
+    # The count reads the stored opinions in every mode: read first, they serve both.
+    read = await curator_opinions.read_lookback(org, ns)
+    opinions = await curator_opinions.current_opinions(org, ns, read)
+    return opinions, await curator_opinions.overridden(org, ns, read)
 
 
 def _overridden(found: curator_opinions.Overridden | None) -> dict[str, Any]:

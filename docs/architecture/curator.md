@@ -62,7 +62,7 @@ One audit row is one decided proposal, so a batch of five decisions is five. Eve
 
 An `unclear` verdict, a proposal with no stored opinion, an opinion on other content and an opinion stored after the decision count as none. The guide's revision of the opinion is not compared.
 
-The count is computed in every curator mode: a namespace that left `assist` still has decisions made beside an opinion. It reads the stored opinions the [`opinions`](#opinions) section reads, the namespace's last 100 pass rows and its last 100 request rows, and a call that computes both reads them once. A range that returned 100 rows has older rows that were not read, so the count is whole only from the start of that range's oldest row. `overridden_since` is that start, the later of the two when both ranges returned 100 rows, and otherwise the start of the oldest row read.
+The count is computed in every curator mode: a namespace that left `assist` still has decisions made beside an opinion. It reads the stored opinions the [`opinions`](#opinions) section reads, the namespace's last 100 pass rows and its last 100 request rows, and a call that computes both reads them once. A range that returned 100 rows has older rows that were not read. `overridden_since` is the start of that range's oldest row, the later of the two when both ranges returned 100 rows, and otherwise the start of the oldest row read. A decision before it is not counted. A later decision is not counted either when the opinion it went against is in a row that was not read, so the count can be lower than the decisions people made against an opinion since that time.
 
 The decision rows are read for the proposals with a stored `fits` or `does_not_fit` opinion, from the later of 30 days ago and `overridden_since`, a slice of ids at a time. With no such opinion no decision row is read. The comparison runs in the server on ids, keyed prefixes, times and codes: the answer holds the count and the time, and names no decision, opinion, person or proposal. A scheduled pass does not compute the count.
 
@@ -311,7 +311,7 @@ The counts are of the candidates of kind `curator_draft` whose decision is at mo
 | `rewritten_30d` | The rejected drafts whose `decision_reason` is `rewritten:` and the id of a fact: the rule by which [one decision](#one-decision) reads a draft as rewritten. |
 | `rejected_30d`  | Every other rejected draft.                                                                                                                                   |
 
-A rewritten draft whose reason a [redaction](#redaction-and-erasure) blanked names no fact, and counts as rejected. The counts are computed in every curator mode.
+A rewritten draft whose reason a [redaction](#redaction-and-erasure) blanked names no fact, and counts as rejected. The statement reads the id after `rewritten:` in its hyphenated or its 32-digit form. A reason that holds the id in braces or after `urn:uuid:`, which only a build without the rewrite can store, counts as rejected, while the review reads that draft as rewritten. The counts are computed in every curator mode.
 
 The section makes these reads:
 
@@ -473,7 +473,7 @@ A failed statement fails the call, which gives its turn back while the statement
 - A pin with a `used` label older than 30 days and a pin that was never labelled are listed alike.
 - The decision counts are counts of audit rows. A proposal rejected, proposed again and rejected again is two decisions, and the audit log is the only record: a decision whose audit write failed is in no count.
 - An opinion the model gave under an earlier revision of the guide still counts for `overridden_30d`.
-- The stored opinions reach back only as far as `overridden_since`. A namespace with more than 100 passes or more than 100 requests in 30 days has a count that covers less than 30 days, and the answer says from when.
+- The stored opinions reach back only as far as `overridden_since`. A namespace with more than 100 passes or more than 100 requests in 30 days has a count that covers less than 30 days, and the answer says from when. A decision since then against an opinion in an older row that was not read is not counted. Where one range was read further back than the other, a decision can be compared with an opinion in the first while a newer opinion on the same content is in a row of the second that was not read.
 - An opinion counts as stored when its pass or its request started. A decision made while that pass was still asking the model is compared with the opinion the pass stored after it.
 - A namespace erasure deletes the pass rows and the request rows, so an erased namespace counts no decision against an opinion.
 - The count of decided drafts reads the namespace's candidates of every kind to find its drafts, so its cost follows the candidates the namespace holds.

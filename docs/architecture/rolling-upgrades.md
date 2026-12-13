@@ -4458,12 +4458,12 @@ full stop covers it.
      promote it, a repeated rejection changes nothing, and its answers carry no
      `decision` and no `memory_id`. It stores a `reason` a person sends that begins with
      `rewritten:` as any other reason, which N refuses with 422. So on N a draft
-     rejected that way reads as rewritten, and the `drafts` section of `curator.status`
-     counts it under `rewritten_30d` and not under `rejected_30d`. Nothing is
-     disclosed: the count names no fact, and the fact such a reason names is opened
-     under the caller's own token. After a rollback to a build without the rewrite, a
-     rewritten draft stays a rejected row with its reason, and the reviewer's fact
-     stays an ordinary memory row, which that build serves
+     rejected with `rewritten:` and an id reads as rewritten, and the `drafts` section
+     of `curator.status` counts it under `rewritten_30d` and not under `rejected_30d`.
+     Nothing is disclosed: the count names no fact, and the fact such a reason names
+     is opened under the caller's own token. After a rollback to a build without the
+     rewrite, a rewritten draft stays a rejected row with its reason, and the
+     reviewer's fact stays an ordinary memory row, which that build serves
      ([drafted answers](curator.md#rolling-back)). A build without the counts answers
      `curator.status` without them, and the command line and the dashboard then print
      no line for them. `tests/unit/test_curator_status.py` checks that the count reads

@@ -234,20 +234,6 @@ async def read_lookback(org: str, namespace: str) -> Lookback:
     )
 
 
-class LookbackOnce:
-    """A namespace's lookback for one `curator.status` call: read by the first of the
-    call's readers that needs it, and kept for the next."""
-
-    def __init__(self, org: str, namespace: str) -> None:
-        self._of = (org, namespace)
-        self._read: Lookback | None = None
-
-    async def get(self) -> Lookback:
-        if self._read is None:
-            self._read = await read_lookback(*self._of)
-        return self._read
-
-
 async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
     """The metadata of the rows `read_lookback` reads, the newest row first."""
     return [metadata for _, metadata in (await read_lookback(org, namespace)).rows]
@@ -481,7 +467,7 @@ async def run_step(
 
 
 async def current_opinions(
-    org: str, namespace: str, lookback: LookbackOnce | None = None
+    org: str, namespace: str, lookback: Lookback | None = None
 ) -> CuratorOpinions:
     """The stored opinions of the pending proposals a model may be sent, the newest
     proposal first. A verdict is served only for a proposal's content now at the
@@ -503,7 +489,7 @@ async def current_opinions(
         return CuratorOpinions(unavailable=codes.TOO_LARGE)
     if not rows:
         return CuratorOpinions()
-    read = await (lookback or LookbackOnce(org, namespace)).get()
+    read = lookback if lookback is not None else await read_lookback(org, namespace)
     stored = [o for _, metadata in read.rows for o in _opinions_of(metadata)]
     with own_write_reads():
         guide = await gates.guide(org, namespace)
@@ -564,7 +550,7 @@ class Overridden:
     unavailable: str = ""
 
 
-async def overridden(org: str, namespace: str, lookback: LookbackOnce) -> Overridden:
+async def overridden(org: str, namespace: str, read: Lookback) -> Overridden:
     """How many decisions of the last 30 days a person made against the model's stored
     opinion, in every curator mode. A decision counts when the newest opinion stored
     on the decided content, in a pass row or a request row that started before the
@@ -573,11 +559,11 @@ async def overridden(org: str, namespace: str, lookback: LookbackOnce) -> Overri
     decision and a decision by anything that is not a person count as none; the
     guide's revision is not compared.
 
-    The count is whole from `since_s`, where the rows read begin
-    (`Lookback.whole_from_s`): an earlier decision is not counted. With no `fits` or
-    `does_not_fit` opinion in the rows no decision is read. With more decisions than
-    `OVERRIDE_DECISION_ROWS` the count is withheld: a cut count would read as whole."""
-    read = await lookback.get()
+    The rows read are whole from `since_s` (`Lookback.whole_from_s`): an earlier
+    decision is not counted, and neither is a later one whose opinion is in a row that
+    was not read. With no `fits` or `does_not_fit` opinion in the rows no decision is
+    read. With more decisions than `OVERRIDE_DECISION_ROWS` the count is withheld: a
+    cut count would read as whole."""
     # Each proposal's judged content, by id and hash prefix: the start and the verdict
     # of every row that holds an opinion on it, the newest row first. `unclear` is
     # kept: the newest opinion before a decision is the one compared, so an `unclear`
