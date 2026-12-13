@@ -719,8 +719,9 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
 ) -> None:
     """`conversation.undo_import` tombstones one batch's turns and their vectors, a page
     per call until `more` is false. The other batch's turns and a turn appended to a
-    shared thread read back with every field as before, a thread left with no turn is
-    gone with its title, and a re-import of an undone turn answers `deleted`."""
+    shared thread read back with every field as before, a thread left with no turn loses
+    its title and keeps its live row, and a re-import of an undone turn answers
+    `deleted`."""
     from datetime import UTC, timedelta
 
     undone, kept = (f"imp_{uuid.uuid4().hex[:16]}" for _ in range(2))
@@ -831,7 +832,7 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
     assert await messages(only_kept) == before_kept
     assert [m["msg_id"] for m in await messages(shared)] == ["s-2", "live-1"]
     emptied = await agent.call("conversation.get", {"thread_id": only_undone})
-    assert (emptied["found"], emptied["title"]) == (False, "")
+    assert (emptied["found"], emptied["title"], emptied["msg_count"]) == (True, "", 0)
     kept_thread = await agent.call("conversation.get", {"thread_id": shared})
     assert (kept_thread["found"], kept_thread["title"]) == (True, f"title of {shared}")
 
@@ -844,6 +845,63 @@ async def test_undo_import_tombstones_its_batch_and_a_reimport_answers_deleted(
     survivor = await agent.call("conversation.import", turns[1], idempotency_key=uuid.uuid4().hex)
     assert (survivor["stored"], survivor["reason"]) == (True, "duplicate")
     assert live() == ["k-1", "live-1", "s-2"]
+
+
+@pytest.mark.asyncio
+async def test_undo_import_blanks_the_title_a_stopped_call_left(agent, ch_client) -> None:
+    """A call that stopped after its mutation leaves the title of the thread it emptied,
+    and no page reaches that thread again. The next call blanks the title and the titler's
+    refusal mark; every other field of the thread row reads back as before."""
+    from datetime import UTC, timedelta
+
+    batch = f"imp_{uuid.uuid4().hex[:16]}"
+    tid = f"undo-{uuid.uuid4().hex[:8]}"
+    ts = (datetime.now(UTC) - timedelta(days=1)).replace(microsecond=0)
+    body = {
+        "thread_id": tid,
+        "msg_id": "m-1",
+        "role": "user",
+        "content": "imported turn about the staging deploy",
+        "ts": ts.isoformat(),
+        "metadata": {"import_batch": batch, "source": "claude-code"},
+    }
+    r = await agent.call("conversation.import", body, idempotency_key=uuid.uuid4().hex)
+    assert (r["stored"], r["reason"]) == (True, ""), r
+    params = {"org": agent.org, "ns": agent.namespace, "agent": agent.agent, "tid": tid}
+    ch_client.command(
+        "INSERT INTO loom.conversation_threads (org, namespace, agent, thread_id, title, "
+        "metadata, run_id, user_id, created_at, updated_at) VALUES ({org:String}, "
+        "{ns:String}, {agent:String}, {tid:String}, 'title of the thread', "
+        "'{\"k\": 1, \"title_refused\": true}', 'run-1', 'u-1', "
+        "toDateTime('2026-01-02 03:04:05'), toDateTime('2026-01-03 00:00:00'))",
+        parameters=params,
+    )
+    # What the stopped call's waited mutation left: its turn tombstoned, the title kept.
+    ch_client.command(
+        "ALTER TABLE loom.conversations UPDATE tombstoned_at = now() "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String} "
+        "SETTINGS mutations_sync = 2",
+        parameters=params,
+    )
+
+    def thread_row() -> list[tuple]:
+        return ch_client.query(
+            "SELECT org, namespace, agent, thread_id, title, metadata, run_id, user_id, "
+            "created_at, tombstoned_at FROM loom.conversation_threads FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND thread_id = {tid:String}",
+            parameters=params,
+        ).result_rows
+
+    [before] = thread_row()
+    r = await agent.call(
+        "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
+    )
+    assert (r["turns_removed"], r["threads"], r["more"]) == (0, 1, False)
+    assert thread_row() == [(*before[:4], "", '{"k": 1}', *before[6:])]
+    again = await agent.call(
+        "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
+    )
+    assert (again["turns_removed"], again["threads"], again["more"]) == (0, 0, False)
 
 
 @pytest.mark.asyncio

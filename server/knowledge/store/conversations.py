@@ -32,6 +32,7 @@ from server.knowledge.domain.conversations import (
     THREAD_EXCERPT_CHARS,
     TITLE_REFUSED,
     ConversationRole,
+    without_title_refused,
 )
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.settings import settings
@@ -837,7 +838,12 @@ def embedding_insert_settings(vector: list[float]) -> dict[str, Any]:
     return committed_insert_settings()
 
 
-async def tombstone_emptied_threads(
+# A thread metadata row that shows the titler's work: a title, or its mark that it
+# refused one. Binds `refused` to TITLE_REFUSED.
+TITLED_ROW = "(title != '' OR JSONExtractBool(metadata, {refused:String}))"
+
+
+async def untitle_emptied_threads(
     org: str,
     namespace: str,
     thread_ids: Collection[str],
@@ -845,10 +851,11 @@ async def tombstone_emptied_threads(
     when: datetime,
     ch: _CHClient | None = None,
 ) -> None:
-    """Tombstone, with its title blanked, the metadata row of each of `thread_ids` that
-    holds no live turn of any agent: the titler wrote that title from the turns just
-    removed. A new ReplacingMergeTree(updated_at) version per row, not a mutation; an
-    equal `updated_at` keeps the later insert."""
+    """Blank the title, and drop the titler's refusal mark, of each of `thread_ids` that
+    holds no live turn of any agent: the titler wrote them from the turns just removed.
+    The row stays live, so the titler titles the thread again once turns reach it. A new
+    ReplacingMergeTree(updated_at) version per row, not a mutation; an equal `updated_at`
+    keeps the later insert."""
     if not thread_ids:
         return
     ch = ch or _default_client()
@@ -859,22 +866,31 @@ async def tombstone_emptied_threads(
             SELECT {_THREAD_COLUMNS} FROM loom.conversation_threads FINAL
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
+              AND {TITLED_ROW}
               AND thread_id NOT IN (
                   SELECT thread_id FROM loom.conversations
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                     AND thread_id IN {{tids:Array(String)}} AND tombstoned_at IS NULL
               )
             """,
-            params={"org": org, "ns": namespace, "tids": sorted(thread_ids)},
+            params={
+                "org": org,
+                "ns": namespace,
+                "tids": sorted(thread_ids),
+                "refused": TITLE_REFUSED,
+            },
         )
     if rows:
-        tombstones = [
-            {**r, "title": "", "updated_at": max(when, r["updated_at"]), "tombstoned_at": when}
+        untitled = [
+            {
+                **r,
+                "title": "",
+                "metadata": without_title_refused(r["metadata"]),
+                "updated_at": max(when, r["updated_at"]),
+            }
             for r in rows
         ]
-        await ch.insert(
-            "loom.conversation_threads", tombstones, settings=committed_insert_settings()
-        )
+        await ch.insert("loom.conversation_threads", untitled, settings=committed_insert_settings())
 
 
 # One turn of a thread, however many agents logged it: its id and its content, since a

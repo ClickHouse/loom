@@ -1119,6 +1119,32 @@ def test_undo_dry_run_counts_and_apply_loops_until_done(
     assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
 
 
+def test_undo_follows_a_call_that_only_blanks_titles(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call that blanks the titles an earlier call left removes no turn and may ask for
+    more; a call that changed nothing and asks for more is an error."""
+    srv.undo_answers = [
+        (200, {}, {"turns_removed": 0, "threads": 10, "more": True}),
+        (200, {}, {"turns_removed": 0, "threads": 2, "more": False}),
+    ]
+    assert _undo("--apply") == 0
+    assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
+    assert len(srv.posted("conversation.undo_import")) == 2
+    srv.undo_answers = [
+        (200, {}, {"turns_removed": 4, "threads": 1, "more": True}),
+        (200, {}, {"turns_removed": 0, "threads": 0, "more": True}),
+    ]
+    assert _undo("--apply") == 6
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ["removed 4 turns…"]
+    assert captured.err.splitlines() == [
+        "removed 4 turns before the error",
+        "ERROR: undo failed: the server removed nothing this call; run the same command "
+        "again to remove what is left",
+    ]
+
+
 def test_undo_refuses_without_the_op(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

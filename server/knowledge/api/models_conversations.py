@@ -344,8 +344,8 @@ class ConversationUndoImportInput(BaseModel):
     """Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
 
     Only turns the caller wrote (its writer list) are touched; a turn someone saved stays.
-    A thread left with no live turn loses its metadata row and title too. The dedup key
-    keeps tombstones, so importing the same turns again stores nothing."""
+    A thread left with no live turn loses its title too. The dedup key keeps tombstones,
+    so importing the same turns again stores nothing."""
 
     org: str
     namespace: str
@@ -361,7 +361,8 @@ class ConversationUndoImportOutput(BaseModel):
     # Distinct turns this call tombstoned; with `dry_run`, the distinct live turns the batch
     # still holds.
     turns_removed: int = 0
-    # Threads those turns belong to (this call's page; with `dry_run`, the whole batch).
+    # Threads this call changed: those its turns belong to, and those whose title it
+    # blanked for an earlier call that stopped; with `dry_run`, the whole batch's.
     threads: int = 0
     # True when more of the batch remains: call again with the same input.
     more: bool = False

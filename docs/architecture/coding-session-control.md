@@ -503,7 +503,9 @@ writes the database, its log or a new side file:
 
 A copy goes to a private `loom-import-` temporary folder after a line naming the store and
 its size, at most three times; a store over 2 GiB is refused with `StoreTooLarge`, which
-the scan reports with the line that asks the person to close the tool.
+the scan reports with the line that asks the person to close the tool. A store is copied
+once per run (`StoreCopies` on `ScanContext`): every later read of it in that run reads
+the same copy, and the run deletes the folder when it ends.
 
 ### Message ids
 
@@ -543,8 +545,14 @@ Every turn one run writes carries `metadata.import_batch` (`imp_` and 16 hex). T
 live, unsaved turns of the batch (`my_writer_list`), takes the next page of at most 10
 threads and the keys one 64 KiB bound parameter carries, holds each page thread's
 saved-state lease in thread order, reconciles the page's embeddings, tombstones the page
-with one `ALTER TABLE … UPDATE` it waits for, and reconciles again
-(`server/knowledge/store/conversation_batches.py`). It answers `more` while turns remain.
+with one `ALTER TABLE … UPDATE` it waits for, inserts a version of the
+`loom.conversation_threads` row of each page thread left with no live turn with its title
+and the titler's refusal mark removed, and reconciles again
+(`server/knowledge/store/conversation_batches.py`). The row stays live, so the titler
+titles turns that reach the thread later. No later page reaches a thread whose turns are
+all gone, so the call that reads the batch's last page also blanks, ten per call, the
+titles a call that stopped after its mutation left (`left_titled_threads`). It answers
+`more` while turns or such titles remain.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
 200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.

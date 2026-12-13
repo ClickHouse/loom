@@ -3,7 +3,9 @@ and their tombstoning one page at a time (`conversation.undo_import`).
 
 `loom.conversations` is a plain MergeTree, so its reads take no `FINAL`. Each page is
 tombstoned with one `ALTER TABLE … UPDATE` the call waits for: the next call reads the
-next page, and an unfinished mutation would hand it the same turns again.
+next page, and an unfinished mutation would hand it the same turns again. The title of a
+thread a page empties is blanked after the mutation; `left_titled_threads` finds those a
+call that stopped in between left titled.
 """
 
 from __future__ import annotations
@@ -14,7 +16,12 @@ from typing import Any
 
 from server.core.ch_params import fitting
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.store.conversations import tombstone_embeddings, tombstone_emptied_threads
+from server.knowledge.domain.conversations import TITLE_REFUSED
+from server.knowledge.store.conversations import (
+    TITLED_ROW,
+    tombstone_embeddings,
+    untitle_emptied_threads,
+)
 
 # The caller's live, unsaved turns of one batch: the reads and the mutation share it, so a
 # turn saved or tombstoned after the read stays as it is.
@@ -47,6 +54,33 @@ WHERE org = {org:String} AND namespace = {ns:String}
   AND tombstoned_at IS NULL AND NOT is_saved
 SETTINGS mutations_sync = 2
 """
+
+# Threads holding the caller's tombstoned turns of the batch and no live turn of any agent
+# whose metadata row still shows the titler's work. The batch is scanned once; the turns
+# of its threads are read by key.
+_LEFT_TITLED_SQL = (
+    """
+SELECT thread_id FROM loom.conversations
+WHERE org = {org:String} AND namespace = {ns:String}
+  AND thread_id IN (
+      SELECT thread_id FROM loom.conversations
+      WHERE org = {org:String} AND namespace = {ns:String}
+        AND writer IN {writers:Array(String)}
+        AND tombstoned_at IS NOT NULL
+        AND JSONExtractString(metadata, 'import_batch') = {batch:String}
+  )
+  AND thread_id IN (
+      SELECT thread_id FROM loom.conversation_threads FINAL
+      WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+        AND """
+    + TITLED_ROW
+    + """
+  )
+GROUP BY thread_id
+HAVING countIf(tombstoned_at IS NULL) = 0
+ORDER BY thread_id LIMIT {threads:UInt32}
+"""
+)
 
 
 def _params(org: str, namespace: str, writers: Sequence[str], batch: str) -> dict[str, Any]:
@@ -104,8 +138,8 @@ async def tombstone_batch_page(
     ch: _CHClient | None = None,
 ) -> None:
     """Tombstone one page: each thread's embeddings, the turns in one waited mutation,
-    then the embeddings again for a hand-off that landed meanwhile (the order of
-    `tombstone_messages`), and last the metadata row of a thread the page emptied."""
+    the title of each thread it emptied, then the embeddings again for a hand-off that
+    landed meanwhile (the order of `tombstone_messages`)."""
     if not page:
         return
     ch = ch or _default_client()
@@ -121,6 +155,27 @@ async def tombstone_batch_page(
             "keys": [(agent, tid, mid) for (agent, tid), ids in page.items() for mid in ids],
         },
     )
+    await untitle_emptied_threads(org, namespace, tids, when=when, ch=ch)
     for (agent, tid), ids in page.items():
         await tombstone_embeddings(org, namespace, agent, tid, msg_ids=list(ids), when=when, ch=ch)
-    await tombstone_emptied_threads(org, namespace, tids, when=when, ch=ch)
+
+
+async def left_titled_threads(
+    org: str,
+    namespace: str,
+    writers: Sequence[str],
+    batch: str,
+    *,
+    threads: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """Up to `threads` ids of threads the batch's tombstoned turns emptied whose title, or
+    the titler's refusal mark, is still set: a call that stopped between its mutation and
+    the titles left them, and no later page reaches them."""
+    ch = ch or _default_client()
+    params = {
+        **_params(org, namespace, writers, batch),
+        "threads": threads,
+        "refused": TITLE_REFUSED,
+    }
+    return [str(r["thread_id"]) for r in await ch.query_all(_LEFT_TITLED_SQL, params=params)]

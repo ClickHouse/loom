@@ -141,12 +141,13 @@ removed 20 turns…
 ✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local
 ```
 
-It removes only turns you wrote and nobody saved. A session left with no turn goes
-with its title, so `conversation.get` no longer finds it. One request removes the turns
-of at most 10 sessions and about 700 turns, so a batch takes as many requests as the
-larger count needs. After an error or Ctrl-C, run the same command again to remove the
-rest. A removed turn stays as a tombstone, and the server stores no turn its tombstone
-holds, so importing the same session again counts those turns as skipped.
+It removes only turns you wrote and nobody saved. A session left with no turn loses
+its title too, and the titler can title it again once new turns of it are imported. One
+request removes the turns of at most 10 sessions and about 700 turns, so a batch takes as
+many requests as the larger count needs. After an error or Ctrl-C, run the same command
+again to remove the rest and the titles of the sessions the stopped run emptied. A removed
+turn stays as a tombstone, and the server stores no turn its tombstone holds, so
+importing the same session again counts those turns as skipped.
 
 ### Turns kept off the record
 

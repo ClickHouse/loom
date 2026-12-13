@@ -919,7 +919,8 @@ def run_undo(args: argparse.Namespace) -> int:
             if not more:
                 print(f"✓ removed {total} turns of batch {batch} from {ns}" if total else nothing)
                 return 0
-            if not n:
+            # A call that blanks titles an earlier call left removes no turn.
+            if not n and not r.body.get("threads"):
                 return _undo_error(total, "the server removed nothing this call", 6)
         return _undo_error(total, f"turns remain after {_MAX_UNDO_CALLS} calls", 6)
     except KeyboardInterrupt:

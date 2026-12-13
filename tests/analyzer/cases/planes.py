@@ -668,7 +668,8 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await R.namespace_logging_enabled(ORG, NS, ch=ch)
     await R.tombstone_messages(ORG, NS, AGENT, "t1", ["m1"], when=_DT, ch=ch)
     await R.tombstone_embedding_if_message_gone(ORG, NS, AGENT, "t1", "m1", ch=ch)
-    # conversation.undo_import: the batch's size, its next page, and that page tombstoned.
+    # conversation.undo_import: the batch's size, its next page, that page tombstoned, and
+    # the threads a stopped call left titled.
     from server.knowledge.store import conversation_batches as B
 
     writers = ["human:a@x.io", "process:tok"]
@@ -676,6 +677,7 @@ async def _conversations(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.batch_page(ORG, NS, writers, "imp_0123456789abcdef", turns=1000, ch=ch)
     page = {(AGENT, "t1"): ["m1", "m2"], (AGENT, "t2"): ["m3"]}
     await B.tombstone_batch_page(ORG, NS, writers, "imp_0123456789abcdef", page, when=_DT, ch=ch)
+    await B.left_titled_threads(ORG, NS, writers, "imp_0123456789abcdef", threads=10, ch=ch)
 
 
 # A tombstoned message, so the writer's re-check tombstones its embedding.
