@@ -7,6 +7,17 @@ explains how the code plane follows anchors. Memories' code links are the only a
 and the engine reads them through a subject, so another table of anchors can be
 followed by the same rules.
 
+A knowledge document is written by people, agents, document sources, ingests and Loom's
+own workers, often at once. [Concurrent writes](#concurrent-writes) describes how those
+writes are kept in order and how each one says what it did.
+
+| Term     | Meaning                                                                                                                      |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Document | One `loom.documents` source, addressed by `(org, namespace, source_uri)`.                                                    |
+| Head     | The source's newest `loom.documents` row, a deleted one included; it is live when it is not deleted.                         |
+| Claim    | The deployment-wide lease on one source, which every write of the source holds from its read of the head to its last insert. |
+| Outcome  | What one write did: `published`, `unchanged`, `deleted` or `updated`; a `knowledge.bulk_add` entry may also be `refused`.    |
+
 ## Following code
 
 One engine, `server/code/app/anchor_follow.py`, decides how anchored code moved, changed
@@ -80,6 +91,123 @@ the mirror's answer to be used. Memories' links read
 `LOOM_MEMORY_CODE_LINKS_MIRROR_NAMING_FILES` when their pass starts. The log lines of
 `RepoReads` start with its subject's label (`memory links`).
 
+## Concurrent writes
+
+### The claim
+
+The claim on a source is one key, `knowledge-source:{org}:{namespace}:{source_uri}`, of the
+KeeperMap table `loom._migration_lock` (`server/core/leases.py`): of two inserts of a key
+one lands, so one Loom process holds it at a time. `server/knowledge/app/source_claims.py`
+takes it for every route that writes the source's document rows: `knowledge.add`,
+`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+`knowledge.delete`, `knowledge.bulk_delete`, `knowledge.dedup_resolve`, an ingest's
+publish, `knowledge.restore`, `knowledge.move`, a dataset approval, a source worker's
+row-only rewrite of a copy and a mirror's rewrite of its documents' permission lists.
+The Postgres delivery worker takes none: it publishes rows a claim holder committed.
+
+A text write runs in two parts (`server/knowledge/app/writes.py`):
+
+1. **Before the claim** (`prepare_text`): it reads the head, plans the write over it (the
+   revision it numbers, the author its rows record, whether the source's locks on a
+   sync's tags and metadata let it), checks the row is storable and admitted by the
+   required regression suites, refuses a source past the org's documents limit, stores
+   the original's new bytes, and chunks and embeds the text. Nothing here is decided for
+   good: it refuses early, and spends the slow steps outside the claim.
+2. **Under the claim** (`commit_text`): it reads the head again with sequential
+   consistency (`heads_under_claim`: one read of every source's version, without its
+   text, and the whole row only for a source whose version moved), plans again over a
+   head that moved, then inserts the chunk rows and the document row, stamped with a
+   version past the head and the revision one past it.
+
+`knowledge.bulk_add` does the same for its entries (`_store_bulk_under_claim`): one
+claim hold over every source it writes, one insert of every chunk and one of every row.
+Entries it does not write (unchanged, held by a suite) take no claim. A delete and a
+duplicate resolution read and write under the claim; a metadata edit reads the document
+before it, to ask the suites about a changed title, and again under it.
+
+The claims of several sources are one hold (`leases.holding_all`): the names are taken
+in sorted order, in waves of up to 100 keys, each wave in one strict insert. A wave
+another holder keeps is tried again while the waves already taken stay held; every taker
+goes in the same order, so two never wait on each other. A wave with a stale key is taken
+key by key, which takes the stale key over.
+
+A busy claim is polled from 20 ms, each pause half as long again up to 250 ms, each drawn
+from the upper half of its length, so writers that started together do not poll in step.
+After 10 seconds the write stores nothing and answers 503 `OVERLOADED` with
+`reason: "source_busy"` and `retry_after_s: 2`. A lease store that does not answer
+refuses the write (503 `BACKEND_UNAVAILABLE`): no write goes on unclaimed.
+
+A claim's key lives 60 seconds, and is never renewed. The block it covers must end 24
+seconds after the first take was sent, each statement within 9; every insert in it is a
+synchronous, fenced insert, and one whose answer was lost keeps the key until it can no
+longer land. A block past its bound answers 503 `BACKEND_UNAVAILABLE`; its row may still
+land, and a repeat finds it.
+
+A claim is not re-entrant: a task that asks again for a claim it holds, or one the task
+that started it holds, raises `ClaimNested` (500), since it would wait for itself. So the
+retirement of a deleted source's leftover chunks runs under the delete's claim and takes
+none, and `knowledge.update_metadata` with `reindex` releases its claim before the
+re-index, an upsert, takes its own.
+
+### Why every write claims it
+
+A write decides from the head it reads: the revision it numbers, the version its rows
+carry, the author they record and the original they keep. Two writes of one source hold
+the claim one after the other. Each reads the head under it with sequential consistency,
+so it sees every row an earlier holder inserted, and stamps its version past that head.
+So no write of the source lands between another's read and its insert, the later write
+is the live one, and no two writes number the same revision. Under the ClickHouse
+authority nothing else gives that: `ReplacingMergeTree` keeps the higher version of two
+racing rows, whatever each writer read. Under the Postgres authority the commit's
+compare-and-set on the head already refuses the second of two racing writes
+([storage authority](storage-authority.md#knowledge-documents)); the claim makes that
+refusal one only a writer without the claim can cause, and orders what a write does
+after its row.
+
+A claim for some writes only would not do: one writer that takes none can land between
+another's read and its insert. A lock per namespace would serialize documents that have
+nothing to do with each other.
+
+### What a write answers
+
+Every answer carries `outcome`, `revision` (the live revision after the call, 0 when none
+is live), `written` and `conflict`; a `knowledge.bulk_add` answer carries `outcomes`, one
+per entry in input order (`server/knowledge/domain/write_outcome.py`). The fields default
+to null on the wire, so an SDK decodes the answer of a build that predates them:
+
+| Op                                  | `outcome`                                                                                                               |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`                                                                                                             |
+| `knowledge.delete`                  | `deleted`; `unchanged` when there was nothing to delete                                                                 |
+| `knowledge.update_metadata`         | `updated` when the title, description or tags changed or `reindex` rewrote the chunks; else `unchanged`                 |
+| each `knowledge.bulk_add` entry     | `published`; `unchanged` for an entry `replace` skipped; `refused` (with `refused.code`) for one a required suite holds |
+
+### During a rolling upgrade
+
+A build a release behind takes the same key only for its ingests, restores, moves,
+dataset approvals, metadata edits of ingested documents and a delete's retirement of
+leftover chunks; its other writes take none. So while it serves, one of its writes can
+land between a write's read and its insert, and under the ClickHouse
+authority two writes can number one revision. A write therefore keeps its checks for
+that case: once its row is in it looks for a newer delete at its address and retires its
+own chunks there, and a delete reads its address's live chunks again and retires those
+a write stored after its first retirement. Under the Postgres authority such a write is
+refused with 409 `PRECONDITION_FAILED`. A build a release behind answers without
+`outcome` or `outcomes`, which every SDK reads as null
+([rolling upgrades](rolling-upgrades.md)).
+
+### Cost
+
+One claim is three statements of the lease table (a read and an insert to take it, a
+delete to release it), one key each, and the head read under it reads five narrow columns
+of each source by key. A write of many sources takes the same three statements per wave
+of 100 keys and one head read for all of them; the whole row is read again only for a
+source that moved. On a single-node ClickHouse a claim and the head read under it take
+about 30 ms, 65 ms at the 99th percentile (`tests/integration/test_source_claim_cost.py`
+prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
+`knowledge.delete` include. The embedding, which the claim does not cover, takes longer
+than all of it.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -89,6 +217,8 @@ the mirror's answer to be used. Memories' links read
   writes the same ones.
 - A subject writes each move as a version above the row the engine read, so a write
   made since that read is kept.
+- A source's claim key is `knowledge-source:{org}:{namespace}:{source_uri}` in every
+  build: a rolling upgrade's previous build takes the same key where it takes one.
 
 ## Source entry points
 
@@ -97,8 +227,15 @@ the mirror's answer to be used. Memories' links read
 - `server/code/app/anchor_reads.py`: `RepoReads`, `MirrorLimits`, `Cursor`.
 - `server/code/domain/anchor_rows.py`: `FollowRow`, `Move`, `FileRead`.
 - `server/memory/app/code_link_recheck.py`: `MEMORY_LINKS`, the memory link recheck.
+- `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,
+  `holding_source`, `heads_under_claim`, `ClaimNested`; `server/core/leases.py`:
+  `holding_all`.
+- `server/knowledge/app/writes.py`: `prepare_text`, `commit_text`,
+  `_store_bulk_under_claim`; `server/knowledge/domain/write_outcome.py`: `Outcome`,
+  `live_of`.
 
 ## Related
 
 - [Memory architecture](memory-architecture.md), [code index architecture](code-index-architecture.md).
 - [Memories linked to code](../concepts/memory.md#memories-linked-to-code).
+- [Concurrent edits of knowledge documents](../features/knowledge.md#concurrent-edits), [storage authority](storage-authority.md#knowledge-documents).

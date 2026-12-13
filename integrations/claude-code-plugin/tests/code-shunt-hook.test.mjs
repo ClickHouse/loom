@@ -444,11 +444,12 @@ const SYMBOL = {
 // The definition SYMBOL names as its file's outline lists it at the indexed commit.
 const DEFINITION = { kind: "function", qualified_name: "DB::renameTempPartAndAdd", start_line: 7327, end_line: 7344 };
 
-test("a shell command with nothing to judge starts no git while the checkout's entry is fresh, and renews one that has lapsed", {
+test("a shell command with nothing to judge starts no git; under Codex one renews a lapsed entry", {
   skip: process.platform === "win32",
 }, async () => {
-  // A shell call runs before every command of a session: one that reads no file,
-  // searches none and searches no issues has nothing for the index to answer.
+  // Claude Code starts the hook for a command that runs a listed program, Codex
+  // for every command: one that reads no file, searches none and searches no
+  // issues has nothing for the index to answer.
   const { dir } = checkout({ "src/a.cpp": BIG });
   execFileSync("git", ["remote", "add", "origin", "git@github.com:x/y.git"], { cwd: dir });
   const tmp = seed(dir);
@@ -468,23 +469,34 @@ test("a shell command with nothing to judge starts no git while the checkout's e
     },
     "/v1/code.index_status": { repo: "x/y", git_head: FAR_BEHIND, path_prefixes: [] },
   };
+  // What a listed program starts without a read or a search to judge: a later
+  // stage of a pipe, a process substitution, a read piped onward, a gh
+  // command that searches no issues.
+  const listedButNothing = ["ps aux | grep node", "head -1 <(git log)", "cat src/a.cpp | head -5", "gh pr view 12"];
   await withServer(answers, async (url, seen) => {
     // The entry is the one this server's lookup left for the session's token.
     const cache = cachePathFor(dir, tmp, { serverUrl: url, token: "t" });
-    const shell = (command, { env = noted } = {}) =>
-      runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env, url });
-    for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
+    const shell = (command, { env = noted, client = [] } = {}) =>
+      runHook({ tool_name: "Bash", tool_input: { command }, cwd: dir, session_id: "idle" }, { tmp, env, url, client });
+    for (const command of listedButNothing) {
       const r = await shell(command);
-      assert.equal(r.deny, null, command);
-      assert.equal(r.log, "", command);
+      assert.deepEqual([r.deny, r.log], [null, ""], command);
+    }
+    for (const command of ["python3 -m pytest tests/test_a.py -q", "git status --short", "make test", "ls src"]) {
+      const r = await shell(command, { client: ["codex"] });
+      assert.deepEqual([r.deny, r.log], [null, ""], command);
     }
     assert.equal(fs.existsSync(calls), false, "no git call");
     assert.deepEqual(seen, [], "no repository lookup");
     const fresh = fs.readFileSync(cache, "utf8");
-    // The entry lapses during shell-only work. The file context reads it before
-    // an edit and never looks it up, so the next command renews it.
+    // The entry lapses during shell-only work. Under Claude Code a command with
+    // nothing to judge leaves it so: the next read looks it up.
     fs.writeFileSync(cache, JSON.stringify({ ...JSON.parse(fresh), ts: Date.now() - 11 * 60 * 1000 }));
-    const r = await shell("make test", { env: {} });
+    for (const command of listedButNothing) await shell(command);
+    assert.equal(fs.existsSync(calls), false, "no git call");
+    assert.deepEqual(seen, [], "no repository lookup");
+    // Codex runs the hook before every shell command, so the next command renews it.
+    const r = await shell("make test", { env: {}, client: ["codex"] });
     assert.equal(r.deny, null);
     assert.deepEqual(
       seen.map((s) => s.url),
@@ -494,7 +506,7 @@ test("a shell command with nothing to judge starts no git while the checkout's e
     assert.ok(Date.now() - renewed.ts < 60 * 1000, "the entry is current again");
     assert.equal(renewed.primaryNamespace, "team");
     // Current again, the next command asks nothing.
-    await shell("make test", { env: {} });
+    await shell("make test", { env: {}, client: ["codex"] });
     assert.equal(seen.length, 2);
     // A read is still judged: the checkout is looked up for it.
     await shell("cat src/a.cpp");
@@ -564,6 +576,59 @@ test("a Bash command of several parts is never refused: its reads are counted, t
       grep.deny,
       /instead of running grep on src\/a\.h;.*\n.*DB::renameTempPartAndAdd is defined at src\/a\.cpp:7327-7344 \(code-x\), unchanged since/,
     );
+  });
+});
+
+test("under Claude Code each listed program's read or search is judged as the Read and Grep tools are", async () => {
+  const { dir, head } = checkout({ "src/a.cpp": BIG, "src/a.h": "bool renameTempPartAndAdd(\n" });
+  await withServer({ ...outlineAt(head, [...BIG_ENTRIES, DEFINITION]), ...SYMBOL }, async (url) => {
+    const sha7 = head.slice(0, 7);
+    // A whole-file read of a long unchanged file is answered, whichever program prints it.
+    for (const program of ["cat", "bat", "less", "more", "nl", "tac"]) {
+      const r = await runHook(bashOf(dir, `${program} src/a.cpp`), { tmp: seed(dir), url });
+      const opening = `Answered from the Loom code index at ${sha7} instead of running ${program} on src/a.cpp;`;
+      assert.ok(r.deny?.startsWith(opening), `${program}: ${r.deny}`);
+      assert.match(r.log, new RegExp(`\\thit\\tBash:${program}\\t`), program);
+    }
+    // A slice is a targeted read and runs while no read cap is set; a search over a tree runs.
+    for (const [command, logged] of [
+      ["head -n 40 src/a.cpp", /\tpass\tBash:head\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
+      ["tail -n +880 src/a.cpp", /\tpass\tBash:tail\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
+      ["sed -n '100,140p' src/a.cpp", /\tpass\tBash:sed\t\d+\t\ttargeted_span\tsrc\/a\.cpp\t/],
+      ["rg renameTempPartAndAdd src", /\tpass\tBash:rg\t0\t\ttree_content_grep\tsrc\t/],
+    ]) {
+      const r = await runHook(bashOf(dir, command), { tmp: seed(dir), url });
+      assert.equal(r.deny, null, command);
+      assert.match(r.log, logged, command);
+    }
+    // A one-file grep for a symbol is answered with its definition.
+    const grep = await runHook(bashOf(dir, "grep -n renameTempPartAndAdd src/a.h"), { tmp: seed(dir), url });
+    assert.match(grep.deny, /instead of running grep on src\/a\.h;/);
+    assert.match(grep.log, /\thit\tBash:grep\t/);
+  });
+});
+
+test("the handlers Claude Code starts for one call judge it once: one answer, one decision", async () => {
+  const { dir, head } = checkout({ "src/a.cpp": BIG });
+  await withServer(outlineAt(head), async (url, seen) => {
+    const tmp = seed(dir);
+    const call = { ...bashOf(dir, "cat src/a.cpp"), tool_use_id: "toolu_cat" };
+    const decisions = () => fs.readFileSync(logPath(tmp), "utf8").trim().split("\n");
+    // Started side by side (a command Claude Code cannot split starts every handler):
+    // the first to claim the call answers it, the other prints nothing.
+    const both = await Promise.all([runHook(call, { tmp, url }), runHook(call, { tmp, url })]);
+    assert.deepEqual(both.map((r) => r.deny === null).sort(), [false, true]);
+    assert.equal(decisions().length, 1);
+    assert.match(decisions()[0], /\thit\tBash:cat\t/);
+    assert.deepEqual(lookups(seen), ["/v1/code.outline"]);
+    // A handler of the same call that starts later finds it claimed as well.
+    const late = await runHook(call, { tmp, url });
+    assert.deepEqual([late.deny, decisions().length, lookups(seen).length], [null, 1, 1]);
+    // The identical command is a new call with its own id: judged, and it runs as a repeat.
+    const again = await runHook({ ...call, tool_use_id: "toolu_cat_again" }, { tmp, url });
+    assert.equal(again.deny, null);
+    assert.equal(decisions().length, 2);
+    assert.match(decisions()[1], /\tpass\tBash:cat\t\d+\t\trepeat_allowed\tsrc\/a\.cpp\t/);
   });
 });
 
