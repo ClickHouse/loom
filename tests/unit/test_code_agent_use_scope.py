@@ -152,7 +152,7 @@ def test_the_first_repository_keeps_its_busiest_namespaces(
 @pytest.mark.parametrize(
     ("kw", "text"),
     [
-        ({"namespace": "api", "repo_group": "core"}, "not both"),
+        ({"namespace": "api", "repo_group": "core"}, "not both.*pass namespace='' with repo_group"),
         ({"branch": "api-rel"}, "branch needs namespace"),
     ],
 )
@@ -166,6 +166,13 @@ def test_the_named_namespace_survives_the_transports_default() -> None:
     filled = inp.model_copy(update={"namespace": "code-default"})
     app.check_scope(filled, app.OP)
     assert filled.named_namespace == ""
+
+
+def test_a_blank_namespace_is_the_sdk_agents_group_form() -> None:
+    # An SDK Agent stamps its own namespace under the body; the body blanks it.
+    inp = CodeAgentUseInput(namespace="", repo_group="core")
+    app.check_scope(inp, app.OP)
+    assert inp.named_namespace == ""
 
 
 def test_an_unknown_client_is_refused() -> None:

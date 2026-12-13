@@ -79,6 +79,13 @@ The Claude Code and Codex hooks ship with the Loom plugin.
 
 `since_days` (1 to 180, default 28) sets the window and `client` narrows the report to one client. A namespace you cannot read gives an empty report, never a refusal.
 
+An SDK `Agent` sends its own namespace with every call. For a group or every repository, blank it, or the request names that namespace:
+
+```python
+await agent.client.code.agent_use({"namespace": "", "repo_group": "core"})
+await agent.client.code.agent_use({"namespace": ""})
+```
+
 Each row counts one repository, client and week, and `totals` sums each client's rows:
 
 | Field                                                   | Counts                                                                                                                  |
@@ -96,7 +103,7 @@ An answer is `followed` when the agent read the answered path within 10 minutes 
 
 The net saving of an answer is the local result it replaced, less the answer's size and the reads that followed it, floored at 0. An answer the agent re-ran or worked around counts minus its size, and a grep answer counts 0, since the size of a grep's local output is unknown. A total can therefore be negative. `method` states the rule with how tokens are estimated. A client whose refusals Loom has not verified reach the model, such as an experimental client or an older plugin, shows "not measured" (`null`): its agent may have read the file anyway.
 
-`notes` say what the counts leave out and the next step: a client that calls the index over MCP with no code hook (`mcp_without_hook`), events from a plugin too old to name its client (`client_unknown_events`), the first day the scope has data (`data_starts`), a client whose support is experimental (`client_experimental`), a figure not measured (`savings_not_measured`, `follow_by_tool_unmeasured`), or repositories left out of an org-wide report (`repositories_truncated`). An empty report names why in `empty_reason`:
+`notes` say what the counts leave out and the next step: a client that calls the index over MCP with no code hook (`mcp_without_hook`), events from a plugin too old to name its client (`client_unknown_events`), the first day the scope has data (`data_starts`), a client whose support is experimental (`client_experimental`), a figure not measured (`savings_not_measured`, `follow_by_tool_unmeasured`), or repositories left out of an org-wide report (`repositories_truncated`); `no_hook_events` and `trace_log_off` also appear beside rows, and `no_own_sessions` says none of your own sessions are in the window when you see only your own. An empty report names why in `empty_reason`:
 
 | `empty_reason`             | Meaning                                                                    |
 | -------------------------- | -------------------------------------------------------------------------- |

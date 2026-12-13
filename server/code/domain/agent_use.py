@@ -503,7 +503,8 @@ def build_notes(
     """The report's notes, in NOTE_CODES' table order, a client's notes in CLIENT_IDS
     order. Each says what it saw and the next step; none names a person."""
     by_client = {t.client: t for t in totals}
-    present = [t for t in totals if t.client in {r.client for r in rows}]
+    row_clients = {r.client for r in rows}
+    present = [t for t in totals if t.client in row_clients]
     notes: list[AgentUseNote] = []
 
     def add(code: str, text: str, client: str = "", **detail: str) -> None:

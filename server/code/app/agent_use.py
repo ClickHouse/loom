@@ -99,7 +99,10 @@ class Scope:
 def check_scope(inp: CodeAgentUseInput, op: str) -> None:
     """The scope's rules: one repository or a group, and a branch of a named repository."""
     if inp.named_namespace and inp.repo_group.strip():
-        raise ValidationError(f"{op}: give namespace or repo_group, not both")
+        raise ValidationError(
+            f"{op}: give namespace or repo_group, not both (an SDK Agent sends its own "
+            "namespace: pass namespace='' with repo_group)"
+        )
     if inp.branch.strip() and not inp.named_namespace:
         raise ValidationError(f"{op}: branch needs namespace: the repository it is a branch of")
 
@@ -143,8 +146,9 @@ async def resolve_scope(
     clients: tuple[str, ...],
 ) -> Scope:
     """The repositories of the request's scope with activity in the window, grouped by
-    their mirror and ranked by it (`report.keep_active`). Raises only for a repository
-    group the caller may not read (`groups.authorize`)."""
+    their mirror and ranked by it (`report.keep_active`). Raises for a repository group
+    the caller may not read (`groups.authorize`), and as `report_reads` does when the
+    activity read runs past the budget or fails."""
     kind, cfgs, members = await _candidates(inp, org, reach, op=op)
     entries = {c.namespace: (c.namespace, c.git_dir, c.repo) for c in cfgs}
     cands = sorted(entries)
@@ -193,8 +197,9 @@ async def _zero() -> int:
 
 
 async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
-    """Every statement of the report at once; the caller's own rows only when `own`
-    names spellings to look for."""
+    """Every statement of the report at once; the older plugins' decisions only when the
+    report counts their `unknown` client, and the caller's own rows only when `own` names
+    spellings to look for."""
     repo = CodeRepo()
     lists, counts = await asyncio.gather(
         asyncio.gather(
@@ -206,7 +211,7 @@ async def _read(q: report.ReportQuery, own: list[str] | None) -> _Read:
             repo.session_counts(q),
         ),
         asyncio.gather(
-            repo.legacy_shunt_count(q),
+            repo.legacy_shunt_count(q) if "unknown" in q.clients else _zero(),
             repo.has_rows_before(q),
             repo.has_own_rows(q, own) if own else _zero(),
         ),

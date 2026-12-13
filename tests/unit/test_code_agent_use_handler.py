@@ -38,6 +38,7 @@ class _Repo:
         self.own_asked: list[list[str]] = []
         self.fail: BaseException | None = None
         self.timeouts: list[float] = []
+        self.legacy = 0
 
     async def scope_activity(self, *a: Any, **kw: Any) -> dict[str, tuple[int, int]]:
         self.calls.append("activity")
@@ -91,7 +92,7 @@ class _Repo:
         )
 
     async def legacy_shunt_count(self, q: au.ReportQuery) -> int:
-        return await self._row("legacy", 0)
+        return await self._row("legacy", self.legacy)
 
     async def has_rows_before(self, q: au.ReportQuery) -> int:
         return await self._row("before", 1)
@@ -221,6 +222,21 @@ def test_trace_log_off_is_noted_and_names_an_empty_report(
     out = call(namespace="api", branch="nowhere")
     assert out.empty_reason == "trace_log_off"
     assert out.summary.startswith("Code lookups and hook events are not recorded")
+
+
+def test_older_plugins_decisions_are_read_only_when_the_unknown_client_is_counted(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reach_of(monkeypatch, admin={"api", "api-rel", "web"})
+    repo.legacy = 3
+    # Their rows name no client, so a report for codex alone neither reads nor notes them.
+    out = call(client="codex")
+    assert "legacy" not in repo.calls
+    assert "client_unknown_events" not in [n.code for n in out.notes]
+    for client in ("unknown", ""):
+        notes = {n.code: n for n in call(client=client).notes}
+        assert notes["client_unknown_events"].detail["legacy_decisions"] == "3"
+    assert repo.calls.count("legacy") == 2
 
 
 def test_no_readable_repository_is_an_empty_answer_not_a_refusal(

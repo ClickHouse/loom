@@ -54,12 +54,12 @@ class VectorInputTooLargeError(ValidationError):
 
 
 class ScopeTooLargeError(ValidationError):
-    """422 — a memory.search or memory.search_trace reads the whole namespace and the
-    namespace holds more vector rows than `search_scope_ceiling_rows`. Narrow it with
-    read_scope (own_user with user_id, own_session with session_id), user_id, session_id
-    or session_ids, or an agent under scope private. Also `code.agent_use` when its
-    statements ran past the op's latency budget: narrow it with fewer days (since_days),
-    one branch or one client."""
+    """422 — the scope is too large: a memory.search or memory.search_trace over a
+    namespace with more vector rows than `search_scope_ceiling_rows`, or a `code.agent_use`
+    report past its latency budget. Narrow a search with read_scope (own_user with user_id,
+    own_session with session_id), user_id, session_id or session_ids, or an agent under
+    scope private; narrow a report with fewer days (since_days), one branch or one
+    client."""
 
     code = "SCOPE_TOO_LARGE"
     status_code = 422

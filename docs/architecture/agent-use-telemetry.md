@@ -168,17 +168,18 @@ hook checked (`is_checked`).
 lookup or a worker's pass (`origin`), not a refused call (`route = 'validation_failed'`)
 and not a benchmark (a `consumer` holding `bench`). A row from before calls named their
 client (`client = ''`) is not counted. The `shunt_hit` and `shunt_pass` outcome rows of
-older plugins are counted apart, as `client_unknown_events`.
+older plugins name no client: they are counted apart, as `client_unknown_events`, and
+only in a report that counts the `unknown` client.
 
 **Cost.** The statements run at once, each on at most 4 threads, inside what is left of
 the op's latency budget, 3 seconds unless an operator changes it (`report_reads`). A
 statement past it answers 422 `SCOPE_TOO_LARGE` (`ScopeTooLargeError`) that names how to
 narrow the report, never a partial one. It is a 4xx, not a retryable 503, because the
 same scope runs out of time again: a client that resent it would run every statement
-again before the caller saw the advice. The reads
-that count hook events use `FINAL`, so a batch stored twice counts once, with the
-settings that keep the skip indexes and PREWHERE under it. A report is cached for 60
-seconds per caller, scope and minute, unless a read degraded.
+again before the caller saw the advice. The reads that count hook events use `FINAL`,
+so a batch stored twice counts once, with the settings that keep the skip indexes and
+PREWHERE under it. A report is cached for 60 seconds per caller, scope and minute,
+unless a read degraded.
 
 ## Visibility
 
