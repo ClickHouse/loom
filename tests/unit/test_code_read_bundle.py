@@ -1264,6 +1264,18 @@ def test_too_small_a_budget_names_the_budgets_that_fit(env: Env) -> None:
         env.call(prefix="p/", token_budget=sent[0] - 1)
 
 
+def test_a_refused_bundle_reads_no_declarations(env: Env) -> None:
+    # The refusal needs the file rows alone, and is never cached: a retry at too small a
+    # budget reads them again and nothing more.
+    text, units = py_file(["f", "g"])
+    for i in range(50):
+        env.world.add(f"p/{'n' * 300}{i}.py", text, units=units)
+    for _ in range(2):
+        with pytest.raises(ValidationError):
+            env.call(prefix="p/", token_budget=500)
+    assert env.world.file_reads == 2 and env.world.outline_rows == 0
+
+
 @pytest.mark.parametrize(
     ("root", "lengths", "outcomes"),
     [
@@ -1404,6 +1416,26 @@ def test_the_read_cap_is_part_of_the_key(monkeypatch: pytest.MonkeyPatch, env: E
     assert [b.bundle.files[0].mode for b, _ in (before, after) if b.bundle] == ["full", "outline"]
     assert [c.counts.fits for _, c in (before, after) if c.counts] == [True, False]
     assert env.world.file_reads == 2
+
+
+def test_the_indexed_prefixes_are_part_of_the_key(
+    monkeypatch: pytest.MonkeyPatch, env: Env
+) -> None:
+    # The entry's prefixes set which files the scope holds: prefixes narrowed since a
+    # bundle and a count were stored answer with neither.
+    entry = SimpleNamespace(path_prefixes=())
+    monkeypatch.setattr(read_bundle, "repo_for_namespace", lambda *_: entry)
+    env.world.add("src/a.py", "x = 1\n")
+    env.world.add("vendor/c.py", "z = 3\n")
+    before = env.call(prefix=""), env.call(prefix="", count_only=True)
+    entry.path_prefixes = ("src/",)
+    after = env.call(prefix=""), env.call(prefix="", count_only=True)
+    assert [[f.path for f in b.bundle.files] for b, _ in (before, after) if b.bundle] == [
+        ["src/a.py", "vendor/c.py"],
+        ["src/a.py"],
+    ]
+    assert [c.counts.files for _, c in (before, after) if c.counts] == [2, 1]
+    assert env.world.indexed == [(), (), ("src/",), ("src/",)]
 
 
 def test_only_a_request_that_waits_on_a_build_takes_its_latency_budget(env: Env) -> None:

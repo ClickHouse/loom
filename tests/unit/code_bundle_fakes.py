@@ -177,7 +177,13 @@ class FakeRepo:
     ) -> tuple[list[dict[str, Any]], dict[str, int]]:
         self.w.indexed.append(indexed)
         sums: dict[str, list[int]] = {}
-        sources = [f for f in self._live(prefix) if f["lang"] != REFERENCE_LANG]
+        # As the statement: under the entry's indexed prefixes, none being the whole tree.
+        sources = [
+            f
+            for f in self._live(prefix)
+            if f["lang"] != REFERENCE_LANG
+            and (not indexed or any(f["path"].startswith(p) for p in indexed))
+        ]
         # As the statement: no blob id, past the cap, a notebook (any case), or declared
         # without its text.
         unreadable = [

@@ -1110,21 +1110,23 @@ so one spelling names the same scope in both ops.
   tokens grows with the budget, and over MCP room in characters shrinks with it, since
   the left-out rows' room grows. The fields cost the same at every budget of the
   transport, so a budget named is served when it is sent. When no budget of the
-  transport has room, the refusal says so and names no budget. The serialized reply, its
-  `degraded` notes included, is checked inside the build, with what the request adds
-  costed at its reserve, so a miss is never cached, and again before it is sent; a miss
-  is logged and answers 500, never an oversized reply.
+  transport has room, the refusal says so and names no budget. A refused request reads
+  no declarations. The serialized reply, its `degraded` notes included, is checked
+  inside the build, with what the request adds costed at its reserve, so a miss is never
+  cached, and again before it is sent; a miss is logged and answers 500, never an
+  oversized reply.
 - **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
-  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap and
-  graph stamp, a count also by whether the server holds a mirror, and built at a stable
-  head. The read cap sets which files a bundle reads whole, and so a count's `fits`. A
-  request that ran or waited on a build is traced as built. A bundle request that did is
-  held to the `prefix_bundle` latency budget; a count, and any hit, keeps `code.read`'s
-  base budget. A bundle without a mirror, with a blob the mirror does not hold or with a
-  failed fan-in read is served and not kept, and so is a count without a mirror, since
-  the note it costs names the mirror's state, which a clone changes. A blob that is not
-  UTF-8 gives its file an outline, and the bundle is kept, since the blob id addresses
-  its content.
+  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap, the
+  repository's indexed path prefixes and graph stamp, a count also by whether the server
+  holds a mirror, and built at a stable head. The read cap sets which files a bundle
+  reads whole, and so a count's `fits`; the indexed prefixes set which files the scope
+  holds. A request that ran or waited on a build is traced as built. A bundle request
+  that did is held to the `prefix_bundle` latency budget; a count, and any hit, keeps
+  `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does not
+  hold or with a failed fan-in read is served and not kept, and so is a count without a
+  mirror, since the note it costs names the mirror's state, which a clone changes. A
+  blob that is not UTF-8 gives its file an outline, and the bundle is kept, since the
+  blob id addresses its content.
 
 ## Query patterns
 

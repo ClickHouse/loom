@@ -124,6 +124,9 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
     # What this request adds to a built reply: as_of and the notes recorded so far.
     reserve = bundle.request_reserve(reply_chars(degradations.on_response({"as_of": as_of})))
     stamp, cap = graph_stamp(state), _read_cap()
+    scope_build = _ScopeBuild(
+        repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir, cap=cap
+    )
     parts = {
         "prefix": prefix,
         "budget": budget.budget,
@@ -131,12 +134,10 @@ async def handle(input: CodeReadInput, org: str, ns: str, started: float) -> Cod
         "reserve": reserve,
         "stamp": stamp,
         "read_cap": cap,  # which files a bundle reads, and so whether a count fits
+        "indexed": list(scope_build.indexed),  # which files the scope holds
     }
     if count:  # `fits` answers for this server's bundle, noted when it has no mirror
         parts["mirror"] = bool(git_dir)
-    scope_build = _ScopeBuild(
-        repo, org, ns, prefix, budget, reserve, cfg=cfg, git_dir=git_dir, cap=cap
-    )
 
     async def build() -> dict[str, Any]:
         async def attempt(_head: str) -> dict[str, Any]:
@@ -434,14 +435,14 @@ class _ScopeBuild:
         if len(rows) > bundle.BUNDLE_MAX_FILES:
             return await self._over_max(totals["scope_files"])
         files = [_file_plan(r, self.cap) for r in rows]
-        capped, capped_generated = await self._outlines(files)
         await self._note_no_mirror()
         tokens = sum(bundle.file_cost_estimate(f.path, f.size_bytes) for f in files)
         widest = max(bundle.escaped_len(f.path) for f in files)
         bound = self._bound(len(files), tokens, widest)
         skeleton = self.skeleton(bundle_block=bound)
-        if not bundle.leaves_room(b, *skeleton):
+        if not bundle.leaves_room(b, *skeleton):  # refused on the file rows alone
             raise self._too_small(*skeleton)
+        capped, capped_generated = await self._outlines(files)
         all_whole = await asyncio.to_thread(
             bundle.fits_whole, files, b, skeleton[0], self._whole_reserve()
         )

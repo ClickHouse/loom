@@ -1445,9 +1445,9 @@ async def read_blobs(
     sources by the ids `code_files` recorded. They are content addresses, so no path or
     commit is resolved and the bytes need no re-hash. None for an id that is not a full
     object id (never sent to git) or that git does not hold. The ids are the caller's
-    priority order: the first blob that is not a blob, is over `max_bytes_each` or would
-    take the total past `max_total` ends the read, and it and every later id are None. A
-    timeout raises GitTimedOut; a broken stream GitError."""
+    priority order: the first id whose object is not a blob, is over `max_bytes_each` or
+    would take the total past `max_total` ends the read, and it and every later id are
+    None. A timeout raises GitTimedOut; a broken stream GitError."""
     out: dict[str, bytes | None] = dict.fromkeys(oids)
     wanted = [oid for oid in out if len(oid) in (40, 64) and _OBJECT_ID.fullmatch(oid)]
     if not wanted:
