@@ -492,20 +492,6 @@ def test_request_bound_keeps_headerless_rows_in_their_current_container():
     assert all(part.startswith("| Row ") and len(part.encode()) <= 8192 for part in parts)
 
 
-def test_an_unmatched_backtick_run_in_a_table_cell_leaves_the_later_rows_divisible():
-    """A code span ends with its table row or paragraph, as in CommonMark: one cell's
-    unmatched backticks cannot pair with backticks rows away and make the rest of the page
-    one unit."""
-    header = "| Field | Meaning |\n| --- | --- |\n"
-    stray = "| `mermaid` | Paste it inside a ```mermaid block. |\n"
-    rows = [f"| `field_{i}` | " + "a" * 1000 + " |\n" for i in range(12)]
-    text = header + stray + "".join(rows) + "\nA closing paragraph with `code`.\n"
-    parts = chunks.split(text, bounded_new_request_bytes=8192)
-    assert len(parts) > 1
-    assert "\n".join(parts) == text
-    assert all(len(part.encode()) <= 8192 for part in parts)
-
-
 def test_request_bound_refuses_an_indivisible_unit_that_fits_the_default():
     text = "An indivisible paragraph " + "a" * 9000
     assert chunks.split(text) == [text]

@@ -164,24 +164,14 @@ def _site_lists(text: str, protected: list[tuple[int, int]]) -> list[tuple[int, 
     return spans
 
 
-def _inline_blocks(text: str) -> list[int]:
-    """Where a code span must end: each blank line and table row starts a block, as in
-    CommonMark, so unmatched backticks in one cell or paragraph cannot pair with backticks
-    rows or paragraphs away."""
-    blank = (m.start() for m in re.finditer(r"^[ \t]*$", text, re.MULTILINE))
-    return sorted({0, len(text), *blank, *_table_rows(text)})
-
-
 def _protected(text: str) -> list[tuple[int, int]]:
     spans = _code_blocks(text)
     masked = list(text)
     for a, b in spans:
         masked[a:b] = ["\n" if c == "\n" else " " for c in text[a:b]]
-    joined = "".join(masked)
-    for a, b in pairwise(_inline_blocks(text)):
-        for match in CODE_SPAN.finditer(joined, a, b):
-            spans.append(match.span())
-            masked[match.start() : match.end()] = ["\n" if c == "\n" else " " for c in match[0]]
+    for match in CODE_SPAN.finditer("".join(masked)):
+        spans.append(match.span())
+        masked[match.start() : match.end()] = ["\n" if c == "\n" else " " for c in match[0]]
     spans.extend(_html("".join(masked)))
     return spans + _lists(text) + _site_lists(text, spans)
 
