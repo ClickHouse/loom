@@ -2368,7 +2368,8 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
             <div className="text-xs text-text-muted">
               Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
               syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
-              only: search and grep find the files, and no symbol or caller does.
+              only: search and grep find the files, and no parser reads the language; any syntax symbols on a config
+              row come from its Dockerfiles, Makefiles and CI files.
               {cov.tiers.map((t) => (
                 <span key={t.tier} className="ml-3">
                   {t.tier} edges {fmtInt(t.edges)} · {ago(t.edges_last_at)}

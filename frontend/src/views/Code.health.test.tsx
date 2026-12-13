@@ -146,7 +146,9 @@ describe("HealthTab: coverage tiers", () => {
     expect(tierOf("text").getByText("text search only")).toBeInTheDocument();
     expect(tierOf("(outside indexed paths)").getByText("—")).toBeInTheDocument();
     expect(
-      screen.getByText(/Text search only: search and grep find the files, and no symbol or caller does\./),
+      screen.getByText(
+        /Text search only: search and grep find the files, and no parser reads the language; any syntax symbols on a config row come from its Dockerfiles, Makefiles and CI files\./,
+      ),
     ).toBeInTheDocument();
   });
 
