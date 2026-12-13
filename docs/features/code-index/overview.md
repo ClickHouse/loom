@@ -213,8 +213,10 @@ under the same directories otherwise; `require 'helpers'` names a file called `h
 not `helpers.php`. A bare call (`b()`) binds a free function and a call on an object or a
 class (`$a->b()`, `A::b()`) a method of any class: the class `A::b()` names is not read, as
 a receiver's type is not, so a facade call such as `Auth::user()` binds the repository's
-only `user()` method. PHP names bind as written, though PHP itself reads function and
-class names whatever their case.
+only `user()` method. A name a `use … as` declares binds the class or function it imports:
+after `use Illuminate\Routing\Controller as BaseController`, `extends BaseController`
+names `Controller`, not the repository's own `BaseController`. PHP names bind as written,
+though PHP itself reads function and class names whatever their case.
 
 **After upgrading** to a build with a new language lane, files indexed before the lane
 existed stay text until re-read. Run

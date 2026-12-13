@@ -335,6 +335,50 @@ def test_extends_implements_and_trait_use_are_inherits() -> None:
     ]
 
 
+def test_a_use_alias_binds_the_name_it_imports() -> None:
+    # Laravel's base controller extends the framework's under the name of the app's own
+    api_base = parse_php(
+        "app/Http/Controllers/Api/BaseController.php", b"<?php class BaseController {}\n"
+    )
+    controller = parse_php(
+        "app/Http/Controllers/Controller.php",
+        b"<?php\nnamespace App\\Http\\Controllers;\n"
+        b"use Illuminate\\Routing\\Controller as BaseController;\n"
+        b"abstract class Controller extends BaseController {}\n",
+    )
+    assert _sites(controller) == [("Controller", "heritage")]
+    assert edge_rows(lane_edges(lang_php, controller, api_base)) == set()
+    order = _parse("app/Models/Order.php", ORDER)
+    make = parse_php(
+        "app/Make.php",
+        b"<?php\nuse App\\Models\\Order as OrderModel;\n"
+        b"function a() { return new OrderModel(1); }\n",
+    )
+    assert edge_rows(lane_edges(lang_php, make, order)) == {
+        ("calls", "app.Make::a", "app.Models.Order::Order", 0.6)
+    }
+    # a class's and a function's alias of one name are two names; a constant's renames no
+    # site; `\Item` is the global class; another namespace declares its own aliases
+    pf = parse_php(
+        "app/Use.php",
+        b"<?php\nnamespace App;\nuse App\\Models\\Order as Item;\n"
+        b"use function App\\Support\\money as Item;\nuse function App\\Text\\{slug as s};\n"
+        b"use App\\{function helper as h, const RATE as Line};\n"
+        b"new Item(Item(s(h())));\nnew \\Item();\nnew Line();\n"
+        b"namespace Other;\nnew Item(h());\n",
+    )
+    assert _sites(pf) == [
+        ("Order", "new"),
+        ("money", "bare"),
+        ("slug", "bare"),
+        ("helper", "bare"),
+        ("Item", "new"),
+        ("Line", "new"),
+        ("Item", "new"),
+        ("h", "bare"),
+    ]
+
+
 def test_a_variable_call_is_no_site() -> None:
     src = b"<?php function run($fn, $o, $m) { $fn(); $o->$m(); Order::{$m}(); helper(); }\n"
     assert _sites(parse_php("a.php", src)) == [("helper", "bare")]

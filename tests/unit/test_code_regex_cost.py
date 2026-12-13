@@ -352,6 +352,11 @@ def test_a_lane_walk_costs_linear_time(name: str) -> None:
     assert name not in BOUNDED_WALKS or big < BOUND_S, report
 
 
+def test_every_bounded_walk_is_a_walk() -> None:
+    # a renamed walk would otherwise drop its absolute bound without a failure
+    assert BOUNDED_WALKS <= {w[0] for w in WALKS}
+
+
 # The class guard: every lane parser in the ingest's registry, over generated shapes (runs
 # of one character, repeated names, unclosed openers, entries times uses), each lane in a
 # child process with a deadline and a memory limit, which also bound a listed shape. A new

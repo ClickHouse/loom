@@ -5,8 +5,9 @@ Chunks and edges come from `lane_units`, not the stamped chunker and edge walker
 lane moves no stamp: a namespace gains its PHP rows by `loom code backfill --languages
 php --embed`. The grammar is the HTML-aware one: the text around `<?php` blocks is read as
 no code, and lines keep their place in the file. A namespace does not enter a qualified
-name, which the file's dotted scope already keeps apart from another file's. PHP resolves
-function and class names whatever their case; the lane binds them as written.
+name, which the file's dotted scope already keeps apart from another file's. A name a `use …
+as` declares binds the name it imports. PHP resolves function and class names whatever their
+case; the lane binds them as written.
 """
 
 from __future__ import annotations
@@ -150,6 +151,10 @@ class _PhpWalk(LaneWalk):
         # their calls are the enclosing definition's, as a closure's are
         self._unnamed: set[int] = set()
         self._specs: set[str] = set()  # what `includes` holds, each once
+        # the namespace's `use … as` names → the last segment of the class or function each
+        # imports: a class's and a function's alias of one name are two names in PHP
+        self._class_aliases: dict[str, str] = {}
+        self._function_aliases: dict[str, str] = {}
 
     def visit(self, node: Any, frame: Frame) -> Frame | Skip | None:
         t = node.type
@@ -158,8 +163,8 @@ class _PhpWalk(LaneWalk):
         if t in _FUNCTIONS:
             return self._function(node, frame)
         if t == "function_call_expression":
-            name = _last_name(node.child_by_field_name("function"))
-            if name is not None and (text := self.text(name)) not in _NOISE:
+            name, text = self._named(node.child_by_field_name("function"), self._function_aliases)
+            if text not in _NOISE:
                 self.site(name, text, SITE_BARE, frame)
         elif t in _RECEIVER_CALLS:
             obj = node.child_by_field_name("object")
@@ -171,15 +176,14 @@ class _PhpWalk(LaneWalk):
             self._call(node.child_by_field_name("name"), frame, own)
         elif t == "object_creation_expression":
             kids = node.named_children
-            name = _last_name(kids[0]) if kids else None
-            if name is not None and (text := self.text(name)).lower() not in _OWN_CLASS:
+            name, text = self._named(kids[0] if kids else None, self._class_aliases)
+            if text.lower() not in _OWN_CLASS:
                 self.site(name, text, SITE_NEW, frame)
         elif t in ("base_clause", "class_interface_clause", "use_declaration"):
             if node.id not in self._unnamed:
                 for entry in node.named_children:  # a trait use's `{ … insteadof … }` is none
-                    name = _last_name(entry)
-                    if name is not None:
-                        self.site(name, self.text(name), SITE_HERITAGE, frame)
+                    name, text = self._named(entry, self._class_aliases)
+                    self.site(name, text, SITE_HERITAGE, frame)
             return SKIP
         elif t == "anonymous_class":
             body = node.child_by_field_name("body")
@@ -188,6 +192,9 @@ class _PhpWalk(LaneWalk):
         elif t == "namespace_use_declaration":
             self._use(node)
             return SKIP
+        elif t == "namespace_definition":  # each namespace declares its own aliases
+            self._class_aliases.clear()
+            self._function_aliases.clear()
         elif t in _INCLUDES:
             spec = self._include_spec(node.named_children[0] if node.named_children else None)
             if spec:
@@ -224,6 +231,17 @@ class _PhpWalk(LaneWalk):
             doc=self.doc_above(),
         )
 
+    def _named(self, ref: Any, aliases: dict[str, str]) -> tuple[Any, str]:
+        """The name node a class or function reference ends in, and the name it binds: an
+        unqualified alias (`OrderModel` after `use App\\Models\\Order as OrderModel`) binds
+        the name it imports, `Order`. Any other expression binds '', which `site` records as
+        no site."""
+        name = _last_name(ref)
+        if name is None:
+            return ref, ""
+        text = self.text(name)
+        return name, aliases.get(text, text) if ref.type == "name" else text
+
     def _call(self, name: Any, frame: Frame, own: bool) -> None:
         """A method called on a receiver or a class (`$a->b()`, `A::b()`): a query-builder
         name is a site only on the caller's own object or class; `$a->$b()` is none."""
@@ -238,7 +256,8 @@ class _PhpWalk(LaneWalk):
         tells it from a `require` path, its namespace prefix joined in a group
         (`use App\\Models\\{Order, Line}`); a function or a constant's file is its
         namespace's, the name minus its last segment. A joined name of `_MAX_USE_CHARS` or
-        more is dropped."""
+        more is dropped. A clause's alias (`as`) is held for the class or function it
+        imports; a constant's is never a site's name."""
         group = node.child_by_field_name("body")
         prefix = ""
         if group is not None:
@@ -252,10 +271,15 @@ class _PhpWalk(LaneWalk):
             if clause.type != "namespace_use_clause" or not clause.named_children:
                 continue
             name = self.text(clause.named_children[0])
+            typed = whole if whole is not None else clause.child_by_field_name("type")
+            alias = clause.child_by_field_name("alias")
+            if alias is not None and (typed is None or typed.type == "function"):
+                aliases = self._class_aliases if typed is None else self._function_aliases
+                aliases[self.text(alias)] = name.rpartition("\\")[2]
             if len(prefix) + len(name) >= _MAX_USE_CHARS:
                 continue
             fqn = "\\" + (prefix + name).lstrip("\\")
-            if whole is not None or clause.child_by_field_name("type") is not None:
+            if typed is not None:
                 fqn = fqn.rpartition("\\")[0]
             if fqn:
                 self._include(fqn)
