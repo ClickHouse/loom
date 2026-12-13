@@ -31,7 +31,6 @@ Reason = Literal[
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
-    "recheck_date_passed",
     # A PR or issue the text calls unfinished merged or closed after it was written.
     "event_recheck_needed",
     "review_pending",
@@ -304,7 +303,10 @@ def _decided(
             "recheck_source",
             "code_recheck_needed",
         ),
-        (freshness.recheck == "due", "recheck_source", "recheck_date_passed"),
+        # A passed recheck time gives the reason a changed source does, so a client built
+        # from the closed enum of reasons before recheck times reads the hit;
+        # `freshness.recheck` says which of the two it is.
+        (freshness.recheck == "due", "recheck_source", "source_recheck_needed"),
         # Never in the unknown rules below: a repository with no out-of-date checks keeps
         # the guidance it had.
         (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
@@ -325,7 +327,7 @@ def _decided(
         (review == "unknown", "validate_lead", "review_unknown"),
     ]
     matched = [(step, reason) for applies, step, reason in rules if applies]
-    reasons = [reason for _, reason in matched]
+    reasons = list(dict.fromkeys(reason for _, reason in matched))
     if undecided:
         reasons.append("stage_undecided")
     if source == "asserted":

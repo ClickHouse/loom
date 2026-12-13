@@ -380,7 +380,7 @@ def test_a_due_row_is_guided_to_recheck_its_source() -> None:
     due = guidance_for_row(
         _guidance_row(recheck_at=_NOW), code_state="not_applicable", dispute="none"
     )
-    assert due.next_step == "recheck_source" and due.reasons[0] == "recheck_date_passed"
+    assert due.next_step == "recheck_source" and due.reasons[0] == "source_recheck_needed"
     assert due.freshness.recheck == "due"
     assert due.model_dump()["freshness"]["recheck"] == "due"
     ahead = guidance_for_row(
@@ -388,7 +388,7 @@ def test_a_due_row_is_guided_to_recheck_its_source() -> None:
         code_state="not_applicable",
         dispute="none",
     )
-    assert ahead.next_step == "validate_lead" and "recheck_date_passed" not in ahead.reasons
+    assert ahead.next_step == "validate_lead" and "source_recheck_needed" not in ahead.reasons
     assert ahead.freshness.recheck == "not_due"
     # a row with no recheck time serves the guidance it always did
     unset = guidance_for_row(_guidance_row(), code_state="not_applicable", dispute="none")
@@ -402,18 +402,47 @@ def test_a_dispute_a_retired_row_and_changed_code_decide_before_a_passed_recheck
 
     disputed = guided({"status": "conflicted"}, code_state="not_applicable")
     assert disputed.next_step == "clarify_dispute"
-    assert disputed.reasons[:2] == ["dispute_unresolved", "recheck_date_passed"]
+    assert disputed.reasons[:2] == ["dispute_unresolved", "source_recheck_needed"]
     retired = guided({"status": "superseded"}, code_state="not_applicable", dispute="none")
     assert retired.next_step == "inspect_only"
     code = guided({}, code_state="changed", dispute="none")
-    assert code.reasons[:2] == ["code_recheck_needed", "recheck_date_passed"]
+    assert code.reasons[:2] == ["code_recheck_needed", "source_recheck_needed"]
+
+
+def test_a_changed_source_and_a_passed_recheck_time_name_their_reason_once() -> None:
+    both = guidance_for_row(
+        _guidance_row(recheck_at=_NOW),
+        code_state="not_applicable",
+        source_state="changed",
+        dispute="none",
+    )
+    assert both.reasons.count("source_recheck_needed") == 1
+    assert (both.freshness.source, both.freshness.recheck) == ("changed", "due")
+
+
+def test_the_rust_fixture_holds_the_guidance_a_due_hit_is_served_with() -> None:
+    """`sdk/rust/tests/fixtures/due_search_hit.json` is the hit the Rust SDK's compatibility
+    test parses with its closed enums: a due row's guidance as the server serializes it."""
+    from pathlib import Path
+
+    from server.memory.api.models_search import MemorySearchOutput
+
+    path = Path(__file__).resolve().parents[2] / "sdk/rust/tests/fixtures/due_search_hit.json"
+    fixture = json.loads(path.read_text())
+    (hit,) = fixture["results"]
+    due = guidance_for_row(
+        _guidance_row(recheck_at=_NOW), code_state="not_applicable", dispute="none"
+    )
+    assert hit["recheck_due"] is True
+    assert hit["use_guidance"] == due.model_dump(mode="json")
+    assert MemorySearchOutput.model_validate(fixture).results[0].recheck_due
 
 
 def test_a_reread_guidance_keeps_the_recheck_state() -> None:
     due = guidance_for_row(_guidance_row(recheck_at=_NOW), code_state="changed", dispute="none")
     fresh = at_code_state(due, "fresh")
     assert fresh.freshness.recheck == "due" and fresh.next_step == "recheck_source"
-    assert fresh.reasons[0] == "recheck_date_passed"
+    assert fresh.reasons[0] == "source_recheck_needed"
     assert with_dispute(due, "none", None).freshness.recheck == "due"
 
 
@@ -679,7 +708,7 @@ def test_a_retired_row_is_never_due() -> None:
             _guidance_row(recheck_at=_NOW, status=status), code_state="not_applicable"
         )
         assert recheck_due(guidance) is due
-        assert ("recheck_date_passed" in guidance.reasons) is due
+        assert ("source_recheck_needed" in guidance.reasons) is due
         line = _line(EvidenceItem(citation="k", text="t", use_guidance=guidance))
         assert ("recheck_due=true" in line) is due
     assert recheck_due(None) is False
@@ -808,7 +837,7 @@ def test_a_row_that_is_not_current_reads_as_having_no_recheck_time() -> None:
             _guidance_row(recheck_at=passed, **over), code_state="not_applicable"
         )
         assert guidance.freshness.recheck == "not_set" and not recheck_due(guidance), over
-        assert "recheck_date_passed" not in guidance.reasons
+        assert "source_recheck_needed" not in guidance.reasons
     # for_file rows name the status `status_text`.
     row = _guidance_row(recheck_at=passed, status_text="active")
     del row["status"]

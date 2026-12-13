@@ -29,7 +29,7 @@ selects the step.
 | Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
 | Visible unresolved dispute                                                                           | `clarify_dispute`      |
 | Changed or missing source, a source that is not syncing, or changed, unresolved or missing code      | `recheck_source`       |
-| A recheck time its writer set that has passed (`recheck_date_passed`)                                | `recheck_source`       |
+| A recheck time its writer set that has passed (`freshness.recheck: due`)                             | `recheck_source`       |
 | Pending review or an attestation covering different content                                          | `obtain_review`        |
 | Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |

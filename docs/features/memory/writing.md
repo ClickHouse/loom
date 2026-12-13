@@ -521,7 +521,8 @@ $ loom call memory.set memory_key=vendor/rate_limit \
 A week later the row is due. `memory.get` and `memory.get_by_id` answer
 `recheck_due: true` beside `recheck_at` and `recheck_after_seconds`. A `memory.search` hit
 carries `recheck_due: true` and `use_guidance.next_step` `recheck_source` with the reason
-`recheck_date_passed`; a dispute or a retired row still decides first. `memory.for_file`
+`source_recheck_needed`, the reason a changed source gives, beside `freshness.recheck: due`,
+which tells the two apart; a dispute or a retired row still decides first. `memory.for_file`
 marks the row's line `(recheck due)`, `context.pack` marks it `recheck_due=true`, and
 `memory.ask` names the due keys it cited under `recheck_due_keys`. The row is listed under the
 kind `recheck_due` in [the worklist](../namespaces-and-sharing.md#the-worklist).

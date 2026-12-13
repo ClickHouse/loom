@@ -115,12 +115,12 @@ async def test_a_passed_recheck_time_flags_the_row_and_a_future_one_does_not(ns:
     assert hits[DUE]["recheck_due"] is True
     guidance = hits[DUE]["use_guidance"]
     assert guidance["next_step"] == "recheck_source"
-    assert "recheck_date_passed" in guidance["reasons"]
+    assert "source_recheck_needed" in guidance["reasons"]
     assert guidance["freshness"]["recheck"] == "due"
     # A row whose time is ahead says nothing of it on the wire but its guidance.
     assert "recheck_due" not in hits[AHEAD]
     assert hits[AHEAD]["use_guidance"]["freshness"]["recheck"] == "not_due"
-    assert "recheck_date_passed" not in hits[AHEAD]["use_guidance"]["reasons"]
+    assert "source_recheck_needed" not in hits[AHEAD]["use_guidance"]["reasons"]
     # A search at another time says nothing of today's recheck state either.
     past = await ns.call(
         "memory.search",

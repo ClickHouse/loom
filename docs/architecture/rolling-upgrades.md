@@ -4418,7 +4418,7 @@ full stop covers it.
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
-     `recheck_due_keys` on `memory.ask`, the guidance reason `recheck_date_passed` and the
+     `recheck_due_keys` on `memory.ask`, `freshness.recheck` in the use guidance and the
      worklist kind `recheck_due`).
      N-1 has none of the three fields: a write it serves names them in `ignored_args`
      and sets no recheck time. Its version of a row N gave one keeps both columns
@@ -4441,10 +4441,10 @@ full stop covers it.
      has no `recheck_due` kind and answers the name in
      `unknown_kinds`. A `memory.get` or `memory.bulk_get` whose `fields` names
      `recheck_at`, `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which
-     knows no such field. The use guidance reason `recheck_date_passed` and
-     `freshness.recheck` are derived per read; a client built from a closed enum of
-     reasons reads them once regenerated, and an older Rust client fails to parse a hit
-     that carries the reason. A snapshot N-1 takes carries no recheck time, and neither
+     knows no such field. A due row's guidance is derived per read and adds no value to
+     a closed enum: its step `recheck_source` and its reason `source_recheck_needed` are
+     values N-1's clients know, and `freshness.recheck` is a field they ignore, so a
+     client generated before this rule, the Rust SDK included, parses the hit. A snapshot N-1 takes carries no recheck time, and neither
      does a restore it writes. A rollback needs no step: N-1 never reads the columns.
      `tests/unit/test_memory_recheck.py` and `tests/integration/test_memory_recheck.py`
      check N's side, and the mixed-version gate does not check this rule.

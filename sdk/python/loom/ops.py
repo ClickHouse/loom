@@ -7619,7 +7619,6 @@ class UseGuidance(TypedDict, total=False):
                 "dispute_unresolved",
                 "source_recheck_needed",
                 "code_recheck_needed",
-                "recheck_date_passed",
                 "event_recheck_needed",
                 "review_pending",
                 "review_hash_mismatch",

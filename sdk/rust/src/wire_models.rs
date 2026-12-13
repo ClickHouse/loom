@@ -2557,8 +2557,6 @@ pub enum UseGuidanceReasonsItem {
     SourceRecheckNeeded,
     #[serde(rename = "code_recheck_needed")]
     CodeRecheckNeeded,
-    #[serde(rename = "recheck_date_passed")]
-    RecheckDatePassed,
     #[serde(rename = "event_recheck_needed")]
     EventRecheckNeeded,
     #[serde(rename = "review_pending")]
