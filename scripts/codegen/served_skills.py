@@ -183,15 +183,20 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with\n"
                     "> the file's declarations, and a one-file grep for a symbol with its "
                     "definition,\n"
-                    "> once per symbol per session. Targeted reads, tree-wide greps, your own "
-                    "modified\n"
-                    "> files and anything the index does not answer in full run. With\n"
+                    "> once per symbol per session. It answers only for files unchanged since "
+                    "the\n"
+                    "> indexed commit: files your checkout changed, targeted reads, tree-wide "
+                    "greps and\n"
+                    "> anything the index does not answer in full run. The refusal is the "
+                    "result, not an\n"
+                    "> error; the identical call again runs. With\n"
                     "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
                     "with the\n"
                     "> declarations in its span, at most twice per file per session.\n"
-                    "> `LOOM_CODE_SHUNT=off` disables it.\n\n",
+                    "> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.\n\n",
                     "",
                 ),
+                (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
             ),
         ),
     },

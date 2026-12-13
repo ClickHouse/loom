@@ -1432,7 +1432,7 @@ when the newer starts. Every triple row is placed by one key,
 microsecond per triple stated before it in that write (`last_seen`, `invalid_at`,
 `valid_from` and `valid_to` stay whole seconds, the arrival's for the first two). A new
 undated triple whose `valid_to` had passed when it arrived starts a second before that
-end instead (`conflict_date`), so a fact said to have ended never closes a value that
+end instead (`triple_start`), so a fact said to have ended never closes a value that
 began on a later day than that second.
 
 Values on different days order by day: Rome from July, imported after London was stated
@@ -2362,7 +2362,11 @@ so a chunk row stays for as long as one is stored. The second delete names every
 those chunks, so the term rows of a chunk written after the count leave with its chunk
 row. A step that stopped part way, or
 whose delete of term rows did not apply, leaves chunk rows that the census counts and
-its next run finds ([postings](clickhouse.md#postings)).
+its next run finds ([postings](clickhouse.md#postings)). Before it deletes, the step
+waits what is left of 130 s since the newest fill statement the postings worker started
+in its scope, which the namespace's `terms` row records: a statement that read a chunk
+before `chunks.supersede` ended would otherwise write its postings after the delete.
+With no fill that recent, it does not wait.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
 scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of

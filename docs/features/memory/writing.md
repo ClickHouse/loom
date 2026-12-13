@@ -1465,7 +1465,9 @@ In this mode the curator sends content of this namespace to the deployment's mod
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
 that no search answered, the text of open missing-knowledge reports, cut to 600
-characters, and the passages of its shared documents that answer them. A namespace with
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
 no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,

@@ -965,13 +965,16 @@ width than the configured one, a write takes no index row until an embedding reb
 declares the index for the active width.
 
 **The state table.** `chunk_vector_state` (`ReplacingMergeTree(written_at)`, sorted by
-`(org, namespace, slot)`) holds at most three rows per namespace:
+`(org, namespace, slot)`) holds at most five rows per namespace, three for the vector
+index and two for the [postings](#postings):
 
-| Slot     | Says                                                                   | Written by                                                                                               |
-| -------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `method` | `brute_force` or `hnsw`                                                | `knowledge.vector_search_set`                                                                            |
-| `reset`  | the index must be built again from an empty partition, with the reason | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
-| `build`  | what the index build did, and when its last fill statement started     | the index build (`knowledge_vector_index`)                                                               |
+| Slot          | Says                                                                                                                                                                                                | Written by                                                                                               |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `method`      | `brute_force` or `hnsw`                                                                                                                                                                             | `knowledge.vector_search_set`                                                                            |
+| `reset`       | the index must be built again from an empty partition, with the reason                                                                                                                              | the erasure step, a write, move or restore that an erasure overtook, the embedding rebuild's publication |
+| `build`       | what the index build did, and when its last fill statement started                                                                                                                                  | the index build (`knowledge_vector_index`)                                                               |
+| `terms`       | whether the namespace's postings are complete (`filling` or `complete`), with the reset it answered, the sweep's cursor, the start of its last fill statement, and its last check's time and counts | the postings fill (`knowledge_chunk_terms`)                                                              |
+| `terms_reset` | the postings must be deleted and written again                                                                                                                                                      | no path of this build; the postings fill reads it                                                        |
 
 Each slot has one kind of writer, so no writer overwrites another's fact, and
 `tests/unit/test_vector_index_state.py` holds the list of callers. `written_at` is the
@@ -1796,7 +1799,7 @@ view counts a word by its ordinal at its last occurrence, so every array it buil
 as long as the chunk's words. One insert of 20,000 synthetic chunks of about 175
 terms each wrote 3.5 million posting rows; the view peaked at 611 MiB and added 10.5
 CPU-seconds to the insert's 9.2. A chunk stored before the table existed has no
-postings. No statement updates the text of a stored chunk, so a posting never
+postings until the fill writes them. No statement updates the text of a stored chunk, so a posting never
 describes a text its chunk no longer holds (`tests/unit/test_chunk_terms_writes.py`).
 
 **Deletes** remove term rows first and chunk rows last, in two statements, and send the
@@ -1804,6 +1807,89 @@ second only once a count finds no term row left by the first, so a chunk row sta
 as long as a term row of its chunk is stored. The second names every row of the same
 chunks, so it also removes the term rows of a chunk written after the count
 ([deletes and mutations](#deletes-and-mutations)).
+
+**The fill.** The view writes the postings of a chunk inserted after it. One worker,
+`knowledge_chunk_terms` (`server/knowledge/workers/chunk_terms.py`), writes the others,
+says when a namespace's postings are complete, and removes the postings of chunks that
+are gone. A pass starts 60 s after the last one ended, 10 s after one that stopped with
+postings left to write (`LOOM_KNOWLEDGE_CHUNK_TERMS_BEHIND_INTERVAL_SECONDS`), and
+starts no batch after its first 50 s. It keeps its state
+in the `terms` row of the namespace ([the state table](#where-there-is-a-vector-index-and-why-not-elsewhere)): a namespace
+with no row is not complete. A pass takes every namespace that holds a chunk of the
+serving model the view would write, those with no row first, then those still filling,
+then the complete ones, the largest first in each. With no such namespace, a pass is
+one read. That read counts the chunks of every namespace, so it reads the columns the
+view filters on of every chunk row of the deployment, once a pass, under the 120 s limit
+of the sweep's reads; the pass deadline is 420 s, which covers that read, the 50 s, and
+the count and the fill of the last batch at their limits.
+
+A _sweep_ walks the namespace's chunks along `(source_uri, chunk_idx)`, 20,000 chunk
+rows a batch. It counts the chunks of a batch the view would write, retired versions
+included, that hold no chunk row. It compares them with the stored chunk rows of the
+batch's versions alone, so the set a count builds does not grow with the namespace.
+Only a batch that lacks some is filled, by one
+`INSERT INTO loom.chunk_terms SELECT` of the view's own select over those chunks, under
+`max_execution_time = 120`. No text passes through the process, and the statement sent
+again writes nothing. Before each fill statement the worker writes the row with the
+cursor and the fill's start, the clock of the replica that runs the insert. A sweep
+that filled nothing is a clean check: the row says `complete`, no sooner than 120 s
+after the last fill started, read from the row as it is then and not as the pass first
+read it. A sweep that filled something leaves `filling`, and the next pass sweeps
+again. A namespace written after the view is therefore complete after one sweep that
+inserts nothing, and one written before it after two. A complete namespace is swept
+again every hour, and at once when a process below the table's migration has sent a
+heartbeat since its last check
+([rolling upgrades](rolling-upgrades.md#the-rules)); what such a sweep fills
+is counted as a hole. Two processes that sweep one namespace at once write the same
+rows, which a merge makes one, and a stopped process resumes from the cursor. A pass
+reads a namespace again before each `terms` row it writes, and writes none for a
+namespace that holds no chunk and no row of either slot: a namespace erasure that ran
+since the pass read its namespaces deleted them, and the row would stay after it.
+
+At the end of a sweep the worker reads the version ids of the namespace's chunk rows
+whose version holds no chunk the view would write, and keeps up to 500 in the row. It
+deletes an id once a second read, at least 120 s later, still finds it: one statement
+does not read `chunks` and `chunk_terms` at one instant, so a chunk written during a
+read can show its postings and not its chunk. The deletes are those of
+`delete_version_ids`, term rows first. A pass sends at most four of them, and none
+while a mutation of the table is unfinished. This is how the postings leave of chunks
+that the retired-version purge, a retention or a build without the table deleted.
+
+A `terms_reset` row newer than the one the `terms` row names asks for the namespace's
+postings again. The pass that reads it writes `filling` and nothing else. A pass at
+least 60 s later deletes the namespace's postings as a namespace erasure does and
+sweeps from the start. A process stopped between the delete and the sweep finds the
+same row and deletes again, and so does the pass after a delete that a chunk written
+during it kept from removing every row.
+
+A part of `chunks` written before `doc_len` computes the length at each read. When an
+active part stores no `doc_len` and the table has no unfinished mutation, a pass sends
+`ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` once and does not wait for it.
+
+**The fill and an erasure.** A fill statement that read a chunk before
+`chunks.supersede` stamped or deleted it could write the chunk's postings after the
+erasure deleted them. The `chunk_terms.erase` step therefore reads the newest fill
+start in the `terms` rows of its scope, the named namespaces or every namespace of the
+org for a user, and waits what is left of 130 s since then before it deletes: the
+statement's 120 s limit, 5 s between the row's write and the statement's start, and 5 s
+for ClickHouse to stop the statement. The statement holds itself to that start: it
+carries ClickHouse's clock as the worker read it before it wrote the row, plus 5 s, and
+refuses to start later. One that would start later, sent again after a network error or
+held behind other statements, writes nothing, and the next pass fills the batch from the
+cursor. A fill
+statement that starts after `chunks.supersede` ended reads no erased chunk: its select
+skips a stamped chunk as the view does. `tests/integration/test_chunk_terms_worker_ch.py`
+runs an erasure against a fill whose rows land late.
+
+Filling 300,000 chunks of one namespace, 439 MB of text, took 15 fill statements that
+wrote 65.0 million rows in 149 s and 166 CPU-seconds, the longest 11 s, with a peak of
+778 MiB. The check that follows, 15 counts over the columns the view filters on and the
+namespace's chunk rows, 16 reads of a batch's end and one read of the orphans, took
+1.0 s with a peak of 14 MiB. At that size the versions of a batch lie in every granule
+of the namespace's chunk rows, so a count reads all of them; it reads fewer once they
+fill more granules than a batch has versions. The read of every namespace took 41 ms
+on that table: it read 300,000 rows and 5.4 MB, the filter's columns and the size of
+each text, not the text.
 
 ## Deletes and mutations
 
@@ -1917,7 +2003,9 @@ instance transfer's stored bundle and older versions.
   `erasure_reclaim` applies its deleted mask. `knowledge.delete` retires a version
   without removing its chunk rows, and the version's postings stay with them. The
   retired-version purge and a retention that drops chunks delete no posting: the
-  postings of such a chunk stay until an erasure of their namespace or their writer.
+  [postings fill](#postings) removes the postings of such a chunk at its next check,
+  once two reads 120 s apart find the version without a chunk. The `chunk_terms.erase`
+  step waits out a fill statement that started less than 130 s before it.
 
 - **Erasure of `chunk_vectors`** drops partitions and deletes no row one by one. The
   `chunk_vectors.drop` step reads the `_partition_id` of the rows in scope and issues one

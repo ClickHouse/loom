@@ -807,8 +807,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org, left `deleted` with no map, plan or result: found through the counted rows that
     # name its orgs, before those are deleted.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
-    # The state of a namespace's document vector index: names, a method word, counters
-    # and a cursor that is a copy of a `loom.chunks` key; no chunk text and no vector.
+    # The state of a namespace's document vector index and of its postings: names, a
+    # method or state word, counters, version ids and a cursor that is a copy of a
+    # `loom.chunks` key; no chunk text and no vector.
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
     # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
@@ -952,8 +953,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "suspended, and its owner claim's hash and times; no memory, no subject or email."
     ),
     "loom.org_usage": (
-        "with no router under the ClickHouse authority, each org's counts of live memories "
-        "and sources and when they were taken; no memory, no subject."
+        "no longer written; each org's counts of live memories and sources from an earlier "
+        "build; no memory, no subject."
     ),
     "loom.org_admins": (
         "auth plane, with no router: the account subjects a redeemed owner claim made org "

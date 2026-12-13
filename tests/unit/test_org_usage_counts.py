@@ -188,13 +188,6 @@ def test_the_hints_keep_within_their_cap(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
-def test_the_clickhouse_measure_runs_nothing_here(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    org_quota.set_limit("o", org_quota.MEMORIES, 1)
-    assert "org_usage_measure" not in registry.enabled_worker_names()
-    assert org_quota.headroom("o", org_quota.MEMORIES) is None
-
-
 def _key(memory_key: str, org: str = "o") -> tuple[str, ...]:
     return (org, "ns", "a", "-", "-", memory_key)
 

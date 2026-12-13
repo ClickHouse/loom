@@ -54,11 +54,16 @@ function AssistNote({
         <li>the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;</li>
         <li>the questions people keep asking that no search answered;</li>
         <li>the text of open missing-knowledge reports, cut to 600 characters;</li>
-        <li>the passages of its shared documents that answer them.</li>
+        <li>the passages of its shared documents that answer them;</li>
+        <li>
+          each reported fact of its shared scope that is not marked high, with the words of the report about it and the
+          passages of its shared documents on the subject.
+        </li>
       </ul>
       <p className="m-0 text-text-muted">
         The model's answer is an opinion for the reviewer: it accepts and rejects nothing. An answer it drafts to a
-        question waits in the Review queue until an admin accepts it.
+        question waits in the Review queue until an admin accepts it. A correction it prepares for a reported fact
+        changes nothing until a person accepts it.
       </p>
       {needs === null && (
         <p role="status" className="m-0 text-text-muted">

@@ -24279,6 +24279,14 @@ pub struct CuratorQuestionCount {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorCorrectionCount {
+    pub code: String,
+    pub title: String,
+    pub count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorLastPass {
     pub run_id: String,
     pub started_at: String,
@@ -24296,6 +24304,8 @@ pub struct CuratorLastPass {
     pub spend_usd: f64,
     #[serde(default = "default_curator_last_pass_questions")]
     pub questions: Vec<CuratorQuestionCount>,
+    #[serde(default = "default_curator_last_pass_corrections")]
+    pub corrections: Vec<CuratorCorrectionCount>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24327,6 +24337,20 @@ pub struct CuratorProposals {
     pub opinion_withheld: Integer,
     #[serde(default = "default_curator_proposals_unavailable")]
     pub unavailable: String,
+    #[serde(default = "default_curator_proposals_accepted_7d")]
+    pub accepted_7d: Integer,
+    #[serde(default = "default_curator_proposals_rejected_7d")]
+    pub rejected_7d: Integer,
+    #[serde(default = "default_curator_proposals_accepted_30d")]
+    pub accepted_30d: Integer,
+    #[serde(default = "default_curator_proposals_rejected_30d")]
+    pub rejected_30d: Integer,
+    #[serde(default = "default_curator_proposals_overridden_30d")]
+    pub overridden_30d: Integer,
+    #[serde(default = "default_curator_proposals_overridden_since")]
+    pub overridden_since: Option<String>,
+    #[serde(default = "default_curator_proposals_overridden_unavailable")]
+    pub overridden_unavailable: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24591,6 +24615,12 @@ pub struct CuratorDrafts {
     pub items: Vec<CuratorDraft>,
     #[serde(default = "default_curator_drafts_unavailable")]
     pub unavailable: String,
+    #[serde(default = "default_curator_drafts_accepted_30d")]
+    pub accepted_30d: Integer,
+    #[serde(default = "default_curator_drafts_rejected_30d")]
+    pub rejected_30d: Integer,
+    #[serde(default = "default_curator_drafts_rewritten_30d")]
+    pub rewritten_30d: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85310,6 +85340,9 @@ fn default_curator_last_pass_spend_usd() -> f64 {
 fn default_curator_last_pass_questions() -> Vec<CuratorQuestionCount> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_curator_last_pass_corrections() -> Vec<CuratorCorrectionCount> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_curator_status_output_last_pass() -> Option<CuratorLastPass> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85344,6 +85377,27 @@ fn default_curator_proposals_opinion_withheld() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_proposals_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_proposals_accepted_7d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_proposals_rejected_7d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_proposals_accepted_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_proposals_rejected_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_proposals_overridden_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_proposals_overridden_since() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_proposals_overridden_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_curator_status_output_proposals() -> Option<CuratorProposals> {
@@ -85552,6 +85606,15 @@ fn default_curator_drafts_items() -> Vec<CuratorDraft> {
 }
 fn default_curator_drafts_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_drafts_accepted_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_drafts_rejected_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_drafts_rewritten_30d() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")

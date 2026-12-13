@@ -2031,17 +2031,32 @@ async def test_a_failed_ledger_insert_leaves_the_consolidation_written(
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
 
 
+def retiring_seen(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The heads each summary write is marked as retiring (`org_quota.retiring`), which
+    the Postgres commit counts against the head it adds."""
+    seen: list[int] = []
+    real = consolidate._write_canonical
+
+    async def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(org_quota.retiring_heads())
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(consolidate, "_write_canonical", spy)
+    return seen
+
+
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("org_over_its_memories_limit")
-async def test_an_org_over_its_limit_may_consolidate_two_memories_into_one(
+async def test_the_summary_write_retires_the_two_members_it_replaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when the summary's write is not marked as retiring the members.
+    """The summary write is marked as retiring the two members it replaces, which the
+    Postgres commit counts against the head it adds."""
+    seen = retiring_seen(monkeypatch)
     ch = await _merge(monkeypatch, "dog")
     [summary] = [r for r in _memory_rows(ch) if r["tombstoned_at"] is None]
     assert summary["memory_key"] == "dog"
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
-    assert org_quota.usage("o", org_quota.MEMORIES) == 2
+    assert seen == [2] and org_quota.retiring_heads() == 0
 
 
 def test_a_row_scoped_since_the_read_is_held() -> None:

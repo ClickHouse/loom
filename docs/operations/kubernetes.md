@@ -744,8 +744,8 @@ Loom's metrics over OTLP into Prometheus. It holds one group per file of the cha
 `rules/` directory: one pod's own ClickHouse path (`requests`), the burn rates of the
 latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickhouse`),
 missing telemetry and file descriptors (`process`), failing workers and the audit verifier
-(`workers`), the code-index fleet (`code-tiers`), retention TTLs (`retention`), the org
-usage measure (`org-usage`) and the usage meter (`meter`).
+(`workers`), the code-index fleet (`code-tiers`), retention TTLs (`retention`) and the usage
+meter (`meter`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links

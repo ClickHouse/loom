@@ -412,15 +412,6 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="cell",
     ),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
-    # Always on under the ClickHouse authority: with no org limit set a pass runs no
-    # statement.
-    _Worker(
-        "org_usage_measure",
-        "server.identity.workers.org_usage_measure",
-        None,
-        "org_usage_measure_interval_s",
-        runs_under="clickhouse",
-    ),
     # Always on under the Postgres authority. A pass may run two timed-out recounts besides
     # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
     # and a minute for connects and locks.
@@ -703,6 +694,19 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Completes each namespace's postings, checks them hourly and removes the postings
+    # of chunks that are gone; one read when no namespace holds a document chunk. A pass
+    # that stopped at its budget with postings left to write is followed by the next one
+    # after the behind interval.
+    _Worker(
+        "knowledge_chunk_terms",
+        "server.knowledge.workers.chunk_terms",
+        None,
+        60,
+        behind_interval="knowledge_chunk_terms_behind_interval_seconds",
+        # the read of every namespace, the budget, and the last batch's count and fill
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Selects the namespaces whose memory vectors get an HNSW index, then builds,
     # verifies and drops each one's index; one read of the state table when there is
     # none and the index is turned off.
@@ -976,7 +980,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
-    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 
@@ -1094,6 +1097,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks(
         ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
     ),
