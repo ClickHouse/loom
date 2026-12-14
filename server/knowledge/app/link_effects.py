@@ -45,8 +45,8 @@ from server.knowledge.store.documents import DocumentRow
 log = logging.getLogger("loom.knowledge.link_effects")
 
 DocKey = tuple[str, str]  # (namespace, source_uri)
-# not a setting: documents outside a route's wave its effects write inline (one claim
-# wave); the rest become reconcile focus items
+# The documents past this bound become reconcile focus items.
+# not a setting: documents outside a route's wave its effects write inline, one claim wave
 INLINE_DOCS_MAX = 100
 EFFECT_WAVE_MAX = 100  # not a setting: documents one effects wave claims together
 UNREADABLE = "source:unreadable"
