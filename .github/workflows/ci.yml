@@ -718,10 +718,9 @@ jobs:
           echo "an existing claim renders as expected"
           # A value `--set` types as a number is compared in its string form. A digits-only
           # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
-          if ! out=$(render --set secrets.existingSecret=12345 --show-only templates/hooks.yaml 2>&1); then
-            echo "a numeric secrets.existingSecret does not render: $out"; exit 1
+          if ! render --set secrets.existingSecret=12345 >/dev/null 2>"$RUNNER_TEMP/render.err"; then
+            echo "a numeric secrets.existingSecret does not render: $(cat "$RUNNER_TEMP/render.err")"; exit 1
           fi
-          [ "$(count 'name: 12345' "$out")" -ge 1 ] || { echo "the hook Jobs do not read the numeric Secret"; exit 1; }
           if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
             echo "a numeric trustedProxies does not render: $out"; exit 1
           fi
@@ -732,6 +731,9 @@ jobs:
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt
+      # A Secret name `--set` types as a number reaches Kubernetes as a string, and `0` is a name.
+      - name: Secret name
+        run: python3 -m scripts.gates.helm_secret_name
       # What the extractor's pods can be reached by and reach, read off the render.
       - name: extractor isolation
         run: python3 scripts/gates/helm_extractor_isolation.py

@@ -56,8 +56,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- /* The Secret the pods read: secrets.existingSecret, else the release's own. `--set
+secrets.existingSecret=0` arrives as an int, and `not` on that reads 0 as absent, so
+read the string form, as `loom.claimName` does for a claim. Quote the name where it is
+emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}}
+{{- define "loom.existingSecret" -}}
+{{- include "loom.claimName" .Values.secrets.existingSecret -}}
+{{- end }}
+
 {{- define "loom.secretName" -}}
-{{- default (include "loom.fullname" .) .Values.secrets.existingSecret }}
+{{- default (include "loom.fullname" .) (include "loom.existingSecret" .) }}
 {{- end }}
 
 {{- define "loom.image" -}}
@@ -134,7 +142,7 @@ settings-file name> "root" $). */}}
 {{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
-{{- else if .root.Values.secrets.existingSecret -}}the Secret {{ .root.Values.secrets.existingSecret }} (secrets.existingSecret)
+{{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
 {{- else -}}{{ get $values $key }}, which the chart guards
 {{- end -}}
 {{- end -}}
@@ -936,7 +944,7 @@ for the workers. */}}
     {{- end }}
   envFrom:
     - secretRef:
-        name: {{ include "loom.secretName" $ }}
+        name: {{ include "loom.secretName" $ | quote }}
     {{- with $.Values.envFrom }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
