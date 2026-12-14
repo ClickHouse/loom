@@ -29,7 +29,7 @@ import json
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -2077,34 +2077,15 @@ def test_a_suite_with_pending_drafts_is_listed_to_an_admin_until_they_are_taken_
 
 def _suite_read_rows(org: str, ns: str, limit: int) -> tuple[int, int, int]:
     """The rows the read of the suites with pending drafts answers, and the rows and
-    milliseconds its statement took, by `system.query_log`."""
-    from server.core.ch import CHClient, set_query_tag
+    milliseconds its statement took."""
     from server.knowledge.store import suite_drafts
 
-    async def measured() -> tuple[int, int, int]:
-        ch = CHClient()
-        await ch.connect()
-        tag = f"it.worklist_suites.{uuid.uuid4().hex[:8]}"
-        set_query_tag(tag)
-        try:
-            answered = await suite_drafts.pending_suites(org, ns, limit=limit, ch=ch)
-            await ch.execute("SYSTEM FLUSH LOGS query_log")
-            logged = await ch.query_all(
-                """
-                SELECT read_rows, query_duration_ms
-                FROM system.query_log
-                WHERE type = 'QueryFinish' AND has(tables, 'loom.knowledge_suite_drafts')
-                  AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
-                """,
-                params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow
-            )
-        finally:
-            set_query_tag("")
-            await ch.disconnect()
-        assert len(logged) == 1, "the suite read is one statement in the query log"
-        return len(answered), int(logged[0]["read_rows"]), int(logged[0]["query_duration_ms"])
-
-    return asyncio.run(measured())
+    answered, logged = _logged_read(
+        "loom.knowledge_suite_drafts",
+        lambda ch: suite_drafts.pending_suites(org, ns, limit=limit, ch=ch),
+    )
+    assert len(logged) == 1, "the suite read is one statement in the query log"
+    return len(answered), int(logged[0]["read_rows"]), int(logged[0]["query_duration_ms"])
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -2114,8 +2095,8 @@ def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
     """The most suites a namespace holds, each of 20 revisions and with the most pending
     drafts a suite takes: 4,000 revision rows and 40,000 draft rows. Fails on an error
     status, on a count that is not every suite, on a suite that is not labelled with its
-    drafts, on a read that covers more than about the namespace's rows, or on calls
-    whose median is slower than the op's budget."""
+    drafts, on a read that covers more than about the namespace's rows, or on a call
+    slower than the op's budget."""
     suites, revisions, drafts = suite_rules.MAX_SUITES, 20, suite_rules.MAX_PENDING_DRAFTS
     tenant.suites(suites, revisions, drafts)
     took = []
@@ -2144,8 +2125,8 @@ def test_two_hundred_suites_at_the_draft_ceiling_answer_inside_the_budget(
     # The statement reads the namespace's key range of the two tables, whatever else
     # they hold: the rows seeded here and the granules at the range's ends.
     assert seeded <= read_rows < 2 * seeded, read_rows
-    budget = OP_BUDGETS_P99_MS["namespace.worklist"]
-    assert median <= budget * settings.latency_budget_multiplier, took
+    # Twenty calls of one caller: the slowest stands for the p99.
+    assert took[-1] <= OP_BUDGETS_P99_MS["namespace.worklist"], took
 
 
 def _open_reports(tenant: _Tenant, token: str = "", **body: Any) -> dict[str, Any]:
@@ -2595,38 +2576,51 @@ _HOT_KEYS, _HOT_RUNS, _HOT_PER_RUN = 100, RUNS_EXAMINED + 10, 40
 _COLD_RECEIPTS = 1_000_000 - _HOT_KEYS * _HOT_RUNS * _HOT_PER_RUN
 
 
-def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
-    """The rows the run read answers for `keys`, and the rows its statements read, by
-    `system.query_log`."""
+def _logged_read[T](
+    table: str, read: Callable[[Any], Awaitable[T]]
+) -> tuple[T, list[dict[str, Any]]]:
+    """What `read` answers on a client of its own, and the `read_rows` and
+    `query_duration_ms` of each statement it ran on `table`, by `system.query_log`."""
     from server.core.ch import CHClient, set_query_tag
-    from server.memory.store import receipt_reads
 
-    async def measured() -> tuple[int, int]:
+    async def measured() -> tuple[T, list[dict[str, Any]]]:
         ch = CHClient()
         await ch.connect()
-        tag = f"it.worklist_runs.{uuid.uuid4().hex[:8]}"
+        tag = f"it.worklist_read.{uuid.uuid4().hex[:8]}"
         set_query_tag(tag)
         try:
-            answered = await receipt_reads.runs_behind_keys(
-                org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
-            )
+            answered = await read(ch)
             await ch.execute("SYSTEM FLUSH LOGS query_log")
             logged = await ch.query_all(
                 """
-                SELECT read_rows
+                SELECT read_rows, query_duration_ms
                 FROM system.query_log
-                WHERE type = 'QueryFinish' AND has(tables, 'loom.read_receipts')
+                WHERE type = 'QueryFinish' AND has(tables, {table:String})
                   AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
                 """,
-                params={"tag": tag, "tag_sp": f"{tag} "},  # a statement digest may follow
+                # A statement digest may follow the tag.
+                params={"table": table, "tag": tag, "tag_sp": f"{tag} "},
             )
         finally:
             set_query_tag("")
             await ch.disconnect()
-        assert logged, "the run read is not in the query log"
-        return len(answered), sum(int(q["read_rows"]) for q in logged)
+        return answered, logged
 
     return asyncio.run(measured())
+
+
+def _run_read_rows(org: str, ns: str, keys: list[str], since: datetime) -> tuple[int, int]:
+    """The rows the run read answers for `keys`, and the rows its statements read."""
+    from server.memory.store import receipt_reads
+
+    answered, logged = _logged_read(
+        "loom.read_receipts",
+        lambda ch: receipt_reads.runs_behind_keys(
+            org, ns, keys, since=since, examined=RUNS_EXAMINED, ch=ch
+        ),
+    )
+    assert logged, "the run read is not in the query log"
+    return len(answered), sum(int(q["read_rows"]) for q in logged)
 
 
 @pytest.mark.usefixtures("ch_target_required")

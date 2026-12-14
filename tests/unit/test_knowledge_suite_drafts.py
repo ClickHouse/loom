@@ -389,9 +389,7 @@ def test_the_suites_with_pending_drafts_come_oldest_draft_first_with_the_whole_c
     assert asyncio.run(store.pending_suites("o", "none", limit=10, ch=local)) == []
 
 
-def test_the_read_of_suites_with_pending_drafts_selects_no_draft_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_the_read_of_suites_with_pending_drafts_selects_no_draft_text() -> None:
     """Fails when the statement selects `content`, the column that holds a draft's
     text, or binds the scope or the limit into its text."""
     ch = RecordingCH().on("FROM loom.knowledge_suite_drafts", [])
