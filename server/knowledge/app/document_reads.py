@@ -325,7 +325,6 @@ async def run_checked_list(
     """The checked list `request` asks for under `plan`. `living` False reads none of the
     rows' living fields (where the text is changed, marks, stewards, `checked`): for an
     in-process caller that serves none of them."""
-    # served: hidden_text.served
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_listing
 
@@ -394,6 +393,7 @@ async def _ordinary_rows(
 ) -> tuple[list[DocumentListRow], str | None]:
     """The namespaces' own rows of the page (one more than `limit` by time), and for the
     stale_since order the cursor past them."""
+    # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
     input, namespaces = request.input, list(request.namespaces)

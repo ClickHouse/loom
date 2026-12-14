@@ -1319,11 +1319,10 @@ text, theirs included. Each span over the slice must verify by position and hash
 record parsed with the spans blanked puts no section's edge inside a passage, but during a
 rolling upgrade the hook trusts a record an older build parsed from the text with its
 passages in until the reconcile parses the document again, and there a heading a passage
-holds opens a section ([rolling upgrades](rolling-upgrades.md), rule 263). Spans that do
-not verify, a span crossing the slice's edge among them, print the pointer instead,
-counted in `loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text.
-Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+holds opens a section ([rolling upgrades](rolling-upgrades.md)). Spans that do not
+verify, a span crossing the slice's edge among them, print the pointer instead, counted in
+`loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text. Marker lines are
+blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit
