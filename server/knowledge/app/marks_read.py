@@ -174,7 +174,7 @@ class ServedDocumentMarks:
     tracking: tuple[AnchorView, ...]
     checks: Mapping[str, CheckView]  # by repo id
     sources: tuple[ServedSource, ...] | None = ()  # its live edges' sources; None: unread
-    replaced_by: ServedReplacer | None = None  # the live document that replaces it
+    replaced_by: ServedReplacer | None = None  # its replacer; read only when `marks_for` was asked
     replaces: tuple[ReplacesOut, ...] = ()  # read only when `marks_for` was asked
 
     @property
