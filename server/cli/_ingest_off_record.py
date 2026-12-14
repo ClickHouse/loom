@@ -120,7 +120,7 @@ def _closing_turns(
 
 
 def kept_turns(
-    turns: list[ExportTurn], view: OffView, switch_texts: Sequence[str] | None = None
+    turns: list[ExportTurn], view: OffView, switch_texts: Sequence[str]
 ) -> tuple[list[ExportTurn], int]:
     """The turns to send and how many were off the record (the plugin's `keptTurns`). A
     user turn whose first line is a switch loses that line, and an `off-record` line is
@@ -129,12 +129,9 @@ def kept_turns(
     no span accounts for (its prompt hook did not run) keeps what follows off until an
     `on-record` line; one a span accounts for is off as far as the span reaches, since the
     bare `on-record` that ended it may leave no turn. `switch_texts`, one per turn, is the
-    text a switch is read from (default: each turn's content), and a switch turn keeps the
-    rest of it."""
+    text a switch is read from, and a switch turn keeps the rest of it."""
     record = view.record
     ms = [turn_ms(t.ts) for t in turns]
-    if switch_texts is None:
-        switch_texts = [t.content for t in turns]
     switches = [
         switch_word(text) if t.role == "user" else None
         for t, text in zip(turns, switch_texts, strict=True)

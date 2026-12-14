@@ -42,8 +42,6 @@ def _client_row_left_out(text: str, switch_text: str) -> bool:
 def _block_text(block: Any, *, images: bool = True) -> str:
     """A content block's text, or an `[image: <media type>]` line for a pasted image, as
     the plugin's `blockText` reads it ("" for an image when not `images`)."""
-    if isinstance(block, str):
-        return block
     if not isinstance(block, dict):
         return ""
     if block.get("type") == "text":

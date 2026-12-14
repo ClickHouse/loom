@@ -519,7 +519,7 @@ def test_kept_turns_agree_with_the_plugin(tmp_path: Path, case: str) -> None:
         )
         for i, (role, text, at) in enumerate(c["turns"])
     ]
-    kept, _ = kept_turns(turns, OffView(record=record))
+    kept, _ = kept_turns(turns, OffView(record=record), [t.content for t in turns])
     plugin = [tuple(t) for t in _plugin(script, json.dumps(c), tmp_path)]
     assert [(t.role, t.content) for t in kept] == plugin
     assert plugin, "every case keeps a turn"
@@ -552,9 +552,10 @@ _SKILL_BODY = "Base directory for this skill: /s/review\n\n# Review\n\nReview th
 _user = partial(_claude_row, "user")
 # Claude Code rows an import reads as the plugin's `transcriptTurns` reads them. Left out
 # are the shapes they read apart on purpose: the person's prompt that opens with `<` (the
-# import strips the tag blocks the client wraps around a prompt and keeps the rest), and a
+# import strips the tag blocks the client wraps around a prompt and keeps the rest), a
 # compaction summary and the caveat older builds wrote with no tag, which the import
-# leaves out.
+# leaves out, and a client row that reads as a `loom:` switch, which the import drops as
+# `keptObjs` does.
 TURN_ROWS: dict[str, dict[str, Any]] = {
     "text_and_image": _user([_text("  look at this  "), _IMAGE]),
     "image_without_media_type": _user([{"type": "image", "source": {"type": "base64"}}]),
