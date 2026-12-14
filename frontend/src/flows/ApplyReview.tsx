@@ -351,7 +351,7 @@ export function ApplyReview({
     return lists;
   }, [rows, preview, outcomes, action, identity.namespace]);
 
-  // A new preview of the rows the write did not change, with the reason and expiry kept.
+  // A new preview of the rows the write did not change, with the reason, the expiry and the change kept.
   // A row listed as changed since the preview is reviewed at the version it has now; every
   // other row stays held to the version the page listed.
   const again = () => {
