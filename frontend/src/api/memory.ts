@@ -426,10 +426,14 @@ export async function copyMemoryTo(
   });
 }
 
-// Change memories in bulk (memory.apply): a preview lists what a filter or a list of keys
-// selects and writes nothing, and the write names the previewed rows to change. The write
-// changes its rows one at a time, so it gets the long-call bound. With `idempotencyKey` a
-// write sent again with the same body answers what the first one did.
+/** The most tags one bulk label takes: the op's bound on `label.tags`. */
+export const APPLY_MAX_TAGS = 50;
+
+// Change memories in bulk (memory.apply): delete, expire, label or lock them, or lower
+// their confidence. A preview lists what a filter or a list of keys selects and writes
+// nothing, and the write names the previewed rows to change. The write changes its rows
+// one at a time, so it gets the long-call bound. With `idempotencyKey` a write sent again
+// with the same body answers what the first one did.
 export async function applyMemories(
   id: Pick<Identity, "org" | "namespace">,
   body: MemoryApplyBody | MemoryApplyKeys | MemoryApplyWrite,

@@ -464,7 +464,11 @@ def session_export_turns(
     ]
     off = 0
     if c.plugin:
-        export, off = kept_turns(export, view)
+        switch_texts = [
+            body if t.switch_text is None else redact_secrets(t.switch_text, token)
+            for t, body in zip(turns, contents, strict=True)
+        ]
+        export, off = kept_turns(export, view, switch_texts)
     export = normalize_turn_timestamps(export, conv_ts=_parse_iso_ts(info.first_ts))
     return [t for t in export if t.content.strip()], off
 
@@ -872,7 +876,7 @@ def _session_line(info: SessionInfo, p: _Prepared) -> str:
     if p.off:
         line += f"  ({p.off} kept off the record)"
     if p.skip:
-        line += f"  (skipped: {p.skip})"
+        line += f"  (skipped: {sanitize_display_title(p.skip)})"  # can name the store's path
     return line
 
 
@@ -1053,7 +1057,7 @@ def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> boo
     p = _prepare(run, info)
     run.status.clear()
     if p.skip:
-        print(f"{head}: skipped: {p.skip}")
+        print(f"{head}: skipped: {sanitize_display_title(p.skip)}")  # can name the store's path
         return False
     before, refused = replace(total), run.refused
     _import_session(run, info, p, total)
@@ -1169,7 +1173,11 @@ def run_sessions(
     if not args.dry_run and not _arg(args, "namespace"):
         return _usage("--apply needs --namespace")
     status = StatusLine()
-    ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
+
+    def say(line: str) -> None:  # a scan's `copying <path> …` line names a store's path
+        status.say(sanitize_display_title(line))
+
+    ctx = ScanContext(home, env, platform, [], say=say, show=status.show)
     target = import_target(args, token, new_batch_id())
     run = _Run(args, home, env, status, ctx, target, extract=not _arg(args, "no_extract"))
     root = checkout_root(cwd)
@@ -1180,7 +1188,9 @@ def run_sessions(
         ctx.copies.close()
         status.clear()
         for skipped in ctx.skipped:
-            print(f"skipped {skipped.path}: {skipped.reason}", file=sys.stderr)
+            # The path is a scanned file's name, and the reason can repeat it.
+            line = sanitize_display_title(f"{skipped.path}: {skipped.reason}")
+            print(f"skipped {line}", file=sys.stderr)
 
 
 def _run_sessions(run: _Run, cwd: Path) -> int:
