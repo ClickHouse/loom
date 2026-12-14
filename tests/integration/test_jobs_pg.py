@@ -498,11 +498,16 @@ async def test_the_enqueue_sweep_deletes_a_kinds_old_jobs_once_no_run_can_send(d
         await jobs.complete(next(j for j in runs if j.id == held))
 
 
-async def test_the_second_transaction_locks_the_fenced_jobs_in_id_order(dsn: str) -> None:
+@pytest.mark.parametrize("dropped_low", [False, True], ids=["dropped-high", "dropped-low"])
+async def test_the_second_transaction_locks_the_fenced_jobs_in_id_order(
+    dsn: str, dropped_low: bool
+) -> None:
     """A fence or a redaction holding the first job, then taking the second, does not
-    deadlock with the step: the step locks both in id order before it deletes either."""
+    deadlock with the step: the step locks both in id order before it deletes either,
+    whichever of the two the fence cancelled."""
     low, high = sorted([await jobs.enqueue("o", KIND, {}), await jobs.enqueue("o", KIND, {})])
-    fenced = jobs.Fenced(dropped=[high], kept=[low], leases=[])
+    dropped, kept = (low, high) if dropped_low else (high, low)
+    fenced = jobs.Fenced(dropped=[dropped], kept=[kept], leases=[])
     lock = "SELECT 1 FROM loom.jobs WHERE org = 'o' AND id = $1 FOR UPDATE"
 
     async def erase() -> int:
@@ -524,7 +529,7 @@ async def test_the_second_transaction_locks_the_fenced_jobs_in_id_order(dsn: str
         await other.execute("SET LOCAL lock_timeout = '5s'")
         await other.execute(lock, high)  # the step holds neither yet
     assert await erasing == 1
-    assert await _row("o", high) is None and await _row("o", low) is not None
+    assert await _row("o", dropped) is None and await _row("o", kept) is not None
 
 
 async def test_an_orgs_deletion_walks_its_jobs_in_batches(dsn: str) -> None:
