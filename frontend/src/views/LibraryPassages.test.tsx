@@ -1284,6 +1284,34 @@ describe("LibraryPassages", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
   });
 
+  // Fails when the entry leaves with the answer of the places before, or of places still
+  // being read, while it holds the keyboard focus, and the focus falls to the page.
+  it.each<[string, Partial<Parameters<typeof LibraryPassages>[0]>]>([
+    ["change", { identity: { org: "o", namespace: "wiki" } }],
+    ["are being read again", { waiting: true }],
+  ])("the entry hands its focus to the query when the places searched %s", async (_how, next) => {
+    signedIn("writer", ["docs", "wiki"]);
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const panel = (more: Partial<Parameters<typeof LibraryPassages>[0]> = {}) => (
+      <main>
+        <LibraryPassages {...props} {...more} />
+      </main>
+    );
+    answers({ results: [HIT] });
+    const { rerender } = render(panel());
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    const button = await screen.findByRole("button", { name: ENTRY });
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    // The search of the next places does not land: the entry left when it was asked for.
+    vi.mocked(searchKnowledge).mockImplementationOnce(() => new Promise(() => {}));
+    rerender(panel(next));
+    await waitFor(() => expect(entry()).toBeNull());
+    expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
+  });
+
   // Fails when a report after Show more names the first page's response, or the merged
   // list as one response's hits, or when the page added drops the notes of the pages before.
   it("a page added by cursor is reported by its own response", async () => {

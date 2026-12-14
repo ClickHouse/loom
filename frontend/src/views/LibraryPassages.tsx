@@ -361,7 +361,7 @@ export function LibraryPassages({
     setRefused(null);
     if (parked.current) {
       setAnswer(null);
-      setUnfound(null);
+      dropUnfound();
       onCoverage?.(null);
       return;
     }
@@ -370,7 +370,7 @@ export function LibraryPassages({
     // the reference to their search, which a report would file in the place now shown.
     if (searchedFor.current !== placesKey) {
       setAnswer(null);
-      setUnfound(null);
+      dropUnfound();
       onCoverage?.(null);
     }
     searchedFor.current = placesKey;
