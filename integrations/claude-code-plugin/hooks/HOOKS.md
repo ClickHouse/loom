@@ -163,9 +163,10 @@ user-only `loom-switch` skill) to keep the rest of the session out of Loom,
 `loom: on-record` to resume, `loom: no-recall` to answer one prompt without
 recall or file context, and `loom: help`. Under Claude Code `loom-record`
 applies the switch before anything else reads the session and blocks a
-prompt that is only a switch with the person's answer; under Codex and the
-generic wiring `loom-session-switch` does, first at each prompt, and tells
-the agent to reply with the answer (`lib/session-switches.mjs`).
+prompt that is only a switch, or whose `off-record` could be kept nowhere,
+with the person's answer; under Codex and the generic wiring
+`loom-session-switch` does, first at each prompt, and tells the agent to
+reply with the answer (`lib/session-switches.mjs`).
 
 - **State.** One record per session under `~/.loom/state/sessions/`
   (`lib/session-lineage.mjs`, `lib/durable-state.mjs`): the off spans
@@ -1725,10 +1726,12 @@ they had already run; none had the flag on its first <program> run.` The
   `loom:` switch to the session record. Codex cannot block a prompt, so the
   answer goes to the agent as context: the agent's line, then "Reply with
   this line, word for word, and nothing else" (a prompt that is only a
-  switch) or "Start your reply with this line" (one with more text), then
-  the person's line. While a session is off, every other prompt tells the
-  agent not to call the Loom tools: Codex runs the tool hold only once it is
-  trusted, and the generic wiring has none.
+  switch), "Do not carry out the user's prompt" before that (an
+  `off-record` that could be kept nowhere) or "Start your reply with this
+  line" (one with more text), then the person's line. While a session is
+  off, every other prompt tells the agent not to call the Loom tools: Codex
+  runs the tool hold only once it is trusted, and the generic wiring has
+  none.
 - **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
   while the session is off the record, or no session record can be read,
   with "Off the record: not sent to Loom. …". Under Codex the status check

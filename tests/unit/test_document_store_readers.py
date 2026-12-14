@@ -178,6 +178,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "insert_one",
             "list_filters_sql",
             "new_source",
+            "not_replaced_sql",
             "path_after_sql",
             "prefixes_sql",
             "property_equals_sql",
@@ -454,8 +455,15 @@ TABLE_MODULES: dict[str, str] = {
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
+    # The document check's statements, the near-duplicate rule's too: a report names no
+    # address the inspection hides, and its counts count every live document.
+    "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/document_parses.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/near_duplicates.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

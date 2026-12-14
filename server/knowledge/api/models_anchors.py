@@ -123,6 +123,16 @@ class PlaceOut(BaseModel):
     end_line: int = 0
 
 
+class ReplacedByOut(BaseModel):
+    """The document that replaces this one, as you may know of it."""
+
+    # Whether you can read it; false leaves out its namespace, address and title.
+    readable: bool
+    namespace: str = ""
+    source_uri: str = ""
+    title: str = ""
+
+
 class CloseOut(BaseModel):
     """How a mark or one of its parts closed."""
 
@@ -145,6 +155,9 @@ class CloseOut(BaseModel):
     # for a caller who cannot read the repository.
     commit: str = ""
     commit_author: str = ""
+    # For `replaced`: the document whose replaces link closed it (its title '' once it is
+    # deleted); null for another close, and once erasure removed the link.
+    replaced_by: ReplacedByOut | None = None
 
 
 class DerivedFromOut(BaseModel):
@@ -175,6 +188,38 @@ class DerivedIntoOut(BaseModel):
     # The revision of this document the dependant was built from.
     revision: int
     state: Literal["live", "revised", "deleted"]
+
+
+class ReplacesOut(BaseModel):
+    """One document this one replaces, as you may know of it."""
+
+    # Whether you can read it; false leaves out its namespace, address and title.
+    readable: bool
+    # Where the link is declared: the `replaces` field of a write, or the frontmatter's
+    # `replaces` or `supersedes` key.
+    declared_by: Literal["field", "frontmatter"]
+    namespace: str = ""
+    source_uri: str = ""
+    title: str = ""
+    # Whether the replaced document is still live (false after a rename deleted it).
+    live: bool = False
+
+
+class LinkWarningOut(BaseModel):
+    """A frontmatter `replaces` or `supersedes` entry that was stored but not linked."""
+
+    # replaces_unknown (no document you can write; detail `unverified` when a sync or a
+    # worker wrote it and the next save by a person or an agent links it), bad_syntax
+    # (not a document address; detail says why) or limit_exceeded (detail: how many were
+    # declared).
+    code: Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+    # The frontmatter key that declared it.
+    key: Literal["replaces", "supersedes"]
+    # The entry as written; '' for limit_exceeded.
+    declared: str
+    detail: str = ""
+    # The sentence to show.
+    message: str
 
 
 class DerivedFromIn(BaseModel):

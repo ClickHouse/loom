@@ -559,10 +559,11 @@ def _settle_text(
     fresh_sha: str = "",
 ) -> write_outcome.Settled | None:
     """`write_outcome.settle` for writing `body` over `head` as `stamp`: `unchanged` only
-    for a guarded write or one that sends `derived_from` (its list still applies), since
-    an unguarded one that sends the text the document holds means to store it again (a
-    reindex, a rechunk, a new embedding)."""
-    decides = body.expected_revision is not None or body.derived_from is not None
+    for a guarded write or one that sends `derived_from` or `replaces` (its list still
+    applies), since an unguarded one that sends the text the document holds means to store
+    it again (a reindex, a rechunk, a new embedding)."""
+    sends_links = body.derived_from is not None or body.replaces is not None
+    decides = body.expected_revision is not None or sends_links
     unchanged = decides and write_outcome.is_unchanged(head, _proposed(body, stamp, fresh_sha))
     return write_outcome.settle(
         body.expected_revision, write_outcome.live_of(head), unchanged=unchanged
@@ -693,7 +694,8 @@ class PreparedText:
     # The hidden passages the caller's extraction marked in the text; None for a write
     # that keeps the head's when the text is the same (`_marks`).
     hidden: hidden_text.HiddenMarks | None = None
-    # The write's resolved `derived_from` (`link_targets.resolve`); None: not sent.
+    # The write's resolved `derived_from` and `replaces` (`link_targets.resolve`); None:
+    # neither sent.
     links: LinkPlan | None = None
 
 
@@ -906,7 +908,8 @@ async def _store_text(
 
 @dataclass(frozen=True)
 class _Rebuilt:
-    """A write that stored no text (`unchanged`) and whose `derived_from` applied."""
+    """A write that stored no text (`unchanged`) and whose `derived_from` or `replaces`
+    applied."""
 
     settled: write_outcome.Settled
     anchors: AnchorOutcome
@@ -920,10 +923,10 @@ async def _rebuild(
     body: KnowledgeAddInput, links: LinkPlan, *, route: TextRoute, stamp: dict[str, str]
 ) -> write_outcome.Settled | _Rebuilt:
     """Under the source's claim: the head read again and, while it still holds the text
-    sent, the write's `derived_from` applied to it as the live row (a rebuild); a guarded
-    write over a head that moved settles again (`conflict`). An unguarded write over a
-    head that now holds other text is HeadMoved (409, retried): its text was never
-    embedded, so there is nothing to store."""
+    sent, the write's links applied to it as the live row (a rebuild); a guarded write
+    over a head that moved settles again (`conflict`). An unguarded write over a head that
+    now holds other text is HeadMoved (409, retried): its text was never embedded, so
+    there is nothing to store."""
     # not served: a write's prior row; the write serves no text
     org, ns, uri = body.org, body.namespace, body.source_uri
     with own_write_reads():
@@ -948,7 +951,7 @@ async def _commit_or_rebuild(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
 ) -> CommitResult | write_outcome.Settled | _Rebuilt:
     """`commit_text` under the source's claim, and a write that settles `unchanged` with
-    `derived_from` rebuilt there; any other settled write takes no claim."""
+    links rebuilt there; any other settled write takes no claim."""
     if isinstance(p, write_outcome.Settled) and not _rebuilds(p, links):
         return p
     async with source_claims.holding_source(body.org, body.namespace, body.source_uri):
@@ -970,12 +973,16 @@ def _unstored[A: (KnowledgeAddOutput, KnowledgeUpsertOutput)](
 ) -> A:
     """The `answer` of an add or an upsert that stored nothing: the live document's id and
     revision and, for a conflict, the live document and the sentence for the agent; for a
-    rebuild, the marks its `derived_from` settled and left open. `own`: the fields only
+    rebuild, the marks its links settled and left open. `own`: the fields only
     `answer` has (an upsert's `chunks_superseded`)."""
     embedder = get_embedder()
     settled = r.settled if isinstance(r, _Rebuilt) else r
     if isinstance(r, _Rebuilt):
-        own |= {"marks_cleared": r.anchors.marks_cleared, "marks_open": r.anchors.marks_open}
+        own |= {
+            "marks_cleared": r.anchors.marks_cleared,
+            "marks_open": r.anchors.marks_open,
+            "link_warnings": document_effects.link_warnings_out(r.anchors),
+        }
     current = settled.current
     note = (
         mark_notes.conflict_note(body.source_uri, current, expected=body.expected_revision)
@@ -1061,7 +1068,9 @@ async def handle_knowledge_upsert(
             update={"metadata": {**input.metadata, "source_worker_subject": author}}
         )
     org, ns, uri = input.org, input.namespace, input.source_uri
-    links = await link_targets.resolve(org, ns, uri, derived_from=input.derived_from)
+    links = await link_targets.resolve(
+        org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
+    )
     p = await prepare_text(
         input,
         route="knowledge.upsert",
@@ -1111,6 +1120,7 @@ async def handle_knowledge_upsert(
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        link_warnings=document_effects.link_warnings_out(r.anchors),
         marks_cleared=r.anchors.marks_cleared,
         marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
@@ -1124,7 +1134,9 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     org, ns, uri = input.org, input.namespace, input.source_uri
-    links = await link_targets.resolve(org, ns, uri, derived_from=input.derived_from)
+    links = await link_targets.resolve(
+        org, ns, uri, derived_from=input.derived_from, replaces=input.replaces, tags=input.tags
+    )
     stamp = authorship(input)
     p = await prepare_text(input, route="knowledge.add", stamp=stamp, links=links)
     r = await _commit_or_rebuild(p, input, links, route="knowledge.add", stamp=stamp)
@@ -1144,6 +1156,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        link_warnings=document_effects.link_warnings_out(r.anchors),
         marks_cleared=r.anchors.marks_cleared,
         marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
@@ -1348,15 +1361,17 @@ def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
 
 
 def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[str, Any], bool]:
-    """The title, description, tags and automatic-anchor switch the edit leaves on `row`
-    (None keeps the stored one), and whether any changed. A change of a sync-written
-    document's `source:*` tags is refused (`_require_source_tags_kept`)."""
+    """The title, description, tags, automatic-anchor switch and content-check switch the
+    edit leaves on `row` (None keeps the stored one), and whether any changed. A change of
+    a sync-written document's `source:*` tags is refused (`_require_source_tags_kept`)."""
     off = row.auto_anchors_off if input.auto_anchors is None else int(not input.auto_anchors)
+    check_off = row.check_off if input.check is None else int(not input.check)
     edited: dict[str, Any] = {
         "title": row.title if input.title is None else input.title,
         "description": row.description if input.description is None else input.description,
         "tags": list(row.tags if input.tags is None else input.tags),
         "auto_anchors_off": off,
+        "check_off": check_off,
     }
     _require_source_tags_kept(row, writer_actor(), row.actor, edited["tags"])
     stored = {
@@ -1364,6 +1379,7 @@ def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[
         "description": row.description,
         "tags": list(row.tags),
         "auto_anchors_off": row.auto_anchors_off,
+        "check_off": row.check_off,
     }
     return edited, edited != stored
 
@@ -1500,15 +1516,17 @@ async def _edit_under_claim(
     input: KnowledgeUpdateMetadataInput,
     existing: DocumentRow,
     admission: DocumentAdmission | None,
+    links: LinkPlan | None,
 ) -> _Edit:
     """The edit inside the source's claim, which the caller holds: the document read
     again (404 once nothing is live, 422 for a reindex once an ingest published it), the
     edit made again over it (the source's locks refuse first), settled (`unchanged` with
-    nothing to change or reindex, then a `conflict` with `expected_revision`), the
+    nothing to change, reindex or link, then a `conflict` with `expected_revision`), the
     `confirm` planned, and its row stored over it when anything changed, then the
     confirm: a refused or conflicting confirm, or a row the head refuses, writes nothing
     of the call. `admission`: the suites' answer for the edit of `existing`, read again
-    when the document moved since."""
+    when the document moved since. `links`: the resolved `replaces`, applied to the live
+    row when nothing else changed."""
     org, ns, uri = input.org, input.namespace, input.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
     live = heads.rows[uri]
@@ -1523,18 +1541,22 @@ async def _edit_under_claim(
     settled = write_outcome.settle(
         input.expected_revision,
         write_outcome.live_of(live),
-        unchanged=not changed and not input.reindex and not input.confirm,
+        unchanged=not changed and not input.reindex and not input.confirm and links is None,
     )
     if settled is not None:
         return _Edit(live, edited, changed, live.version, settled=settled)
     if changed and (admission is None or uri in heads.moved):
         admission = await _title_admission(edited, live)  # refused before the confirm
     confirmed = await _confirm_plan(input, live) if input.confirm else None
-    if not changed or (confirmed is not None and confirmed.conflict):
+    conflict = confirmed is not None and confirmed.conflict
+    if not changed or conflict:
         # no row: no version piles up for an applied edit, and a conflicting confirm
         # writes nothing of the call (`apply` skips its plan)
         await marks_confirm.apply(confirmed)
-        return _Edit(live, edited, changed, live.version, confirmed=confirmed)
+        anchors = None
+        if links is not None and not conflict:  # after the confirm: the effects read marks
+            anchors = await _relinked(input, live, links)
+        return _Edit(live, edited, changed, live.version, anchors=anchors, confirmed=confirmed)
     assert admission is not None  # read above for every changed edit
     version = documents_repo.version_past(live.version)
     row = documents_repo.build_document_row(live, version=version, **edited)
@@ -1557,6 +1579,7 @@ async def _edit_under_claim(
             actor=writer_actor(),
             prior=live,
             client_channel=input.client_channel,
+            links=links,
         )
     )
     await _audit_shown(input, live, shown)
@@ -1583,6 +1606,16 @@ async def _audit_shown(
             "all_current": input.hidden_visible == "all_current",
         },
     )
+
+
+async def _relinked(
+    input: KnowledgeUpdateMetadataInput, live: DocumentRow, links: LinkPlan
+) -> AnchorOutcome:
+    """`links` applied to the live row, which the edit leaves as it is (a rebuild)."""
+    org, ns, uri = input.org, input.namespace, input.source_uri
+    route, actor = "knowledge.update_metadata", writer_actor()
+    ctx = WriteContext(org, ns, uri, route, actor, live, live, input.client_channel, links)
+    return await document_effects.after_publish(ctx)
 
 
 async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> KnowledgeUpsertOutput:
@@ -1628,6 +1661,7 @@ def _confirm_conflict(
         description=live.description,
         tags=list(live.tags),
         auto_anchors=not live.auto_anchors_off,
+        check=not live.check_off,
         outcome="conflict",
         revision=live.revision,
         written=False,
@@ -1664,6 +1698,7 @@ def _metadata_settled(
         description=live.description,
         tags=list(live.tags),
         auto_anchors=not live.auto_anchors_off,
+        check=not live.check_off,
         chunks_reindexed=0,
         outcome=settled.outcome,
         revision=settled.live.revision,
@@ -1695,11 +1730,19 @@ async def handle_knowledge_update_metadata(
         raise _not_found(input)
     _refuse_ingested_reindex(input, existing)
     edited, changed = _edits(input, existing)
+    links = await link_targets.resolve(
+        input.org,
+        input.namespace,
+        input.source_uri,
+        derived_from=None,
+        replaces=input.replaces,
+        tags=edited["tags"],
+    )
     # Held before the claim, the datasets' carry and the row.
     admission = await _title_admission(edited, existing) if changed else None
     with own_write_reads():
         async with source_claims.holding_source(input.org, input.namespace, input.source_uri):
-            edit = await _edit_under_claim(input, existing, admission)
+            edit = await _edit_under_claim(input, existing, admission, links)
     shown = _visible_answer(input, edit)
     if edit.settled is not None:
         return _metadata_settled(edit.live, edit.settled, shown)
@@ -1711,14 +1754,16 @@ async def handle_knowledge_update_metadata(
     if edit.pending is not None:
         raise edit.pending
     cleared, still = _marks_answer(edit)
+    updated = edit.changed or (edit.anchors is not None and edit.anchors.links_changed)
     # a confirm whose sections had no open mark, with nothing else to do, stored nothing
-    stored = edit.changed or reindexed is not None or bool(cleared)
+    stored = updated or reindexed is not None or bool(cleared)
     return KnowledgeUpdateMetadataOutput(
-        updated=edit.changed,
+        updated=updated,
         title=edit.edited["title"],
         description=edit.edited["description"],
         tags=edit.edited["tags"],
         auto_anchors=not edit.edited["auto_anchors_off"],
+        check=not edit.edited["check_off"],
         chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
         outcome="updated" if stored else "unchanged",
         revision=edit.live.revision if reindexed is None else reindexed.revision,
@@ -1884,17 +1929,18 @@ class _Bulk:
     plans: dict[str, _Plan]
     admission: DocumentAdmission
     outcomes: dict[str, _KnowledgeBulkEntryOutcome]
-    # Each entry's resolved `derived_from` (`link_targets.resolve_many`); None: not sent.
+    # Each entry's resolved `derived_from` and `replaces` (`link_targets.resolve_many`);
+    # None: neither sent.
     links: dict[str, LinkPlan | None]
 
 
-def _sources_linked(b: _Bulk) -> int:
-    """The sources the `derived_from` lists of the entries written or rebuilt name."""
-    return sum(
-        len(p.derived_from)
+def _applied_links(b: _Bulk) -> list[LinkPlan]:
+    """The link plans of the entries written or rebuilt."""
+    return [
+        p
         for u, p in b.links.items()
         if p is not None and (b.outcomes[u].written or b.outcomes[u].outcome == "unchanged")
-    )
+    ]
 
 
 @dataclass(frozen=True)
@@ -1925,6 +1971,7 @@ def _entry_outcome(
         refused=refused,
         anchor_warnings=document_effects.warnings_out(anchored),
         properties_skipped=anchored.properties_skipped,
+        link_warnings=document_effects.link_warnings_out(anchored),
         marks_cleared=anchored.marks_cleared,
         marks_open=anchored.marks_open,
     )
@@ -2093,8 +2140,8 @@ def _bulk_version(
 
 
 def _rebuilds_entry(b: _Bulk, uri: str) -> bool:
-    """Whether the entry at `uri` settled `unchanged` with `derived_from`: its list applies
-    to the live row (a rebuild)."""
+    """Whether the entry at `uri` settled `unchanged` with `derived_from` or `replaces`:
+    its lists apply to the live row (a rebuild)."""
     settled = b.outcomes.get(uri)
     return b.links[uri] is not None and settled is not None and settled.outcome == "unchanged"
 
@@ -2120,9 +2167,9 @@ async def _store_bulk_under_claim(
     (`_settle_entry`), a rebuild that no longer settles `unchanged` there refusing the
     batch (HeadMoved: its text was not embedded); then one insert of every chunk and one
     of every document row, each over its head (`_insert_bulk`), and the effects of the
-    committed entries and of every entry that settles `unchanged` with `derived_from`,
-    which their `published` and `unchanged` outcomes answer. Answers the entries
-    committed."""
+    committed entries and of every entry that settles `unchanged` with `derived_from` or
+    `replaces`, which their `published` and `unchanged` outcomes answer. Answers the
+    entries committed."""
     org, ns = b.input.org, b.input.namespace
     held = [e for e, _ in writing] + rebuilding
     heads = await source_claims.heads_under_claim(
@@ -2250,7 +2297,10 @@ async def handle_knowledge_bulk_add(
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)
     org, ns = input.org, input.namespace
-    sent = [(e.source_uri, e.derived_from) for e in input.entries]
+    sent = [
+        link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces, e.tags)
+        for e in input.entries
+    ]
     links = dict(zip(uris, await link_targets.resolve_many(org, ns, sent), strict=True))
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
@@ -2280,6 +2330,7 @@ async def handle_knowledge_bulk_add(
             stored = await _store_bulk_under_claim(b, embedded, rebuilding)
     own = {s.entry.source_uri: int(s.doc_row["version"]) for s in stored}
     await _retire_overtaken(org, ns, own, now, embedder.model_name, replacing=input.replace)
+    applied = _applied_links(b)
     return KnowledgeBulkAddOutput(
         written=[
             _KnowledgeBulkEntryResult(
@@ -2294,7 +2345,8 @@ async def handle_knowledge_bulk_add(
             DocumentChecksHeld(**entry) for entry in document_gate.held_wire(admission)
         ],
         outcomes=[b.outcomes[u] for u in uris],
-        sources_linked=_sources_linked(b),
+        sources_linked=sum(len(p.derived_from or ()) for p in applied),
+        replaces_linked=sum(len(p.replaces or ()) for p in applied),
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
     )

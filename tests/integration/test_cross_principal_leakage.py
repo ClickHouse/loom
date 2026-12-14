@@ -326,6 +326,9 @@ _CORE = {
     "consolidations.list",
     "code.search",
     "code.grep",
+    # names tenant A's definition by `name`; the live rename test sends another
+    # namespace's `symbol_id` and gets the 404 of a missing one
+    "code.rename_plan",
     "session.brief_get",
     "session.brief_list",
     "task.get",
@@ -2157,6 +2160,37 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.progress names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist, never with A's text, and A's live state stays as it was."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "doing": "tenant B", "last_action": "tenant B"}
+    # B's own namespace passes the gate, so the answer is the handler's: no such run.
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.progress",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    got = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id},
+    ).json()
+    state = got.get("state") or {}
+    assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with
@@ -2268,11 +2302,11 @@ def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace
 
 
 def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, tokens) -> None:
-    """`property_equals` keeps documents of the namespaces the list reads only. A's
-    document holds a property whose value is a nonce: B's list of its own namespace by
-    that pair answers no row and no nonce, and naming namespace A, by `namespace` or in
-    `namespaces`, is a 403. A, listing by the same pair, finds its document, so the check
-    is not vacuous."""
+    """`property_equals`, alone and with `exclude_replaced`, keeps documents of the
+    namespaces the list reads only. A's document holds a property whose value is a nonce:
+    B's list of its own namespace by that pair answers no row and no nonce, and naming
+    namespace A, by `namespace` or in `namespaces`, is a 403. A, listing by the same pair,
+    finds its document, so the check is not vacuous."""
     nonce = _canary()
     uri, pair = f"props://owned-{nonce}", {"owner": nonce}
     r = _post(
@@ -2288,21 +2322,25 @@ def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, token
     )
     assert r.status_code == 200, r.text[:200]
 
-    def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
-        body = {"org": seed.org, "namespace": namespace, "property_equals": pair, **extra}
+    def listed(who: str, namespace: str, filters: dict[str, Any], **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **filters, **extra}
         return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
 
-    a_list = listed("a_writer", seed.ns_a)
-    assert a_list.status_code == 200, a_list.text[:200]
-    assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
-    for who in ("b_writer", "b_viewer"):
-        r = listed(who, seed.ns_b)
-        assert r.status_code == 200, r.text[:200]
-        assert r.json()["rows"] == [] and nonce not in r.text, (who, r.text[:200])
-    for who in ("b_writer", "b_viewer", "other_org"):
-        for r in (listed(who, seed.ns_b, namespaces=[seed.ns_a]), listed(who, seed.ns_a)):
-            assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
-            assert nonce not in r.text, (who, r.text[:200])
+    for filters in ({"property_equals": pair}, {"property_equals": pair, "exclude_replaced": True}):
+        a_list = listed("a_writer", seed.ns_a, filters)
+        assert a_list.status_code == 200, a_list.text[:200]
+        assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
+        for who in ("b_writer", "b_viewer"):
+            r = listed(who, seed.ns_b, filters)
+            assert r.status_code == 200, r.text[:200]
+            assert r.json()["rows"] == [] and nonce not in r.text, (who, filters, r.text[:200])
+        for who in ("b_writer", "b_viewer", "other_org"):
+            for r in (
+                listed(who, seed.ns_b, filters, namespaces=[seed.ns_a]),
+                listed(who, seed.ns_a, filters),
+            ):
+                assert r.status_code in (403, 404), (who, filters, r.status_code, r.text[:200])
+                assert nonce not in r.text, (who, filters, r.text[:200])
 
 
 @pytest.mark.usefixtures("ch_target_required", "reference_extractor")

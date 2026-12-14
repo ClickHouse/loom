@@ -1,5 +1,6 @@
-"""The document check's codes, bounds and pure rules: how a finding's places page, and how a
-repository's closed marks fold into its flag precision.
+"""The document check's codes, bounds and pure rules: how a finding's places page, how a
+repository's closed marks fold into its flag precision, and what a parse measures of a
+text's size.
 
 Pure: no I/O.
 """
@@ -13,6 +14,8 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
+from server.knowledge.domain.sections import DocSection
+
 # The document check's codes, in the order a report lists them.
 CODES: tuple[str, ...] = (
     "anchor_broken",
@@ -20,6 +23,9 @@ CODES: tuple[str, ...] = (
     "document_link_broken",
     "derived_from_gone",
     "anchor_precision_low",
+    "near_duplicate_sections",
+    "document_over_budget",
+    "section_over_budget",
 )
 # The stored write warnings anchor_invalid reports; a glob or symbol that resolves to
 # nothing is anchor_broken's, from the anchor's current state.
@@ -29,12 +35,21 @@ INVALID_WARNINGS = frozenset(
 # The parse version from which a parse record holds its links (`md_links`): an older record
 # is not checked for them, never read as clean.
 LINKS_SINCE_PARSE_VERSION = 4
+# The parse version from which a parse record holds the text's sizes (`content_bytes`,
+# `section_bytes`): an older record is not measured, never read as within budget.
+BYTES_SINCE_PARSE_VERSION = 6
+# The owners (`text_owner.TextOwner.kind`) whose documents the budgets measure: written as
+# text in Loom, or a repository's file. Ingested files and synced pages are not measured.
+OWNERS_MEASURED = frozenset({"loom", "repository"})
+DOCUMENT_BUDGET_BYTES = 32_768  # not a setting: the default; a call sets its own
+SECTION_BUDGET_BYTES = 8_192  # not a setting: the default; a call sets its own
 ROWS_MAX = 10_000  # not a setting: problem rows one rule reads per call
 CROSS_LINKS_MAX = 5_000  # not a setting: knowledge: links to other namespaces read per call
-# not a setting: the wire's bound on `sample_cursor`. A key's address may take about 3,000
-# UTF-8 bytes of it; the rest of a key is a number, an anchor key or an edge id.
+# A key's address may take about 3,000 UTF-8 bytes of a cursor; the rest of a key is a
+# number, an anchor key or an edge id.
+# not a setting: the wire's bound on `sample_cursor`
 CURSOR_CHARS_MAX = 4_096
-PRECISION_WINDOW_DAYS = 30
+PRECISION_WINDOW_DAYS = 30  # not a setting: the 30 days anchor_precision_low's wording states
 # not a setting: below this many closes by a text change or a confirm, a kind is not judged
 PRECISION_MIN_CLOSED = 10
 PRECISION_LOW = 0.5
@@ -52,6 +67,17 @@ Key = tuple[str | int, ...]
 
 
 @dataclass(frozen=True)
+class Budgets:
+    """The sizes, in UTF-8 bytes, above which a document or a section is reported."""
+
+    document_bytes: int = DOCUMENT_BUDGET_BYTES
+    section_bytes: int = SECTION_BUDGET_BYTES
+
+
+DEFAULT_BUDGETS = Budgets()
+
+
+@dataclass(frozen=True)
 class Place:
     """One place a finding names, before its section is named."""
 
@@ -62,14 +88,16 @@ class Place:
     address: str | None = None  # set when the rule holds the address already
     section_path: tuple[str, ...] = ()  # the address when the record lacks the key
     line: int = 0
+    group: int = 0  # near_duplicate_sections: places of one group are near-identical
+    boilerplate: bool = False  # the group is shared boilerplate: listed, never counted
 
 
 class CursorError(ValueError):
     """A sample cursor this finding did not answer."""
 
 
-# An integer key is an ordinal or an index, bound as a UInt32 where SQL reads it.
-_KEY_INT_MAX = 2**32 - 1
+# not a setting: an integer key is an ordinal or an index, bound as a UInt32 where SQL reads it
+KEY_INT_MAX = 2**32 - 1
 
 
 def _b64(text: str) -> str:
@@ -96,17 +124,40 @@ def decode_cursor(cursor: str, *, code: str, version: int) -> Key:
     if found[0] != code or found[1] != version:
         raise CursorError("a cursor of another finding")
     key = found[2]
-    if not all(isinstance(k, str) or (type(k) is int and 0 <= k <= _KEY_INT_MAX) for k in key):
+    if not all(isinstance(k, str) or (type(k) is int and 0 <= k <= KEY_INT_MAX) for k in key):
         raise CursorError("not a sample cursor")
     return tuple(key)
 
 
-def page(places: Sequence[Place], *, limit: int) -> tuple[list[Place], Key | None]:
+def page(
+    places: Sequence[Place], *, limit: int, whole_groups: bool = False
+) -> tuple[list[Place], Key | None]:
     """The first `limit` places in key order, and the key of the last one listed when more
-    remain (None when they are all listed, or none is)."""
+    remain (None when they are all listed, or none is). With `whole_groups`, a group is
+    never split: the page ends before a group that would not fit, and a first group larger
+    than `limit` is listed alone, whole."""
     ordered = sorted(places, key=lambda p: p.key)
     listed = ordered[:limit]
+    if (
+        whole_groups
+        and listed
+        and len(ordered) > limit
+        and ordered[limit].group == listed[-1].group
+    ):
+        group = listed[-1].group
+        whole = [p for p in listed if p.group != group]
+        if not whole:  # the first group alone is larger than a page
+            whole = [p for p in ordered if p.group == group]
+        listed = whole
     return listed, listed[-1].key if len(ordered) > len(listed) and listed else None
+
+
+def sizes(text: str, sections: Sequence[DocSection]) -> tuple[int, list[int]]:
+    """The UTF-8 bytes of `text`, and of each section's body (`text[start:end]`), in the
+    order of `sections`. A lone surrogate counts as the 3 bytes it encodes to."""
+    return len(text.encode("utf-8", "surrogatepass")), [
+        len(text[s.start : s.end].encode("utf-8", "surrogatepass")) for s in sections
+    ]
 
 
 @dataclass(frozen=True)

@@ -1108,7 +1108,8 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
         mp.undo()
     assert stub.query_all_calls
     for sql, prm in stub.query_all_calls:
-        assert "invalid_at IS NULL" in sql
+        # the identity reads beside the walk read the alias map and decisions, not triples
+        assert "invalid_at IS NULL" in sql or "entity_triples" not in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=prm)
 
     from server.memory.api.models_facts import FactsPathInput
@@ -1125,7 +1126,8 @@ async def test_budget_violation_reader_and_graph_reader_statements_pass_the_anal
         mp.undo()
     assert stub.query_all_calls
     for sql, prm in stub.query_all_calls:
-        assert "invalid_at IS NULL" in sql
+        # the identity reads beside the walk read the alias map and decisions, not triples
+        assert "invalid_at IS NULL" in sql or "entity_triples" not in sql
         ch_client.query("EXPLAIN QUERY TREE " + sql, parameters=prm)
 
 

@@ -3648,11 +3648,12 @@ _PROFILE_JOURNAL_FIELDS = {f: f"row->>'{f}'" for f in _HEAD_FIELDS}
 
 def _profile_built_from(f: Mapping[str, str]) -> str:
     """A profile row of the user ($3) built from the memory ($4): what a redaction of it
-    reaches."""
+    reaches. The ids are read before a move's marker (`delete_marks.trace_body`)."""
+    body = f"split_part({f['source_trace']}, E'\\nmoved:', 1)"
     return (
         f"user_id = $3 AND {f['agent']} = '-' AND {f['memory_type']} = 'profile' "
         f"AND starts_with({f['source_trace']}, 'profile.fold:') "
-        f"AND $4::uuid::text = ANY (regexp_split_to_array({f['source_trace']}, '[:,]'))"
+        f"AND $4::uuid::text = ANY (regexp_split_to_array({body}, '[:,]'))"
     )
 
 

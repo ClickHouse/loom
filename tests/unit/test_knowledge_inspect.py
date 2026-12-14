@@ -390,7 +390,10 @@ class Stubs:
         for name in ("document_ingestions", "retirements"):
             monkeypatch.setattr(ki.past_store, name, self._stub(name))
         # The reads behind a listed document's links: it names none and none names it.
-        self.answers |= {"page_links": {}, "serve": ki.links_read.NO_LINKS}
+        self.answers |= {
+            "page_links": ki.links_read.PageLinks({}),
+            "serve": ki.links_read.NO_LINKS,
+        }
         for name in ("page_links", "serve"):
             monkeypatch.setattr(ki.links_read, name, self._stub(name))
 
@@ -418,9 +421,15 @@ class Stubs:
             return self._answer(self.model)
 
         async def marks_for(
-            org: str, keys: list[Any], *, tracking: bool = True, history: bool = False
+            org: str,
+            keys: list[Any],
+            *,
+            tracking: bool = True,
+            history: bool = False,
+            replaced_by: bool = False,
         ) -> PageMarks:
-            self.calls.setdefault("marks_for", []).append((org, keys, tracking, history))
+            call = (org, keys, tracking, history, replaced_by)
+            self.calls.setdefault("marks_for", []).append(call)
             return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in keys}, {}, {}, {})
 
         monkeypatch.setattr(ki, "document_decision_tally", decisions)
@@ -546,8 +555,9 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "serve",
         "run_checks",
     }
-    # a history names no tracking section, so none is read
-    assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True)]
+    # a history names no tracking section, so none is read; its `replaced` closes name
+    # their replacers
+    assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True, True)]
     # The document check runs over the one document alone; the chunk checks do not run.
     assert [(kw["source_uri"], kw["codes"]) for *_, kw in stubs.calls["run_checks"]] == [
         ("docs/b.md", CODES)
@@ -2027,7 +2037,14 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert kw.pop("hides").__func__ is ki._Inspect.hides
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
-    assert kw == {"codes": CODES, "sample_limit": 20, "source_uri": "", "after": None}
+    assert kw == {
+        "codes": CODES,
+        "sample_limit": 20,
+        "source_uri": "",
+        "after": None,
+        "budgets": check_rules.Budgets(),
+        "full": False,
+    }
     assert [t.precision for t in out.repositories] == [precision]
 
 
@@ -2080,7 +2097,13 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     key = ("docs/b.md", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
-        _inp(finding="document_link_broken", sample_cursor=cursor, source_uri="docs/b.md")
+        _inp(
+            finding="document_link_broken",
+            sample_cursor=cursor,
+            source_uri="docs/b.md",
+            document_budget_bytes=4096,
+            section_budget_bytes=1024,
+        )
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
@@ -2091,6 +2114,8 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
         "sample_limit": 20,
         "source_uri": "docs/b.md",
         "after": key,
+        "budgets": check_rules.Budgets(4096, 1024),
+        "full": True,
     }
     assert [f.code for f in out.findings] == ["document_link_broken"] and out.listed == []
     assert out.coverage.rules_run == ["document_link_broken"]

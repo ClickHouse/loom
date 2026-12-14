@@ -45,10 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
-Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer; until
 `loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
-[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
-skill names a Loom hook Codex has not run.
+[off the record](claude-code.md#off-the-record); and until `loom-session-start` is
+trusted, a fork or a `/clear` of an off session starts on the record. The `hooks` row of
+the `loom-status` skill names a Loom hook Codex has not run.
 
 ### The token
 
@@ -89,6 +90,9 @@ url = "https://loom.example.com/mcp?toolset=core,coding,tracker,tasks"
 http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(process.versions.node.split('.')[0]<18)process.exit(1);const d=p.join(require('os').homedir(),'.codex','plugins','cache','loom','loom');const k=v=>v.split(/[.-]/).map(x=>x.padStart(9,'0')).join('.');const v=f.readdirSync(d).filter(x=>f.existsSync(p.join(d,x,'bin','loom-node'))).sort((a,b)=>k(a)<k(b)?-1:1).pop();import(require('url').pathToFileURL(p.join(d,v,'bin','loom-mcp-headers.mjs')).href)" || { l="$(ls -d "$HOME"/.codex/plugins/cache/loom/loom/*/bin/loom-node 2>/dev/null | sort -V | tail -1)"; sh "$l" "${l%/*}/loom-mcp-headers.mjs"; }'''
 
 [mcp_servers.loom.tools.loom_code_read]
+output_token_limit = 25000
+
+[mcp_servers.loom.tools.loom_code_rename_plan]
 output_token_limit = 25000
 
 [mcp_servers.loom.tools.loom_op]
@@ -235,9 +239,9 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
-Codex cuts a long `loom_code_read` or `loom_op` reply to its default output limit unless
-the run also passes `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each
-of them.
+Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
+default output limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one

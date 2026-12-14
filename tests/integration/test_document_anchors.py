@@ -58,6 +58,8 @@ UNKNOWN = {
     "section": "",
     "detail": "tag",
 }
+# The frontmatter's `replaces` names no document: stored, not linked.
+UNLINKED = {"code": "replaces_unknown", "key": "replaces", "declared": "doc://old.md", "detail": ""}
 
 
 def _stored(served: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -102,45 +104,54 @@ async def test_a_write_records_its_sections_and_anchors(
         outline = await a.call("knowledge.outline", {"source_uri": uri})
         listed = await a.call("knowledge.list", {})
     assert _stored(out["anchor_warnings"]) == [NEGATION, UNKNOWN]
+    assert [{k: v for k, v in w.items() if k != "message"} for w in out["link_warnings"]] == [
+        UNLINKED
+    ]
 
     doc = _document(ch_client, ns, uri)
     sections = keyed(uri, TEXT, [])
     guide, billing = (s for s in sections if s.path)
     (rec,) = _rows(ch_client, "loom.document_parses", ns, uri)
-    assert rec == {
-        "org": ORG,
-        "namespace": ns,
-        "source_uri": uri,
-        "agent": "w",
-        "user_id": doc["user_id"],
-        "session_id": doc["session_id"],
-        "actor": doc["actor"],
-        "doc_version": doc["version"],
-        "revision": 1,
-        "content_sha256": doc["content_sha256"],
-        "parse_version": PARSE_VERSION,
-        "rules_digest": AnchorRules().digest(),
-        "inputs_sha256": row_inputs([f"repo:{REPO}"], 0, ""),
-        "repo_ids": [REPO],
-        "scope_via": "tag",
-        "scope_ref": "",
-        "auto_anchors": 0,  # on, but no index of the scope was read: none found yet
-        "sections": [c._asdict() for c in to_record(sections)],
-        "properties": {"owner": "ada"},
-        "properties_skipped": [],
-        "fm_links": [{"kind": "replaces", "address": "doc://old.md"}],
-        "fm_auto_anchors": -1,
-        "fm_check": -1,
-        "anchor_warnings": rec["anchor_warnings"],
-        "link_warnings": "[]",
-        "explicit_anchors": 2,
-        "parsed_at": rec["parsed_at"],
-        "tombstoned_at": None,
-        "version": rec["version"],
-        "md_links": [],
-        "md_links_cut": 0,
-    }
+    assert (
+        rec
+        == {
+            "org": ORG,
+            "namespace": ns,
+            "source_uri": uri,
+            "agent": "w",
+            "user_id": doc["user_id"],
+            "session_id": doc["session_id"],
+            "actor": doc["actor"],
+            "doc_version": doc["version"],
+            "revision": 1,
+            "content_sha256": doc["content_sha256"],
+            "parse_version": PARSE_VERSION,
+            "rules_digest": AnchorRules().digest(),
+            "inputs_sha256": row_inputs([f"repo:{REPO}"], 0, ""),
+            "repo_ids": [REPO],
+            "scope_via": "tag",
+            "scope_ref": "",
+            "auto_anchors": 0,  # on, but no index of the scope was read: none found yet
+            "sections": [c._asdict() for c in to_record(sections)],
+            "properties": {"owner": "ada"},
+            "properties_skipped": [],
+            "fm_links": [{"kind": "replaces", "address": "doc://old.md"}],
+            "fm_auto_anchors": -1,
+            "fm_check": -1,
+            "anchor_warnings": rec["anchor_warnings"],
+            "link_warnings": rec["link_warnings"],
+            "explicit_anchors": 2,
+            "parsed_at": rec["parsed_at"],
+            "tombstoned_at": None,
+            "version": rec["version"],
+            "md_links": [],
+            "md_links_cut": 0,
+            "content_bytes": len(TEXT.encode()),
+            "section_bytes": [len(TEXT[s.start : s.end].encode()) for s in sections],
+        }
+    )
     assert json.loads(rec["anchor_warnings"]) == [NEGATION, UNKNOWN]
+    assert json.loads(rec["link_warnings"]) == [UNLINKED]
 
     rows = {r["kind"]: r for r in _rows(ch_client, "loom.document_anchors", ns, uri)}
     assert set(rows) == {"file", "symbol"}

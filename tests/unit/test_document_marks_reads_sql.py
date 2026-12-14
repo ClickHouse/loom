@@ -13,15 +13,17 @@ import pytest
 
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.document_links import target_key
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 from tests.unit.withheld_copies import SOURCE_ID
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 T0 = datetime(2026, 3, 1, 9, 0, 0)
 MARK = "00000000-0000-4000-8000-0000000000{:02d}"
+EDGE = "00000000-0000-4000-8000-0000000000e{}"
 
 
 @pytest.fixture
@@ -160,6 +162,7 @@ async def test_the_stale_page_keeps_the_property_filter(ch: KeptCH) -> None:
         tags_none=(),
         dated=None,
         property_equals={"status": "accepted"},
+        exclude_replaced=False,
         exclude=None,
     )
     page = await document_marks.stale_page(
@@ -172,6 +175,60 @@ async def test_the_stale_page_keeps_the_property_filter(ch: KeptCH) -> None:
         ch=ch,
     )
     assert [k.source_uri for k in page] == ["doc://a.md"]
+
+
+async def test_the_stale_page_leaves_out_a_document_a_live_replaces_edge_names(
+    ch: KeptCH,
+) -> None:
+    """Fails when the stale_since page under `exclude_replaced` keeps a document a live
+    replaces edge names, or leaves out one only an ended edge names, so the filter would
+    keep other documents than the list by time keeps; or when the term needs a parameter
+    of the statement it is nested in, so it reads nothing on its own."""
+    ch.create(ddl("document_links"), ddl("document_link_targets"), view("document_link_targets_mv"))
+    for n, uri in enumerate(("doc://a.md", "doc://b.md", "doc://c.md"), start=1):
+        await ch.execute(
+            "INSERT INTO loom.documents (org, namespace, source_uri, content, version,"
+            f" content_sha256) VALUES ('acme', 'docs', '{uri}', 'text', 1, 'h{n}')"
+        )
+        await _mark(ch, n, uri)
+    # A document of another namespace replaces a.md; its edge naming b.md has ended.
+    edges = [(1, "doc://a.md", 1, False), (2, "doc://b.md", 1, False), (2, "doc://b.md", 2, True)]
+    for n, uri, version, ended in edges:
+        tomb = f"toDateTime64('{T0}', 3)" if ended else "NULL"
+        await ch.execute(
+            "INSERT INTO loom.document_links (org, namespace, source_uri, kind, edge_id,"
+            " declared_by, target_namespace, target_uri, target_key, state, tombstoned_at,"
+            f" version) VALUES ('acme', 'drafts', 'doc://new.md', 'replaces', '{EDGE.format(n)}',"
+            f" 'field', 'docs', '{uri}', {target_key('acme', 'docs', uri)}, 'live', {tomb},"
+            f" {version})"
+        )
+    term = documents_repo.documents_term(
+        "acme",
+        ["docs"],
+        include_superseded=False,
+        tag_filter=None,
+        tags_none=(),
+        dated=None,
+        property_equals=None,
+        exclude_replaced=True,
+        exclude=None,
+    )
+    page = await document_marks.stale_page(
+        "acme",
+        ["docs"],
+        repo_id="",
+        after=document_marks.STALE_START,
+        limit=10,
+        documents_term=term,
+        ch=ch,
+    )
+    assert [k.source_uri for k in page] == ["doc://b.md", "doc://c.md"]
+    params: dict[str, Any] = {}  # only what the term binds
+    sql = term(params)
+    rows = await ch.query_all(
+        f"SELECT source_uri FROM loom.documents WHERE {sql} ORDER BY source_uri", params
+    )
+    assert [r["source_uri"] for r in rows] == ["doc://b.md", "doc://c.md"]
 
 
 async def test_counts_summary_and_states_leave_closed_marks_out(ch: KeptCH) -> None:

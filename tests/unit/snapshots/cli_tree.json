@@ -9834,7 +9834,8 @@
                 "server_url",
                 "token",
                 "profile",
-                "apply"
+                "apply",
+                "json"
                ]
               }
              ],
@@ -9961,6 +9962,21 @@
                "type": null,
                "required": false,
                "help": "Set the method",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
                "metavar": null
               }
              ]
@@ -28263,7 +28279,7 @@
     },
     {
      "dest": "namespace",
-     "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
+     "help": "List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
      "metavar": "namespace"
     },
     {

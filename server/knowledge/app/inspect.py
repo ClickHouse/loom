@@ -9,10 +9,11 @@ retired ingestions, the postings' chunk rows and the state rows the postings wor
 a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
 document section, namespace.audit's findings on memory rows shaped like documents,
 called in process and cited by code and count, the anchors and open marks of living
-documents (`inspect_living`), and the document check's findings on anchors, links and
-built-from sources, each naming its documents and sections (`document_checks`; `finding`
-pages one of them). Nothing parses a document, nothing calls an extractor, and nothing is
-written but what `knowledge.get`'s read repairs under the Postgres authority (below).
+documents (`inspect_living`), and the document check's findings on anchors, links,
+built-from sources, near-duplicate sections and size budgets, each naming its documents
+and sections (`document_checks`; `finding` pages one of them). Nothing parses a
+document, nothing calls an extractor, and nothing is written but what `knowledge.get`'s
+read repairs under the Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -276,12 +277,15 @@ _TEXT_RANKING_DETAIL = {
 }
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "
-    "checks the namespace, and this report's postings section says how far it is. The "
-    "status command lists the state of every namespace of the org. If a namespace's "
-    "postings stay incomplete or short of its chunks across checks, the reset command "
-    "has the worker delete them and write them again; it touches no chunk, and searches "
-    "of the namespace rank from chunk text until the worker has refilled it."
+    "checks the namespace, and this report's postings section says how far it is. If "
+    "the namespace's postings stay incomplete or short of its chunks across checks, ask "
+    "the deployment's operator for a postings reset. The reset is the operator's step "
+    "and no operation requests one: the status command and the reset command run on the "
+    "server host. A reset has the worker delete the namespace's postings and write them "
+    "again; it touches no chunk, and searches of the namespace rank from chunk text "
+    "until the worker has refilled it."
 )
+# The two commands are the operator's, and the remedy says so.
 _TEXT_RANKING_REFS = [
     "knowledge.search",
     "postings.state",
@@ -884,11 +888,16 @@ class _Inspect:
         )
 
     async def document_checks(
-        self, *, codes: Collection[str] = check_rules.CODES, after: Key | None = None
+        self,
+        *,
+        codes: Collection[str] = check_rules.CODES,
+        after: Key | None = None,
+        full: bool = False,
     ) -> list[DocumentFinding]:
         """The document check's findings on `codes`, over the namespace or the one document
-        `source_uri` names, the places of a single code resumed after `after`. A failed
-        read skips every code."""
+        `source_uri` names, the places of a single code resumed after `after`; `full` (the
+        report of one finding) widens the near-duplicate rule's bound. A failed read skips
+        every code."""
         i = self.inp
         result = await self.guarded(
             "document_checks",
@@ -901,6 +910,8 @@ class _Inspect:
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
+                budgets=check_rules.Budgets(i.document_budget_bytes, i.section_budget_bytes),
+                full=full,
             ),
             None,
         )
@@ -1243,7 +1254,9 @@ class _Inspect:
         # not served: the row's owner alone
         i = self.inp
         key = (i.namespace, i.source_uri)
-        page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
+        page = await marks_read.marks_for(
+            i.org, [key], tracking=False, history=True, replaced_by=True
+        )
         served = marks_read.served(page)[key]
         row = None
         if any(m.closed is None for m in served.marks):
@@ -1443,7 +1456,7 @@ async def _finding_inspect(
     if plan is not None and plan.marked:
         findings = run.copies([input.finding])
     else:
-        findings = await run.document_checks(codes=[input.finding], after=after)
+        findings = await run.document_checks(codes=[input.finding], after=after, full=True)
     for name in ("listed", *_NAMESPACE_SECTIONS):
         if name != "findings":  # it holds the one finding
             run.skipped.append(f"{name}: not read for one finding")

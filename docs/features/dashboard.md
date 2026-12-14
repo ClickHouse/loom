@@ -1355,7 +1355,11 @@ who changes them.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Mine to act on** filters, and a marked document opens on its text with a
-callout above each marked section ([living documents in the
+callout above each marked section. A row a live document replaces names it (**Replaced
+by …**), property filters and **Hide replaced** narrow the list (`property_equals`,
+`exclude_replaced`), and the document view adds the **Built from**, **Built into** and
+**Properties** panels and **Replaces…**, which sets the documents it replaces
+(`knowledge.update_metadata`) ([living documents in the
 dashboard](living-documents.md#library)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**

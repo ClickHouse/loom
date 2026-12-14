@@ -39,13 +39,14 @@
 //       the host had started it, then removes the job file.
 //
 // A prompt's `loom:` switch (lib/session-switches.mjs) is applied first. A
-// prompt that is only a switch is blocked with the person's answer; one with
-// text after it runs on without the switch line, the answer as the
-// systemMessage and the agent's line first in the context. While the session
-// is off the record, and at the prompt that carries an `off-record` whatever
-// could be written, the hook starts only the scripts the host waits for that
-// send nothing (`local`), before a compaction none, and a copy only at a
-// prompt and at the end, which runs OFF_RECORDERS: the run's mark.
+// prompt that is only a switch, or whose `off-record` could be kept nowhere
+// while the session reads on, is blocked with the person's answer; any other
+// prompt with text after the switch runs on without the switch line, the
+// answer as the systemMessage and the agent's line first in the context.
+// While the session is off the record, and at an `off-record` prompt that
+// runs, the hook starts only the scripts the host waits for that send nothing
+// (`local`), before a compaction none, and a copy only at a prompt and at the
+// end, which runs OFF_RECORDERS: the run's mark.
 //
 // A hand-off outlives the hook and the host process: the job file is on disk
 // before the hook returns, and the copy runs in its own session with no
@@ -311,7 +312,9 @@ async function hook(script, event, client) {
   const sent = off ? { ...base, loom_off_record: true } : base;
   const job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
-    // A prompt that is only a switch: the person reads the answer, and nothing else runs.
+    // A prompt that is only a switch, or one whose `off-record` could be kept
+    // nowhere while the session reads on: the person reads the answer, and
+    // nothing else runs.
     process.stdin.destroy();
     return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
   }

@@ -365,7 +365,8 @@ class ConversationUndoImportOutput(BaseModel):
     # still holds.
     turns_removed: int = 0
     # Threads this call changed: those its turns belong to, and those whose title it
-    # blanked for an earlier call that stopped; with `dry_run`, the whole batch's.
+    # blanked for an earlier call that stopped; with `dry_run`, those an apply would
+    # change: the batch's, and up to 10 an earlier call emptied and left titled.
     threads: int = 0
     # True when more of the batch remains: call again with the same input.
     more: bool = False

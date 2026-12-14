@@ -420,6 +420,10 @@ export interface WorklistEntry {
   steward?: string | null;
   responsible?: string | null;
   steward_problem?: string | null;
+  /** Under `upstream_changed`, the changed upstream the row rests on and the link's
+   *  relation: one row resting on two upstreams, or on one by two relations, is two
+   *  entries with one `ref`. Absent under every other kind. */
+  upstream?: { key: string; relation: string };
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether

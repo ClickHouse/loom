@@ -126,13 +126,11 @@ _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
 _PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
-_KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _SOURCE_CLAIMS = ("knowledge source claims as Postgres leases", "N+2")
 _FENCED_SENDS = ("sends without a delivery routed through deliveries", "N+2")
-_ERASURE_LEDGER = ("an erasure ledger in Postgres", "N+2")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
 _ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
@@ -146,11 +144,6 @@ _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        ("memory.set.if_match", "memory.pin", "memory.delete_version"),
-        ["keeper:memory_key/"],
-        _KEY_LEASES,
-    ),
     # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
     # the gates before the stripes.
     *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
@@ -199,11 +192,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
-    *_allowed(
-        ("knowledge.restore",),
-        _seq("erasure.store.ledger.unfinished_reaching", "erasure_requests"),
-        _ERASURE_LEDGER,
-    ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
     # What a user erasure reads and claims of the user's grants, identity and documents.
     *_allowed(
@@ -390,12 +378,17 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
         _CH_ROWS,
     ),
-    # A restored page's parse record and own edges, and the episodes its delete closed.
+    # A deleted or restored document's own edges: a delete ends its replaces edges.
+    *_kept(
+        ("knowledge.delete", "knowledge.restore"),
+        _seq("knowledge.app.link_effects.plan_links", "document_links"),
+        _CH_ROWS,
+    ),
+    # A restored page's parse record, and the episodes its delete closed.
     *_kept(
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.link_effects.plan_links", "document_links"),
             *_seq("knowledge.app.anchoring.revive", "document_marks"),
         ],
         _CH_ROWS,

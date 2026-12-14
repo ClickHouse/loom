@@ -28,6 +28,7 @@ _COMBINES = frozenset(
         "until",
         "uri_prefix",
         "include_superseded",
+        "exclude_replaced",
         "limit",
         "cursor",
         "fields",

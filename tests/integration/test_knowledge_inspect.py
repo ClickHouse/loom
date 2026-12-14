@@ -233,11 +233,16 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
         out = await post("knowledge.inspect", {"sample_limit": 3}, viewer)
 
     # The sheet's row is written here, not by a publish, so it has no parse record: the
-    # checks that read one count it as not checked.
+    # checks that read one count it as not checked. docs/old.md's live chunks are under
+    # another model, which the near-duplicate check does not compare.
     unparsed = _not_checked(1)
     assert out["skipped"] == [
         f"anchor_invalid: {unparsed}",
         f"document_link_broken: {unparsed}",
+        "near_duplicate_sections: 1 documents have chunks under another embedding model, "
+        "which were not compared",
+        f"document_over_budget: {unparsed}",
+        f"section_over_budget: {unparsed}",
     ], out["skipped"]
     docs = out["documents"]
     # The sheet's unpublished attempt is a retired chunk version no revision numbers.

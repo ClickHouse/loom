@@ -1499,7 +1499,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.backlinks": (
         "What points at one memory: its version chain, the digests whose lineage "
-        "names it, typed links in and out, how many evidence turns support it, and "
+        "names it, typed links in and out, how many links of a live memory rest on it "
+        "(`dependents_total`), how many evidence turns support it, and "
         "the memories that share its entities. The inverse read; use it before "
         "superseding or deleting a key."
     ),
@@ -1997,6 +1998,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "consume the touched symbols through an HTTP route, IDL type or published package "
         "(a lower bound)."
     ),
+    "code.rename_plan": (
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
+        "could not bind.\n\n"
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
+    ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
         "'used_in_answer', 'opened_file' (targets = the paths), "
@@ -2301,8 +2310,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "structure (usage_heuristic), each with source samples and their job ids (a source a "
         "later write or delete replaced is judged by none); "
         "document checks (broken and unusable anchors, broken Markdown links to Loom "
-        "documents, built-from sources gone, repositories whose marks were mostly confirmed), "
-        "each naming documents and `sections`; `finding` with `sample_cursor` pages one "
+        "documents, built-from sources gone, repositories whose marks were mostly confirmed, "
+        "near-duplicate sections, and sections or documents over their size budgets: "
+        "`document_budget_bytes`, `section_budget_bytes`), each naming documents and "
+        "`sections`; `finding` with `sample_cursor` pages one "
         "finding's every place; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
@@ -2317,7 +2328,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -2329,7 +2341,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "changed (`source_changed`) or is gone (`source_gone`); `entries` are waiting "
         "things that are not memory rows: a review names the item under stewardship and its "
         "state, a report its id (`ref`), kind and state, a correction its id (`ref`) and "
-        "state. `not_listed` names a kind that was not read, "
+        "state, an upstream change the resting memory, its writer and the change "
+        "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
+        "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
@@ -2667,7 +2681,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
-        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
+        "For a rename, call code.rename_plan."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result
@@ -2747,7 +2762,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
@@ -2760,8 +2776,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "whether the cited document changed or is gone. "
         "`entries` are waiting things that are not memory rows: a review names the "
         "item under stewardship and its state, a report its id "
-        "(`ref`), kind and state, a correction its id (`ref`) and state. `not_listed` names "
-        "a kind that was not read, by role or by a failed read; it has no total. "
+        "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
+        "change the resting memory, its writer and the change (`upstream`). `not_listed` "
+        "names a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "

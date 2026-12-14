@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../tes
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
+import { submitReport } from "../api/reports";
 import {
   getSchemaCheck,
   runSchemaCheck,
@@ -20,6 +21,11 @@ import { generatedOpsText } from "../test/opNames";
 import { SchemaCheckPanel } from "./SchemaCheckPanel";
 
 vi.mock("../api/schemaChecks", () => ({ getSchemaCheck: vi.fn(), runSchemaCheck: vi.fn() }));
+// The report dialog as it is, with its one write kept for the test.
+vi.mock("../api/reports", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/reports")>()),
+  submitReport: vi.fn(),
+}));
 vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   listMine: vi.fn(async () => []),
@@ -377,27 +383,35 @@ describe("the schema check panel", () => {
   // Fails when a name or a type from the source is parsed as markup.
   it("prints a live type holding markup as text", async () => {
     const markup = '<img src=x onerror="alert(1)">';
-    vi.mocked(getSchemaCheck).mockResolvedValue(
-      found("drift", [
-        result("r-5", {
-          outcome: "drift",
-          ok_count: 0,
-          findings: [
-            {
-              database: "sales",
-              table: "<b>orders</b>",
-              column: "amount",
-              finding: "type_changed",
-              expected: "Float",
-              live_type: markup,
-            },
-          ],
-        }),
-      ]),
-    );
+    const drift = result("r-5", {
+      outcome: "drift",
+      ok_count: 0,
+      findings: [
+        {
+          database: "sales",
+          table: "<b>orders</b>",
+          column: "amount",
+          finding: "type_changed",
+          expected: "Float",
+          live_type: markup,
+        },
+      ],
+    });
+    vi.mocked(getSchemaCheck).mockResolvedValue({
+      ...found("drift", [drift]),
+      item: item("drift", {
+        last_result: { result_id: "r-5" },
+        objects: [{ database: "sales", table: "<b>orders</b>", column: "amount", type: markup }],
+      }),
+    });
     const { container } = show();
     const list = await screen.findByRole("list", { name: "What was found" });
     expect(list).toHaveTextContent(`sales.<b>orders</b>.amount: the type changed (declared Float, found ${markup})`);
+    // A declared column and its type are the source's text too.
+    fireEvent.click(screen.getByRole("button", { name: "1 column" }));
+    expect(screen.getByRole("list", { name: "Declared columns" })).toHaveTextContent(
+      `sales.<b>orders</b>.amount: ${markup}`,
+    );
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector("b")).toBeNull();
   });
@@ -677,5 +691,154 @@ describe("the schema check panel", () => {
       fireEvent.click(runButton());
     });
     expect(runButton()).toHaveAccessibleDescription("Run again in 10 seconds.");
+  });
+
+  /** A read of a check in `state` whose item holds `over`, with its newest result named. */
+  const declaring = (state: string, results: SchemaCheckResult[], over: Partial<SchemaCheckItem>): SchemaCheckRead => ({
+    ...found(state, results),
+    item: item(state, { last_result: results[0] ? { result_id: results[0].result_id } : null, ...over }),
+  });
+  /** What stands beside a row's label. */
+  const valueOf = (label: string) => screen.getByText(label).nextElementSibling;
+  const reportButton = () => screen.queryByRole("button", { name: /^Report this result…/ });
+  // A result id as the server serves it.
+  const DRIFT_ID = "7d0e1c7a-3b52-4f0e-9a6d-2c8f4b1e5a90";
+  const drifted = () => found("drift", [result(DRIFT_ID, { outcome: "drift", ok_count: 2, findings: DRIFT.findings })]);
+
+  // Fails when the declared columns or the attacher are kept from a role that reads the
+  // check, when the list is open at rest, or when a column with no type prints one.
+  it("shows a viewer what the check declares and who attached it", async () => {
+    seed("viewer");
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      declaring("passed", [result("r-1")], {
+        objects: [
+          { database: "sales", table: "orders", column: "amount", type: "Float" },
+          { database: "sales", table: "orders", column: "id", type: "" },
+        ],
+      }),
+    );
+    const { container } = show();
+    const toggle = await screen.findByRole("button", { name: "2 columns" });
+    expect(valueOf("Declares")).toContainElement(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "Declared columns" })).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const lines = within(screen.getByRole("list", { name: "Declared columns" }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    expect(lines).toEqual(["sales.orders.amount: Float", "sales.orders.id"]);
+    expect(valueOf("Attached by")).toHaveTextContent("ana@example.com");
+    expect(valueOf("Attached")?.querySelector("time")).toHaveAttribute("datetime", "2026-03-01T10:00:00.000Z");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails when a field the answer lacks is drawn as an empty row or a made-up value.
+  it("draws no row for a field the answer lacks", async () => {
+    for (const definedBy of ["", "-"]) {
+      vi.mocked(getSchemaCheck).mockResolvedValue(
+        declaring("passed", [result("r-1")], { objects: [], defined_by: definedBy, defined_at: "" }),
+      );
+      const { container, unmount } = show();
+      await screen.findByText("Passed");
+      for (const label of ["Declares", "Attached by", "Attached"]) expect(screen.queryByText(label)).toBeNull();
+      expect(container.querySelector("dl")).toBeNull();
+      unmount();
+    }
+  });
+
+  it("an erased attacher reads as a removed account", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(declaring("passed", [result("r-1")], { defined_by: "<erased>" }));
+    show();
+    await screen.findByText("Passed");
+    expect(valueOf("Attached by")).toHaveTextContent("a removed account");
+  });
+
+  it("one column reads '1 column'", async () => {
+    show();
+    expect(await screen.findByRole("button", { name: "1 column" })).toBeVisible();
+  });
+
+  // Fails when the rows or the report control are drawn before Run check: the section
+  // hands the focus to its first button after a changed check.
+  it("Run check stays the section's first button", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(drifted());
+    const { container } = show();
+    await screen.findByText("Drift");
+    expect(screen.getByRole("button", { name: "1 column" })).toBeVisible();
+    expect(reportButton()).toBeVisible();
+    expect(container.querySelector("button")).toBe(runButton());
+  });
+
+  // Fails when the report names another item or write than the host read, cites another
+  // result than the newest, or sends a reference the dialog did not say it cites.
+  it("offers Report this result on a drift and cites the result", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(drifted());
+    vi.mocked(submitReport).mockResolvedValue({ report_id: "rep-1", state: "open", version: 1 });
+    const user = userEvent.setup();
+    show();
+    await screen.findByText("Drift");
+    await user.click(screen.getByRole("button", { name: "Report this result…: recipes/revenue.md" }));
+    const dialog = await screen.findByRole("dialog", { name: "Report a problem · recipes/revenue.md" });
+    expect(within(dialog).getByText("This report cites the schema check result on screen.")).toBeVisible();
+    await user.click(within(dialog).getByRole("radio", { name: "Incorrect" }));
+    await user.click(within(dialog).getByLabelText("What is wrong (required)"));
+    await user.paste("The amount column is gone.");
+    await user.click(within(dialog).getByRole("button", { name: "File report" }));
+    expect(await within(dialog).findByText("Problem report filed")).toBeVisible();
+    expect(submitReport).toHaveBeenCalledTimes(1);
+    expect(submitReport).toHaveBeenCalledWith(
+      PLACE,
+      {
+        target_kind: "document",
+        target_key: TARGET.uri,
+        target_doc_id: "d-1",
+        target_version: 3,
+        kind: "incorrect",
+        problem: "The amount column is gone.",
+        evidence: [`schema_check:${DRIFT_ID}`],
+      },
+      { idempotencyKey: expect.any(String) },
+    );
+  });
+
+  // Fails when a run that could not judge, or a state with no judgement of the content on
+  // screen, offers a report of its result.
+  it.each([
+    ["passed", [result("r-1")]],
+    ["unable", [result("r-1", { outcome: "unable", reason: "timeout", ok_count: 0 })]],
+    ["never_run", []],
+    ["out_of_date", [result("r-1", { outcome: "drift", findings: DRIFT.findings, of_current_content: false })]],
+    ["missing", []],
+  ] as const)("offers no report for a result that is not a drift: %s", async (state, results) => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(found(state, [...results]));
+    show();
+    await screen.findByRole("button", { name: "History" });
+    expect(reportButton()).toBeNull();
+  });
+
+  // Fails when an earlier drift, which may be of earlier content, offers a report.
+  it("offers no report on a History row", async () => {
+    vi.mocked(getSchemaCheck).mockResolvedValue(
+      found("passed", [result("r-9"), result("r-8", { outcome: "drift", findings: DRIFT.findings, ok_count: 0 })]),
+    );
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "History" }));
+    expect(within(screen.getByRole("list", { name: "Earlier results" })).getByText("Drift")).toBeVisible();
+    expect(reportButton()).toBeNull();
+  });
+
+  // Fails when the control is hidden from a viewer, or a viewer's press opens the dialog.
+  it("a viewer sees Report this result unavailable with the writer role named", async () => {
+    seed("viewer");
+    vi.mocked(getSchemaCheck).mockResolvedValue(drifted());
+    show();
+    await screen.findByText("Drift");
+    const button = screen.getByRole("button", { name: /^Report this result…/ });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(NEEDS_WRITER);
+    fireEvent.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(submitReport).not.toHaveBeenCalled();
   });
 });

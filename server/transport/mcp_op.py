@@ -295,7 +295,6 @@ _INSTEAD: dict[str, str] = {
     "memory.copy_rule.set": _COPY_RULE_PERSON,
     "memory.copy_rule.delete": _COPY_RULE_PERSON,
     "memory.search": "call loom_search (memory, profile, knowledge and conversations in one call)",
-    "knowledge.search": "call loom_search",
     "memory.recall": "call conversation.search with phrase or thread_id, or loom_search",
     "namespace.list": "call namespace.list_mine",
     "run.list": "call run.get with a run id",

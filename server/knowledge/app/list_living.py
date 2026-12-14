@@ -133,6 +133,7 @@ class Selection:
             or input.until
             or input.property_equals
             or hidden
+            or input.exclude_replaced
             or withheld.pairs
             or withheld.unread
             or self.mine is not None
@@ -146,6 +147,7 @@ class Selection:
             tags_none=input.tags_none,
             dated=date_range(input.since, input.until),
             property_equals=input.property_equals,
+            exclude_replaced=input.exclude_replaced,
             exclude=both(withheld.sql, self._mine_term()),
             hidden=hidden,
         )

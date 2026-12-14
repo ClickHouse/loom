@@ -4,11 +4,12 @@
 of the string catalogue; the functions below pick and fill them: how a write that stored
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
-`mark_note`), a repository's check state (`check_line`), what turning its documents on
-does (`documents_enable_effects`), an anchor warning (`warning_text`), how a line names a
-section (`location`) and the file hook's lines (`hook_row_lines`, `edit_line`,
-`checkout_lines`, `overflow_line`, `documents_off_notice`). A template's `[...]` part is
-printed only when every value it names is set (`_fill`). Pure: no I/O."""
+`mark_note`, `replaced_line`), a repository's check state (`check_line`), what turning its
+documents on does (`documents_enable_effects`), an anchor warning (`warning_text`), a
+frontmatter replaces entry not linked (`link_warning_text`), how a line names a section
+(`location`) and the file hook's lines (`hook_row_lines`, `edit_line`, `checkout_lines`,
+`overflow_line`, `documents_off_notice`). A template's `[...]` part is printed only when
+every value it names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -21,12 +22,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
 from server.knowledge.domain import marks as marks_domain
+from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
 
 if TYPE_CHECKING:
     from server.knowledge.domain.anchor_grammar import AnchorWarning
+    from server.knowledge.domain.document_links import LinkWarning
     from server.knowledge.domain.text_owner import TextOwner
     from server.knowledge.domain.write_outcome import DocumentCurrent
 
@@ -178,6 +181,22 @@ TEMPLATES: dict[str, str] = {
     "source.first.revised_unread": "one you cannot read changed",
     "source.first.deleted_unread": "one you cannot read is no longer available",
     "source.returned": "{display} is back to the text this page was built from[; +{n} more]",
+    # A document a live document replaces (`replaced_line`): the replacer as its reader
+    # may know of it; `{named}` is `[<address>] <title>`.
+    "replaced.readable": "replaced by {named}: read that one instead",
+    "replaced.unreadable": "replaced by a document you cannot read",
+    # A frontmatter replaces or supersedes entry stored but not linked (`link_warning_text`).
+    "link_warning.replaces_unknown": (
+        "Stored; {key}: {declared} is not linked: it names no document you can write."
+    ),
+    "link_warning.replaces_unverified": (
+        "Stored; {key}: {declared} is not linked yet: the next save by a person or an agent "
+        "links it."
+    ),
+    "link_warning.bad_syntax": "Stored; {key}: {declared} is not a document address ({detail}).",
+    "link_warning.limit_exceeded": (
+        "Stored; only the first {max} replaces and supersedes entries are linked."
+    ),
     # A repository's check state (`check_line`) and its reason (`reason_words`).
     "check.checked": "Loom has checked {repo} up to {c}",
     "check.checked_unread": "Loom has checked {repo}",
@@ -472,6 +491,10 @@ REFUSALS: dict[str, str] = {
     "derived_from_unknown": (
         "Not written: {field} names no document you can read at that revision."
     ),
+    # A `replaces` entry naming a document that is missing, in a namespace the writer
+    # cannot write, malformed, the document itself or named twice (422); `{field}` is the
+    # entry's field path. One text for every case.
+    "replaces_unknown": "Not written: {field} names no document you can write.",
     # A built-from confirm whose `seen_source` is not the source's live revision (or its
     # last one, deleted); nothing of the call was written.
     "confirm_source_moved_on": (
@@ -596,6 +619,7 @@ class ServedClose:
     revision: int
     commit: str  # '' for a caller who cannot read the part's repository
     commit_author: str
+    replaced_by: ServedReplacer | None = None  # `replaced`: the document whose link closed it
 
 
 @dataclass(frozen=True)
@@ -611,6 +635,37 @@ class ServedSource:
     title: str
     revision: int
     revision_now: int
+
+
+@dataclass(frozen=True)
+class ServedReplacer:
+    """The live document that replaces a document, as one reader may know of it:
+    unreadable leaves out its namespace, address and title."""
+
+    readable: bool
+    namespace: str = ""
+    source_uri: str = ""
+    display: str = ""  # the address, with its namespace when not the replaced document's
+    title: str = ""
+
+
+def replaced_line(replacer: ServedReplacer) -> str:
+    """What a replaced document's hit says of the document that replaces it."""
+    if not replacer.readable:
+        return TEMPLATES["replaced.unreadable"]
+    named = f"[{replacer.display}] {replacer.title}".rstrip()
+    return TEMPLATES["replaced.readable"].format(named=named)
+
+
+def link_warning_text(w: LinkWarning) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+    if w.code == "limit_exceeded":
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+    if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
+        return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
+    return TEMPLATES[f"link_warning.{w.code}"].format(
+        key=w.key, declared=w.declared, detail=w.detail
+    )
 
 
 @dataclass(frozen=True)
@@ -1011,13 +1066,16 @@ def hit_note(
     owner: TextOwner,
     mode: WriteMode,
     draft_clears: bool,
+    replaced_by: ServedReplacer | None = None,
 ) -> str:
-    """A search hit's note, with its leading space: the code state label, then what
-    changed, where to fix the text and what to check; '' when nothing applies. `marks`
-    are the open marks that apply to the hit, already served to its reader; `checks`
-    the repositories of its section's anchors and marks."""
+    """A search hit's note, with its leading space: the document that replaces this one
+    first, then the code state label, what changed, where to fix the text and what to
+    check; '' when nothing applies. `marks` are the open marks that apply to the hit,
+    already served to its reader; `checks` the repositories of its section's anchors and
+    marks; `replaced_by` the live document that replaces it."""
+    lead = f" ({replaced_line(replaced_by)})" if replaced_by is not None else ""
     clauses = _clauses(marks, checks, owner, mode, draft_clears)
-    return _label(marks, checks) + "".join(clauses) if clauses else ""
+    return lead + (_label(marks, checks) + "".join(clauses) if clauses else "")
 
 
 def _bare(clause: str) -> str:

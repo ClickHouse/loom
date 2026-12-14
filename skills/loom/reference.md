@@ -81,7 +81,7 @@ here and one short claim pointing at it in memory.
 |---|---|
 | `knowledge.upsert`† | Add or replace the document at a `source_uri` (preferred for anything you may update). |
 | `knowledge.add`, `knowledge.bulk_add` | Store one, or up to 500, documents. |
-| `knowledge.search`‡ | Hybrid passage search (vector and keyword). |
+| `knowledge.search` | Hybrid passage search (vector and keyword). |
 | `knowledge.get`, `knowledge.outline`† | The full text; the table of contents or one section. |
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |

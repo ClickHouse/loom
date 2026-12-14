@@ -12,7 +12,7 @@ from typing import Any
 from server.core.vectors.private_first import best_similarity, each, search_private_first
 from server.identity.app import namespace_visibility
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entities_for, entity_groups_for
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.graph import _graph_via_path
 from server.memory.app.search.knobs import (
@@ -60,7 +60,8 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         query_vec=ctx.query_vec,
         top_k=ctx.pool_top_k,
         key_axis=getattr(input, "key_axis", None),
-        entity_filter=ctx.effective_entity_filter,
+        entity_filter=entities_for(ctx, ns),
+        entity_groups=entity_groups_for(ctx, ns),
         query_text=input.query,
         search_mode=input.search_mode,
         alpha=input.alpha,

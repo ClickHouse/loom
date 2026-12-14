@@ -215,6 +215,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
 
+// CarriedEdge is a model used by Loom operations.
+type CarriedEdge = wire.CarriedEdge
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -568,6 +571,12 @@ type CodeReindexInput = wire.CodeReindexInput
 
 // CodeReindexOutput is the response from code.reindex.
 type CodeReindexOutput = wire.CodeReindexOutput
+
+// CodeRenamePlanInput is the request to code.rename_plan.
+type CodeRenamePlanInput = wire.CodeRenamePlanInput
+
+// CodeRenamePlanOutput is the response from code.rename_plan.
+type CodeRenamePlanOutput = wire.CodeRenamePlanOutput
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput = wire.CodeRepoAddBranchInput
@@ -1616,6 +1625,12 @@ type HookDocumentRow = wire.HookDocumentRow
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
 
+// IdentityDecisionRef is a model used by Loom operations.
+type IdentityDecisionRef = wire.IdentityDecisionRef
+
+// IdentityEntry is a model used by Loom operations.
+type IdentityEntry = wire.IdentityEntry
+
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
 
@@ -2494,6 +2509,9 @@ type LineageCandidate = wire.LineageCandidate
 
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
+
+// LinkWarningOut is a model used by Loom operations.
+type LinkWarningOut = wire.LinkWarningOut
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -4013,8 +4031,26 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RenameCandidate is a model used by Loom operations.
+type RenameCandidate = wire.RenameCandidate
+
+// RenameFile is a model used by Loom operations.
+type RenameFile = wire.RenameFile
+
+// RenameTarget is a model used by Loom operations.
+type RenameTarget = wire.RenameTarget
+
+// RenameUnresolved is a model used by Loom operations.
+type RenameUnresolved = wire.RenameUnresolved
+
+// ReplacedByOut is a model used by Loom operations.
+type ReplacedByOut = wire.ReplacedByOut
+
 // ReplacedMemory is a model used by Loom operations.
 type ReplacedMemory = wire.ReplacedMemory
+
+// ReplacesOut is a model used by Loom operations.
+type ReplacesOut = wire.ReplacesOut
 
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals
@@ -4106,6 +4142,12 @@ type RunListInput = wire.RunListInput
 // RunListOutput is the response from run.list.
 type RunListOutput = wire.RunListOutput
 
+// RunProgressInput is the request to run.progress.
+type RunProgressInput = wire.RunProgressInput
+
+// RunProgressOutput is the response from run.progress.
+type RunProgressOutput = wire.RunProgressOutput
+
 // RunReflection is a model used by Loom operations.
 type RunReflection = wire.RunReflection
 
@@ -4159,6 +4201,9 @@ type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
+
+// RunStateView is a model used by Loom operations.
+type RunStateView = wire.RunStateView
 
 // RunSummary is a model used by Loom operations.
 type RunSummary = wire.RunSummary
@@ -6052,6 +6097,23 @@ func (s CodeService) Reindex(ctx context.Context, gitHead string, opts ...Option
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeReindexOutput](s.client, ctx, "code.reindex", in)
+}
+
+// RenamePlan calls code.rename_plan.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RenamePlan(ctx context.Context, newName string, opts ...Option[CodeRenamePlanInput]) (*CodeRenamePlanOutput, error) {
+	in := applyOptions(opts)
+	in.NewName = newName
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRenamePlanOutput](s.client, ctx, "code.rename_plan", in)
 }
 
 // RepoAdd calls code.repo.add.
@@ -11151,6 +11213,20 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 	return callOperation[RunListOutput](s.client, ctx, "run.list", in)
 }
 
+// Progress calls run.progress.
+// Use WithInput to supply additional request fields.
+func (s RunService) Progress(ctx context.Context, runID string, opts ...Option[RunProgressInput]) (*RunProgressOutput, error) {
+	in := applyOptions(opts)
+	in.RunID = runID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunProgressOutput](s.client, ctx, "run.progress", in)
+}
+
 // Reliance calls run.reliance.
 // Use WithInput to supply additional request fields.
 func (s RunService) Reliance(ctx context.Context, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
@@ -12204,6 +12280,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.recent_commits":                    {idempotent: true, readOnly: true},
 	"code.refresh":                           {idempotent: false, readOnly: false},
 	"code.reindex":                           {idempotent: false, readOnly: false},
+	"code.rename_plan":                       {idempotent: true, readOnly: true},
 	"code.repo.add":                          {idempotent: false, readOnly: false},
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true},
@@ -12588,6 +12665,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.get":                                {idempotent: true, readOnly: true},
 	"run.grade":                              {idempotent: true, readOnly: false},
 	"run.list":                               {idempotent: true, readOnly: true},
+	"run.progress":                           {idempotent: true, readOnly: false},
 	"run.reliance":                           {idempotent: true, readOnly: true},
 	"run.retract_credit":                     {idempotent: true, readOnly: false},
 	"run.revision_runs":                      {idempotent: true, readOnly: true},
@@ -12672,6 +12750,7 @@ var sessionContentOperations = map[string]bool{
 	"code.outcome":              true,
 	"code.outline":              true,
 	"code.read":                 true,
+	"code.rename_plan":          true,
 	"code.search":               true,
 	"code.symbol":               true,
 	"code.test_gate":            true,
@@ -12695,6 +12774,7 @@ var sessionContentOperations = map[string]bool{
 	"observe.record":            true,
 	"run.begin":                 true,
 	"run.complete":              true,
+	"run.progress":              true,
 	"session.brief_save":        true,
 	"tracker.duplicate_check":   true,
 	"ui.vitals":                 true,

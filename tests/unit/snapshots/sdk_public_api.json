@@ -2155,6 +2155,10 @@
               "body",
               "options"
             ],
+            "progress": [
+              "body",
+              "options"
+            ],
             "reliance": [
               "body",
               "options"
@@ -2943,6 +2947,7 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
           "tags",
           "run_id",
           "session_id",
@@ -3282,7 +3287,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "bulk_add": [
           "entries",
@@ -3373,7 +3379,8 @@
           "repo",
           "mine",
           "holds_hidden_text",
-          "hidden_not_checked"
+          "hidden_not_checked",
+          "exclude_replaced"
         ],
         "outline": [
           "source_uri",
@@ -3440,7 +3447,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3656,7 +3664,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",
@@ -4262,7 +4272,13 @@
           "metadata",
           "budget_usd",
           "budget_seconds",
-          "requirements"
+          "requirements",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "presence"
         ],
         "compare_revisions": [
           "key",
@@ -4314,6 +4330,19 @@
           "q",
           "served_key",
           "served_kind"
+        ],
+        "progress": [
+          "run_id",
+          "doing",
+          "turn_open",
+          "waiting",
+          "signal_seq",
+          "last_action",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id"
         ],
         "reliance": [
           "run_id",

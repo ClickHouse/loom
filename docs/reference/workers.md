@@ -162,7 +162,9 @@ loom workers status --failing  # the degraded and stalled workers alone
 
 `GET /v1/admin/workers.status` (a platform admin's token) lists every registered
 worker, disabled ones included, with `enabled`, its interval and, for a disabled
-worker, `disabled_reason: disabled_by_setting` with the cause in `disabled_detail`.
+worker, `disabled_reason: disabled_by_setting` with the cause in `disabled_detail`;
+`outside_mode` names the mode (`postgres`, `clickhouse` or `cell`) a disabled worker
+runs under when the process that answers is not in it.
 It merges this process's in-process registry with the latest `loom.worker_status` row
 per worker, so a web-only container still reports the passes the workers container
 ran; its `store` block says how many rows came from the table and which instances
