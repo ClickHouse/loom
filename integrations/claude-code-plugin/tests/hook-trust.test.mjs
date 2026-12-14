@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { noteHookRan, notePromptUnrecorded, noteToolRan, untrustedHooks } from "../lib/hook-trust.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
+import { sessionStatePath, sweepStaleStateFiles } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const CODEX_HOOKS = JSON.parse(
@@ -116,6 +117,15 @@ test("only a Codex prompt of a session with no record marks it, once a session",
   fs.utimesSync(mark, old, old);
   notePromptUnrecorded("UserPromptSubmit", "unstarted", "codex", opts);
   assert.ok(Math.abs(fs.statSync(mark).mtimeMs - old.getTime()) < 2, "a later prompt of the session leaves the mark");
+  // Each later prompt touches the session's flag, so the stale-state sweep keeps it.
+  const flag = sessionStatePath("unrecorded", "unstarted", { ext: "", tmp: env.HOME });
+  const stale = new Date(opts.now - 48 * HOUR);
+  fs.utimesSync(flag, stale, stale);
+  notePromptUnrecorded("UserPromptSubmit", "unstarted", "codex", opts);
+  assert.ok(fs.statSync(flag).mtimeMs > stale.getTime() + HOUR, "a later prompt touches the flag");
+  sweepStaleStateFiles({ tmp: env.HOME, now: opts.now });
+  assert.equal(fs.existsSync(flag), true, "the sweep keeps a flag a prompt touched");
+  assert.ok(Math.abs(fs.statSync(mark).mtimeMs - old.getTime()) < 2, "the touch leaves the mark");
   notePromptUnrecorded("UserPromptSubmit", "other", "codex", opts);
   assert.ok(fs.statSync(mark).mtimeMs > old.getTime(), "another session's first prompt moves it");
 });
