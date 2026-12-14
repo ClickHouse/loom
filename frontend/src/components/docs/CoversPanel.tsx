@@ -5,10 +5,12 @@ import type { AnchorOut, DocumentAnchors } from "../../api/knowledge";
 import { documentAnchors, setAutoAnchors } from "../../api/livingDocs";
 import { docsText, type DocsTextKey, shortCommit } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
+import { type WriteConflict, conflictOf, overRevision } from "../../lib/guardedWrite";
 import { useAbortableEffect } from "../../lib/hooks";
 import { notApplied } from "../../lib/notApplied";
 import { anchorWarningLine, stateWord } from "../../lib/trust";
 import { Alert, Loading } from "../ui";
+import { WriteConflictNotice } from "../WriteConflictNotice";
 import { FoldedPanel } from "./FoldedPanel";
 
 const OFF_BY: Record<string, DocsTextKey> = {
@@ -57,6 +59,7 @@ function AutoAnchorsSwitch({
   sourceUri,
   revision,
   writeReason,
+  onReload,
   on,
   onSaved,
 }: CoversPanelProps & {
@@ -66,14 +69,17 @@ function AutoAnchorsSwitch({
   const id = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState<WriteConflict | null>(null);
   const flip = async (next: boolean) => {
     setBusy(true);
     setError("");
+    setConflict(null);
     try {
-      const answer = await setAutoAnchors(place, sourceUri, { auto_anchors: next, expected_revision: revision });
+      const answer = await setAutoAnchors(place, sourceUri, { auto_anchors: next, ...overRevision(revision) });
       const ignored = notApplied(answer, ["auto_anchors"]);
+      const conflicted = conflictOf(sourceUri, answer);
       if (ignored.length) setError(docsText("ui.not_supported_write", { field: ignored[0] }));
-      else if (answer.conflict) setError(answer.note || docsText("ui.replace.changed"));
+      else if (conflicted) setConflict(conflicted);
       else onSaved();
     } catch (e) {
       setError(errorLine(e));
@@ -101,6 +107,16 @@ function AutoAnchorsSwitch({
         </p>
       )}
       {error && <Alert role="alert" state="danger" size="small" text={error} />}
+      {conflict && (
+        <WriteConflictNotice
+          act="edit"
+          conflict={conflict}
+          onReload={() => {
+            setConflict(null);
+            onReload();
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -125,9 +141,10 @@ function AnchorRow({ anchor, automatic }: { anchor: AnchorOut; automatic: Docume
 type Read = DocumentAnchors | { error: unknown } | null;
 
 function Covers(props: CoversPanelProps) {
-  const { place, sourceUri } = props;
+  const { place, sourceUri, revision } = props;
   const [read, setRead] = useState<Read>(null);
-  // Bumped after the switch saves: the outline is read again.
+  // Bumped after the switch saves. The outline is read again then, and when the view reads
+  // another revision.
   const [reads, setReads] = useState(0);
   useAbortableEffect(
     async (signal, live) => {
@@ -138,7 +155,7 @@ function Covers(props: CoversPanelProps) {
         if (live()) setRead({ error });
       }
     },
-    [place.org, place.namespace, sourceUri, reads],
+    [place.org, place.namespace, sourceUri, revision, reads],
   );
   if (read === null) return <Loading label={docsText("ui.covers.title")} className="h-12" />;
   if ("error" in read) return <p className="m-0 text-xs text-danger">{errorLine(read.error)}</p>;
@@ -181,6 +198,8 @@ export interface CoversPanelProps {
   revision: number;
   /** `needsRole("writer", namespace)` for a known viewer, else null. */
   writeReason: string | null;
+  /** Reads the document again, after a write since the view read it refused the switch. */
+  onReload: () => void;
 }
 
 /** The code the document says it describes: the document's own automatic-anchor switch, each

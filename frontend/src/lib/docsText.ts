@@ -53,14 +53,11 @@ export const DOCS_TEXT = {
   "ui.still_accurate.note_required": "Write why the section still holds.",
   "ui.still_accurate.done": "Marked as still accurate.",
   "ui.still_accurate.reload": "Reload the document",
-  "ui.still_accurate.changed": "The document changed since you opened it.",
   "ui.still_accurate.sections": "These sections:",
   "ui.still_accurate.done_many": "Documents confirmed: {n}.",
   "ui.still_accurate.failed_some": "Documents not confirmed: {n}. {reason}",
   // After a text write, the anchor warnings the server answered, each as served.
   "ui.write.anchor_warnings": "Stored with anchor warnings: {warnings}.",
-  // A Replace of Loom's text sent over the revision read, when another write came first.
-  "ui.replace.changed": "The document changed since you opened it. Close this and open it again.",
   // An anchor's or a part's state, and a part's change kind.
   "ui.state.fresh": "Current",
   "ui.state.moved": "Moved",

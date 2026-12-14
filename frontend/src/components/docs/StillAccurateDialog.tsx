@@ -5,9 +5,11 @@ import type { MarkOut } from "../../api/knowledge";
 import { CONFIRM_NOTE_MAX, confirmSections } from "../../api/livingDocs";
 import { docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
+import { type WriteConflict, conflictOf, overRevision } from "../../lib/guardedWrite";
 import { notApplied } from "../../lib/notApplied";
 import { declaration, openParts, partLine } from "../../lib/trust";
 import { toast } from "../Toast";
+import { WriteConflictNotice } from "../WriteConflictNotice";
 import { Alert } from "../ui";
 import { BusyButton } from "../ui/BusyButton";
 import { Modal, ModalFooter } from "../ui/Modal";
@@ -32,7 +34,7 @@ export interface StillAccurateDialogProps {
   mode: ConfirmMode;
   /** The mark was closed: the view reads the document again. */
   onConfirmed: () => void;
-  /** A conflict: the person reads the document again before confirming. */
+  /** A conflict's Reload: the person reads the document again before confirming. */
   onReload: () => void;
 }
 
@@ -40,7 +42,8 @@ export interface StillAccurateDialogProps {
  * Still accurate, or Ignore the missing anchors: one section confirm of the mark at the
  * commit the person read (`seen_commit`), with a required note. A confirm closes every open
  * part of the mark, so the dialog lists each one first. A section whose code changed again
- * since is a conflict: nothing is written and the server's note says what changed.
+ * since is a conflict: nothing is written and the server's note says what changed. So is a
+ * document written since the revision read, which the write-conflict notice shows.
  */
 export function StillAccurateDialog({
   open,
@@ -54,7 +57,10 @@ export function StillAccurateDialog({
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [conflict, setConflict] = useState("");
+  // The server's note when the section's code changed again since the commit read.
+  const [moved, setMoved] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<WriteConflict | null>(null);
+  const stopped = moved !== null || conflict !== null;
   const parts = openParts(mark);
   const title = docsText(mode === "ignore" ? "ui.callout.ignore_missing" : "ui.callout.still_accurate");
 
@@ -69,16 +75,21 @@ export function StillAccurateDialog({
       const answer = await confirmSections(target, target.sourceUri, {
         confirm: [{ section: mark.section, seen_commit: mark.latest_commit ?? "" }],
         note: note.trim(),
-        expected_revision: target.revision,
+        ...overRevision(target.revision ?? 0),
       });
       const ignored = notApplied(answer, ["confirm"]);
       if (ignored.length) {
         setError(docsText("ui.not_supported_write", { field: ignored[0] }));
         return;
       }
-      const conflicted = answer.conflict || answer.confirm_results?.some((r) => r.result === "conflict");
+      // Both conflicts answer `outcome: "conflict"`; only the code's names a confirm entry.
+      if (answer.confirm_results?.some((r) => r.result === "conflict")) {
+        setMoved(answer.note ?? "");
+        return;
+      }
+      const conflicted = conflictOf(target.sourceUri, answer);
       if (conflicted) {
-        setConflict(answer.note || docsText("ui.still_accurate.changed"));
+        setConflict(conflicted);
         return;
       }
       toast(docsText("ui.still_accurate.done"), "ok");
@@ -114,15 +125,15 @@ export function StillAccurateDialog({
           onChange={setNote}
           rows={3}
           maxLength={CONFIRM_NOTE_MAX}
-          disabled={busy || !!conflict}
+          disabled={busy || stopped}
         />
-        {conflict && (
+        {moved !== null && (
           <Alert
             role="alert"
             state="warning"
             text={
               <span className="flex flex-wrap items-center gap-2">
-                <span>{conflict}</span>
+                <span>{moved}</span>
                 <Button type="secondary" htmlType="button" onClick={onReload}>
                   {docsText("ui.still_accurate.reload")}
                 </Button>
@@ -130,13 +141,14 @@ export function StillAccurateDialog({
             }
           />
         )}
+        {conflict && <WriteConflictNotice act="edit" conflict={conflict} onReload={onReload} />}
         {error && <Alert role="alert" state="danger" text={error} />}
       </div>
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={() => onOpenChange(false)}>
           {docsText("ui.dialog.cancel")}
         </Button>
-        {!conflict && (
+        {!stopped && (
           <BusyButton type="primary" htmlType="button" busy={busy} onClick={submit}>
             {title}
           </BusyButton>

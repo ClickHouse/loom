@@ -34,8 +34,10 @@ const anchor = (over: Partial<AnchorOut> = {}): AnchorOut => ({
 const URI = "loom://docs/setup.md";
 const SWITCH = "Automatic anchors for this document";
 
-const openCovers = async (writeReason: string | null = null, revision = 3) => {
-  render(<CoversPanel place={PLACE} sourceUri={URI} revision={revision} writeReason={writeReason} />);
+const openCovers = async (writeReason: string | null = null, revision = 3, onReload = () => {}) => {
+  render(
+    <CoversPanel place={PLACE} sourceUri={URI} revision={revision} writeReason={writeReason} onReload={onReload} />,
+  );
   await userEvent.click(screen.getByRole("button", { name: /Covers/ }));
 };
 
@@ -103,12 +105,19 @@ describe("CoversPanel", () => {
       document_anchors: [],
       automatic: { allowed: false, off_by: "document" },
     });
-    vi.mocked(setAutoAnchors).mockResolvedValueOnce({ outcome: "conflict", conflict: true });
-    await openCovers();
+    vi.mocked(setAutoAnchors).mockResolvedValueOnce({
+      outcome: "conflict",
+      current: { revision: 4, content_sha256: "c", actor: "human:dana", written_at: new Date().toISOString() },
+    });
+    const onReload = vi.fn();
+    await openCovers(null, 3, onReload);
     await userEvent.click(await screen.findByRole("switch", { name: SWITCH }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "The document changed since you opened it. Close this and open it again.",
-    );
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(`${URI} changed since you opened it. Nothing was saved.`);
+    expect(alert).toHaveTextContent("Live now: revision 4 by dana (person)");
+    await userEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(onReload).toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
     vi.mocked(setAutoAnchors).mockResolvedValueOnce({ outcome: "unchanged", ignored_args: ["auto_anchors"] });
     await userEvent.click(screen.getByRole("switch", { name: SWITCH }));
     await waitFor(() =>

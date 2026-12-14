@@ -51,6 +51,8 @@ const DOC = {
   found: true,
   source_uri: URI,
   title: "Setup",
+  tags: [],
+  ingested_at: ROW.ingested_at,
   content: TEXT,
   revision: 4,
   text_owner: { kind: "loom" },

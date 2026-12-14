@@ -2670,6 +2670,7 @@ export function Documents() {
                 sourceUri={previewEntry.source_uri}
                 revision={previewDoc.revision ?? 0}
                 writeReason={writerReason(previewNs)}
+                onReload={reopenPreview}
               />
             </Suspense>
           )}

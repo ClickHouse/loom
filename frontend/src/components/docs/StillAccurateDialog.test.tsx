@@ -74,7 +74,7 @@ describe("StillAccurateDialog", () => {
   it("shows the server's note on a conflict, with Reload in place of the confirm", async () => {
     const note = "Setup > Config changed again in 89abcdef0123; read it again before you confirm.";
     vi.mocked(confirmSections).mockResolvedValue({
-      outcome: "updated",
+      outcome: "conflict",
       confirm_results: [{ index: 0, section: "Setup > Config", result: "conflict" }],
       note,
     });
@@ -85,6 +85,25 @@ describe("StillAccurateDialog", () => {
     expect(within(dialog).getByRole("alert")).toHaveTextContent(note);
     expect(within(dialog).queryByRole("button", { name: "Still accurate" })).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Reload the document" }));
+    expect(onReload).toHaveBeenCalled();
+    expect(onConfirmed).not.toHaveBeenCalled();
+  });
+
+  it("says a document written since the revision read was not confirmed, with Reload", async () => {
+    vi.mocked(confirmSections).mockResolvedValue({
+      outcome: "conflict",
+      current: { revision: 4, content_sha256: "c", actor: "human:dana", written_at: new Date().toISOString() },
+    });
+    const onReload = vi.fn();
+    const onConfirmed = vi.fn();
+    const dialog = open({ onReload, onConfirmed });
+    await confirmWith(dialog, "Same behaviour");
+    expect(vi.mocked(confirmSections).mock.calls[0][2]).toMatchObject({ expected_revision: 3 });
+    const alert = within(dialog).getByRole("alert");
+    expect(alert).toHaveTextContent("loom://docs/setup.md changed since you opened it. Nothing was saved.");
+    expect(alert).toHaveTextContent("Live now: revision 4 by dana (person)");
+    expect(within(dialog).queryByRole("button", { name: "Still accurate" })).toBeNull();
+    await userEvent.click(within(alert).getByRole("button", { name: "Reload" }));
     expect(onReload).toHaveBeenCalled();
     expect(onConfirmed).not.toHaveBeenCalled();
   });

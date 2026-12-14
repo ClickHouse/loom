@@ -3,7 +3,16 @@
  *  Not re-exported by `api.ts`, so they load with the views that make them. */
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
-import type { ConfirmAnswer, ConfirmIn, DocumentAnchors, MarkOut, MetadataAnswer, RepoAnchorTotals } from "./knowledge";
+import {
+  type ConfirmAnswer,
+  type ConfirmIn,
+  type DocumentAnchors,
+  guardOf,
+  type MarkOut,
+  type MetadataAnswer,
+  type RepoAnchorTotals,
+  type RevisionGuard,
+} from "./knowledge";
 
 /** The bounds of a confirm as `knowledge.update_metadata` takes it: its note's length, and
  *  how many sections one call confirms. */
@@ -11,12 +20,13 @@ export const CONFIRM_NOTE_MAX = 500;
 export const CONFIRM_MAX = 50;
 
 /** POST /v1/knowledge.update_metadata with `confirm`: close the marks of `confirm`'s
- *  sections, each at the commit read, with the person's note. All or nothing: a section
- *  whose code changed again since its commit is a conflict and nothing is written. */
+ *  sections, each at the commit read, with the person's note, over the guard's revision.
+ *  All or nothing: a section whose code changed again since its commit is a conflict and
+ *  nothing is written. */
 export async function confirmSections(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
-  body: { confirm: ConfirmIn[]; note: string; expected_revision?: number },
+  body: { confirm: ConfirmIn[]; note: string } & RevisionGuard,
 ): Promise<ConfirmAnswer> {
   return post("/v1/knowledge.update_metadata", {
     org: id.org,
@@ -25,17 +35,16 @@ export async function confirmSections(
     confirm: body.confirm,
     note: body.note,
     client_channel: "dashboard",
-    ...(body.expected_revision ? { expected_revision: body.expected_revision } : {}),
+    ...guardOf(body),
   });
 }
 
 /** POST /v1/knowledge.update_metadata with `auto_anchors`: turn the names the document writes
- *  as code into anchors, or stop, over the revision read (none sent for revision 0, which
- *  no `expected_revision` names). */
+ *  as code into anchors, or stop, over the guard's revision. */
 export async function setAutoAnchors(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
-  body: { auto_anchors: boolean; expected_revision: number },
+  body: { auto_anchors: boolean } & RevisionGuard,
 ): Promise<MetadataAnswer> {
   return post("/v1/knowledge.update_metadata", {
     org: id.org,
@@ -43,7 +52,7 @@ export async function setAutoAnchors(
     source_uri: sourceUri,
     auto_anchors: body.auto_anchors,
     client_channel: "dashboard",
-    ...(body.expected_revision ? { expected_revision: body.expected_revision } : {}),
+    ...guardOf(body),
   });
 }
 

@@ -111,6 +111,7 @@ function FileDialog({
               sourceUri={entry.source_uri}
               revision={doc.revision ?? 0}
               writeReason={writeReason}
+              onReload={reload}
             />
           </Suspense>
         </>

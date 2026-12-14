@@ -181,16 +181,13 @@ export interface ConfirmIn {
 }
 
 /** What `knowledge.update_metadata` answers the living-documents views. */
-export interface MetadataAnswer {
-  outcome?: string;
-  /** The document's live revision was not `expected_revision`: nothing was written. */
-  conflict?: boolean;
-  /** On a confirm's conflict: which section changed again, worded by the server. */
-  note?: string;
+export interface MetadataAnswer extends DocumentWriteAnswer {
   ignored_args?: string[];
 }
 
 export interface ConfirmAnswer extends MetadataAnswer {
+  /** An entry's `conflict`: its section's code changed again since the commit it named,
+   *  which `note` words; nothing of the call was written. */
   confirm_results?: ConfirmResultOut[];
 }
 
@@ -345,7 +342,7 @@ export interface RevisionGuard {
 
 /** The guard as the request carries it: no key when unset, the request an unguarded
  *  write sends. */
-function guardOf(guard: RevisionGuard): RevisionGuard {
+export function guardOf(guard: RevisionGuard): RevisionGuard {
   return guard.expected_revision === undefined ? {} : { expected_revision: guard.expected_revision };
 }
 
@@ -694,10 +691,6 @@ export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   duplicate_of_uri?: string;
   duplicate_chunk_count?: number;
   chunks_superseded?: number;
-  /** True when the live revision was not `expected_revision`: nothing was stored. */
-  conflict?: boolean;
-  /** Why nothing was stored, or which anchors it could not track, worded by the server. */
-  note?: string;
   /** What is wrong with the anchors of the text stored; the document is stored either way. */
   anchor_warnings?: AnchorWarningOut[];
 }
