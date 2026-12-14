@@ -251,23 +251,16 @@ def spans_of(hidden_json: str) -> list[HiddenSpan]:
     return _load(hidden_json) or []
 
 
-def _placed(spans: Sequence[HiddenSpan], length: int) -> bool:
-    """Whether every span lies in a text of `length` code points, in order and apart,
-    with a known reason."""
-    last = 0
-    for s in spans:
-        if not (last <= s.start < s.end <= length) or s.reason not in REASONS:
-            return False
-        last = s.end
-    return True
-
-
 def verified(content: str, spans: Sequence[HiddenSpan]) -> bool:
     """Whether every span lies in `content`, in order and apart, with a known reason, and
     the text it covers hashes to its passage hash."""
-    return _placed(spans, len(content)) and all(
-        passage_sha256(content[s.start : s.end]) == s.passage_sha256 for s in spans
-    )
+    last, length = 0, len(content)
+    for s in spans:
+        placed = last <= s.start < s.end <= length and s.reason in REASONS
+        if not placed or passage_sha256(content[s.start : s.end]) != s.passage_sha256:
+            return False
+        last = s.end
+    return True
 
 
 def excluded(span: HiddenSpan) -> bool:
