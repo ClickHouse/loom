@@ -323,14 +323,14 @@ it as `feed` on the source's row:
 | `ok`          | Whether the run ended without an error                                   |
 | `error`       | Empty for a run that ended without an error, else one of the codes below |
 
-| `error`      | The run ended because                                                                |
-| ------------ | ------------------------------------------------------------------------------------ |
-| `credential` | the provider answered that the feed's token expired or was revoked                   |
-| `provider`   | the provider did not answer, or answered with a status or in a form the feed refuses |
-| `capacity`   | the run reached its page limit before it could move on                               |
-| `refused`    | one of the feed's own checks refused its settings, a credential or the record        |
-| `timeout`    | the run passed its time limit                                                        |
-| `internal`   | of any other error, a busy writer lease included; the job's output names it          |
+| `error`      | The run ended because                                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `credential` | GitHub answered that the feed's token expired or was revoked                                                                      |
+| `provider`   | the provider did not answer, or answered with a status or in a form the feed refuses; a key that Linear refuses reports this code |
+| `capacity`   | the run reached its page limit before it could move on                                                                            |
+| `refused`    | one of the feed's own checks refused its settings, a credential or the record                                                     |
+| `timeout`    | the run passed its time limit                                                                                                     |
+| `internal`   | of any other error, a busy writer lease included; the job's output names it                                                       |
 
 The report holds a provider name, a time and a code. It never holds the error's text, a
 repository, a host or a token. There is one report per source: the last run of any of

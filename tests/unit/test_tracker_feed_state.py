@@ -148,6 +148,22 @@ def test_each_failure_maps_to_its_code(failure: Exception, code: str) -> None:
     assert code in sources.FEED_ERROR_CODES
 
 
+async def test_a_key_linear_refuses_reports_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a 401 from GitHub is told apart as `credential`: the Linear client wraps a
+    refused key as the provider failure, and the report takes no code from its text."""
+    from server.clients import linear, linear_feed
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise linear.CredentialRefused("tracker feed", "credential_refused", status=401)
+
+    monkeypatch.setattr(linear_feed.linear, "graphql", refuse)
+    with pytest.raises(FeedProviderError) as caught:
+        await linear_feed._query("key", "query", {})
+
+    assert not isinstance(caught.value, FeedTokenRefused)
+    assert cli._error_code(caught.value) == "provider"
+
+
 # ---- the command's report --------------------------------------------------------------
 
 
