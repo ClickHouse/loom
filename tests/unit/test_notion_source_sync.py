@@ -253,7 +253,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _Store:
             "input": inp,
         }
 
-    async def _delete(inp: Any) -> Any:
+    async def _delete(inp: Any, **_: Any) -> Any:
         deleted = w.docs.pop(inp.source_uri, None) is not None
         return writes.KnowledgeDeleteOutput(
             deleted=deleted,

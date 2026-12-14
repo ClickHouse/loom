@@ -225,7 +225,7 @@ async def test_the_document_rules_are_stored_once_the_namespace_row_is(
     async def rules_change(org: str, **named: Any) -> Any:
         if named["document_repo"] == "acme/secret":
             raise ValidationError("document_repo: acme/secret is unknown to this server")
-        return h.document_rules.RulesChange(None, named["document_auto_anchors"])
+        return h.document_rules.RulesChange(None, named["document_auto_anchors"], None)
 
     async def set_rules(
         org: str, namespace: str, change: Any, *, actor: str, **_: Any
@@ -237,8 +237,12 @@ async def test_the_document_rules_are_stored_once_the_namespace_row_is(
     async def refused(table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         raise BackendUnavailableError("the insert failed")
 
+    async def admitted(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(h.document_rules, "rules_change", rules_change)
-    monkeypatch.setattr(h.document_rules, "set_anchor_rules", set_rules)
+    monkeypatch.setattr(h.document_rules, "admit_rules_change", admitted)
+    monkeypatch.setattr(h.document_rules, "set_namespace_rules", set_rules)
     with pytest.raises(ValidationError):
         await _register(document_repo="acme/secret")
     with monkeypatch.context() as failing:

@@ -115,7 +115,7 @@ def test_a_person_over_http_may_read_hidden_passages(
     _as(monkeypatch, "human:ana")
 
     with invocation.http_call({}, "knowledge.get"):
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
 
     assert refusals == []
 
@@ -143,6 +143,6 @@ async def test_hidden_visible_is_refused_person_only_before_any_read(
     with _transport(transport), pytest.raises(AuthInsufficientError) as refused:
         await writes.handle_knowledge_update_metadata(body)
 
-    assert refused.value.extra == {"reason": "person_only"}
-    assert refused.value.message == mark_notes.refusal_text("person_only")
+    assert refused.value.extra == {"reason": "person_only", "refused_action": "hidden_visible"}
+    assert refused.value.message == mark_notes.refusal_text("hidden_visible_person_only")
     assert refusals == [("hidden_visible", why)]

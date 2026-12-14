@@ -429,12 +429,10 @@ async def test_knowledge_dedup_list_loads_chunk_clusters_when_requested(
     assert out.chunk_clusters[0].uri_count == 3
 
 
-@pytest.mark.asyncio
-async def test_knowledge_resolve_keep_canonical_supersedes_duplicate(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
-    from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+def _fake_retirement(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The addresses the resolve retires; the heads it judges first, read under the claim,
+    are none."""
+    from server.knowledge.app import source_claims
     from server.knowledge.store import chunks as knowledge_repo
 
     superseded: list[str] = []
@@ -442,7 +440,22 @@ async def test_knowledge_resolve_keep_canonical_supersedes_duplicate(
     async def fake_supersede(org, ns, uri, *, when, ch=None):
         superseded.append(uri)
 
+    async def no_heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
+        return source_claims.Heads(rows=dict(read), moved=frozenset())
+
     monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", fake_supersede)
+    monkeypatch.setattr(source_claims, "heads_under_claim", no_heads)
+    return superseded
+
+
+@pytest.mark.asyncio
+async def test_knowledge_resolve_keep_canonical_supersedes_duplicate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
+    from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+
+    superseded = _fake_retirement(monkeypatch)
 
     out = await handle_knowledge_dedup_resolve(
         KnowledgeDedupResolveInput(
@@ -464,14 +477,8 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 ) -> None:
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
-    from server.knowledge.store import chunks as knowledge_repo
 
-    superseded: list[str] = []
-
-    async def fake_supersede(org, ns, uri, *, when, ch=None):
-        superseded.append(uri)
-
-    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", fake_supersede)
+    superseded = _fake_retirement(monkeypatch)
 
     out = await handle_knowledge_dedup_resolve(
         KnowledgeDedupResolveInput(

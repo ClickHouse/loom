@@ -5518,6 +5518,63 @@ full stop covers it.
      read a code a report does not run as not checked. A rollback leaves the stored keys,
      which N-1 serves as above.
 
+283. **Token subjects and role maps that N refuses** (no migration): N answers 401
+     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
+     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
+     (an empty object, or an empty, zero or false value of another type); N-1 admits
+     both. No product path mints such a token unless an operator types such a subject,
+     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
+     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
+
+284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
+     `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
+     registry row N writes for one has `kind` empty, the kind in `source_kind` and the
+     credential in `secret_enc`. N adds or updates a `slack` source only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), so no N-1 process is live when the
+     first `slack` row exists, and N-1 never reads the Slack keys of a sync state
+     (`slack_channels`, `slack_config`, `next_due_at` of a Slack turn). N-1's
+     `_write_state` keeps keys it does not know, so a turn N-1 runs on a `slack` row
+     leaves them as N wrote them. Rolled back to N-1 with `slack` rows stored: N-1's
+     sync runs its shared-folder turn on the row, which cannot open the bot token and
+     ends `credential_invalid`, writing and retiring nothing; its lists show the source.
+     An N-1 process that rewrites a `slack` row (a `mine_decisions` or `repo` switch, a
+     rotation) writes `config_json` from its own `options_in`, which answers `{}` for an
+     unknown kind, so `team_id` and `backfill_days` leave the row. N keeps a copy in the
+     sync state (`slack_config`): its turn, `check`, `rotate`, `update`, `list` and
+     `inspect` read `slack_sources.config_of`, which answers the row's values, else the
+     copy, else `backfill_days` 0 (nothing before each channel's `read_from` is read);
+     the next N `update` or `rotate` writes the config back. `members_notified` and
+     `backfill_days` on `add` and `members_notified` on `update` are request fields N-1
+     does not know: it names them in `ignored_args`, and the SDKs (`APPLIED_FIELDS`),
+     the server CLI and the dashboard report them as not applied. The answer fields
+     `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
+     additive; an older dashboard ignores them.
+
+285. **A document's protection and a namespace's protected prefixes**
+     (`loom.documents.protected_by`, `protected_at` and `protected_channel`;
+     `loom.document_rules.protected_prefixes`; migration `238_document_protection.sql`):
+     turning protection on is gated. N's `update_metadata` `protected: true` and a
+     `namespace.register` that adds a prefix answer 503 `rollout_incomplete` until
+     every live replica runs migration 238 (`machines.fleet_at`), since N-1 judges no
+     agent write against protection. Removing protection or a prefix is not gated. N-1
+     names `protected` and `protected_prefixes` in `ignored_args` and stores nothing;
+     `APPLIED_FIELDS` names `protected` and `document_rules` as the proof, so the SDKs
+     raise `NotAppliedError`. What a document N-1 rewrites keeps depends on the storage
+     authority. Under the ClickHouse authority its version row keeps the three columns
+     (rule 2), except the copy a move makes, which is a new key. Under the Postgres
+     authority N-1 commits a head without them: until ClickHouse holds that version N
+     reads the document as unprotected, and a publication N's worker makes stores it
+     unprotected (N knows the columns, so nothing carries them); one N-1 makes keeps
+     them (rule 2). N's `knowledge.get` and `knowledge.list` rows carry `protected`,
+     `protected_by`, `protected_at` and `protected_prefix`, its `update_metadata`
+     answers carry the first three, and its `namespace.get` carries
+     `document_rules.protected_prefixes` and `document_rules_note`; N-1 serves none of
+     them, and a client reads an absent field as not served. A
+     rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
+     so list what is protected before rolling back
+     ([upgrades](../operations/upgrades.md)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

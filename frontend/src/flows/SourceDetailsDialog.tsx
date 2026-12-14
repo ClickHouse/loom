@@ -6,6 +6,7 @@ import {
   absentHeldLine,
   accessRuleWords,
   ASSIGNED_ROWS,
+  channelLabel,
   copiesWithheld,
   detailsHidden,
   DOCUMENTS_IN_LIBRARY,
@@ -30,6 +31,7 @@ import {
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
   SIGN_IN_TO_EXCLUDE,
+  slackChannelsOf,
   sourceConfigText,
   sourceItemText,
   syncBadge,
@@ -38,7 +40,7 @@ import {
   type SourceCaller,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
-import { fmtInt } from "../lib/format";
+import { fmtInt, listTimeTitle } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
 import { useStore } from "../lib/state";
@@ -51,6 +53,30 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
 import { heldWords } from "../views/admin/ProposalChecksCell";
+import { SlackNotice } from "./SlackNotice";
+
+/** A slack source's channels, each with when reading started, then its notice. */
+function SlackChannelsSection({ detail }: { detail: KnowledgeSourceDetail }) {
+  const channels = slackChannelsOf(detail);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Channels" level={3} count={channels.length} />
+      <ul className="divide-y divide-border text-sm">
+        {channels.map((c) => (
+          <li key={c.id} className="py-1.5">
+            <div className="break-words">{channelLabel(c)}</div>
+            {c.read_from && <div className="text-xs text-text-muted">Reading since {listTimeTitle(c.read_from)}</div>}
+          </li>
+        ))}
+      </ul>
+      <SlackNotice
+        notice={detail.notice ?? ""}
+        names={channels.map((c) => c.name || c.id)}
+        lead="Post this in a channel again whenever its members need it."
+      />
+    </section>
+  );
+}
 
 const UNAVAILABLE = "Not available to you";
 const WORKER = "Not shown for worker sources";
@@ -335,6 +361,13 @@ export function SourceDetailsDialog({
               </>
             ) : hidden ? (
               <MetaRow label="Reads">{unavailable}</MetaRow>
+            ) : detail.kind === "slack" ? (
+              // Its channels are a section of their own, below; the row says what each reads.
+              <MetaRow label="Earlier threads">
+                {detail.backfill_days
+                  ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added`
+                  : "None: only messages posted after each channel was added"}
+              </MetaRow>
             ) : detail.items?.length ? (
               <MetaRow label="Reads" mono>
                 {detail.items.map((item) => (
@@ -386,6 +419,7 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {detail.kind === "slack" && !hidden && <SlackChannelsSection detail={detail} />}
           {heldTotal > 0 && (
             <section>
               <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />

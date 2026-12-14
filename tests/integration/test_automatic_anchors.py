@@ -96,10 +96,10 @@ async def _rules(ns: str, *, repo: str | None = None, auto_anchors: bool | None 
     from server.knowledge.app import document_rules
 
     change = await document_rules.rules_change(
-        INDEXED_ORG, document_repo=repo, document_auto_anchors=auto_anchors
+        INDEXED_ORG, document_repo=repo, document_auto_anchors=auto_anchors, protected_prefixes=None
     )
     assert change is not None
-    await document_rules.set_anchor_rules(
+    await document_rules.set_namespace_rules(
         INDEXED_ORG, ns, change, actor="it@example.com", channel=""
     )
 

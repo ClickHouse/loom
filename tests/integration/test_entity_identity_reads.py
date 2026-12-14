@@ -4,6 +4,7 @@ or in pages, and the decisions naming a set of names. Skips without LOOM_CH_HOST
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -314,3 +315,50 @@ async def test_each_namespace_binds_its_own_names(ch: Any) -> None:
     assert "thomas" in by_ns["a"] and "thomas" not in by_ns["b"]
     assert "toma" in by_ns["b"], "a row of the searched namespaces holds it"
     assert found["a"].widened("Tom") and not found["b"].widened("Tom")
+
+
+async def test_every_aggregate_counts_a_cluster_once(agent: Any, ch: Any) -> None:
+    """`tom` joined to `thomas` is one entity of the taxonomy, the summary, the outline and
+    the export, and `misc` marked not an entity is in none of them. The taxonomy kept
+    before the join and the decision is not served after either. Fails when a reader
+    counts stored names or the memo key misses the map or the decisions."""
+    from server.memory.app.entity_export import export_entity_graph
+
+    await _write(
+        agent,
+        ("employment", ["thomas", "acme"], []),
+        ("home", ["tom", "nyc"], []),
+        ("chore", ["misc", "acme"], []),
+    )
+    org, ns = "test-org", agent.namespace
+
+    async def counted() -> dict[str, int]:
+        taxonomy = await agent.call("namespace.taxonomy")
+        return {e["value"]: e["count"] for e in taxonomy["entities"]}
+
+    async def stored() -> bool:
+        return (await counted()).get("tom") == 1
+
+    await eventually(stored, description="the taxonomy kept with stored names")
+    await _join(ch, org, ns, ("tom", "thomas"))
+    await _decide(ch, org, ns, "not_entity", "misc")
+    assert await counted() == {"thomas": 2, "acme": 2, "nyc": 1}
+
+    async def hubs() -> dict[str, int]:
+        outline = await agent.call("memory.outline")
+        return {h["entity"]: h["degree"] for h in outline["hubs"]}
+
+    async def outlined() -> bool:
+        return "thomas" in await hubs()
+
+    await eventually(outlined, description="the entity edges projected")
+    assert set(await hubs()) == {"thomas", "acme", "nyc"}
+    assert (await hubs())["thomas"] == 2
+    summary = await agent.call("namespace.summary")
+    assert {e["entity"] for e in summary["top_entities"]} == {"thomas", "acme", "nyc"}
+
+    doc = json.loads(await export_entity_graph(ch, org=org, namespace=ns, fmt="jsonld"))
+    nodes = {i["label"]: i for i in doc["@graph"] if i["@type"] == "loom:Entity"}
+    assert set(nodes) == {"thomas", "acme", "nyc"}
+    assert [a["label"] for a in nodes["thomas"]["owl:sameAs"]] == ["tom"]
+    assert [d["entity"] for d in doc["loom:decisions"]] == ["misc"]

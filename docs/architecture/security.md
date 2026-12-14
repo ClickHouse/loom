@@ -63,7 +63,9 @@ are in [tokens and grants](../guides/tokens-and-grants.md).
   `LOOM_JWT_AUDIENCE`. `iat`, `sub`, `iss` and `aud` are required. `exp` is enforced when
   present, with `LOOM_JWT_LEEWAY_SECONDS` (30) of skew.
 - A Loom claim of the wrong shape (non-string `org`, non-list `namespaces`, unknown role)
-  refuses the token.
+  refuses the token, and so do a `sub` that is empty or blank or starts or ends with
+  whitespace, and an `ns_roles` that is neither left out nor null and is not an object
+  with at least one entry.
 - `verify_bearer` (`server/auth/bearer.py`) parses the bearer for routes outside the
   operation transport: 401 `AUTH_INVALID` for a missing, foreign-scheme or failing token;
   503 `AUTH_UNAVAILABLE` with `Retry-After` while revocation or the keyring is not loaded.
@@ -983,6 +985,46 @@ grant does. The entry is the credential's (its id and subject): a default
 `loom mint-token` token and a personal token share a subject, and only the second acts as
 the person. A server pass that chose its rows itself, the owner's policy, decides as
 `proposals.INTERNAL`, which rejects and never accepts.
+
+### Person or agent for documents
+
+A person protects a knowledge document, or every document under a namespace's address
+prefix, so that agents cannot change it
+([protected documents](../features/living-documents.md#protected-documents)). The
+review asks one question of each write: who is acting. It is the actor a document act
+is judged as (`document_rules.review_actor`, which is `provenance.acting_actor`): a
+`human:` actor is a person, every other one (a service account, a pipeline, a command)
+an agent. A token's kind decides: signing in, `loom login` and `--user-token` tokens are
+people; Standard and My coding agent tokens are agents. On a server without sign-in that
+only this machine reaches, the one user is a person on their own HTTP call from this
+machine and their agent on any other call ([the one user](#the-one-user)), so protection
+there holds against MCP calls only.
+
+Setting or removing protection and prefixes is a person's act (`require_person`): an
+agent's token, and any call not served over HTTP whatever its token, is refused with 403
+`person_only` (`invocation.call_transport`), since an agent reaches MCP with a person's
+token as easily as with its own. Both fields are hidden from MCP tools. Removing a
+document's protection takes the person who set it, under any alias of their subject, or
+an administrator of the namespace. Turning protection on is refused where it would not
+hold: on a server that requires no sign-in, where any caller writes as the person
+(422 `signed_out`), and until every live replica runs the migration that enforces it
+(503 `rollout_incomplete`), since an older build writes past it.
+
+An agent's refusal names the person who protected the document only where the caller
+reads the document's namespace. A setting that would close marks on documents of a
+namespace the caller cannot read (`judge_scope_change`) answers 403 `person_only` with
+one text for every cause, naming no namespace, prefix, person or date. A refusal text
+never names a tool a person uses to get past it; it tells the agent to tell the user.
+Every protection change and prefix change is an audit row (`knowledge.protection`,
+`knowledge.protected_prefixes`) with the actor and the client channel.
+
+What this does not stop: an agent that runs commands in a shell holding a person's
+`loom login` session acts as that person. `loom call` sends a person's act, or a
+confirm of a protected document, and `loom namespace set` a prefix change, only after
+asking at a terminal, and both exit 2 with no terminal; a program that drives a
+terminal or calls the HTTP API with the stored session gets past it. `namespace.get` tells a caller whose token writes as a person
+where protection does not hold its writes (`document_rules_note`). Give agents their own
+tokens.
 
 ### History policy
 

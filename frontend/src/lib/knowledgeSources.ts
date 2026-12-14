@@ -111,6 +111,19 @@ export interface AccessRule {
   limits?: string[];
 }
 
+/** One channel of a slack source, as list, inspect, a check and a probe answer it. */
+export interface KnowledgeSourceChannel {
+  /** The channel's id (C…). */
+  id: string;
+  /** Its name without '#'; "" before a probe or a sync read it. */
+  name: string;
+  /** ok, channel_private, channel_external, archived, not_in_channel or channel_not_found;
+   *  a later build may answer another. */
+  status: string;
+  /** When reading started, ISO UTC; "" in a probe's answer. */
+  read_from: string;
+}
+
 export interface KnowledgeSource {
   name: string;
   kind: string;
@@ -141,6 +154,11 @@ export interface KnowledgeSource {
   items?: Record<string, unknown>[];
   /** The file kinds a gdrive source reads; absent from an older server. */
   include?: string[];
+  /** A slack source's channels, its days of earlier threads and the notice to post in
+   *  them; absent on any other source and from an older server. */
+  channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  notice?: string;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -311,6 +329,11 @@ export interface KnowledgeSourceProbe {
   sample: string[];
   checked?: number;
   sampled?: boolean;
+  /** A slack source's channels as probed, and whether its token names people: with
+   *  "unavailable", `missing_scope` is the first scope it lacks. */
+  channels?: KnowledgeSourceChannel[];
+  participants?: "" | "available" | "unavailable";
+  missing_scope?: string;
 }
 
 export interface KnowledgeSourceAddResult {
@@ -324,6 +347,10 @@ export interface KnowledgeSourceAddResult {
   access_rule?: AccessRule | null;
   /** The request fields the server did not know: a build a release behind names `repo`. */
   ignored_args?: string[];
+  /** A slack source: its channels, its days of earlier threads and the notice to post. */
+  channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  notice?: string;
 }
 
 export interface KnowledgeSourceCheckResult extends KnowledgeSourceProbe {
@@ -608,6 +635,7 @@ export function evidenceWords(
 const KIND_LABEL: Record<string, string> = {
   ...PROVIDER_LABELS,
   recording: "meeting transcripts",
+  slack: "Slack channels",
   mcp: "worker source",
 };
 
@@ -624,6 +652,7 @@ export const ITEM_LABELS: Record<string, string> = {
   page: "Page",
   database: "Database",
   project: "Project",
+  channel: "Channel",
   name_contains: "name contains",
   modified_after: "changed after",
   in: "in folder",
@@ -650,6 +679,7 @@ const CREDENTIAL_LABEL: Record<string, string> = {
   linear: "Read-only API key (stored encrypted, never shown again)",
   notion: "Integration token (stored encrypted, never shown again)",
   recording: "Read-only credential (JSON; stored encrypted, never shown again)",
+  slack: "Bot token (xoxb-…; stored encrypted, never shown again)",
 };
 
 export function credentialLabel(kind: string): string {
@@ -931,8 +961,14 @@ export function unconvertedDetail(reasons: Record<string, number>): string {
 // ---------------------------------------------------------------------------
 
 /** The kinds the add form serves, in the order the form offers them. */
-const SOURCE_KINDS = ["gdrive", "linear", "notion", "recording"] as const;
+const SOURCE_KINDS = ["gdrive", "linear", "notion", "recording", "slack"] as const;
 type SourceKind = (typeof SOURCE_KINDS)[number];
+
+/** The kinds only a shared credential reads, which the place's admins alone add: no
+ *  account choice and no links-or-ids choice. */
+export function sharedOnlyKind(kind: string): boolean {
+  return kind === "recording" || kind === "slack";
+}
 
 /** What the form says about each kind: the dialog's description, what a passed check
  *  read, and what to ask for when no credential is typed. */
@@ -961,12 +997,18 @@ export const KIND_FORM: Record<SourceKind, { about: string; reads: string; noCre
     reads: "The credential reads the meetings",
     noCredential: "Paste the read-only credential.",
   },
+  slack: {
+    about:
+      "The threads of public Slack channels, read with the bot token of an internal app you created in your workspace, with channels:history and channels:read. Add users:read and users:read.email to show names and match people exactly, and reactions:read for an opt-out reaction. Loom refuses a token that can read private channels or direct messages, or that can write. Invite the app to each channel.",
+    reads: "The token reads",
+    noCredential: "Paste the app's bot token.",
+  },
 };
 
 /** Add choices name the active stores; stored recordings keep their generic kind label. */
 export const KIND_OPTIONS = SOURCE_KINDS.map((k) => ({
   value: k,
-  label: k === "recording" ? "Zoom transcripts" : PROVIDER_LABELS[k],
+  label: k === "recording" ? "Zoom transcripts" : k === "slack" ? KIND_LABEL.slack : PROVIDER_LABELS[k],
 }));
 
 /** The file kinds a shared folder's `include` takes, with the words the form shows. */
@@ -1002,6 +1044,14 @@ export interface SourceForm {
   databases: string;
   /** recording: Zoom meeting ids. */
   meetings: string;
+  /** slack: channel links or ids, one per line. */
+  channels: string;
+  /** slack: the days of earlier threads to read, as typed. */
+  backfillDays: string;
+  /** slack: the person said each channel's members were told; cleared by `slackFormChange`. */
+  membersNotified: boolean;
+  /** slack: a contact for removal requests, added to the notice shown; never sent. */
+  contact: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
   /** Shared credential only: whether decisions are mined from the documents. */
@@ -1030,6 +1080,10 @@ export function emptySourceForm(): SourceForm {
     pages: "",
     databases: "",
     meetings: "",
+    channels: "",
+    backfillDays: "30",
+    membersNotified: false,
+    contact: "",
     credential: "",
     mineDecisions: true,
     repo: "",
@@ -1137,6 +1191,48 @@ function zoomProblems(ids: string[]): string[] {
   return problems;
 }
 
+// A slack channel's id, and the links that name one (server/knowledge/domain/slack.py).
+const CHANNEL_ID_RE = /^C[A-Z0-9]{6,20}$/;
+const ARCHIVES_RE = /^https:\/\/[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/(C[A-Za-z0-9]{6,20})\/?$/i;
+const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-Za-z0-9]{6,20})\/?$/i;
+// A message's link: its `p` and 16 digits, or a reply's `thread_ts`.
+const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
+/** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
+export const MAX_SLACK_CHANNELS = 50;
+/** The most days of earlier threads a slack source reads: the server's MAX_BACKFILL_DAYS. */
+export const MAX_BACKFILL_DAYS = 365;
+
+/** The channel ids in what was typed, one per non-empty line: an id upper-cased, or the
+ *  channel of an `…slack.com/archives/C…` or `app.slack.com/client/T…/C…` link. A message
+ *  link, or anything else, is kept as typed so `configProblems` names it. Duplicates are
+ *  dropped, the order kept. */
+export function slackChannelIds(text: string): string[] {
+  return pieces(text, /[\r\n]+/, (line) => {
+    const p = line.trim();
+    if (!p || MESSAGE_LINK_RE.test(p)) return p;
+    if (CHANNEL_ID_RE.test(p.toUpperCase()) && !p.includes("/")) return p.toUpperCase();
+    const linked = ARCHIVES_RE.exec(p)?.[1] ?? CLIENT_RE.exec(p)?.[1];
+    return linked ? linked.toUpperCase() : p;
+  });
+}
+
+/** What keeps a slack form's channels and window from being checked. */
+function slackProblems(f: SourceForm): string[] {
+  const ids = slackChannelIds(f.channels);
+  const problems = ids.length === 0 ? ["Add at least one channel."] : [];
+  if (ids.length > MAX_SLACK_CHANNELS) problems.push(`At most ${MAX_SLACK_CHANNELS} channels.`);
+  for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
+    problems.push(
+      MESSAGE_LINK_RE.test(line)
+        ? `${line}: a message link; link the channel (…/archives/C…), or exclude the thread with an exclusion rule`
+        : `Not a public channel link or id: ${line}`,
+    );
+  }
+  const days = f.backfillDays.trim();
+  if (!/^\d+$/.test(days) || Number(days) > MAX_BACKFILL_DAYS) problems.push("Read back 0 to 365 days.");
+  return problems;
+}
+
 export function normalisedName(name: string): string {
   return name.trim().toLowerCase();
 }
@@ -1162,13 +1258,14 @@ function isHttpsLink(link: string): boolean {
 /** Pasted content links, as the add form and the item editor both check them: no more
  *  links than the kind's item cap, and each a complete https address. */
 export function sourceLinkProblems(kind: string, links: string[]): string[] {
-  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : MAX_IDS;
+  const max = kind === "gdrive" ? MAX_GDRIVE_ITEMS : kind === "slack" ? MAX_SLACK_CHANNELS : MAX_IDS;
   const problems = links.length > max ? [`Use at most ${max} links.`] : [];
   if (links.some((link) => !isHttpsLink(link))) problems.push("Use complete https links, one per line.");
   return problems;
 }
 
 function configProblems(f: SourceForm): string[] {
+  if (f.kind === "slack") return slackProblems(f);
   if (f.inputMode === "links" && f.kind !== "recording") {
     const links = sourceLinks(f.links);
     const problems = links.length ? [] : ["Paste at least one content link."];
@@ -1217,7 +1314,10 @@ export function sourceFormProblems(f: SourceForm): string[] {
   const name = sourceNameProblem(f.name);
   if (name) problems.push(name);
   problems.push(...configProblems(f));
-  if (f.credentialMode === "shared" && !f.credential.trim()) problems.push(KIND_FORM[f.kind].noCredential);
+  const credential = f.credential.trim();
+  if (f.credentialMode === "shared" && !credential) problems.push(KIND_FORM[f.kind].noCredential);
+  else if (f.kind === "slack" && !credential.startsWith("xoxb-"))
+    problems.push("Paste a bot token: it starts with xoxb-.");
   return problems;
 }
 
@@ -1232,12 +1332,17 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
       return { page_ids: pageIds(f.pages), database_ids: databaseIds(f.databases) };
     case "recording":
       return { provider: "zoom", ids: meetingIds(f.meetings) };
+    case "slack":
+      // A slack source takes items, never config: `sourceAddBody` sends them.
+      return {};
   }
 }
 
 /** Whether anything but the kind was typed, so the problems list can wait. */
 export function sourceFormTouched(f: SourceForm): boolean {
-  return [f.name, f.links, f.folders, f.projects, f.pages, f.databases, f.meetings, f.credential].some((v) => v !== "");
+  return [f.name, f.links, f.folders, f.projects, f.pages, f.databases, f.meetings, f.channels, f.credential].some(
+    (v) => v !== "",
+  );
 }
 
 /** Preserve each selected address; the server resolves and checks its provider and type. */
@@ -1246,6 +1351,22 @@ export function sourceLinks(text: string): string[] {
 }
 
 export function sourceAddBody(org: string, namespace: string, f: SourceForm, dryRun: boolean) {
+  // A slack source: its channels as items, the bare token, the window and the person's
+  // statement; the contact is the form's alone.
+  if (f.kind === "slack")
+    return {
+      org,
+      namespace,
+      name: normalisedName(f.name),
+      kind: f.kind,
+      items: slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+      credential: f.credential.trim(),
+      backfill_days: Number(f.backfillDays.trim()),
+      members_notified: f.membersNotified,
+      ...(f.mineDecisions ? {} : { mine_decisions: false }),
+      ...(f.repo ? { repo: f.repo } : {}),
+      dry_run: dryRun,
+    };
   return {
     org,
     namespace,
@@ -1269,8 +1390,162 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
 /** A fingerprint of everything the check read: Add stays off until the form it would
  *  send is the one that passed. */
 export function sourceFormFingerprint(f: SourceForm): string {
-  return JSON.stringify(sourceAddBody("", "", f, true));
+  // The statement is not what was checked: ticking the box keeps the check.
+  const { members_notified: _, ...checked } = sourceAddBody("", "", f, true) as Record<string, unknown>;
+  return JSON.stringify(checked);
 }
+
+/** `next` with the members' statement cleared when what it was given for changed: the
+ *  channels, the window, the credential or the contact the notice carries. */
+export function slackFormChange(prev: SourceForm, next: SourceForm): SourceForm {
+  const moved = sourceFormFingerprint(prev) !== sourceFormFingerprint(next) || prev.contact !== next.contact;
+  return moved && next.membersNotified ? { ...next, membersNotified: false } : next;
+}
+
+/** Channels by name for a sentence: "#design", "#design and #eng", "#design, #eng and
+ *  #ops", and from four on "#design, #eng and 2 more channels". A channel with no name
+ *  yet is its id. */
+export function channelPhrase(names: readonly string[]): string {
+  const shown = names.map((n) => (/^C[A-Z0-9]+$/.test(n) || n.startsWith("#") ? n : `#${n}`));
+  if (shown.length <= 1) return shown[0] ?? "";
+  if (shown.length <= 3) return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
+  return `${shown[0]}, ${shown[1]} and ${shown.length - 2} more channels`;
+}
+
+/** The read window in words. */
+export function windowPhrase(days: number): string {
+  if (days === 0) return "from now on";
+  return days === 1
+    ? "including threads started in the last day"
+    : `including threads started in the last ${days} days`;
+}
+
+/** The members' statement as its checkbox says it. */
+export function attestationLabel(names: readonly string[], days: number, again = false): string {
+  const these = names.length === 1 ? "this channel" : "these channels";
+  return `I've told the members of ${channelPhrase(names)} that Loom reads ${these}${again ? " again" : ""}${days ? ", " : " "}${windowPhrase(days)}`;
+}
+
+/** The notice to post, with the contact the form holds appended; the contact is never sent. */
+export function noticeWithContact(notice: string, contact: string): string {
+  const to = contact.trim();
+  return to ? `${notice} You can also write to ${to}.` : notice;
+}
+
+/** A channel's status in short words (the server's `_STATUS_WORDS`). */
+export const CHANNEL_SHORT: Record<string, string> = {
+  ok: "readable",
+  channel_private: "private",
+  channel_external: "shared with another organisation",
+  archived: "archived",
+  not_in_channel: "the app is not in it",
+  channel_not_found: "deleted in Slack",
+};
+
+/** A channel as a line names it: "#design", else its id. */
+export function channelName(c: Pick<KnowledgeSourceChannel, "id" | "name">): string {
+  return c.name ? `#${c.name}` : c.id;
+}
+
+/** A channel with its id: "#design (C0123ABCD)", or the id alone before it has a name. */
+export function channelLabel(c: Pick<KnowledgeSourceChannel, "id" | "name">): string {
+  return c.name ? `#${c.name} (${c.id})` : c.id;
+}
+
+/** A refused slack check or add, one line per failure: each channel the server named,
+ *  else the token's refusal by its reason. Null for an error that is not a slack refusal's
+ *  shape, which the caller words as any other. */
+export function slackRefusalLines(error: unknown): string[] | null {
+  if (!error || typeof error !== "object" || !("detail" in error)) return null;
+  const detail = (error as { detail: Record<string, unknown> }).detail ?? {};
+  const bot = typeof detail.bot_name === "string" ? detail.bot_name : "";
+  const channels = Array.isArray(detail.channels) ? detail.channels : [];
+  if (channels.length > 0)
+    return channels.map((raw) => {
+      const c = (raw ?? {}) as Record<string, unknown>;
+      const id = String(c.id ?? "");
+      const label = typeof c.name === "string" && c.name ? `#${c.name}` : id;
+      switch (c.reason ?? c.status) {
+        case "not_in_channel":
+          return bot
+            ? `The app is not in ${label}. Invite it with /invite @${bot}, then check again.`
+            : `Invite the app to ${label}, then check again.`;
+        case "channel_private":
+          return `${label} is private. Loom reads public channels only.`;
+        case "channel_external":
+          return `${label} is shared with another organisation. Loom does not read shared channels.`;
+        case "channel_not_found":
+          return `${id} is not a channel of this workspace.`;
+        case "archived":
+          return `${label} is archived. There is nothing new to read.`;
+        default:
+          return `${label}: ${String(c.reason ?? c.status ?? "")}`;
+      }
+    });
+  const scope = typeof detail.scope === "string" ? detail.scope : "";
+  switch (detail.reason) {
+    case "scope_refused":
+      return [`This token can read or change more than Loom allows (${scope}). Create a token without that scope.`];
+    case "scope_missing":
+      return [`This token lacks ${scope}. Add it to the app and reinstall it.`];
+    case "scopes_unknown":
+      return ["Slack did not say which scopes this token holds, so Loom cannot accept it."];
+    case "org_install":
+      return ["The app is installed for a whole Enterprise org. Install it in one workspace."];
+    case "rotating_token":
+      return ["Token rotation is on for this app. Turn it off, reinstall, and paste the new xoxb- token."];
+    case "not_a_bot_token":
+      return ["Paste the app's bot token: it starts with xoxb-."];
+    case "other_workspace":
+      return ["This token belongs to another Slack workspace than the source's."];
+    case "rate_limited": {
+      const wait = Number(detail.retry_after_s);
+      return [`Slack limited the requests. Check again ${wait > 0 ? `in ${wait} s` : "in a minute"}.`];
+    }
+    default:
+      return null;
+  }
+}
+
+/** What a token without the scopes that name people cannot do; "" when it has them. */
+export function missingScopeLine(probe: Pick<KnowledgeSourceProbe, "participants" | "missing_scope">): string {
+  if (probe.participants !== "unavailable") return "";
+  if (probe.missing_scope === "users:read")
+    return "Without users:read, threads show member IDs instead of names, and people cannot be found by name or email.";
+  if (probe.missing_scope === "users:read.email")
+    return "Without users:read.email, people cannot be found by email address.";
+  return "";
+}
+
+/** A slack source's channels as the list answered them; from its items, with no name
+ *  and status `ok`, when the answer carries none. */
+export function slackChannelsOf(source: Pick<KnowledgeSource, "channels" | "items">): KnowledgeSourceChannel[] {
+  if (source.channels?.length) return source.channels;
+  return (source.items ?? []).map((item) => ({
+    id: String(item.id ?? ""),
+    name: "",
+    status: "ok",
+    read_from: String(item.read_from ?? ""),
+  }));
+}
+
+/** A slack source's row: how many channels it reads. */
+export function slackRowLine(source: Pick<KnowledgeSource, "channels" | "items">): string {
+  const n = source.channels?.length ?? source.items?.length ?? 0;
+  return n === 1 ? "1 channel" : `${n} channels`;
+}
+
+/** The answer a server that did not apply the members' statement gave: an older build
+ *  names it in `ignored_args`. */
+export const MEMBERS_NOTIFIED_NOT_APPLIED =
+  "The server that answered did not apply members_notified: a Loom process runs an older build; retry once the rollout is done.";
+
+/** Under the members' checkbox, until it is ticked. */
+export const TICK_ONCE_POSTED = "Tick this box once the notice is posted in each channel.";
+
+/** The members' checkbox's help. */
+export const ATTESTATION_HELP =
+  "Check first: Loom confirms each channel is public and has the app. Then post the notice in each channel and tick this box. Loom records your name and the time.";
 
 /** Mirrored counts are withheld; only namespace access can report a document count. */
 export function retiredMessage(

@@ -195,25 +195,27 @@ def clusters(facts: Facts, names: Iterable[str]) -> dict[str, Cluster]:
     groups: dict[str, list[str]] = {}
     for n in names:
         groups.setdefault(find(node(n)), []).append(n)
+    # Each group's newest `same` with both names in it, in one walk of the decisions.
+    asked = set(names)
+    newest: dict[str, Decision] = {}
+    for d in reversed(ordered):
+        if d.kind == "same" and d.entity in asked and d.other in asked:
+            root = find(node(d.entity))
+            if root == find(node(d.other)):
+                newest.setdefault(root, d)
     out: dict[str, Cluster] = {}
-    for group in groups.values():
-        cluster = _cluster(facts, group, flat)
+    for root, group in groups.items():
+        cluster = _cluster(facts, group, flat, newest.get(root))
         out.update(dict.fromkeys(group, cluster))
     return out
 
 
-def _cluster(facts: Facts, group: list[str], flat: Mapping[str, str]) -> Cluster:
+def _cluster(
+    facts: Facts, group: list[str], flat: Mapping[str, str], same: Decision | None
+) -> Cluster:
     degree = facts.degree
     inside = set(group)
     hidden = {n: facts.decisions.hidden[n] for n in group if n in facts.decisions.hidden}
-    same = next(
-        (
-            d
-            for d in reversed(facts.decisions.ordered)
-            if d.kind == "same" and d.entity in inside and d.other in inside
-        ),
-        None,
-    )
     if same is not None:
         display = same.display()
     else:

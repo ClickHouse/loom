@@ -161,6 +161,95 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(b.view().off, false);
 });
 
+test("a mistyped off-record or no-recall with text after it on its line is refused and holds the line", (t) => {
+  for (const [line, typed] of [
+    ["loom: of-record my salary is 1234", "of-record"],
+    ["loom: off-recrod, keep this", "off-recrod"],
+    ["loom: of the recrd keep this", "of the recrd"],
+    ["loom: offrecord my salary is 1234", "offrecord"],
+    // as near `onrecord` as `offrecord`: held, since it may be the off-record one
+    ["loom: ofrecord keep this", "ofrecord"],
+    ["loom: of-record I am here", "of-record"],
+    ["loom: no-recal why does it fail?", "no-recal"],
+    ["loom: no recal, why does it fail?", "no recal"],
+    ["loom: no re call why does it fail", "no re call"],
+    // punctuation with no space after it ends the mistyped words too
+    ["loom: of-record,keep this", "of-record"],
+    ["loom: off-recrd:my salary is 1234", "off-recrd"],
+    // a line that starts with a one-edit typo of `off` is held too
+    ["loom: of course it fails", "of"],
+    ["loom: fof keep this", "fof"],
+  ]) {
+    const sw = parseSwitch(line);
+    assert.equal(sw.kind, "refused", line);
+    assert.equal(sw.typed, typed, line);
+    assert.equal(sw.rest, "", line);
+    assert.equal(parseSwitch(`${line}\nmore`).rest, "more", line);
+  }
+  // Words close to on-record, no-recall or help stay text when more follows on the line, and
+  // so do `recall` and `record` after any first word but `no` and `off`, or after punctuation.
+  for (const line of [
+    "loom: onrecord fix this",
+    "loom: ontherecord fix this",
+    "loom: No, recall what we decided",
+    "loom: no. Recall what we decided",
+    "loom: now recall the retry decision",
+    "loom: go recall what we decided",
+    "loom: to recall, we chose Postgres",
+    "loom: ok record this decision",
+    "loom: or record it in the doc",
+    "loom: soft record the change",
+    "loom: recall what we decided about retries",
+    "loom: I recall we decided to retry",
+    "loom: record that we chose Postgres",
+    "loom: for the record, we deploy on Fridays",
+    "loom: no record of it in the table",
+    "loom: helm chart fails to render",
+    "loom: held up on CI",
+    "Loom: recall and file context skipped for this prompt",
+    "loom: no idea why",
+    "loom: see the docs",
+    "loom: ok great",
+    "loom: oh no",
+    "loom: if it fails",
+  ]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+  const b = box(t);
+  const alone = b.apply("loom: of-record my salary is 1234");
+  assert.equal(alone.block, true);
+  assert.equal(
+    alone.person,
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
+  const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
+  assert.equal(withText.block, false);
+  assert.equal(withText.stripped.prompt, "fix the bug");
+  assert.equal(b.view().off, false);
+});
+
+test("a refusal quotes the mistyped words, never the text after them", (t) => {
+  assert.equal(parseSwitch("loom: off recrd my salary is 1234").typed, "off …");
+  assert.equal(parseSwitch("loom: On second thought").typed, "On …");
+  assert.equal(parseSwitch("$loom-switch of-record my salary is 1234").typed, "of-record");
+  assert.equal(parseSwitch("/loom-switch please keep 1234").typed, "please …");
+  assert.equal(parseSwitch("/loom-switch please, keep 1234").typed, "please …");
+  assert.equal(parseSwitch("/loom-switch nonsense").typed, "nonsense");
+  // a whole line that is a near miss quotes the shortest lead still near a form
+  assert.equal(parseSwitch("loom: offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: norecall 42").typed, "norecall");
+  assert.equal(parseSwitch("/loom-switch offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: of the recrd").typed, "of the recrd");
+  assert.equal(parseSwitch("loom: o.ffrecord m").typed, "o …");
+  assert.equal(parseSwitch("loom: hlep").typed, "hlep");
+  const refused = box(t).apply("loom: off please keep my salary 1234 out");
+  assert.equal(refused.block, true);
+  assert.equal(
+    refused.person,
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
+});
+
 test("a one-edit typo of off or help is refused; ok, oh, no and if pass through", () => {
   for (const word of ["of", "offf", "ofd", "oof", "halp", "hlep"]) {
     assert.equal(parseSwitch(`loom: ${word}`).kind, "refused", word);

@@ -1,33 +1,44 @@
-"""What an act on a document becomes: published, or refused because the document's text is
-mirrored from a repository file.
+"""Who may change a document, and what an act on one becomes: published, or refused
+because the document's text is mirrored from a repository file or because a person
+protected it, one by one or under a protected address prefix.
 
 `ROUTES` classifies every route that writes or removes a document (`knowledge.*` ops and
 the internal writers named `internal:<name>`), and `NO_DOCUMENT_CHANGE` every other
 `knowledge.*` op that is not read-only, with why it changes no document;
 `tests/unit/test_document_review_routes.py` keeps each such op in exactly one of them.
-Pure: `server.knowledge.app.document_rules.judge` hands in the document's owner.
+`SCOPE_SETTERS` lists the setting changes judged as a confirm on every document of their
+scope. Pure: `server.knowledge.app.document_rules` reads the rules and hands them in.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
+from server.core.errors import ValidationError
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
+from server.memory.domain import review_policy
+
+# The migration that adds protection: protection is set only once every replica runs it.
+PROTECTION_MIGRATION = 238
+PREFIXES_MAX = 20  # not a setting: a namespace's protected prefixes (FR-48)
+PREFIX_CHARS_MAX = 1024  # not a setting: a document address bound
 
 # `refuse` routes change or remove a document without new text: `decide` publishes them
-# on every owner
-RouteOutcome = Literal["text_write", "per_entry", "refuse", "job", "exempt"]
+# on every owner, and refuses only an agent's on a protected document
+RouteOutcome = Literal["text_write", "create", "per_entry", "refuse", "job", "exempt"]
 # the outcomes that store new text: refused on a repository's document
-TEXT_OUTCOMES = frozenset({"text_write", "per_entry", "job"})
+TEXT_OUTCOMES = frozenset({"text_write", "create", "per_entry", "job"})
 
 
 @dataclass(frozen=True)
 class Route:
     outcome: RouteOutcome
     ops: tuple[str, ...]  # registered op names, or "internal:<name>"
-    says: str  # what the route answers on a document of each owner
+    says: str  # what the route answers on a repository's or a protected document
 
 
 ROUTES: tuple[Route, ...] = (
@@ -35,7 +46,9 @@ ROUTES: tuple[Route, ...] = (
         "text_write",
         ("knowledge.upsert", "knowledge.add"),
         "stores text at the address: refused on a repository's document (423 "
-        "mirrored_from_repository), whose text is edited in its file and committed",
+        "mirrored_from_repository), whose text is edited in its file and committed; an "
+        "agent's write to a protected document or under a protected prefix answers 423 "
+        "document_protected",
     ),
     Route(
         "per_entry",
@@ -46,9 +59,17 @@ ROUTES: tuple[Route, ...] = (
     Route(
         "job",
         ("knowledge.ingest",),
-        "queues an extraction: on a repository's document the submit is refused (423 "
-        "mirrored_from_repository) and queues nothing; a job queued earlier is judged again "
-        "before its parse and under the claim at publish, and fails mirrored_from_repository",
+        "queues an extraction: the submit is refused on a repository's document (423 "
+        "mirrored_from_repository), and for an agent on a protected document or under a "
+        "protected prefix (423 document_protected), and queues nothing; a job queued earlier "
+        "is judged again before its parse and under the claim at publish, and fails with the "
+        "same reason",
+    ),
+    Route(
+        "create",
+        ("learnings.review",),
+        "a person's promotion writes a new learning:// document: refused for an agent under "
+        "a protected prefix",
     ),
     Route(
         "refuse",
@@ -62,7 +83,8 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.dataset_approve",
         ),
         "changes or removes a document without new text: allowed on a repository's document, "
-        "whose next mirror pass writes its file's text again",
+        "whose next mirror pass writes its file's text again; an agent's call on a protected "
+        "document answers 423 (bulk_delete and move refuse the whole call)",
     ),
     Route(
         "exempt",
@@ -76,6 +98,7 @@ ROUTES: tuple[Route, ...] = (
             "instance.import",
             "internal:repo-documents",
             "internal:source-sync",
+            "internal:source-retire",
             "internal:rechunk",
             "internal:reindex",
             "internal:recheck-hidden",
@@ -170,12 +193,49 @@ EXEMPT_ACTORS: frozenset[str] = frozenset({SYNC_WORKER_ACTOR, REPO_DOCUMENTS_ACT
 # live revision's own text again, with the passages its original hid marked.
 RECHECK_HIDDEN_ACTOR = "worker:recheck-hidden"
 
-Decision = Literal["publish", "mirrored"]
+# A setting change that closes the marks of many documents at once, judged as a confirm on
+# every document of its scope before it is stored (`document_rules.judge_scope_change`).
+ScopeAct = Literal[
+    "auto_anchors_off",
+    "auto_anchor_exclude",
+    "document_auto_anchors_off",
+    "document_repo",
+    "source_repo",
+]
+SCOPE_SETTERS: tuple[tuple[str, ScopeAct], ...] = (
+    ("code.repo.set_documents", "auto_anchors_off"),
+    ("code.repo.set_documents", "auto_anchor_exclude"),
+    ("namespace.register", "document_auto_anchors_off"),
+    ("namespace.register", "document_repo"),
+    ("knowledge.source.update", "source_repo"),
+)
+
+
+@dataclass(frozen=True)
+class ProtectedPrefix:
+    prefix: str  # '' covers every document of the namespace
+    set_by: str
+    set_at: datetime
+
+
+@dataclass(frozen=True)
+class ReviewRules:
+    """What a namespace's rules say of its documents' review."""
+
+    protected_prefixes: tuple[ProtectedPrefix, ...] = ()
+
+
+NO_RULES = ReviewRules()  # a namespace without a rules row
+
+Decision = Literal["publish", "locked", "mirrored"]
 
 
 @dataclass(frozen=True)
 class Verdict:
     decision: Decision
+    protected_by: str = ""  # the document's protector, else the covering prefix's setter
+    protected_at: datetime | None = None
+    prefix: str | None = None  # the covering prefix ('' covers the namespace), None when none
 
 
 _BY_NAME = {op: r for r in ROUTES for op in r.ops}
@@ -187,13 +247,113 @@ def route(name: str) -> Route:
     return _BY_NAME[name]
 
 
-def decide(route_name: str, *, actor: str, owner_kind: str) -> Verdict:
-    """The verdict on `actor`'s act through `route_name` on a document whose text
-    `owner_kind` owns: an exempt route or actor publishes; new text on a repository's
-    document by anyone but the mirror is `mirrored`; anything else publishes."""
+def is_person(actor: str) -> bool:
+    """Whether `actor` writes as a person (a `human:` actor); every other one is an agent."""
+    return review_policy.is_person(actor)
+
+
+def rules_decide(route_name: str, *, actor: str) -> bool:
+    """Whether the namespace's rules can decide `actor`'s acts through `route_name`: never
+    for an exempt route or actor, or a person."""
+    exempt = route(route_name).outcome == "exempt" or actor in EXEMPT_ACTORS
+    return not exempt and not is_person(actor)
+
+
+def needs_rules(route_name: str, *, actor: str, owner_kind: str) -> bool:
+    """Whether `decide` reads the namespace's rules for this act: where they can decide it
+    (`rules_decide`), except new text on a repository's document (refused whatever they
+    say)."""
+    if not rules_decide(route_name, actor=actor):
+        return False
+    return not (owner_kind == "repository" and route(route_name).outcome in TEXT_OUTCOMES)
+
+
+def covering_prefix(uri: str, prefixes: Sequence[ProtectedPrefix]) -> ProtectedPrefix | None:
+    """The longest of `prefixes` that `uri` starts with ('' covers every address), case
+    sensitive as addresses are; None when none does."""
+    covering = [p for p in prefixes if uri.startswith(p.prefix)]
+    return max(covering, key=lambda p: len(p.prefix), default=None)
+
+
+def decide(
+    route_name: str,
+    *,
+    actor: str,
+    owner_kind: str,
+    uri: str = "",
+    protected_by: str = "",
+    protected_at: datetime | None = None,
+    rules: ReviewRules = NO_RULES,
+) -> Verdict:
+    """The verdict on `actor`'s act through `route_name` on the document at `uri`, whose
+    text `owner_kind` owns and which `protected_by` protected ('' for none): an exempt
+    route or actor publishes; new text on a repository's document by anyone but the
+    mirror is `mirrored`; a person publishes; an agent's act on a protected document, or
+    on any address under a protected prefix of `rules`, is `locked`; anything else
+    publishes."""
     r = route(route_name)
     if r.outcome == "exempt" or actor in EXEMPT_ACTORS:
         return Verdict("publish")
     if owner_kind == "repository" and r.outcome in TEXT_OUTCOMES:
         return Verdict("mirrored")
+    return protection(
+        actor=actor, uri=uri, protected_by=protected_by, protected_at=protected_at, rules=rules
+    )
+
+
+def protection(
+    *,
+    actor: str,
+    uri: str,
+    protected_by: str = "",
+    protected_at: datetime | None = None,
+    rules: ReviewRules = NO_RULES,
+) -> Verdict:
+    """The protection's verdict on `actor`'s act on the document at `uri`, which
+    `protected_by` protected ('' for none): a person publishes; an agent's act on a
+    protected document, or on any address under a protected prefix of `rules`, is
+    `locked`; anything else publishes. A document a write's `replaces` names is judged by
+    this alone: naming it stores none of its text."""
+    if is_person(actor):
+        return Verdict("publish")
+    covering = covering_prefix(uri, rules.protected_prefixes)
+    prefix = covering.prefix if covering is not None else None
+    if protected_by:
+        return Verdict("locked", protected_by, protected_at, prefix)
+    if covering is not None:  # a prefix covers the documents under it, existing and new
+        return Verdict("locked", covering.set_by, covering.set_at, prefix)
     return Verdict("publish")
+
+
+def refused_action(route_name: str, *, confirm: bool = False) -> str:
+    """What a refusal says was refused: the op's last segment (`upsert`, `delete`, ...),
+    `confirm` for a metadata edit carrying one, `create` for a promotion, and the internal
+    route's name."""
+    if confirm:
+        return "confirm"
+    if route(route_name).outcome == "create":
+        return "create"
+    return route_name.rpartition(".")[2].removeprefix("internal:")
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def normalized_prefixes(sent: Sequence[str]) -> tuple[str, ...]:
+    """`sent` with each prefix once, in order. 422 `prefixes` for more than PREFIXES_MAX,
+    or, with the `index` of the one at fault, for one longer than PREFIX_CHARS_MAX
+    characters or holding a control character."""
+    prefixes = tuple(dict.fromkeys(sent))
+    if len(prefixes) > PREFIXES_MAX:
+        raise _bad_prefixes(f"protected_prefixes: at most {PREFIXES_MAX}")
+    for i, p in enumerate(prefixes):
+        if len(p) > PREFIX_CHARS_MAX:
+            raise _bad_prefixes(f"protected_prefixes[{i}]: longer than {PREFIX_CHARS_MAX}", i)
+        if _CONTROL.search(p):
+            raise _bad_prefixes(f"protected_prefixes[{i}]: holds a control character", i)
+    return prefixes
+
+
+def _bad_prefixes(message: str, index: int | None = None) -> ValidationError:
+    extra = {} if index is None else {"index": index}
+    return ValidationError(message, reason="prefixes", field="protected_prefixes", **extra)

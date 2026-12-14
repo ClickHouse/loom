@@ -68,6 +68,8 @@ class ResolvedTarget:
     key: int
     head: TargetHead
     declared: str  # as written
+    # a live replaces edge of the page names it already: the write closes none of its marks
+    linked: bool = False
 
     def facts(self) -> ResolvedFacts:
         return ResolvedFacts(self.namespace, self.source_uri, self.key, self.head.user_id)
@@ -319,16 +321,16 @@ def _checked_replaced(
     out: list[ResolvedTarget] = []
     linked = reads.replacing.get(declaring, set())
     for i, (address, raw) in enumerate(zip(addresses, sent, strict=True)):
-        head = reads.heads.get(address)
+        head, kept = reads.heads.get(address), address in linked
         if not (
             reads.writes.get(address[0])
             and address in reads.served
-            and usable_target(declaring, address, head, linked=address in linked)
+            and usable_target(declaring, address, head, linked=kept)
         ):
             raise _refused("replaces", i, entry)
         assert head is not None  # a usable target has a head
         key = rules.target_key(org, *address)
-        out.append(ResolvedTarget(i, address[0], address[1], key, head, raw))
+        out.append(ResolvedTarget(i, address[0], address[1], key, head, raw, kept))
     return tuple(out)
 
 
