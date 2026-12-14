@@ -1,10 +1,11 @@
 """Under the Postgres authority an org's search statements run under scan slots counted
 across the cell in loom.org_scan_slots (server/core/scan_slots.py): a request's concurrent
 statements share one claim, which lingers after its last statement and is then released by
-token; an org past its own rows claims the cell's pool, a first claim past the pool answers
-429 and a later one polls; each statement waits for one of its request's permits, carries
-the slot's `max_threads` and ends inside the hold. Under the ClickHouse authority nothing
-of it runs.
+token; an org adds its missing rows before it reads the pool and claims the pool past its
+own rows; a first claim past the pool answers 429, while a later one, or one outside a
+request, polls until no statement waits for it; each statement waits for one of its
+request's permits, carries the slot's `max_threads`, ends inside the hold and is sent
+read-only. Under the ClickHouse authority nothing of it runs.
 
 Postgres is an in-memory stand-in for the table that answers the module's four statements
 as the table would; ClickHouse is a driver stand-in behind the real client."""
@@ -23,8 +24,6 @@ from server.core import pg, scan_slots, tenant_slots
 from server.core.errors import RateLimitedError
 from server.core.pg import PostgresUnavailableError
 from server.settings import settings
-
-_SLEEP = asyncio.sleep
 
 
 class _Table:
@@ -54,7 +53,10 @@ class _Table:
         if sql == scan_slots.CLAIM_SQL:
             self.sent.append("claim")
             org, base, pool, token = args
-            for owner, size in ((org, base), ("", pool)):
+            owners = [(org, base)]
+            if sum(o == org and s < base for o, s in self.rows) >= base:
+                owners.append(("", pool))  # the pool only once all the org's rows exist
+            for owner, size in owners:
                 free = sorted(
                     s for (o, s), r in self.rows.items() if o == owner and s < size and r[2] < now
                 )
@@ -147,11 +149,9 @@ async def table(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_Table]:
     monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
     monkeypatch.setattr(pg, "execute", fake.execute)
     yield fake
-    # Every claim the test left lingering is released into its own table (with the real
-    # sleep: a test may stand in for asyncio's).
-    await _SLEEP(0.06)
-    for _ in range(5):
-        await _SLEEP(0)
+    # Every claim the test left lingering is released into its own table.
+    await asyncio.sleep(0.06)
+    await _released()
 
 
 def _client() -> tuple[ch_mod.CHClient, _Driver]:
@@ -214,6 +214,31 @@ async def test_an_empty_table_is_filled_by_the_first_claim(table: _Table) -> Non
     assert sorted(table.rows) == [("acme", 0), ("acme", 1)]
 
 
+async def test_an_org_whose_rows_are_missing_adds_them_rather_than_take_the_pool(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_cell_pool_slots", 2)
+    table.seed("acme", 2, 2)  # another org's first claim added the pool's rows
+    client, _ = _client()
+    with scan_slots.counting("beta"):
+        await client.query_all("SELECT 1")
+    assert table.sent == ["claim", "seed", "claim"]
+    assert table.holder("beta", 0) != 0
+    assert table.holder("", 0) == 0
+    assert scan_slots.pool_held() == 0
+    await asyncio.sleep(0.06)
+    await _released()
+    # A base raised live: the org's new row is added and claimed before the pool.
+    monkeypatch.setattr(settings, "memory_search_org_vector_slots", 3)
+    table.hold("beta", 0)
+    table.hold("beta", 1)
+    with scan_slots.counting("beta"):
+        await client.query_all("SELECT 2")
+    assert table.sent[-3:] == ["claim", "seed", "claim"]
+    assert table.holder("beta", 2) not in (0, 999)
+    assert table.holder("", 0) == 0
+
+
 async def test_past_its_own_rows_an_org_claims_the_pool_and_then_answers_429(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -231,7 +256,11 @@ async def test_past_its_own_rows_an_org_claims_the_pool_and_then_answers_429(
     await _released()
     assert scan_slots.pool_held() == 0
     table.hold("", 0)
-    with scan_slots.counting("acme"), pytest.raises(RateLimitedError):
+    with (
+        tenant_slots.hold("acme"),
+        scan_slots.counting("acme"),
+        pytest.raises(RateLimitedError),
+    ):
         await client.query_all("SELECT 2")
     # An org within its own rows is never refused because another holds the pool.
     with scan_slots.counting("quiet"):
@@ -246,15 +275,14 @@ async def test_an_admitted_requests_claim_polls_from_20_to_500_ms(
     table.hold("acme", 0)
     table.hold("acme", 1)
     waits: list[float] = []
-    sleep = asyncio.sleep
 
     async def _sleep(seconds: float) -> None:
         waits.append(seconds)
         if len(waits) == 7:
             table.rows[("acme", 1)][2] = float("-inf")  # another request released it
-        await sleep(0)
+        await asyncio.sleep(0)
 
-    monkeypatch.setattr(scan_slots.asyncio, "sleep", _sleep)
+    monkeypatch.setattr(scan_slots, "_sleep", _sleep)
     client, _ = _client()
     with tenant_slots.hold("acme"):
         tenant_slots.admit_vector_scans("acme")  # an assistant answer, admitted at its start
@@ -279,6 +307,62 @@ async def test_a_waiting_claim_answers_429_at_the_statement_bound(
     assert driver.settings == []
 
 
+async def test_a_poller_stops_once_no_statement_waits_for_it(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)
+    table.hold("acme", 1)
+
+    async def _sleep(_seconds: float) -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(scan_slots, "_sleep", _sleep)
+    client, driver = _client()
+    with tenant_slots.hold("acme"):
+        tenant_slots.admit_vector_scans("acme")
+        with scan_slots.counting("acme"):
+            statement = asyncio.ensure_future(client.query_all("SELECT 1"))
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert table.sent.count("claim") > 2  # polling
+            statement.cancel()  # the request's deadline cut its only statement
+            with pytest.raises(asyncio.CancelledError):
+                await statement
+            for _ in range(5):
+                await asyncio.sleep(0)
+            sent = len(table.sent)
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert len(table.sent) == sent
+            account = scan_slots.ACCOUNT.get()
+            assert account is not None and account.pending is None
+    lock = scan_slots._pollers.get("acme")
+    assert lock is None or not lock.locked()
+    assert driver.settings == []
+
+
+async def test_a_search_outside_a_request_waits_for_a_row(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)
+    table.hold("acme", 1)
+    waits: list[float] = []
+
+    async def _sleep(seconds: float) -> None:
+        waits.append(seconds)
+        table.rows[("acme", 1)][2] = float("-inf")  # another request released it
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(scan_slots, "_sleep", _sleep)
+    client, _ = _client()
+    with scan_slots.counting("acme"):  # a worker's search: no request to answer 429 to
+        await client.query_all("SELECT 1")
+    assert waits == [0.02]
+    assert table.holder("acme", 1) != 999
+
+
 async def test_each_statement_takes_a_permit_and_carries_the_pin(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -296,6 +380,8 @@ async def test_each_statement_takes_a_permit_and_carries_the_pin(
         await three
     assert driver.most == 2
     assert [s["max_threads"] for s in driver.settings] == [2, 2, 2]
+    # Read-only: ClickHouse stops a statement its search cut.
+    assert [s["readonly"] for s in driver.settings] == [2, 2, 2]
     assert table.sent == ["claim"]
 
 
@@ -323,7 +409,7 @@ async def test_the_clickhouse_authority_counts_nothing(
         assert scan_slots.ACCOUNT.get() is None
         await asyncio.gather(client.query_all("SELECT 1"), client.query_all("SELECT 2"))
     assert table.sent == []
-    assert all("max_threads" not in s for s in driver.settings)
+    assert all("max_threads" not in s and "readonly" not in s for s in driver.settings)
 
 
 async def test_a_renewal_that_finds_the_row_taken_ends_the_hold(table: _Table) -> None:
@@ -333,12 +419,12 @@ async def test_a_renewal_that_finds_the_row_taken_ends_the_hold(table: _Table) -
         await client.query_all("SELECT 1")
         account = scan_slots.ACCOUNT.get()
         assert account is not None
-        account.confirmed -= scan_slots.RENEW_AFTER_S  # the hold is 10 s old
+        account.confirmed_at -= scan_slots.RENEW_AFTER_S  # the hold is 10 s old
         table.hold("acme", 0, holder=7)  # it lapsed, and another request took the row
         await client.query_all("SELECT 2")
         assert table.sent == ["claim", "renew", "claim"]
         assert account.row == ("acme", 1)
-        account.confirmed -= scan_slots.RENEW_AFTER_S
+        account.confirmed_at -= scan_slots.RENEW_AFTER_S
         await client.query_all("SELECT 3")  # still its row: renewed, not claimed
     assert table.sent == ["claim", "renew", "claim", "renew"]
 
@@ -350,7 +436,7 @@ async def test_a_statement_ends_a_second_before_its_hold(table: _Table) -> None:
         await client.query_all("SELECT 1")
         account = scan_slots.ACCOUNT.get()
         assert account is not None
-        account.confirmed -= 9.5  # 30.5 s of the hold are left
+        account.confirmed_at -= 9.5  # 30.5 s of the hold are left
         await client.query_all("SELECT 2", settings={"max_execution_time": 60})
     first, second = (float(s["max_execution_time"]) for s in driver.settings)
     assert first == settings.ch_timeout_read_s
@@ -397,24 +483,107 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
 async def test_every_search_counts_its_reads_on_the_org(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.auth import authz
+    from server.auth import fanout as auth_fanout
+    from server.code.app import answers
+    from server.core.errors import ValidationError
     from server.knowledge.app import knowledge_search, session_search
+    from server.memory.app.loom_search import fanout
     from server.memory.app.search import handler
 
     seen: list[str] = []
+    accounts: list[Any] = []
 
-    async def _note(*_args: Any, **_kw: Any) -> Any:
+    def _note() -> None:
         account = scan_slots.ACCOUNT.get()
         seen.append(account.org if account is not None else "")
+        accounts.append(account)
+
+    async def _stop(*_args: Any, **_kw: Any) -> Any:
+        _note()
         raise LookupError
 
-    monkeypatch.setattr(handler, "_memory_search", _note)
-    monkeypatch.setattr(knowledge_search, "_knowledge_search", _note)
-    monkeypatch.setattr(session_search, "session_reach", _note)
+    async def _stop_the_fanout(*_args: Any, **_kw: Any) -> Any:
+        _note()
+        raise ValidationError("stop")  # a reviewed_only fan-out raises its memory leg's
+
+    async def _scope(*_args: Any) -> tuple[list[str], list[str]]:
+        return ["ns"], []
+
+    async def _readable(*_args: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(handler, "_memory_search", _stop)
+    monkeypatch.setattr(knowledge_search, "_knowledge_search", _stop)
+    monkeypatch.setattr(knowledge_search, "_run_search", _stop)
+    monkeypatch.setattr(session_search, "session_reach", _stop)
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", _stop_the_fanout)
+    monkeypatch.setattr(auth_fanout, "namespaces_to_search", _scope)
+    monkeypatch.setattr(authz, "row_reach", _readable)
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", "bound")
+
+    def _with_org(org: str, **fields: Any) -> Any:
+        return type("In", (), {"org": org, **fields})()
+
     with pytest.raises(LookupError):
-        await handler.handle_memory_search(type("In", (), {"org": "acme"})())  # type: ignore[arg-type]
+        await handler.handle_memory_search(_with_org("acme"))
     with pytest.raises(LookupError):
-        await knowledge_search.handle_knowledge_search(type("In", (), {"org": "beta"})())  # type: ignore[arg-type]
-    query = type("Q", (), {"org": "gamma", "mode": "hybrid", "namespaces": []})()
+        await knowledge_search.handle_knowledge_search(_with_org("beta"))
     with pytest.raises(LookupError):
-        await session_search.search(query)  # type: ignore[arg-type]
-    assert seen == ["acme", "beta", "gamma"]
+        await session_search.search(_with_org("gamma", mode="hybrid", namespaces=[]))
+    # memory.ask and the source passages search documents through run_checked_search.
+    request = type("Request", (), {"input": _with_org("delta")})()
+    with pytest.raises(LookupError):
+        await knowledge_search.run_checked_search(request, _with_org("delta", marked=False))
+    with pytest.raises(ValidationError):
+        await fanout.search_sections(
+            org="epsilon",
+            namespace="ns",
+            agent="a",
+            query="why",
+            top_k=5,
+            tags=[],
+            kinds_first=[],
+            namespace_scope="this",
+            recipe="",
+            bodies="full",
+            page="",
+            explain=False,
+            repo_namespace="",
+            tracker_plan=None,
+            reviewed_only=True,
+        )
+    # code.ask's enrichment searches the bound org on the asking org's slots, and drops a
+    # failed search. Inside the ask its first claim is refused rather than wait for a slot.
+    with tenant_slots.hold("zeta"):
+        await answers._inject_memory_context("why is it so", "zeta")
+    assert seen == ["acme", "beta", "gamma", "delta", "epsilon", "zeta"]
+    assert not accounts[-1].admitted
+
+
+async def test_a_context_pack_counts_its_sections_on_one_account(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app import context_pack
+
+    seen: list[Any] = []
+
+    async def _section(_st: Any) -> None:
+        seen.append(scan_slots.ACCOUNT.get())
+
+    monkeypatch.setattr(context_pack, "_pack_memories", _section)
+    monkeypatch.setattr(context_pack, "_pack_procedures", _section)
+    await context_pack.handle_context_pack(
+        ContextPackInput(
+            org="acme",
+            namespace="ns",
+            agent="a",
+            query="why",
+            only_sections=["memories", "procedures"],
+        )
+    )
+    assert len(seen) == 2
+    assert seen[0] is seen[1]
+    assert seen[0] is not None and seen[0].org == "acme"

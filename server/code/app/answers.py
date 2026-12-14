@@ -582,15 +582,17 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
         # not fill the bound org's share. The slot is held for the whole search, its model
         # calls included, as the search's own scans of the bound org run uncounted. Under
         # the Postgres authority the search's statements count on the asking org's scan
-        # slots instead, and hold one only while they run.
+        # slots instead, and hold one only while they run; the account is opened inside the
+        # request's count, so a first claim that finds no slot answers 429 and the
+        # enrichment is left out rather than waiting.
         # The bound namespace only, whatever the deployment's default scope: an excerpt
         # of the caller's other namespaces would reach every reader of the code cache.
         # Nothing an instruction file carries is left out: Loom's model reads these
         # excerpts, and the cached answer serves requests from any repository.
         with (
             tenant_slots.vector_scan(asking_org),
-            tenant_slots.uncounted(),
             scan_slots.counting(asking_org),
+            tenant_slots.uncounted(),
             without_request_repo(),
         ):
             out = await handle_memory_search(

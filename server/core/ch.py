@@ -872,8 +872,8 @@ def statement_settings(
     changes which rows the statement returns. A statement of a coordination
     session carries none of them: a proof is never queued behind the reads of
     a class above its caller's. A read counted under an org's scan slot
-    (`server.core.scan_slots`) runs at most on the slot's `max_threads` and
-    ends inside the slot's hold."""
+    (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
+    inside the slot's hold and is sent read-only, as in `stops_when_cut()`."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -911,8 +911,10 @@ def statement_settings(
     counted = scan_slots.running()
     if counted is not None:
         # The slot's pin and its hold bound every statement it counts, whatever the
-        # statement or its traffic class asked for.
+        # statement or its traffic class asked for. Read-only, so ClickHouse stops a
+        # statement its search cut rather than run it on past the permit it gave back.
         _lower(out, {"max_threads": counted.threads, "max_execution_time": class_timeout_s(cls)})
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if cls == "read" and session is None and _stops_when_cut_var.get():
         out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:

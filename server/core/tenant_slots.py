@@ -32,7 +32,8 @@ it run uncounted.
 Under the Postgres authority an org's search statements are counted across the cell instead
 (`server.core.scan_slots`): `vector_scan` and `check_vector_scan` count and refuse nothing,
 and `admit_vector_scans` only marks the request admitted, so a later claim of its scans
-waits for a slot rather than answering 429."""
+waits for a slot rather than answering 429. A search outside a request is counted there too,
+and its claims wait for a slot in the same way (`admitted`)."""
 
 from __future__ import annotations
 
@@ -349,9 +350,11 @@ def admit_vector_scans(org: str) -> None:
 
 
 def admitted(org: str) -> bool:
-    """Whether the running request's scans of `org` were admitted."""
+    """Whether a claim of `org`'s scan slots (`server.core.scan_slots`) waits for a slot
+    rather than answer 429: the running request's scans of `org` were admitted, or no request
+    runs (a worker's search, which has no caller to answer)."""
     scans = _request_scans()
-    return scans is not None and org in scans.admitted
+    return scans is None or org in scans.admitted
 
 
 @contextmanager
@@ -360,7 +363,8 @@ def vector_scan(org: str) -> Iterator[None]:
     running takes one of `org`'s slots, the last to end gives it back. A scan outside a
     request (a worker's, or after the request ended) runs uncapped; inside an outer request
     it counts on the outer one. RateLimitedError (429 RATE_LIMITED) when it is the request's
-    first scan of the org and the org's share is all in use."""
+    first scan of the org and the org's share is all in use. Under the Postgres authority
+    nothing is counted here (`server.core.scan_slots` counts the search's statements)."""
     scans = _request_scans()
     if scans is None or not org or pg.enabled():
         yield

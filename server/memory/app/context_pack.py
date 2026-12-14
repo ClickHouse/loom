@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import bm25, request_work
+from server.core import bm25, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
@@ -2333,7 +2333,10 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     )
     with private_work() if plan.marked else nullcontext():
         _start_out_of_date(st)
-        stack, direct = await _gather_sections(st, request, plan, until)
+        # Under the Postgres authority the sections' ClickHouse reads count on one scan slot
+        # of the org for the whole pack, not one a search section.
+        with scan_slots.counting(input.org):
+            stack, direct = await _gather_sections(st, request, plan, until)
         # Resolved once, before any render: the renders run on clones and never wait. The
         # read ran beside the sections, so it is done here in the normal case.
         st.out_of_date_slot = await st.slot_result()
