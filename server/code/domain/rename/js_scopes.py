@@ -17,7 +17,9 @@ literal binds in that body's scope under a space no read finds: only a receiver 
 it. A JavaScript `export * from` re-exports its module's names and binds none in the
 file (`facts.star_binds`). CommonJS (`require`, `module.exports`, `exports.X`) and a
 dynamic `import()`, with the parameters of its `.then` callback, are `commonjs` sites,
-which the plan leaves to the agent.
+which the plan leaves to the agent. An ambient module or an augmentation
+(`declare module "./m" {}`, `declare global {}`) merges its declarations into bindings
+outside the file, so its file is read as one a `with` makes dynamic.
 """
 
 from __future__ import annotations
@@ -153,7 +155,8 @@ _OTHER_TYPES = frozenset(
     " lexical_declaration variable_declaration formal_parameters arrow_function"
     " assignment_expression pair enum_body enum_assignment private_property_identifier"
     " binary_expression call_expression new_expression member_expression import arguments"
-    " this super with_statement union_type literal_type null undefined type_arguments".split()
+    " this super with_statement union_type literal_type null undefined type_arguments"
+    " ambient_declaration".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     _FUNCTIONS,
@@ -184,7 +187,7 @@ TS_ONLY = frozenset(
     " extends_type_clause type_alias_declaration enum_declaration enum_body"
     " enum_assignment internal_module module required_parameter optional_parameter"
     " import_require_clause non_null_expression as_expression satisfies_expression"
-    " type_arguments".split()
+    " type_arguments ambient_declaration".split()
 )
 TS_ONLY_FIELDS = frozenset({"module", "type", "type_parameters"})
 JS_ONLY = frozenset({"field_definition"})
@@ -322,8 +325,10 @@ def _hoisted(node: Any) -> bool:
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
     """What a scope node says about its scope: a class's, an interface's or an enum's
     name and bases, a function's or method's name and `this` receiver, an object
-    literal's name (the variable or key it is the value of), a namespace's name, and for
-    the program, whether a `with` or a direct `eval` may bind names no token shows."""
+    literal's name (the variable or key it is the value of), a namespace's name; for the
+    program, whether a `with` or a direct `eval` may bind names no token shows, and for
+    an ambient module or an augmentation, that its declarations merge into bindings no
+    fact of the file reads (`_augments`): either makes every occurrence a site."""
     t, kind = node.type, _kind(node)
     if t == "program":
         return ScopeInfo("module", dynamic=_dynamic(node, source))
@@ -343,11 +348,21 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
         return ScopeInfo("object", owner=_object_name(node))
     if t in _NAMESPACES:
         name = node.child_by_field_name("name")
-        return ScopeInfo(
-            "block", owner=name if name is not None and name.type == "identifier" else None
-        )
+        owner = name if name is not None and name.type == "identifier" else None
+        return ScopeInfo("block", owner=owner, dynamic=_augments(node))
     assert kind is not None
-    return ScopeInfo(kind)
+    return ScopeInfo(kind, dynamic=_augments(node))
+
+
+def _augments(node: Any) -> bool:
+    """Whether a scope node declares into bindings outside its file: an ambient module or
+    a module augmentation (`declare module "./m" { interface Foo {} }` merges into the
+    `Foo` that `./m` exports), or a global augmentation (`declare global {}`)."""
+    if node.type == "module":
+        name = node.child_by_field_name("name")
+        return name is not None and name.type == "string"
+    # a block is never the tree's root
+    return bool(node.type == "statement_block" and node.parent.type == "ambient_declaration")
 
 
 def _class_name(node: Any) -> Any:

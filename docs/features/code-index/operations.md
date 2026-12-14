@@ -1003,7 +1003,9 @@ parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that
 the definition is listed as an unresolved site and never edited. In TypeScript and
 JavaScript, a name the plan cannot prove is another binding is a site too: a free name, a
 member read through a value whose type it does not read, a property an object literal
-names after a member, or `{ name }` in an assignment's pattern.
+names after a member, `{ name }` in an assignment's pattern, or any name in a file with a
+`declare module "name"` or `declare global` block, whose declarations merge into bindings
+outside the file.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

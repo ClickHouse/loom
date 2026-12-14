@@ -43,12 +43,12 @@ from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.rename import assemble
 from server.code.domain.rename.assemble import OWNER_KINDS, RENAME_GRAMMARS, RENAME_KINDS, Reads
 from server.code.domain.rename.bind import Placement, place
-from server.code.domain.rename.conflicts import module_definers
 from server.code.domain.rename.facts import (
     COMPONENT_SUFFIXES,
     SCRIPT_GRAMMARS,
     FileFacts,
     failed_facts,
+    is_script,
 )
 from server.code.domain.rename.index_facts import Def, IndexFacts
 from server.code.domain.rename.limits import (
@@ -475,7 +475,7 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
     edges and live paths alone, and reads no manifest."""
     req = b.req
     live = frozenset(await req.repo.live_path_set(req.org, req.ns))
-    if b.t.grammar != "python":
+    if is_script(b.t.grammar):
         return live, None
     manifests = layout_manifests(live)
     with code_span("rename.layout"):
@@ -770,16 +770,17 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     """The module set of the old name (a member target: of its owner) and the resolver it
     was built with, reading the files it follows up to MODULE_ROUNDS times; a file still
     asked for after that is followed and not read, so the imports through it are
-    unbound. A module target's rounds follow the files that star-import a file of its set
-    too, which its shadowing check reads (`_star_importers`)."""
+    unbound. A module target's rounds follow too what its shadowing check reads: the
+    files that star-import a file of its set (`_star_importers`), and the modules the
+    `export *` lines of a JavaScript barrel or file of the set reach, whether or not the
+    index defines the new name there (`module_set(barrels=True)`)."""
     if placed.scope == "nested":
         ix = b.index()
         return _NO_MODULES, resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     member = placed.scope == "member"
     name = placed.owner if member else b.t.info.old_name
     decls = placed.owner_decls if member else placed.decls
-    # a barrel's other `export *` may reach a module of the new name (`conflicts`)
-    barrels = placed.scope == "module" and bool(module_definers(b.index()))
+    barrels = not member
     followed: set[str] = set()
     with code_span("rename.modules"):
         for _ in range(MODULE_ROUNDS):

@@ -51,8 +51,6 @@ _SEEN_BY = {
     "type": frozenset({"", "type"}),
     "value": frozenset({"", "value"}),
 }
-# The grammars whose star imports bind names in the importing module.
-_STAR_BINDS = frozenset({"python"})
 # TypeScript and JavaScript: the grammars whose names cross into each other's files, and
 # the component files whose script may import or re-export them, which no plan parses.
 SCRIPT_GRAMMARS = frozenset({"typescript", "tsx", "javascript"})
@@ -87,8 +85,10 @@ class Scope:
     receiver: str  # a method's first parameter ('self', 'cls'); '' otherwise
     arrow: bool  # JS arrow function: `this` passes through
     # names bound by computed ones: JS `with` or a direct `eval(` inside; the module of a
-    # Python file whose code may bind any name so (`py_scopes._dynamic`). Either makes
-    # every occurrence in its file but one in a comment a site.
+    # Python file whose code may bind any name so (`py_scopes._dynamic`); or names that
+    # merge into bindings outside the file: a TypeScript ambient module or augmentation
+    # (`js_scopes._augments`). Each makes every occurrence in its file but one in a
+    # comment a site.
     dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
@@ -473,13 +473,15 @@ class _Walk:
                     found.append(got)
                     skip |= {got}
                 found.append(got)
-            free = (bool(star_specs) and self.grammar in _STAR_BINDS) or name in self.lang.BUILTINS
+            free = (bool(star_specs) and not is_script(self.grammar)) or name in self.lang.BUILTINS
             also = (v for v in found[1:] if v != found[0] and (v >= 0 or free))
             return found[0], tuple(dict.fromkeys(also))
 
         newlines = [m.start() for m in re.finditer(b"\n", self.source)]
-        roots = self.lang.space("ref", None)  # a receiver's root is a value
-        occs = tuple(_occ(r, i, var_at, read, newlines, unread, roots) for i, r in enumerate(raws))
+        root_space = self.lang.space("ref", None)  # a receiver's root is a value
+        occs = tuple(
+            _occ(r, i, var_at, read, newlines, unread, root_space) for i, r in enumerate(raws)
+        )
         return FileFacts(
             path=path,
             blob=blob,
@@ -586,9 +588,9 @@ def _occ(
     read: Callable[[str, int, int, bool, int, str], tuple[int, tuple[int, ...]]],
     newlines: list[int],
     unread: frozenset[str],
-    roots: str,
+    root_space: str,
 ) -> Occ:
-    """The occurrence `r`, the `i`th by position; a receiver's root read in `roots`."""
+    """The occurrence `r`, the `i`th by position; a receiver's root read in `root_space`."""
     line = bisect.bisect_right(newlines, r.b0) + 1
     col = r.b0 - (newlines[line - 2] + 1 if line > 1 else 0)
     var, receiver_var = -1, -1
@@ -603,7 +605,7 @@ def _occ(
     if root in unread:
         receiver_var = ROOT_UNREAD
     elif root:
-        got, others = read(root, r.scope, r.b0, r.annotation, r.loop_end, roots)
+        got, others = read(root, r.scope, r.b0, r.annotation, r.loop_end, root_space)
         receiver_var, also = (
             got if got >= 0 else ROOT_FREE,
             tuple(v if v >= 0 else ROOT_FREE for v in others),
@@ -653,7 +655,7 @@ def lookup_chain(scopes: Sequence[Scope], scope: int, grammar: str) -> list[Scop
     nested in it, except to the annotation scopes directly inside it (PEP 695). A
     TypeScript or JavaScript class body binds its members, which no read finds, and a
     class expression's name, which the whole body sees."""
-    if grammar != "python":
+    if is_script(grammar):
         return chain(scopes, scope)
     out = []
     sees_class = True  # every scope before is an annotation scope
@@ -682,7 +684,7 @@ def method_of(ff: FileFacts, o: Occ) -> Scope | None:
         if s.receiver:
             if s.receiver != o.receiver:
                 return None
-            if ff.grammar != "python":
+            if is_script(ff.grammar):
                 return s
             v = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
             return s if v is not None and v.scope == s.id and v.kinds == ("param",) else None
@@ -716,14 +718,20 @@ def lexical(v: Variable) -> bool:
     return "member" not in v.kinds
 
 
+def is_script(grammar: str) -> bool:
+    """Whether `grammar` is TypeScript's or JavaScript's (`SCRIPT_GRAMMARS`); a rename
+    plan's other grammar is Python's."""
+    return grammar in SCRIPT_GRAMMARS
+
+
 def exports_by_name(ff: FileFacts) -> bool:
     """Whether `ff`'s module exports only what an `export` names, one binding per name: a
     TypeScript or JavaScript module. A Python module exports every module-level binding."""
-    return ff.grammar != "python"
+    return is_script(ff.grammar)
 
 
 def star_binds(ff: FileFacts) -> tuple[str, ...]:
     """The star imports that may bind any name at `ff`'s module scope: Python's
     `from m import *`. A JavaScript `export * from` re-exports its module's names and
     binds none in the file."""
-    return ff.star_specs if ff.grammar in _STAR_BINDS else ()
+    return () if is_script(ff.grammar) else ff.star_specs

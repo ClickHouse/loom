@@ -379,6 +379,14 @@ NESTED = 'export * from "./m";\nexport * from "./services";\n'
             {"src/index.ts": 'export * from "./m";\nexport * from "./other";\n'},
             [("src/index.ts", 0)],
         ),
+        # ... or star-exports a package, which may export it whatever the index holds, as
+        # may a package a file of the set star-exports
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport * from "@mui/material";\n'},
+            [("src/index.ts", 0)],
+        ),
+        ('export class Foo {}\nexport * from "pkg";\n', {}, [("src/m.ts", 0)]),
         # ... or one through a barrel the facts read, or one they did not read while the
         # index defines the new name
         (

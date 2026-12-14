@@ -33,7 +33,6 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     ROOT_FREE,
     ROOT_UNREAD,
-    SCRIPT_GRAMMARS,
     Bindings,
     FileFacts,
     Occ,
@@ -43,6 +42,7 @@ from server.code.domain.rename.facts import (
     chain,
     class_of,
     function_of,
+    is_script,
     lexical,
     lookup_chain,
     method_of,
@@ -197,9 +197,9 @@ class Sites:
 
 
 def _owners(ff: FileFacts, scope: int) -> list[str]:
-    """The names of the classes, functions and object literals around `scope`, outermost
-    first; '' for one without a name (an arrow function, a class or object literal no
-    variable holds), which no qualified name matches, and a namespace's name."""
+    """The names of the classes, functions, object literals and namespaces around
+    `scope`, outermost first; '' for an unnamed function, class or object literal, which
+    no qualified name matches."""
     return [
         s.owner
         for s in reversed(chain(ff.scopes, scope))
@@ -627,10 +627,11 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     atomic site, or with any site on a read that may be of a target variable, keeps none
     of its edits, since a partly renamed file neither parses nor resolves. In a file
     whose names computed ones may bind (`Scope.dynamic`: `exec`, `setattr`, `locals()`,
-    a `__dict__`), any binding or read of the name may be the target's or another's, and
-    every occurrence but one in a comment is the agent's (`dynamic_scope`), a string too,
-    since `exec` and `eval` run one as code; only its definition file names a nested
-    target."""
+    a `__dict__`), or whose TypeScript ambient module or augmentation declares into
+    bindings outside the file, any binding or read of the name may be the target's or
+    another's, and every occurrence but one in a comment is the agent's
+    (`dynamic_scope`), a string too, since `exec` and `eval` run one as code; only its
+    definition file names a nested target."""
     p, ff = f.plan, f.ff
     dynamic = any(s.dynamic for s in ff.scopes) and p.can_name(f.path)
     edits: list[Edit] = []
@@ -710,7 +711,7 @@ def _classified(f: _File, i: int, o: Occ) -> Verdict:
     if got[0] == EDIT:
         return certain(f, i, o) or ((EDIT, f"{o.name}: {p.new}") if o.role in _KEYED else got)
     scope = p.place.scope
-    if got == _OTHER and scope in _UNPROVEN and f.ff.grammar in SCRIPT_GRAMMARS:
+    if got == _OTHER and scope in _UNPROVEN and is_script(f.ff.grammar):
         return got if _proven_other(f, o) else (SITE, _UNPROVEN[scope])
     return got
 
@@ -736,26 +737,29 @@ def _proven_other(f: _File, o: Occ) -> bool:
 
 def _no_module(f: _File, o: Occ) -> bool:
     """Whether the receiver of `o`, a member read the module classifier found reads no
-    module of the set, is proven no module: `this` in a method, its class's object; a
-    variable read by its own name and typed by its annotation or a `new`; an import of a
-    package; or a namespace import read by its own name, whose module the set read and
-    holds outside it (one it did not read is an unbound site already). Any other root may
-    hold a module of the set: a parameter or an untyped variable (`const api = m`), an
-    object's member (`s.m.Foo`), or what a call returns (`wrap().Foo`)."""
+    module of the set, is proven no module: `this` in a method, its class's object; or,
+    read by its own name, a variable typed by its annotation or a `new`, a package's
+    import, or a namespace import whose module the set read and holds outside it (one it
+    did not read is an unbound site already). Any other receiver may hold a module of the
+    set: a parameter or an untyped variable (`const api = m`), an object's member
+    (`s.m.Foo`), or what a call returns (`wrap().Foo`), a package's call too
+    (`lib.wrap(m).Foo`)."""
     if method_of(f.ff, o) is not None:
         return True
     if o.receiver_var < 0:
         return False
     v = f.ff.variables[o.receiver_var]
-    if o.receiver == v.name and v.value_type:
+    if o.receiver != v.name:
+        return False
+    if v.value_type:
         return True
     p = f.plan
     return (
         bool(v.imports)
         and imported_only(v)
         and all(
-            p.resolve(f.path, imp.module_spec, f.ff.grammar).kind == "external"
-            or (imp.kind == "namespace_import" and o.receiver == v.name)
+            imp.kind == "namespace_import"
+            or p.resolve(f.path, imp.module_spec, f.ff.grammar).kind == "external"
             for imp in v.imports
         )
     )
@@ -934,7 +938,7 @@ _CONSTANT_KINDS = frozenset(
 
 
 def _constant(ff: FileFacts, v: Variable) -> bool:
-    return ff.grammar != "python" and _CONSTANT_KINDS.issuperset(v.kinds)
+    return is_script(ff.grammar) and _CONSTANT_KINDS.issuperset(v.kinds)
 
 
 def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | None:
@@ -1205,7 +1209,7 @@ def _keyword(f: _File, i: int, o: Occ) -> Verdict:
     callee = o.receiver.rsplit(".", 2)
     if callee[-2:] == ["patch", "multiple"]:
         return SITE, "name_in_string"
-    field_target = f.plan.place.kind in _FIELD_KINDS and f.ff.grammar == "python"
+    field_target = f.plan.place.kind in _FIELD_KINDS and not is_script(f.ff.grammar)
     if field_target and f.plan.place.scope == "member":
         return SITE, "keyword_argument"
     return _OTHER

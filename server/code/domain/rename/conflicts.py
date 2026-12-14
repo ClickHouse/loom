@@ -54,14 +54,14 @@ def shadowing(
     or not it keeps edits, a binding or a free read of the new name, which the star
     import would then supply, and in a JavaScript barrel, an export of it
     (`_star_taken`); in such a barrel with another `export *`, or in a JavaScript file of
-    the set that keeps edits and has an `export *`, one that reaches a module exporting
-    the new name (`_star_walks`, `_other_stars`); for a member target, a member of that
-    name in the owner's class family or in another base of one of its subclasses; and
-    for a fixture target, each fixture of that name in the repository (`_fixtures`).
-    `modules` is the module set `bind` read, and `resolve` the resolver it was built
-    with. `facts` must hold every file that star-imports a file of the set, those that
-    never name the old name included, parsed for the new name: the handler adds them
-    from the index's include edges into the set's files."""
+    the set that keeps edits and has an `export *`, one that reaches a package or a
+    module exporting the new name (`_star_walks`, `_other_stars`); for a member target, a
+    member of that name in the owner's class family or in another base of one of its
+    subclasses; and for a fixture target, each fixture of that name in the repository
+    (`_fixtures`). `modules` is the module set `bind` read, and `resolve` the resolver it
+    was built with. `facts` must hold every file that star-imports a file of the set,
+    those that never name the old name included, parsed for the new name: the handler
+    adds them from the index's include edges into the set's files."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]
@@ -148,7 +148,7 @@ def _exported_as(ff: FileFacts, new: str) -> list[int]:
     return _module_bindings(ff, new) + [o.line for o in ff.occs if _exports(o, new)]
 
 
-def module_definers(ix: IndexFacts) -> frozenset[str]:
+def _module_definers(ix: IndexFacts) -> frozenset[str]:
     """The files the index defines the new name in at module level that a barrel's
     `export *` may reach: TypeScript and JavaScript modules, and the component files
     whose script one may re-export. Another language's definition is no module's export."""
@@ -214,18 +214,18 @@ def _other_stars(
     then exports neither; in a file of the set, the renamed target's explicit export
     takes over every import of the name through the file. A module exports it when the
     index defines it there at module level, or its facts bind or export it
-    (`_exported_as`); while the index defines it at module level outside the set, so may
-    a module the facts did not read, which the module set asks for
-    (`module_set(barrels=True)`), or one an `export *` may name that no include is sure
-    to be (`Resolved` unbound). The statement's line is not read, so the file is the
-    site."""
-    defines = module_definers(ix) - modules.paths
+    (`_exported_as`); a package may, whatever the index holds; and while the index
+    defines it at module level outside the set, so may a module the facts did not read
+    (the module set asks for each, `module_set(barrels=True)`, up to MAX_FOLLOW), or one
+    an `export *` may name that no include is sure to be (`Resolved` unbound). The
+    statement's line is not read, so the file is the site."""
+    defines = _module_definers(ix) - modules.paths
     seen = {path, *modules.paths}
     todo = [path]
     while todo:
         holder = facts[todo.pop()]
         for r in (resolve(holder.path, s, holder.grammar) for s in holder.star_specs):
-            if r.kind == "unbound" and defines:
+            if r.kind == "external" or (r.kind == "unbound" and defines):
                 return [(path, 0)]
             if r.kind != "path" or r.path in seen:
                 continue

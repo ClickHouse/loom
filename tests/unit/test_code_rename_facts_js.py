@@ -482,6 +482,9 @@ def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
         ("const api = m;\napi.Foo();\n", "unbound_import"),
         ("const s = { m };\ns.m.Foo();\n", "unbound_import"),
         ("function run(x) {\n  x.Foo();\n}\nrun(m);\n", "unbound_import"),
+        # what a call returns, whatever its root: a package's import proves only itself
+        ('import { vi } from "vitest";\nvi.mocked(m).Foo;\n', "unbound_import"),
+        ('import * as lib from "lib";\nlib.wrap(m).Foo;\n', "unbound_import"),
         # a typed root, a package's import, and a namespace import of a module the set
         # read and holds outside it
         ("const b = new Map();\nb.Foo;\n", ""),
@@ -537,6 +540,24 @@ def test_commonjs_and_a_dynamic_scope_are_the_agents() -> None:
         ("src/b.js", 1): "dynamic_scope",
         ("src/routes.ts", 1): "commonjs_module",
         ("src/routes.ts", 2): "commonjs_module",
+    }
+
+
+def test_an_augmentation_is_the_agents() -> None:
+    """`declare module "./models"` merges its `interface Foo` into the Foo the module
+    exports, and `declare global` into a global one: no fact reads either merge, so every
+    occurrence in such a file is a site, whatever its scope binds."""
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/plugin.ts": (
+            'import "./models";\ndeclare module "./models" {\n  interface Foo { extra: string }\n}\n'
+        ),
+        "src/global.ts": "export {};\ndeclare global {\n  interface Foo { y: number }\n}\n",
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/plugin.ts", 3): "dynamic_scope",
+        ("src/global.ts", 3): "dynamic_scope",
     }
 
 

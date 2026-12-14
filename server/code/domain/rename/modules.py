@@ -47,6 +47,7 @@ from server.code.domain.rename.facts import (
     Occ,
     Variable,
     exports_by_name,
+    is_script,
     star_binds,
 )
 from server.code.domain.rename.limits import MAX_FOLLOW
@@ -351,7 +352,7 @@ def _through(v: Variable, receiver: str, grammar: str) -> list[tuple[str, list[s
     if root != v.name or not DOTTED_NAME.fullmatch(receiver):
         return []
     tail = rest.split(".") if rest else []
-    if grammar != "python":
+    if is_script(grammar):
         found = [imp.module_spec for imp in v.imports if imp.kind == "namespace_import"]
         return [] if tail else [(spec, []) for spec in found]
     out = []
@@ -644,7 +645,7 @@ def _reexports(ff: FileFacts, v: Variable) -> bool:
     """Whether an import of `ff`'s module reaches its variable `v`: a Python module-level
     binding always does, a JavaScript one when an `export` names it under its own name."""
     return v.scope == 0 and (
-        ff.grammar == "python"
+        not exports_by_name(ff)
         or any(o.role == "export_spec" and o.var == v.id and not o.spec for o in ff.occs)
     )
 
@@ -773,7 +774,7 @@ def _getattr_only(
     has no star import and has no submodule of the name: the read then finds the
     module's `__getattr__` (PEP 562), which may return the target, or fails. A
     JavaScript module has none."""
-    return ff.grammar == "python" and any(
+    return not is_script(ff.grammar) and any(
         r.kind == "path"
         and not _may_export(name, r, facts)
         and resolve(path, join_spec(spec, name), ff.grammar).kind != "path"

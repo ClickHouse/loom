@@ -1229,15 +1229,18 @@ nothing but its cache rows; the agent applies the diff.
   is lost, and so is a declaration file whose JavaScript twin is lost, since its
   importers run that file. In these files an occurrence is no use of the target only
   when scope resolution binds it to another declaration or its receiver is proven to be
-  something else: `this` in a method, a variable typed by its annotation or a `new`, an
-  import of a package, or a namespace import of a module the plan read outside the set.
-  A free name, a member read through any other value (a parameter, an untyped variable,
-  an object's member, what a call returns), an object literal's property, method or
-  accessor of a member's name, and an assignment pattern's `{ Foo }` are sites. A
-  namespace import (`import * as m`) is the one binding whose members (`m.Foo`,
-  `const { Foo } = m`) the plan renames; a member read through another import of a
-  repository module, or past a namespace import's own member (`m.ns.Foo`), may be an
-  `export * as` namespace and is left to the agent. `require`, `exports`,
+  something else: `this` in a method, or, read by its own name, a variable typed by its
+  annotation or a `new`, a package's import, or a namespace import of a module the plan
+  read outside the set. A free name, a member read through any other value (a
+  parameter, an untyped variable, an object's member, what any call returns), an object
+  literal's property, method or accessor of a member's name, and an assignment
+  pattern's `{ Foo }` are sites, and so is every occurrence in a file with an ambient
+  module or an augmentation (`declare module "./m" {}`, `declare global {}`), whose
+  declarations merge into bindings outside it. A namespace import (`import * as m`) is
+  the one binding whose members (`m.Foo`, `const { Foo } = m`) the plan renames; a
+  member read through another import of a repository module, or past a namespace
+  import's own member (`m.ns.Foo`), may be an `export * as` namespace and is left to
+  the agent. `require`, `exports`,
   `module.exports` and a dynamic `import()`, the parameter of its `.then` callback
   included, are not bound: their sites are `commonjs_module`, left to the agent. A
   class member binds through `this` in the class's methods, field initializers and
@@ -1246,13 +1249,15 @@ nothing but its cache rows; the agent applies the diff.
   module-level target, the rounds read each file whose include edges reach a file of
   the set and whose text at `as_of` holds an `export *` line (one `git grep -E` of the
   TypeScript, JavaScript and component files per commit), whether or not it names the
-  old name; one the plan cannot read is a `star_import` site. A barrel whose other
-  `export *` reaches a module of the new name, through the nested barrels the plan reads,
-  is a shadowing conflict, and so is a file of the set that keeps edits and has an
-  `export *` that does: an explicit export beats `export *`, so its renamed export would
-  take over every import of the new name through it. While the index defines the new name
-  at module level in a TypeScript, JavaScript or component file (`.vue`, `.svelte`,
-  `.astro`, `.mdx`), so is one that reaches a module the plan could not read or resolve.
+  old name; one the plan cannot read is a `star_import` site. The rounds also read the
+  modules the `export *` lines of a barrel or a file of the set reach outside the set,
+  through nested barrels. A barrel whose other `export *` reaches a package, or a module
+  that defines or exports the new name, is a shadowing conflict, and so is a file of the
+  set that keeps edits and has an `export *` that does: an explicit export beats
+  `export *`, so its renamed export would take over every import of the new name
+  through it. While the index defines the new name at module level in a TypeScript,
+  JavaScript or component file (`.vue`, `.svelte`, `.astro`, `.mdx`), so is one that
+  reaches a module the plan could not read or resolve.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

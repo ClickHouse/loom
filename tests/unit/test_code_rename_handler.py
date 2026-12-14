@@ -1158,9 +1158,8 @@ def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel
 def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
     world: World, monkeypatch: pytest.MonkeyPatch, defines: str, verdict: str
 ) -> None:
-    """While the index defines the new name, the plan reads the modules a barrel's other
-    `export *` reaches, a nested barrel's included: one that defines the new name makes
-    the barrel export it ambiguously."""
+    """The plan reads the modules a barrel's other `export *` reaches, a nested barrel's
+    included: one that defines the new name makes the barrel export it ambiguously."""
     _add(
         world,
         {
@@ -1187,6 +1186,28 @@ def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
         assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
     else:
         _apply(world, out.diff)
+
+
+def test_a_barrels_other_export_star_is_read_where_the_index_defines_no_new_name(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Widget -> Gadget: the index defines Gadget nowhere, yet the module the barrel's
+    other `export *` reaches re-exports a package's binding under it, which the plan
+    reads, so the barrel would export Gadget ambiguously."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./x";\n',
+            "src/x.ts": b'export { Thing as Gadget } from "pkg";\n',
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
 
 
 def test_a_barrel_no_candidate_imports_through_is_read_for_its_other_export_star(
