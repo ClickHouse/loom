@@ -12,9 +12,10 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from server.core import lease_writes, rmt_carry
+from server.core import lease_writes, pg, rmt_carry
 from server.core.errors import BackendUnavailableError
 from server.observability.budget_notifications import BudgetWarning
+from server.settings import settings
 from server.tasks.app import budget_notifications as alerts
 from server.tasks.store import budget_notifications as store
 
@@ -385,3 +386,116 @@ async def test_cancel_before_first_turn_cleans_the_delivery_slot(warning: Budget
     await asyncio.gather(task, return_exceptions=True)
     assert alerts.event_id(warning) not in alerts._pending
     assert warning.org not in alerts._serial
+
+
+class _Claims:
+    """loom.budget_warning_claims in memory: the arguments of each claimed row. A claim
+    and its release pass the same arguments."""
+
+    def __init__(self) -> None:
+        self.rows: set[tuple[Any, ...]] = set()
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        assert "INSERT INTO loom.budget_warning_claims" in sql
+        if args in self.rows:
+            return None
+        self.rows.add(args)
+        return 1
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        assert "DELETE FROM loom.budget_warning_claims" in sql
+        self.rows.discard(args)
+        return "DELETE 1"
+
+
+@pytest.fixture
+def claims(monkeypatch: pytest.MonkeyPatch) -> _Claims:
+    fake = _Claims()
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg, "fetchval", fake.fetchval)
+    monkeypatch.setattr(pg, "execute", fake.execute)
+    return fake
+
+
+async def test_two_senders_past_an_expired_writer_lease_send_one_warning(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    """Under Postgres, two processes that both hold the writer lease (one took it over
+    once the other's expired) and both find no stored event send one warning: one claim
+    row admits one sender."""
+    sent = await asyncio.gather(alerts.deliver(warning), alerts.deliver(warning))
+    assert sorted(sent) == [False, True]
+    delivery["insert"].assert_awaited_once()
+    delivery["exists"].assert_not_awaited()
+    assert len(claims.rows) == 1
+    # The next day is another window.
+    assert await alerts.deliver(replace(warning, observed_at=warning.observed_at + 86400))
+
+
+@pytest.mark.parametrize("refusal", ["inbox", "erasure"])
+async def test_a_refused_warning_takes_no_claim(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims, refusal: str
+) -> None:
+    if refusal == "inbox":
+        delivery["inbox"].return_value = None
+    else:
+        delivery["erasures"].return_value = [{"scope_type": "user_id", "scope_value": "x"}]
+    assert not await alerts.deliver(warning)
+    assert not claims.rows
+
+
+async def test_a_send_an_erasure_withdrew_gives_the_claim_back(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    erased = [{"scope_type": "user_id", "scope_value": "alice"}]
+    delivery["erasures"].side_effect = [[], erased, [], []]
+    assert not await alerts.deliver(warning)
+    delivery["remove"].assert_awaited_once()
+    assert not claims.rows
+    # Once the erasure has ended, a later check sends the warning.
+    assert await alerts.deliver(warning)
+    assert len(claims.rows) == 1
+
+
+@pytest.mark.parametrize("failing", ["insert", "version"])
+async def test_a_failed_send_gives_the_claim_back(
+    warning: BudgetWarning,
+    delivery: dict[str, Any],
+    claims: _Claims,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: str,
+) -> None:
+    error = RuntimeError("reply lost")
+    if failing == "insert":
+        delivery["insert"].side_effect = error
+    else:
+        monkeypatch.setattr(alerts.repo, "server_version", AsyncMock(side_effect=error))
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await alerts.deliver(warning)
+    assert not claims.rows
+
+
+async def test_an_event_stored_before_the_claim_keeps_it(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    """The insert found another row of the event (an earlier send that landed late):
+    the warning is stored, so the claim stays and no later check sends it."""
+    delivery["insert"].return_value = False
+    assert not await alerts.deliver(warning)
+    assert len(claims.rows) == 1
+    delivery["insert"].return_value = True
+    assert not await alerts.deliver(warning)
+    delivery["insert"].assert_awaited_once()
+
+
+async def test_clickhouse_only_reads_the_stored_event_and_never_postgres(
+    warning: BudgetWarning, delivery: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse = AsyncMock(side_effect=AssertionError("ClickHouse-only reached Postgres"))
+    monkeypatch.setattr(pg, "fetchval", refuse)
+    monkeypatch.setattr(pg, "execute", refuse)
+    assert await alerts.deliver(warning)
+    delivery["exists"].assert_awaited_once()
+    delivery["exists"].return_value = {1}
+    assert not await alerts.deliver(warning)
+    refuse.assert_not_awaited()

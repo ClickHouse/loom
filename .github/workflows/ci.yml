@@ -1711,6 +1711,7 @@ jobs:
           tests/integration/test_org_directory_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py
+          tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_pg_journal_partitions.py

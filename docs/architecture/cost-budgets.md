@@ -114,10 +114,19 @@ Point checks and status polls schedule bounded background warnings through the e
 task event stream, with at most 32 pending deliveries per process. Deliveries for one
 org run serially within the process so a namespace and user warning do not compete
 with each other. There is no discovery worker. The event ID includes org, namespace, inbox, selected user, cap, warning share
-and UTC day. A distributed claim and strongly consistent event read serialize the
-check and insert; a deduplication token plus readback handles an uncertain retry. A
-process keeps, for a day, the event IDs it found stored or wrote, and schedules no
-delivery for them again. Notification failures cannot change a cap verdict.
+and UTC day. With ClickHouse alone, the org's warning-writer lease and a strongly
+consistent event read serialize the check and insert. Under the Postgres authority a
+claim row decides the sender instead of the event read: of the processes that reach the
+send, the one whose `INSERT … ON CONFLICT DO NOTHING RETURNING` into
+`loom.budget_warning_claims` returns a row inserts the event. The key is the org, the
+UTC day and the event ID. The lease alone could not decide it: a holder whose lease
+expired before its insert landed, and the process that took the lease over, can both
+read no event. A send that fails or that an erasure withdraws deletes its claim, so a
+later check sends the warning; a process that stops between its claim and its send
+leaves that day's warning unsent. Each claim deletes its org's claims from before the
+previous day. In both modes a deduplication token plus readback handles an uncertain
+retry. A process keeps, for a day, the event IDs it found stored or wrote, and schedules
+no delivery for them again. Notification failures cannot change a cap verdict.
 
 User warning payloads carry the selected user, cap and warning share, with
 `spent_24h_usd: null`. This applies to the inbox, polling, streams and webhook, even
@@ -132,14 +141,15 @@ Task updates and watch streams apply the caller's user and session scope to warn
 before pagination. An incomplete scope receives no warnings; ordinary task events stay
 shared within the inbox. The registered inbox's webhook receives its namespace stream.
 
-Every delivery and task-event erasure takes the same org-wide warning-writer lease.
-Inserts use the existing server-side start deadline and execution bound; the lease TTL
-exceeds the working window plus the full send bound. An uncertain insert or cancellation
-leaves that lease to expire, so erasure cannot acquire it until every possible send has
-finished. Erasure keeps its tagged mutation, polling and resume protocol. Ledger checks
-before and after publication invalidate an observation reached by erasure; post-write
-cleanup names only that delivery's exact event and sequence. An unreadable ledger
-refuses publication.
+Every delivery and task-event erasure takes the same org-wide warning-writer lease, in
+both modes: under the Postgres authority it fences the send, and the claim row decides
+it. Inserts use the existing server-side start deadline and execution bound; the lease
+TTL exceeds the working window plus the full send bound. An uncertain insert or
+cancellation leaves that lease to expire, so erasure cannot acquire it until every
+possible send has finished. Erasure keeps its tagged mutation, polling and resume
+protocol. Ledger checks before and after publication invalidate an observation reached
+by erasure; post-write cleanup names only that delivery's exact event and sequence. An
+unreadable ledger refuses publication.
 
 Warning rows carry the full identity tuple, a process actor and derived source class.
 User erasure deletes their task events and the residue census verifies the deletion;
@@ -192,6 +202,7 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 - `server/observability/budget.py`: `budget_snapshot` answers the guards and status from the process's entry; `spend_sql` is the one statement that reads it.
 - `schemas/migrations/170_agent_spend_hourly.sql`: the hourly spend rollup and its view.
 - `server/tasks/app/budget_notifications.py`: `deliver` owns warning claims and erasure fences.
+- `server/tasks/store/budget_notifications.py`: the event read and insert, and under the Postgres authority the claim row's statements.
 - `server/tasks/store/repo.py`: `events_since` applies warning scope before cursor pagination.
 - `server/tasks/app/reads.py` and `server/tasks/app/watch_routes.py`: polling and streaming readers bind that scope.
 - `server/erasure/store/steps_ledgers.py`: warning-writer leases protect task-event deletion.
@@ -201,4 +212,5 @@ must therefore preserve and restore policy rather than rely on it surviving roll
 - A named user's allowance never raises the namespace ceiling, and attribution never guesses a token subject.
 - A narrowed reader receives no warning outside its user and session scope.
 - An uncertain warning write keeps erasure fenced until its possible send has finished.
+- Under the Postgres authority, one claim row per event and day admits one send.
 - Notification failure never changes the cap decision.

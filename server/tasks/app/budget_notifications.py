@@ -8,10 +8,11 @@ import logging
 import uuid
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Any
 
 from server.auth import machines
-from server.core import lease_writes
+from server.core import lease_writes, pg
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ttl_cache import TtlCache
@@ -35,8 +36,13 @@ _tasks = TaskSet()
 _settled: TtlCache[str, bool] = TtlCache(86_400.0, name="budget.warning.done", maxsize=100_000)
 
 
+def _day(warning: BudgetWarning) -> date:
+    """The UTC day of the observation: one warning an event a day."""
+    return datetime.fromtimestamp(warning.observed_at, UTC).date()
+
+
 def event_id(warning: BudgetWarning) -> str:
-    day = datetime.fromtimestamp(warning.observed_at, UTC).date().isoformat()
+    day = _day(warning).isoformat()
     key = json.dumps(
         [
             warning.org,
@@ -132,10 +138,41 @@ async def _deliver_claimed(
         return False
     if await invalidated(warning):
         return False
-    if await store.event_seqs(warning.org, warning.inbox, key):
+    claimed = pg.enabled()
+    if claimed:
+        # One claim row per warning: of the processes that reach this send, one sends it.
+        if not await store.claim(warning.org, key, _day(warning)):
+            _settled.put(key, True)
+            return False
+    elif await store.event_seqs(warning.org, warning.inbox, key):
         _settled.put(key, True)
         return False
-    seq = await repo.server_version()
+    stale = False
+    kept = False
+    try:
+        row = _event_row(warning, key, await repo.server_version())
+        try:
+            mark_uncertain(True)
+            emitted = await store.insert_event(row)
+            mark_uncertain(False)
+        finally:
+            stale = await invalidated(warning)
+            if stale:
+                await store.remove_event(row)
+        kept = not stale
+    finally:
+        if claimed and not kept:
+            # The send failed or an erasure withdrew it: a later check sends it again.
+            await store.release(warning.org, key, _day(warning))
+    if stale:
+        return False
+    if emitted:
+        _settled.put(key, True)
+        wakeups.notify(wakeups.inbox_key(warning.org, warning.inbox))
+    return emitted
+
+
+def _event_row(warning: BudgetWarning, key: str, seq: int) -> dict[str, Any]:
     payload = {
         "namespace": warning.namespace,
         "user_id": warning.user_id or None,
@@ -143,7 +180,7 @@ async def _deliver_claimed(
         "spent_24h_usd": None if warning.user_id else warning.spent,
         "share": warning.share,
     }
-    row = {
+    return {
         "org": warning.org,
         "namespace": warning.namespace,
         "inbox": warning.inbox,
@@ -165,18 +202,3 @@ async def _deliver_claimed(
         "note": "User budget warning" if warning.user_id else "Namespace budget warning",
         "ts": datetime.fromtimestamp(seq / 1_000_000, UTC).replace(tzinfo=None),
     }
-    stale = False
-    try:
-        mark_uncertain(True)
-        emitted = await store.insert_event(row)
-        mark_uncertain(False)
-    finally:
-        stale = await invalidated(warning)
-        if stale:
-            await store.remove_event(row)
-    if stale:
-        return False
-    if emitted:
-        _settled.put(key, True)
-        wakeups.notify(wakeups.inbox_key(warning.org, warning.inbox))
-    return emitted
