@@ -49,6 +49,7 @@ import {
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  slackRowLine,
   outsideBound,
   workerModeWords,
   silentLine,
@@ -220,6 +221,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
+          {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
           {mode && <span className="text-xs text-text-muted">{mode}</span>}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
@@ -576,7 +578,7 @@ function ScopedSourcesList({
     const items = closed ? [check, retire] : [check, sync, ...(rotates ? [rotate] : []), retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
-    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear"].includes(s.kind))
+    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
       items.splice(1, 0, {
         label: "Edit items",
         icon: "pencil",
@@ -877,6 +879,7 @@ function ScopedSourcesList({
               namespace={namespace}
               name={acting.source.name}
               connected={acting.source.credential_mode === "connected"}
+              kind={acting.source.kind}
               onOpenChange={close}
             />
           )}
