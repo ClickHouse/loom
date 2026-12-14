@@ -681,6 +681,7 @@ _CLIENT_COMMAND_MODULES = (
     "knowledge_source.py",
     "knowledge_source_inspect.py",
     "knowledge_schema_checks.py",
+    "knowledge_query_history.py",
     "knowledge_vector_search.py",
     "workers_cmd.py",
     "shell.py",

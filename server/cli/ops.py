@@ -127,6 +127,7 @@ async def rechunk_namespace(
                 ),
                 # A write of the source since the read refuses this one.
                 read_version=row.version,
+                review_route="internal:rechunk",
             )
         except PublicationPending:
             # Committed: the delivery worker publishes the row, and the answer carries

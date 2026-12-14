@@ -162,7 +162,9 @@ async def test_a_reader_is_served_each_sections_anchors_with_their_code(reads: s
         "",
         "file_no_names",
     )
-    assert [w.model_dump() for w in out.anchor_warnings] == [UNRESOLVED.as_json()]
+    assert [w.model_dump() for w in out.anchor_warnings] == [
+        UNRESOLVED.as_json() | {"text": f"`#gone_away` names no definition at {HEAD[:12]}"}
+    ]
     assert (out.scope_via, out.repositories, out.anchors_current) == (
         "trunk",
         ["acme/billing"],
@@ -191,6 +193,7 @@ async def test_anyone_else_is_served_the_same_anchors_without_code(reads: set[st
         "#gone_away",
         "",
     )
+    assert warning.text == "`#gone_away` names no definition"  # its text names no commit
     assert hidden.repositories == []
 
 
@@ -265,6 +268,41 @@ def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
         "negation",
         HEAD,
     ]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail", "text"),
+    [
+        ("symbol_unresolved", f"not_found@{HEAD}", "`x` names no definition"),
+        (
+            "symbol_unresolved",
+            f"ambiguous@{HEAD}",
+            "`x` names several definitions: write it with its file (`path#Name`)",
+        ),
+        (
+            "symbol_unresolved",
+            "ambiguous_repositories",
+            "`x` is defined in more than one of this document's repositories, so it is not "
+            "tracked: write it with its file (`path#Name`)",
+        ),
+        ("glob_matches_nothing", HEAD, "x matches no file"),
+        (
+            "glob_matches_nothing",
+            "ambiguous_repositories",
+            "`x` matches files in more than one of this document's repositories, so it is not "
+            "tracked",
+        ),
+    ],
+)
+def test_a_withheld_detail_keeps_its_reason_in_the_text(
+    code: anchor_grammar.WarningCode, detail: str, text: str
+) -> None:
+    """Fails when a caller who does not read the scope's repositories is served the commit,
+    or a sentence the withheld detail contradicts (an ambiguous name as one with no
+    definition)."""
+    warning = AnchorWarning(code, "x", "inline", "", detail)
+    (served,) = anchor_views.warnings_served([warning], reads_scope=False)
+    assert (served.detail, served.text) == ("", text)
 
 
 def test_tombstoned_rows_are_never_served() -> None:
@@ -481,9 +519,7 @@ async def test_derived_rows_and_their_bounds_go_only_to_a_reader_of_the_scope(
         ("automatic", "refund"),
         ("frontmatter", "src/billing.py"),
     }
-    assert [w.model_dump() for w in shown.anchor_warnings] == [
-        w.as_json() for w in [UNRESOLVED, *BOUNDS]
-    ]
+    assert shown.anchor_warnings == [anchor_views.warning_out(w) for w in [UNRESOLVED, *BOUNDS]]
 
 
 async def test_a_list_row_counts_the_bounds_of_derived_rows_only_for_a_reader_of_the_scope(

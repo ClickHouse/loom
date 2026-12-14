@@ -16,6 +16,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
   Search across memory, profile data, documents, and past conversations.
 - [Search and cite documents](knowledge.md)
   Ingest files and document sources, then retrieve cited passages.
+- [Living documents](living-documents.md)
+  See which document sections may be stale after the code they describe changed, and where to fix them.
 - [Index repositories](code-index/overview.md)
   Find definitions, callers, and code revisions. Link memory to the source it describes.
 - [List and read skills](skills.md)

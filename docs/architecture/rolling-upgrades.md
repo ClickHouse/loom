@@ -5007,7 +5007,39 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
-256. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
+256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
+     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
+     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
+     while it waits; N-1's deletions take the same stripes all at once. Writes of both
+     builds take the stripes their rows hash to and read no gate. Every deletion of either
+     build takes every stripe, and every write of either build holds at least one stripe
+     of each of its scopes, on the same names, so a deletion and a write of one scope
+     never run together in any pairing: a deletion waits for a write as for any held
+     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
+     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
+     with their lease and that N-1 never reads.
+     `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
+
+257. **Knowledge reads serve marks, and repository documents refuse new text**: nothing
+     is gated and nothing stored changes. N's `knowledge.search` hits carry `code_state`,
+     `code_changed_since`, `code_rev`, `code_moved`, `stale_anchors`, `text_owner` and
+     `stale_note`, its answer `code_note`, its `knowledge.get` `text_owner`, `write_note`
+     and `stale_sections`, its `knowledge.synthesize` `cited_chunks` a `code_state`, and
+     each `anchor_warnings` item of its writes a `text`; N-1 serves none of them, and a
+     client reads an absent field as not served. N's `knowledge.add` and
+     `knowledge.upsert` that store text with warnings answer a `note` counting them,
+     where N-1's `note` is empty. N moves a knowledge hit on a marked section down by
+     `memory_search_code_changed_places` and N-1 does not, so the order of the same
+     search differs by replica while both serve. N answers 423 `mirrored_from_repository`
+     to new text for a repository's document; N-1 stores it as the writer's own document,
+     which the mirror leaves alone, and once N serves only a delete gives the address
+     back to the mirror, whose next pass writes the file again. An ingest job N-1 queued
+     for such a document fails `mirrored_from_repository` when N runs it, and one N
+     queued that N-1 runs publishes. N's `loom.agent_events` rows for `knowledge.search`
+     and `loom_search` may name `out_marked_sections`, which N-1's never do. A rollback
+     leaves nothing behind.
+
+258. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
      setting `memory_extract_declared_source_class`, default off; no migration): N stores
      every fact the request extracts with the declared downgrade, and its queued payload
      carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1

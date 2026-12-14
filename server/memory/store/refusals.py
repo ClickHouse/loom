@@ -21,7 +21,7 @@ from datetime import UTC
 from functools import partial
 from typing import Any
 
-from server.core import lease_writes, pg
+from server.core import lease_writes, leases, pg
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
 from server.core.ch_writes import batched_insert_settings, committed_insert_settings
@@ -35,9 +35,10 @@ from server.erasure.domain.scopes import may_cover_intake
 from server.memory.domain import refusals
 from server.memory.domain.vector_index import MEMORY_INDEX
 
-# Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
-# organization's too); a publisher one stripe of each of its scopes.
+# Protocol constant: a deletion takes every stripe of its scopes, a write a stripe of each
+# of its scopes; every build must use the same number.
 _STRIPES = 32
+_GATE = "memory_gate/"
 # The most unfinished erasures one policy read lists, erasures of other single namespaces
 # and other namespaces' sessions left out; a full page holds back intake
 # (`_wait_for_erasures`).
@@ -86,7 +87,26 @@ def _name(scope: str, stripe: int) -> str:
     return "memory_refusal/" + hashlib.sha256(scope.encode()).hexdigest() + f"/{stripe}"
 
 
-def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) -> list[str]:
+def _gate(scope: str) -> str:
+    return _GATE + hashlib.sha256(scope.encode()).hexdigest()
+
+
+def _stripes(scope: str) -> tuple[str, ...]:
+    return tuple(_name(scope, n) for n in range(_STRIPES))
+
+
+def _group(scope: str) -> leases.SlotGroup:
+    return leases.SlotGroup(gate=_gate(scope), slots=_stripes(scope))
+
+
+def _row_scopes(row: Mapping[str, Any]) -> tuple[str, str, str]:
+    """The organization, namespace and user scopes of a row."""
+    org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
+    return _scope("org", org, ""), _scope("namespace", org, ns), _scope("user_id", org, uid)
+
+
+def fence_names(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """A write's refusal fence: the stripe its identity hashes to, in each of its scopes."""
     names: set[str] = set()
     for row in rows:
         org, ns, uid = str(row["org"]), str(row["namespace"]), str(row.get("user_id") or "-")
@@ -99,24 +119,44 @@ def fence_names(rows: Sequence[Mapping[str, Any]], *, forgetting: bool = False) 
         names.add(_name(_scope("org", org, ""), stripe))
         names.add(_name(_scope("namespace", org, ns), stripe))
         names.add(_name(_scope("user_id", org, uid), stripe))
-        if forgetting:
-            # A forget's refusal binds the writes of its namespace and user id, and each of
-            # them takes a stripe of both scopes. User id '-' is the default agents share
-            # across namespaces, so a '-' forget takes its namespace: narrower when an
-            # org's '-' writes span namespaces, wider in one that also has named-user
-            # writes, which then queue behind the forget though its refusal binds none.
-            whole = _scope("namespace", org, ns) if uid == "-" else _scope("user_id", org, uid)
-            names.update(_name(whole, n) for n in range(_STRIPES))
     return sorted(names)
 
 
-def erasure_fence_names(org: str, kind: str, value: str) -> list[str]:
-    """Every stripe of the erased scope. A user erasure takes the organization's too: its
-    `erased_identity` refusals bind writers its capture finds only as it runs."""
+def forget_fence(rows: Sequence[Mapping[str, Any]]) -> lease_writes.Exclusive:
+    """A forget takes the gate and every stripe of its user's scope, or of its
+    namespace's at user id '-', and one free stripe of each other scope its rows are in,
+    chosen when the take reaches that scope.
+
+    A forget's refusal binds the writes of its namespace and user id, and each of them
+    holds a stripe of both scopes. User id '-' is the default agents share across
+    namespaces, so a '-' forget takes its namespace: narrower when an org's '-' writes
+    span namespaces, wider in one that also has named-user writes, which then wait for the
+    forget though its refusal binds none."""
+    whole: set[str] = set()
+    other: set[str] = set()
+    for row in rows:
+        org, ns, user = _row_scopes(row)
+        whole.add(ns if str(row.get("user_id") or "-") == "-" else user)
+        other.update((org, ns, user))
+    other -= whole
+    return lease_writes.Exclusive(
+        gates=tuple(sorted(_gate(scope) for scope in whole)),
+        names=tuple(sorted(name for scope in whole for name in _stripes(scope))),
+        slots=tuple(_group(scope) for scope in sorted(other)),
+    )
+
+
+def erasure_fence(org: str, kind: str, value: str) -> lease_writes.Exclusive:
+    """The gate and every stripe of the erased scope. A user erasure takes the
+    organization's too: its `erased_identity` refusals bind writers its capture finds only
+    as it runs."""
     scopes = [_scope(kind, org, value)]
     if kind == "user_id":
         scopes.append(_scope("org", org, ""))
-    return sorted(_name(scope, n) for scope in scopes for n in range(_STRIPES))
+    return lease_writes.Exclusive(
+        gates=tuple(sorted(_gate(scope) for scope in scopes)),
+        names=tuple(sorted(name for scope in scopes for name in _stripes(scope))),
+    )
 
 
 def assert_shared_publication(row: Mapping[str, Any], *, vector: bool = False) -> None:
@@ -659,7 +699,7 @@ async def lock_postgres(
 ) -> None:
     """Lock scope admission before generation rows, including empty/new namespaces. An
     erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+    exclusively (`erasure_fence`), a namespace erasure shares it with writers.
 
     A writer does not queue for its organization and namespace locks: only an erasure
     takes them exclusively, and a try-lock fails while one holds or waits for them, so

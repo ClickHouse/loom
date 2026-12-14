@@ -25,6 +25,7 @@ from typing import Any, get_args
 
 from server.core.naming import SENTINEL
 from server.core.past_time import Coverage
+from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -452,6 +453,11 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
             h.pop("content", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
+        anchors = h.get("stale_anchors")
+        if isinstance(anchors, list) and len(anchors) > mark_notes.NAMED:
+            # the first anchors and how many more: the note already names what changed
+            h["stale_anchors_more"] = len(anchors) - mark_notes.NAMED
+            h["stale_anchors"] = anchors[: mark_notes.NAMED]
 
 
 def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None:

@@ -2897,7 +2897,10 @@ Search finds a passage; three other reads cover the rest of the work with a long
   [review](./memory/history-and-provenance.md#stewardship) of the document, and compare
   it with no other hash. It is null on a row stored without one. With `lines` it returns
   only that range of the text and the text's `line_count`
-  ([reading lines](#reading-lines)).
+  ([reading lines](#reading-lines)). It also answers where the text is changed
+  (`text_owner`), one line on how to write it (`write_note`) and the document's open
+  marks (`stale_sections`): see
+  [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
 - **`knowledge.synthesize`** answers a `task` over up to 50 whole documents: every
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
@@ -3182,7 +3185,9 @@ the repository wrote the same text before.
 ### What a write answers
 
 `knowledge.add`, `knowledge.upsert` and each `knowledge.bulk_add` entry answer
-`anchor_warnings`, a list of `{code, declared, channel, section, detail}`:
+`anchor_warnings`, a list of `{code, declared, channel, section, detail, text}`, where
+`text` says what is wrong in one sentence. `knowledge.add` and `knowledge.upsert` also
+answer a `note` that counts the warnings and quotes the first one:
 
 | `code`                 | When                                                                                                                                   |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
@@ -3264,11 +3269,13 @@ or a followed symbol whose definition is gone) or `unresolved`, with `reason`
 `coverage_only` says why another anchor only records what the section covers (`glob`,
 `file_no_names`, or `auto_off` when automatic anchors are off in its section as the
 caller sees them). The repository, path, name, lines and commits go only to a caller
-who reads the repository (`code_details`); anyone else is served them empty, and a
-warning's commit likewise. Automatic anchors, and the row a frontmatter file anchor gets in
-each section that cites names its file defines, go only to a reader of their repository;
-the `automatic:` and `anchor_rows:` bounds go only to a caller who reads every repository
-of the scope, in the outline and in a `knowledge.list` count alike.
+who reads the repository (`code_details`); anyone else is served them empty. A caller
+who does not read every repository of the scope is served a file, glob or name warning
+with an empty `detail` and its `text` without the commit. Automatic anchors, and the row
+a frontmatter file anchor gets in each section that cites names its file defines, go only
+to a reader of their repository; the `automatic:` and `anchor_rows:` bounds go only to a
+caller who reads every repository of the scope, in the outline and in a `knowledge.list`
+count alike.
 
 ## Frontmatter properties
 

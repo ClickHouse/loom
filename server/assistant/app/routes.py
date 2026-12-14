@@ -292,6 +292,7 @@ async def chat_completions(request: Request) -> Any:
         bind_claimed_class(auth)  # a refusal's row carries the token's class claim
         row.auth = auth
         runtime.refuse_org_wide(auth)  # before anything reads under the org
+        admission.identify(auth.org)  # the org holds the body's bytes as they arrive
         payload = await _body(request)
         org = auth.org
         charge = _charge(auth, row.namespace, payload, slots)

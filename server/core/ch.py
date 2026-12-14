@@ -60,6 +60,7 @@ from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
+from server.core.tenant_pool import TenantPool, current_key, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -553,7 +554,8 @@ def _apply_class_timeout(out: dict[str, Any], cls: str) -> dict[str, Any]:
     return out
 
 
-# The slot gate. One asyncio.Semaphore the size of the connection pool per process; a
+# The slot gate. One pool the size of the connection pool per process, keeping the tenant
+# reserve (`server.core.tenant_pool`) for the org of the request that sends a statement; a
 # statement that cannot get a slot inside `ch_pool_wait_ms` (twice, 1 s apart, in a
 # `bulk_share()` block) is refused with 503 OVERLOADED instead of queueing in the HTTP
 # connector for the length of a read timeout. The counts below, and the share's
@@ -592,22 +594,16 @@ class _Waiting:
     def __init__(self) -> None:
         self.count = 0
 
-    async def acquire(self, sem: asyncio.Semaphore, timeout_s: float) -> bool:
-        """One of `sem`'s slots within `timeout_s` (0: no ceiling); False when none came."""
-        if not sem.locked():
-            await sem.acquire()
+    async def acquire(self, pool: TenantPool, key: str, timeout_s: float) -> bool:
+        """One of `pool`'s slots for `key` within `timeout_s` (0: no ceiling); False when
+        none came."""
+        if pool.take(key):
             return True
         self.count += 1
         try:
-            if timeout_s > 0:
-                await asyncio.wait_for(sem.acquire(), timeout=timeout_s)
-            else:
-                await sem.acquire()
-        except TimeoutError:
-            return False
+            return await pool.enter(timeout_s if timeout_s > 0 else None, key)
         finally:
             self.count -= 1
-        return True
 
 
 # No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
@@ -816,11 +812,13 @@ def pool_has_room(slots: int) -> bool:
     """Whether `slots` more statements would each take a pool slot at once: that many are
     free and no statement waits for one, or the gate is off. For optional work beside a
     request's own reads, which starts only then: a statement that waits for a slot stands
-    in the queue ahead of the reads sent after it."""
+    in the queue ahead of the reads sent after it. The tenant reserve is not counted as
+    free: optional work leaves it to the orgs it is kept for."""
     limit = int(settings.ch_pool_maxsize)
     if limit <= 0 or int(settings.ch_pool_wait_ms) <= 0:
         return True
-    return _POOL_WAITING.count == 0 and limit - _POOL_IN_USE >= slots
+    unreserved = limit - share_reserve(limit)
+    return _POOL_WAITING.count == 0 and unreserved - _POOL_IN_USE >= slots
 
 
 def pool_reading() -> dict[str, int]:
@@ -1290,8 +1288,8 @@ class CHClient:
     _generation: int
     _inflight: dict[int, int]
     _retired: dict[int, AsyncClient]
-    _slots: asyncio.Semaphore | None
-    _share_slots: asyncio.Semaphore | None
+    _slots: TenantPool | None
+    _share_slots: TenantPool | None
     _stream_slots: asyncio.Semaphore
     _heartbeat_slots: asyncio.Semaphore
     _proof_slots: asyncio.Semaphore
@@ -1324,8 +1322,9 @@ class CHClient:
         d.setdefault("_retired", {})
         if "_slots" not in d:
             limit = int(settings.ch_pool_maxsize)
-            d["_slots"] = asyncio.Semaphore(limit) if limit > 0 else None
-            d["_share_slots"] = asyncio.Semaphore(max(1, limit // 2)) if limit > 0 else None
+            share = max(1, limit // 2)
+            d["_slots"] = TenantPool(lambda: limit) if limit > 0 else None
+            d["_share_slots"] = TenantPool(lambda: share) if limit > 0 else None
         d.setdefault("_stream_slots", asyncio.Semaphore(STREAM_SLOTS))
         d.setdefault("_heartbeat_slots", asyncio.Semaphore(HEARTBEAT_SLOTS))
         d.setdefault("_proof_slots", asyncio.Semaphore(PROOF_SLOTS))
@@ -1573,21 +1572,21 @@ class CHClient:
             self._inflight[gen] = self._inflight.get(gen, 1) - 1
             await self._retire_if_done(gen)
 
-    async def _acquire_slot(self, op_name: str, *, retry: bool = False) -> bool:
-        """Take one pool slot or raise 503 OVERLOADED after `ch_pool_wait_ms`; with `retry`
-        (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing. Returns
-        whether a slot was taken (False when the gate is off)."""
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """Take one pool slot for `key` or raise 503 OVERLOADED after `ch_pool_wait_ms`; with
+        `retry` (a share holder), a second wait after `_POOL_RETRY_AFTER_S` before refusing.
+        Returns whether a slot was taken (False when the gate is off)."""
         global _POOL_IN_USE
-        sem = self._slots
+        pool = self._slots
         wait_ms = int(settings.ch_pool_wait_ms)
-        if sem is None or wait_ms <= 0:
+        if pool is None or wait_ms <= 0:
             return False
-        took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+        took = await _POOL_WAITING.acquire(pool, key, wait_ms / 1000.0)
         if not took and retry:
             # Back off as a client does after a 503, out of the queue, so the requests
             # waiting behind it go first.
             await asyncio.sleep(_POOL_RETRY_AFTER_S)
-            took = await _POOL_WAITING.acquire(sem, wait_ms / 1000.0)
+            took = await _POOL_WAITING.acquire(pool, key, wait_ms / 1000.0)
         if not took:
             raise _refusal(
                 op_name,
@@ -1598,18 +1597,18 @@ class CHClient:
         _POOL_IN_USE += 1
         return True
 
-    async def _acquire_share(self, op_name: str, cls: str) -> asyncio.Semaphore | None:
-        """Take one share slot for a statement of a `bulk_share()` block, waiting up to
-        `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the share
-        the slot was taken from, or None outside a block or when the share or the pool gate
-        is off."""
+    async def _acquire_share(self, op_name: str, cls: str, key: str) -> TenantPool | None:
+        """Take one share slot for `key` for a statement of a `bulk_share()` block, waiting
+        up to `class_timeout_s(cls)` (0: no ceiling), or raise 503 OVERLOADED. Returns the
+        share the slot was taken from, or None outside a block or when the share or the
+        pool gate is off."""
         global _SHARE_IN_USE
-        sem = self._share_slots
-        if sem is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
+        share = self._share_slots
+        if share is None or not _bulk_share_var.get() or int(settings.ch_pool_wait_ms) <= 0:
             return None
         limit = class_timeout_s(cls)
         started = time.monotonic()
-        took = await _SHARE_WAITING.acquire(sem, limit)
+        took = await _SHARE_WAITING.acquire(share, key, limit)
         request_work.note_share_wait((time.monotonic() - started) * 1000.0)
         if not took:
             raise _refusal(
@@ -1621,19 +1620,19 @@ class CHClient:
             )
         _SHARE_IN_USE += 1
         request_work.note_share_held(1)
-        return sem
+        return share
 
-    def _release_share(self, share: asyncio.Semaphore) -> None:
+    def _release_share(self, share: TenantPool, key: str) -> None:
         global _SHARE_IN_USE
         _SHARE_IN_USE -= 1
         request_work.note_share_held(-1)
-        share.release()
+        share.give(key)
 
-    def _release_slot(self) -> None:
+    def _release_slot(self, key: str) -> None:
         global _POOL_IN_USE
         _POOL_IN_USE -= 1
         if self._slots is not None:
-            self._slots.release()
+            self._slots.give(key)
 
     async def _guard_schema(
         self, op_name: str, sql: str, cls: str, *, insert_table: str | None = None
@@ -1669,10 +1668,11 @@ class CHClient:
         retried batch lands once); a replica-bound server error gets up to two
         more connections; a class deadline and every other error raise at once."""
         self._ensure_state()
-        claim = await self._hold_best_effort(op_name)
+        key = current_key()
+        claim = await self._hold_best_effort(op_name, key)
         session = _coordination_session.get()
         took = False
-        share: asyncio.Semaphore | None = None
+        share: TenantPool | None = None
         took_heartbeat = False
         if session is not None:
             session.inflight += 1
@@ -1687,8 +1687,8 @@ class CHClient:
                 # transport: its statements wait for no pool slot. A best-effort statement
                 # never waits, so it takes no share slot.
                 if claim is None:
-                    share = await self._acquire_share(op_name, cls)
-                took = await self._acquire_slot(op_name, retry=share is not None)
+                    share = await self._acquire_share(op_name, cls, key)
+                took = await self._acquire_slot(op_name, key, retry=share is not None)
             if session is not None:
                 session.check(self)
                 result = await self._bounded(op_name, cls, fn)
@@ -1705,23 +1705,24 @@ class CHClient:
             if took_heartbeat:
                 self._heartbeat_slots.release()
             if took:
-                self._release_slot()
+                self._release_slot(key)
             if share is not None:
-                self._release_share(share)
+                self._release_share(share, key)
             if claim is not None:
                 claim.slots.in_use -= 1
                 claim.width.release()
 
-    async def _hold_best_effort(self, op_name: str) -> BestEffortClaim | None:
+    async def _hold_best_effort(self, op_name: str, key: str) -> BestEffortClaim | None:
         """Count a statement of a `best_effort()` block against its kind's slots, once one
         of its caller's (`width`) is free, or raise BusyError, before it is sent, when its
-        kind's are held or the pool has no slot free at once. None outside such a block."""
+        kind's are held or the pool has no slot free for `key` at once. None outside such a
+        block."""
         claim = _best_effort_var.get()
         if claim is None:
             return None
         await claim.width.acquire()
         pool = self._slots
-        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.locked()):
+        if claim.slots.in_use >= claim.slots.limit or (pool is not None and pool.full(key)):
             claim.width.release()
             claim.refused = True
             request_work.note_ch_refused()
@@ -2397,7 +2398,7 @@ class ExternalCHClient(CHClient):
             username=username,
             password=password,
         )
-        self._slots = asyncio.Semaphore(2)
+        self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
         self._share_slots = None
 

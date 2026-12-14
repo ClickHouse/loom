@@ -157,6 +157,8 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_refusal/"],
         _FENCED_SENDS,
     ),
+    # A user erasure's drain takes its scopes' gates before their stripes.
+    *_allowed((_USER_ERASURE,), ["keeper:memory_gate/"], _FENCED_SENDS),
     *_allowed(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         ["keeper:knowledge-source:"],
@@ -371,6 +373,12 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The namespace's anchor rules, read by a parse.
     *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
+    # The open marks and parse records of the documents a read serves.
+    *_kept(
+        ("knowledge.search", "knowledge.get"),
+        ["final:document_open_marks", "final:document_parses"],
+        _CH_FINAL,
+    ),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),

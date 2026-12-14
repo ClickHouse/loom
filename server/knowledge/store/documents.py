@@ -457,8 +457,9 @@ async def live_versions(
 class PageDocument(TypedDict):
     """What a page of search hits reads of one live document: its address and title,
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
-    none, unchecked: a hit serves them through `source_fields.served`), who wrote it
-    and its `metadata`."""
+    none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
+    its `metadata`, and its version and content hash (which decide whether its parse
+    record is current)."""
 
     namespace: str
     source_uri: str
@@ -467,6 +468,8 @@ class PageDocument(TypedDict):
     source_modified_at: str
     actor: str
     metadata: str
+    version: int
+    content_sha256: str
 
 
 async def page_documents(
@@ -483,7 +486,7 @@ async def page_documents(
     rows = await (ch or _default_client()).query_all(
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata "
+        "actor, metadata, version, content_sha256 "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -499,6 +502,8 @@ async def page_documents(
             source_modified_at=str(r.get("source_modified_at") or ""),
             actor=str(r.get("actor") or ""),
             metadata=str(r.get("metadata") or ""),
+            version=int(r.get("version") or 0),
+            content_sha256=hash_text(r.get("content_sha256")),
         )
         for r in rows
     ]

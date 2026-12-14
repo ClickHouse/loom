@@ -208,18 +208,26 @@ async def _gap(
 
 
 async def _measure(
-    org: str, namespace: str, through: int, rows: list[dict[str, Any]]
+    org: str,
+    namespace: str,
+    through: int,
+    rows: list[dict[str, Any]],
+    *,
+    gap: list[dict[str, Any]],
+    deadline: float,
 ) -> list[list[float] | None]:
-    """The rows' vectors as ClickHouse stores them, once it holds them: the embedder's own
-    model's."""
+    """The rows' vectors as ClickHouse stores them, the embedder's own model's, once it
+    holds every revision of their keys in the `gap`: a revision that copies its key's
+    content (an unpin, a status change) carries no search document of its own, so the
+    vector is the earlier revision's. Other keys' revisions are not waited for.
+    ProjectionBehindError when the write's admission `deadline` passes first."""
     from server.embedding import get_embedder
 
-    await wait_searchable(org, namespace, through)
+    keys = {key_in_namespace(r) for r in rows}
+    seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in keys]
+    await wait_searchable(org, namespace, through, seqs=seqs, deadline=deadline)
     stored = await embeddings.live_vectors(
-        org,
-        namespace,
-        list({key_in_namespace(r) for r in rows}),
-        model=get_embedder().model_name,
+        org, namespace, list(keys), model=get_embedder().model_name
     )
     return [stored.get(key_in_namespace(r)) for r in rows]
 
@@ -290,13 +298,15 @@ async def absorb(
     peers: list[dict[str, Any]],
     user_id: str,
     write_scope: tuple[str, ...],
+    deadline: float,
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each
     key the gap committed replaces what `peers` held for it, and joins them when it is
     a peer (same type, another key, not the key a move renames, within `max_distance`
     on ClickHouse's copy). None when the write must read its peers anew: a policy
     change, a long gap, or a peer dropped from a full list (a farther row may take its
-    place)."""
+    place). A gap revision of a key to measure still unpublished at the write's
+    admission `deadline` raises ProjectionBehindError (`_measure`)."""
     from server.memory.app.conflicts import _own_keys, could_be_peer, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
@@ -329,7 +339,8 @@ async def absorb(
         if d is None or d <= max_distance + _LOCAL_MARGIN
     ]
     if candidates:
-        stored = distances(await _measure(org, namespace, through, candidates), embedding)
+        measured = await _measure(org, namespace, through, candidates, gap=rows, deadline=deadline)
+        stored = distances(measured, embedding)
         for r, d in zip(candidates, stored, strict=True):
             if d is None:
                 return None  # published, yet no vector: read the peers anew
@@ -347,12 +358,14 @@ async def gap_is_clear(
     entries: list[BatchEntry],
     peer_ids: set[str],
     user_id: str,
+    deadline: float,
 ) -> dict[tuple[str, str], int] | None:
     """For a batch: the generations to commit at when no row of the gap is one of the
     verdicts' peers (`peer_ids`) and none that could be one is within an entry's reach,
-    measured on ClickHouse's copy where this process's has none; else None and the batch
-    starts over. A delete or a retirement of a memory no verdict read clears, as for
-    `memory.set`."""
+    measured on ClickHouse's copy where this process's has none (ProjectionBehindError
+    when a gap revision of a key to measure is still unpublished at the batch's
+    `deadline`, `_measure`); else None and the batch starts over. A delete or a
+    retirement of a memory no verdict read clears, as for `memory.set`."""
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
@@ -361,7 +374,8 @@ async def gap_is_clear(
         return None
     near, pairs = _peer_pairs(rows, entries, user_id)
     if not _clear([_local_vector(r) for r in near], pairs, entries):
-        if not _clear(await _measure(org, namespace, through, near), pairs, entries):
+        measured = await _measure(org, namespace, through, near, gap=rows, deadline=deadline)
+        if not _clear(measured, pairs, entries):
             return None
     return {**captured, (org, namespace): through}
 

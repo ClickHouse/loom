@@ -10,6 +10,7 @@ from typing import Any
 
 from server.core import lease_writes
 from server.core.ch import write_limit_s
+from server.core.leases import SlotGroup
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
 from server.memory.store import review_gate, suite_gate
@@ -23,6 +24,11 @@ def _lease_client(ch: _CHClient) -> _CHClient:
 
 
 def _admission_wait_s() -> float:
+    return write_limit_s()
+
+
+def _deletion_wait_s() -> float:
+    """A forget's ordered take always waits: one that may not wait refuses at once."""
     return write_limit_s()
 
 
@@ -51,18 +57,24 @@ async def checked_write(
     fenced_keys = set(expected_heads) if expected_heads is not None else keys
     from server.memory.store import refusals
 
-    names = sorted(
-        set(
-            [lease_name(key) for key in fenced_keys]
-            + refusals.fence_names(rows, forgetting=refuse_values)
-        )
-    )
+    names = {lease_name(key) for key in fenced_keys}
+    gates: tuple[str, ...] = ()
+    slots: tuple[SlotGroup, ...] = ()
+    if refuse_values:
+        # A forget: the gate and every stripe of the scope its refusal binds, taken in
+        # order and held while it waits for the writes in flight there.
+        forget = refusals.forget_fence(rows)
+        names.update(forget.names)
+        gates, slots, wait_s = forget.gates, forget.slots, _deletion_wait_s()
+    else:
+        names.update(refusals.fence_names(rows))
+        wait_s = _admission_wait_s()
     # Before the fences: no fence is held across the read of the review rule or the suites.
     writer = review_gate.writer()
     rules = await review_gate.rules_for(rows, writer=writer, ch=ch)
     required = await suite_gate.read(rows, ch)
     async with lease_writes.fenced_many(
-        names, ch=_lease_client(ch), wait_s=_admission_wait_s()
+        sorted(names), gates=gates, slots=slots, ch=_lease_client(ch), wait_s=wait_s
     ) as mark:
         current = await memory_rows_by_identity_keys(
             list(fenced_keys), ch=ch, sequential=True, include_tombstoned=True

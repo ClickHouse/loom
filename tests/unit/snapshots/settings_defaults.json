@@ -1348,6 +1348,7 @@
  "tenant_max_concurrent_held": 256,
  "tenant_max_concurrent_requests": 256,
  "tenant_min_in_flight_per_process": 16,
+ "tenant_pool_reserve": 0.0,
  "tiering_agent_events_warm_days": 0,
  "tiering_audit_log_warm_days": 0,
  "tiering_chunks_warm_days": 0,

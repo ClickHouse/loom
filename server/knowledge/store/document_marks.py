@@ -30,6 +30,7 @@ _DOCUMENT_EPISODES = (
     f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     " AND source_uri = {uri:String}"
 )
+_OPEN_READ_MAX = 10_000  # not a setting: the open marks of one page of hits
 _NAMESPACES_PAGE = 1_000  # not a setting: namespaces one candidate read pages
 _REPO_OPEN_PAGE = 10_000  # not a setting: documents one page of a repository's open marks names
 
@@ -349,6 +350,49 @@ async def open_key_versions(
         "keys",
     )
     return {tuple(str(r[c]) for c in OPEN_KEY[1:]): int(r["version"]) for r in rows}
+
+
+class OpenRead(NamedTuple):
+    """An open mark as a read serves it: the mark, and the flags its row stores (the worst
+    open part, whether it demotes its section, whether it sorts after the others)."""
+
+    mark: Mark
+    worst_state: str
+    demotes: bool
+    sorts_last: bool
+
+
+async def open_reads(
+    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[OpenRead]]:
+    """(namespace, source_uri) -> the open marks of each of `docs` with their stored flags,
+    in one statement over point ranges of the open table's key; no identity column is
+    read."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, source_uri, section_key, toString(cause) AS cause,
+               toString(mark_id) AS mark_id, section_path, repo_ids, code_namespaces,
+               toString(worst_state) AS worst_state, demotes, sorts_last, first_commit,
+               latest_commit, latest_commit_author, section_sha256, parts, opened_at,
+               changed_at, tombstoned_at, version
+        FROM {OPEN} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL
+        LIMIT {{limit:UInt32}}
+        """,
+        {"org": org, "docs": wanted, "limit": _OPEN_READ_MAX},
+    )
+    out: dict[tuple[str, str], list[OpenRead]] = defaultdict(list)
+    for r in rows:
+        read = OpenRead(
+            mark_of(r), str(r["worst_state"]), bool(r["demotes"]), bool(r["sorts_last"])
+        )
+        out[(str(r["namespace"]), str(r["source_uri"]))].append(read)
+    return dict(out)
 
 
 async def open_key_pages(
