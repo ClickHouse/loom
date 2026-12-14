@@ -970,6 +970,11 @@ module ClickHouse
       CODE = "ROLE_CEILING"
     end
 
+    # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks that would take the run past the distinct check ids it may hold (`limit`).
+    class RunChecksLimit < Error
+      CODE = "RUN_CHECKS_LIMIT"
+    end
+
     # `SANDBOX_UNAVAILABLE`: Server code
     class SandboxUnavailable < Error
       CODE = "SANDBOX_UNAVAILABLE"
@@ -1440,6 +1445,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,
       "SCHEMA_ACTIVE" => SchemaActive,
       "SCHEMA_NOT_FOUND" => SchemaNotFound,

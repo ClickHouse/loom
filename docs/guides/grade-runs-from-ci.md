@@ -3,8 +3,9 @@
 A pipeline that starts an agent session grades the session's runs once its own check has
 passed or failed. `run.grade` writes the verdict on every closed run of the session, and
 `run.revision_runs` then shows it beside the revision of each fact the session was
-served. This guide covers the token the job needs, where the session id comes from, the
-grading call and its answer, and how to read the result.
+served. The job can also post the checks it ran on the session's runs. This guide covers
+the token the job needs, where the session id comes from, the grading call and its
+answer, how to read the result and how to post checks.
 
 The commands use one set of example names: the namespace `alice-home` holds the run, the
 team namespace `team-metrics` holds the fact `metric/active-users`, the session is
@@ -24,7 +25,8 @@ whether the result held up. A session a person drives is graded by that person
   which is refused to a token narrowed to a user or a session.
   [Headless bots](headless-bots.md) and
   [bots and CI jobs](without-the-dashboard.md#bots-and-ci-jobs) say how a job signs in.
-- A server that serves `run.grade` and `run.revision_runs`. Both are experimental
+- A server that serves `run.grade` and `run.revision_runs`, and `run.progress` with
+  `checks` to [post checks](#post-checks-from-ci). All three are experimental
   ([status](../reference/status.md)).
 
 ## Where the session id comes from
@@ -98,6 +100,31 @@ For a coding-agent plugin's session the grade shows under the revisions the hook
 context packs served. What the model read over MCP is under the MCP session's own run,
 which holds no grade
 ([what each client records](../features/runs.md#what-each-client-records)).
+
+## Post checks from CI
+
+The job posts each check it ran to a run of the session with `run.progress` and
+`source` `ci`, beside the grade or without one. Find the run ids as above, then:
+
+```console
+$ loom call run.list namespace=alice-home agent='*' session_id=build-4821 fields:='["run_id","status"]'
+$ loom call run.progress namespace=alice-home run_id=<run_id> checks:='[{"check_id":"build-4821-pytest","name":"pytest","result":"pass","command":"pytest -q","summary":"212 passed","source":"ci"}]'
+```
+
+- **One check per id.** A `check_id` the job derives from its build and the check's
+  name makes a re-run of the job store one check, not two; the answer's
+  `checks_recorded` counts the ids stored.
+- **Closed runs too.** A check lands on a run whatever its status, so the job posts
+  after the session ended, as it grades. It changes nothing of the run's live state.
+- **Requirements.** When the run's caller set requirements, `"requirement": "<id>"` on
+  a check names the one it covers, and `run.get` marks the requirement covered once a
+  check naming it passed and no later check of the same name failed.
+- **The token.** It needs the `writer` role on the namespace that holds the run; a run
+  the token cannot read answers 404.
+
+`run.get` lists the run's checks by name with the newest result and how many in a row
+ended the same, and its newest checks with the principal that posted each
+([checks](../features/runs.md#checks)).
 
 ## A person's session
 

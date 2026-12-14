@@ -5630,6 +5630,20 @@ full stop covers it.
      report until its next reported run. A rollback leaves the rows; nothing reads
      them, and N reads them again with their own time.
 
+286. **Checks are recorded by N only** (`loom.run_checks`, migration
+     `239_run_checks.sql`): N-1 answers 404 to `run.progress`, or, when it serves live
+     state, stores the report's other fields and names `checks` in `ignored_args`; it
+     drops `checks` on `run.complete` and names the field there too, so the close is
+     stored without its checks. The checks a client reports to N-1 are lost unless it
+     reads `ignored_args` and sends them again once N answers, which stores each check id
+     once. N-1's `run.get` answers no `checks` or
+     `check_runs`, every requirement uncovered and no `repeated_failure` state; a client
+     reads a missing field as none. N-1's erasure has no step for `loom.run_checks`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+     rows in its scope. A rollback leaves the rows, which N-1 neither reads nor writes
+     and which stay until an erasure deletes them. The mixed-version gate does not check
+     this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

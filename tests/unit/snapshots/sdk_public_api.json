@@ -4325,7 +4325,8 @@
           "reflection",
           "retain",
           "used_versions",
-          "summary"
+          "summary",
+          "checks"
         ],
         "get": [
           "run_id"
@@ -4362,7 +4363,8 @@
           "branch",
           "head_sha",
           "base_commit",
-          "task_id"
+          "task_id",
+          "checks"
         ],
         "reliance": [
           "run_id",

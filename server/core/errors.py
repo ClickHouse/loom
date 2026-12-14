@@ -608,6 +608,19 @@ class RepoQuotaError(LoomServerError):
         )
 
 
+class RunChecksLimitError(LoomServerError):
+    """409 — `run.progress` or `run.complete` reported checks that would take the run past
+    the distinct check ids it may hold (`limit`). Nothing was written; a report that
+    replays only ids the run holds is stored. Report a long-lived job's checks under
+    runs of its own."""
+
+    code = "RUN_CHECKS_LIMIT"
+    status_code = 409
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(f"the run already holds {limit} checks", limit=limit)
+
+
 class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry, or with no
     router in the deployment's own org directory: suspended, or in a state this build does
@@ -1263,6 +1276,8 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     # The org holds its limit: a delete or a raised limit ends it, not a resend.
     "QUOTA_EXCEEDED": ("capacity", False),
     "REPO_QUOTA": ("capacity", False),
+    # The run holds its limit of checks: a resend with new ids never fits.
+    "RUN_CHECKS_LIMIT": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 246 tables + 6 views + 26 materialized views.
+-- Counts: 247 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (246)
+-- Tables (247)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5293,6 +5293,35 @@ CREATE TABLE IF NOT EXISTS loom.revoked_tokens
 ENGINE = ReplacingMergeTree(version)
 ORDER BY jti
 TTL toDateTime(expires_at) + toIntervalDay(10)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.run_checks
+CREATE TABLE IF NOT EXISTS loom.run_checks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `run_id` String,
+    `check_id` String,
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT 'observed',
+    `name` LowCardinality(String),
+    `command` String DEFAULT '' CODEC(ZSTD(3)),
+    `result` LowCardinality(String),
+    `summary` String DEFAULT '' CODEC(ZSTD(3)),
+    `requirement` String DEFAULT '',
+    `source` LowCardinality(String) DEFAULT 'agent',
+    `subagent` String DEFAULT '',
+    `ran_at` DateTime64(3),
+    `duration_ms` UInt32 DEFAULT 0,
+    `recorded_at` DateTime64(3) DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(ran_at)
+ORDER BY (org, namespace, run_id, check_id)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.run_state

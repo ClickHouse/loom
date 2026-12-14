@@ -1,6 +1,8 @@
 """The live-state rows run.begin and run.complete write beside the run row: a begin
 carries what is stored (a re-begin is a retry) and sets the run's state only for its own
-person, a close closes the state, and each takes the version the version rule gives it."""
+person, a close closes the state, and each takes the version the version rule gives it. A
+close stores the checks it reports with the run row, and one past the run's limit of
+checks writes nothing."""
 
 from __future__ import annotations
 
@@ -13,12 +15,14 @@ from typing import Any
 import pytest
 
 from server.core.ch import sequential_reads_active
+from server.core.errors import RunChecksLimitError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.memory.app import blacklist_guard
 from server.observability import degradations
-from server.tasks.api.models_run import RunBeginInput, RunCompleteInput
+from server.tasks.api.models_run import CheckIn, RunBeginInput, RunCompleteInput
 from server.tasks.app import run as h
 from server.tasks.app import run_progress
-from server.tasks.domain.run_states import MAX_SIGNAL_GAP
+from server.tasks.domain.run_states import MAX_SIGNAL_GAP, RUN_CHECKS_MAX
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_run_ledger import _run_row
 
@@ -391,3 +395,44 @@ def test_a_close_of_a_run_with_no_state_writes_none(monkeypatch: pytest.MonkeyPa
         )
     )
     assert ch.inserted("agent_runs") and ch.inserted("run_state") == []
+
+
+def _close_with_checks(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> Any:
+    async def no_match(**kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    check = CheckIn(check_id="c1", name="pytest", result="pass", requirement="R1")
+    return asyncio.run(
+        h.handle_run_complete(
+            RunCompleteInput(
+                org="o", namespace="n", run_id="r1", status="completed", checks=[check]
+            )
+        )
+    )
+
+
+def test_a_close_stores_its_checks_with_the_run_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    ch = _install(monkeypatch, _stored(status="active"))
+    out = _close_with_checks(ch, monkeypatch)
+    assert out.checks_recorded == 1 and ch.inserted("agent_runs")
+    (row,) = ch.inserted("run_checks")
+    assert (row["run_id"], row["check_id"], row["requirement"], row["actor"]) == (
+        "r1",
+        "c1",
+        "R1",
+        ANA,
+    )
+    assert (row["agent"], row["session_id"]) == ("claude", "s1"), "the run row's identity"
+
+
+def test_a_close_past_the_runs_limit_of_checks_closes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit is read before any write: a refused close leaves the run open, so the
+    client can close it again without the checks."""
+    ch = _install(monkeypatch, _stored(status="active"))
+    ch.on("FROM loom.run_checks", [{"n": RUN_CHECKS_MAX, "present": 0}])
+    with pytest.raises(RunChecksLimitError):
+        _close_with_checks(ch, monkeypatch)
+    assert [s.table for s in ch.calls if s.kind == "insert"] == []

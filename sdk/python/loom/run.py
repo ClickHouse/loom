@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
@@ -38,13 +39,50 @@ _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default
 
 def current_run() -> RunScope | None:
     """The scope of the run the caller is inside, or None. Inside a `SyncAgent` scope it
-    is that `SyncRunScope`, whose `progress`, `note`, `append_note` and `trace` block."""
+    is that `SyncRunScope`, whose `progress`, `check`, `note`, `append_note` and `trace`
+    block."""
     return _ACTIVE_RUN.get()
 
 
 def current_run_id() -> str | None:
     scope = _ACTIVE_RUN.get()
     return scope.run_id if scope is not None and scope.run_id else None
+
+
+def check(
+    name: str,
+    result: Literal["pass", "fail", "error", "skipped"],
+    *,
+    command: str = "",
+    summary: str = "",
+    requirement: str = "",
+    duration_ms: int = 0,
+    subagent: str = "",
+    source: Literal["hook", "agent", "ci"] = "agent",
+    check_id: str | None = None,
+    ran_at: datetime | str | None = None,
+) -> dict[str, Any]:
+    """One check for the `checks` of `RunClient.progress` or `RunClient.complete`: what
+    ran (`name`, a tool or suite such as "pytest"), how it ended, the command and a one-line
+    `summary`, the id of the run's `requirement` it checks, and who saw it run (`source`).
+    `check_id` defaults to a new id, so the dict sent again is stored once; `ran_at`
+    defaults to when the server receives it."""
+    out: dict[str, Any] = {
+        "check_id": check_id or uuid.uuid4().hex,
+        "name": name,
+        "result": result,
+        "source": source,
+    }
+    optional = {
+        "command": command,
+        "summary": summary,
+        "requirement": requirement,
+        "duration_ms": duration_ms,
+        "subagent": subagent,
+        "ran_at": ran_at.isoformat() if isinstance(ran_at, datetime) else ran_at,
+    }
+    out.update({k: v for k, v in optional.items() if v})
+    return out
 
 
 def credit_answer(result: Mapping[str, Any]) -> None:
@@ -364,14 +402,18 @@ class RunClient:
         head_sha: str | None = None,
         base_commit: str | None = None,
         task_id: str | None = None,
+        checks: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Report a run's live state: what it is doing, whether a turn is open
         (`turn_open`), what waits on the person (`waiting`; "" clears), its last
         action, and its repository, branch and commits. A field left None keeps
         the stored value. `signal_seq` orders the turn and wait values (an older
-        one than the server holds is not applied). Returns {run_id,
-        state_recorded, live_signal_at, skipped}: `skipped` names each field not
-        applied, as "field: reason"."""
+        one than the server holds is not applied). `checks` = the checks the run
+        ran, at most 50 (`check(...)` builds one), stored whatever the run's
+        status; a run past 2,000 distinct check ids refuses them
+        (`RUN_CHECKS_LIMIT`). Returns {run_id, state_recorded, checks_recorded,
+        live_signal_at, skipped}: `skipped` names each field not applied, as
+        "field: reason"."""
         fields = {
             "doing": doing,
             "turn_open": turn_open,
@@ -390,6 +432,8 @@ class RunClient:
             "run_id": run_id,
             **{k: v for k, v in fields.items() if v is not None},
         }
+        if checks:
+            payload["checks"] = [dict(c) for c in checks]
         return await self._agent.transport.post("/v1/run.progress", payload)
 
     async def complete(
@@ -410,6 +454,7 @@ class RunClient:
         retain: Literal["", "keep", "demote", "expire"] = "",
         used_versions: list[int | str] | None = None,
         summary: Mapping[str, Any] | None = None,
+        checks: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Close a run once. `memories_used` = memory_keys you relied on;
         `used_versions` = the version of each of them, in the same order (as
@@ -425,9 +470,10 @@ class RunClient:
         `reflection` memory, excluded from plain recall (search it with
         memory_type="reflection"). `summary` = {"done": what the run did,
         "dropped": [what it set out to do and dropped]}, stored on the run;
-        omitted keeps the stored one. Returns {run_id, status, duration_ms,
+        omitted keeps the stored one. `checks` = the checks the run ran, as
+        `progress` takes them. Returns {run_id, status, duration_ms,
         used_applied, evidence_applied, undelivered, memories_written,
-        recalled, observations, reflection_key}."""
+        recalled, observations, reflection_key, checks_recorded}."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -456,6 +502,8 @@ class RunClient:
             payload["used_versions"] = [str(v) for v in used_versions]
         if summary is not None:
             payload["summary"] = dict(summary)
+        if checks:
+            payload["checks"] = [dict(c) for c in checks]
         return await self._agent.transport.post("/v1/run.complete", payload)
 
     async def retract_credit(
@@ -886,13 +934,14 @@ class RunScope:
         head_sha: str | None = None,
         base_commit: str | None = None,
         task_id: str | None = None,
+        checks: Sequence[Mapping[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
-        """Report the run's live state (the fields of `RunClient.progress`; None
-        keeps the stored value). A report of `turn_open` or `waiting` is stamped
-        with a `signal_seq` above the last one this scope sent, so the server
-        applies them in the order they were taken. A report waits for the one the
-        scope sent on entry while that is in flight. Best effort: None when the
-        report failed, never an exception."""
+        """Report the run's live state and checks (the fields of
+        `RunClient.progress`; None keeps the stored value). A report of `turn_open`
+        or `waiting` is stamped with a `signal_seq` above the last one this scope
+        sent, so the server applies them in the order they were taken. A report
+        waits for the one the scope sent on entry while that is in flight. Best
+        effort: None when the report failed, never an exception."""
         signal = turn_open is not None or waiting is not None
         if self._turn is not None and not self._turn.done():
             # Until a run's first turn or wait value is stored, two reports read from one
@@ -911,7 +960,38 @@ class RunScope:
             head_sha=head_sha,
             base_commit=base_commit,
             task_id=task_id,
+            checks=checks,
         )
+
+    async def check(
+        self,
+        name: str,
+        result: Literal["pass", "fail", "error", "skipped"],
+        *,
+        command: str = "",
+        summary: str = "",
+        requirement: str = "",
+        duration_ms: int = 0,
+        check_id: str | None = None,
+        ran_at: datetime | str | None = None,
+    ) -> dict[str, Any] | None:
+        """Report one check the run ran (`check(...)`, with `source` `agent`): what ran,
+        how it ended, the command, a one-line `summary` and the id of the run's
+        `requirement` it checks. It counts as the run's activity. Best effort, as
+        `progress`: None when the report failed."""
+        reported = check(
+            name,
+            result,
+            command=command,
+            summary=summary,
+            requirement=requirement,
+            duration_ms=duration_ms,
+            check_id=check_id,
+            ran_at=ran_at,
+        )
+        # RunScope's own report: a blocking scope's `progress` would block the loop this
+        # runs on.
+        return await RunScope.progress(self, checks=[reported])
 
     def _next_signal(self) -> int:
         """A signal_seq above the last one this scope took: the clock, in milliseconds."""

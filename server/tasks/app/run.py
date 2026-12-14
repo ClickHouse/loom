@@ -90,8 +90,9 @@ from server.tasks.domain.session_runs import (
     request_run_id,
     session_run_of,
 )
+from server.tasks.store import run_checks as checks_store
 from server.tasks.store import runs as runs_store
-from server.tasks.store.rows import RunLedgerRow
+from server.tasks.store.rows import RunCheckRow, RunLedgerRow
 
 log = logging.getLogger(__name__)
 
@@ -860,7 +861,12 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
-    return await _complete(ch, input, existing)
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    # Before any write: a close that would take the run past its limit of checks stores
+    # nothing, the close included.
+    checks = await run_progress.check_rows(ch, existing, input.checks)
+    return await _complete(ch, input, existing, checks=checks)
 
 
 async def _complete(
@@ -872,12 +878,14 @@ async def _complete(
     scope: ReadFilters | None = None,
     version: int | None = None,
     idle_since: datetime | None = None,
+    checks: Sequence[RunCheckRow] = (),
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `scope` bounds what it counts as written (default: the request's read scope);
     `version` replaces the server's as the closed row's version; `idle_since`, the idle
     close's, is the start of the idle window it judged the run in, and a live-state row
-    written since stays open (`write_close_state`)."""
+    written since stays open (`write_close_state`); `checks`, the rows of the checks the
+    close reports, are written with the run row."""
     now = _now()
     started = existing.get("started_at")
     duration_ms = int(input.duration_ms or 0)
@@ -974,6 +982,7 @@ async def _complete(
     await asyncio.gather(
         runs_store.insert_runs(ch, [row]),
         run_progress.write_close_state(ch, existing, input.status, idle_since=idle_since),
+        checks_store.insert_checks(ch, checks),
     )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)
@@ -997,6 +1006,7 @@ async def _complete(
         retained=retention.retained,
         demoted=retention.demoted,
         expiring=retention.expiring,
+        checks_recorded=len(checks),
     )
 
 
