@@ -42,8 +42,10 @@ from server.code.domain.rename.facts import (
     chain,
     class_of,
     function_of,
+    lexical,
     lookup_chain,
     method_of,
+    star_binds,
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFacts, strong
@@ -63,12 +65,15 @@ from server.code.domain.rename.plan import Edit
 
 TargetScope = Literal["module", "member", "nested"]
 
-# The variable kinds that can declare a target of each index kind.
+# The variable kinds that can declare a target of each index kind: a JavaScript variable
+# declares the function or class expression it is bound to (`const f = () => {}`).
+_VARIABLES: frozenset[VarKind] = frozenset({"const", "let", "var"})
 _FUNCTION: frozenset[VarKind] = frozenset({"def", "member"})
-_VALUE: frozenset[VarKind] = frozenset({"const", "let", "var", "assign"})
+_VALUE: frozenset[VarKind] = _VARIABLES | {"assign"}
+_CLASS: frozenset[VarKind] = _VARIABLES | {"class"}
 DECL_KINDS: dict[str, frozenset[VarKind]] = {
-    **dict.fromkeys(("function", "method", "fixture", "test"), _FUNCTION),
-    "class": frozenset({"class"}),
+    **dict.fromkeys(("function", "method", "fixture", "test"), _FUNCTION | _VARIABLES),
+    "class": _CLASS,
     "interface": frozenset({"interface"}),
     "enum": frozenset({"enum", "class"}),
     "type": frozenset({"type", "interface", "assign"}),
@@ -93,6 +98,19 @@ _ATTR_LOOKUPS = frozenset(
         "__getattribute__",
         "__setattr__",
         "__delattr__",
+        # JavaScript: a computed member, an `in` test, a spy, reflection
+        "[]",
+        "in",
+        "spyOn",
+        "Reflect.get",
+        "Reflect.has",
+        "Reflect.set",
+        "Reflect.deleteProperty",
+        "Reflect.defineProperty",
+        "Object.defineProperty",
+        "hasOwnProperty",
+        "hasOwnProperty.call",
+        "hasOwn",
     }
 )
 # ... and what reads a module or a global by name.
@@ -171,8 +189,14 @@ class Sites:
 
 
 def _owners(ff: FileFacts, scope: int) -> list[str]:
-    """The names of the classes and functions around `scope`, outermost first."""
-    return [s.owner for s in reversed(chain(ff.scopes, scope)) if s.owner]
+    """The names of the classes, functions and object literals around `scope`, outermost
+    first; '' for one without a name (an arrow function, a class or object literal no
+    variable holds), which no qualified name matches, and a namespace's name."""
+    return [
+        s.owner
+        for s in reversed(chain(ff.scopes, scope))
+        if s.owner or s.kind in ("function", "class", "object")
+    ]
 
 
 def _target_scope(ff: FileFacts, scope: int) -> TargetScope:
@@ -203,7 +227,10 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
         for v in ff.variables:
             if v.name != head.name or ff.scopes[v.scope].kind == "annotation":
                 continue
-            if _owners(ff, v.scope) != owners:
+            # a TypeScript namespace's member is named like a class's and read through the
+            # namespace, which no target scope here follows
+            around = _owners(ff, v.scope)
+            if around != owners or (_target_scope(ff, v.scope) == "module") == bool(owners):
                 continue
             for i, kind in zip(v.decls, v.kinds, strict=True):
                 if kind in fits:
@@ -492,7 +519,7 @@ def _family_base(
     head, _, last = written.rpartition(".")
     found = _reached(ff, bound, cls.parent, written.partition(".")[0])
     v = found[0] if len(found) == 1 else None
-    if v is None or (v.scope == 0 and (ff.star_specs or ff.scopes[0].dynamic)):
+    if v is None or (v.scope == 0 and (star_binds(ff) or ff.scopes[0].dynamic)):
         return False
     if not head and (
         (ff.path, v.id) in owners or any(_declares_class(ff, v, c) for c in family.get(last, ()))
@@ -513,7 +540,7 @@ def _imports_class(
     rebind; `head` read as no attribute of a module that may hold another object under
     its name (`may_hold`)."""
     specs = (
-        receiver_specs(v, head)
+        receiver_specs(v, head, ff.grammar)
         if head
         else [imp.module_spec for imp in v.imports if imp.imported == c.name]
     )
@@ -522,7 +549,7 @@ def _imports_class(
     if any(may_hold(a, facts) for a in module_attrs(ff.path, ff.grammar, v, head, resolve)):
         return False
     home = facts.get(c.path)
-    if home is None or home.status != "ok" or home.star_specs or home.scopes[0].dynamic:
+    if home is None or home.status != "ok" or star_binds(home) or home.scopes[0].dynamic:
         return False
     own = [w for w in home.variables if w.scope == 0 and w.name == c.name]
     return (
@@ -692,7 +719,7 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     here, nor does a fixture request: pytest picks the fixture by name when the test
     runs, so its classifier leaves it to the agent (`fixture_request`)."""
     p = f.plan
-    if o.role in RESOLVED and o.var < 0 and f.ff.star_specs:
+    if o.role in RESOLVED and o.var < 0 and star_binds(f.ff):
         return SITE, "star_import"
     if o.role == "string_annotation" and o.scope != 0:
         return SITE, "annotation_string"
@@ -773,7 +800,7 @@ def _reached(ff: FileFacts, bound: Bindings, scope: int, name: str) -> list[Vari
     later statement of a loop, a branch, a `del`), and the read then passes it."""
     out: list[Variable] = []
     for s in lookup_chain(ff.scopes, scope):
-        found = bound.get((s.id, name), ())
+        found = [v for v in bound.get((s.id, name), ()) if lexical(v)]
         out += found
         if found and s.kind not in ("class", "module"):
             break
@@ -784,7 +811,8 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     """A member edit's receiver, proven: its root's bindings read, and bound in the
     occurrence's own def or lambda, or outside every function, since a closure reads the
     binding of a function around it late (a method's `self` from a nested def or
-    lambda); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
+    lambda), unless no statement can rebind it (a JavaScript `const` or import:
+    `_constant`); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
     root of the class a typed root names, bound, since a star import may supply either
     when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`):
     the root read from the occurrence's scope, the class's root from each scope its
@@ -801,14 +829,14 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     root = ff.variables[o.receiver_var] if o.receiver_var >= 0 else None
     if o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
-    if root is not None and ff.scopes[root.scope].kind == "function":
+    if root is not None and ff.scopes[root.scope].kind == "function" and not _constant(ff, root):
         if fn is None or root.scope != fn.id:
             return SITE, "dynamic_dispatch"
     if sup and (fn is None or not fn.receiver):
         return SITE, "dynamic_dispatch"
     cls, typed = _class_name(o, root), _type_root(f, o, root)
     free_root = o.receiver_var == ROOT_FREE and not sup  # `super` names the method's class
-    if ff.star_specs and (free_root or (cls and typed is None)):
+    if star_binds(ff) and (free_root or (cls and typed is None)):
         return SITE, "star_import"
     reads = [(root, o.call_name or o.receiver, o.scope)]
     if root is not None and typed is not None:
@@ -825,6 +853,17 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     if p.overridden and (sup or o.receiver in RECEIVER_WORDS):
         return SITE, "override_family"
     return None
+
+
+# JavaScript bindings no later statement can change: what a closure reads late is what
+# its function bound.
+_CONSTANT_KINDS = frozenset(
+    {"const", "import", "import_alias", "default_import", "namespace_import"}
+)
+
+
+def _constant(ff: FileFacts, v: Variable) -> bool:
+    return ff.grammar != "python" and _CONSTANT_KINDS.issuperset(v.kinds)
 
 
 def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | None:
@@ -847,7 +886,7 @@ def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | Non
     if v.imports and not imported_only(v):
         return SITE, "dynamic_dispatch"
     proven = v.id in f.targets or (v.id in f.owner_vars and v.name == p.place.owner)
-    if v.scope == 0 and f.ff.star_specs and not proven:
+    if v.scope == 0 and star_binds(f.ff) and not proven:
         return SITE, "star_import"
     module = dotted if p.place.scope == "module" else dotted.rpartition(".")[0]
     attrs = module_attrs(f.path, f.ff.grammar, v, module, p.resolve)
@@ -872,7 +911,7 @@ def _owner_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
         )
     else:
         head, _, last = dotted.rpartition(".")
-        names = last == p.place.owner and bool(receiver_specs(v, head))
+        names = last == p.place.owner and bool(receiver_specs(v, head, f.ff.grammar))
     return (SITE, "dynamic_dispatch") if names and not _names_owner(f, v, dotted) else None
 
 
@@ -920,7 +959,7 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
     may supply: under one it may be the target, which `certain` leaves to the agent."""
     p = f.plan
     if o.var < 0:
-        return (EDIT, p.new) if f.ff.star_specs else _OTHER
+        return (EDIT, p.new) if star_binds(f.ff) else _OTHER
     v = f.ff.variables[o.var]
     if _requests(f, v):
         return _fixture_request(f, v)
@@ -929,13 +968,22 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _read(f: _File, v: Variable) -> Verdict:
-    """What a binding or read of `v` is: the target's, an unbound import's, one a star
-    import that may supply the target competes with, or another variable's."""
+    """What a binding or read of `v` is: the target's, an unbound import's, a CommonJS
+    module's export's, one a star import that may supply the target competes with, or
+    another variable's."""
     if v.id in f.targets:
         return EDIT, f.plan.new
     if v.id in f.unbound:
         return SITE, "unbound_import"
+    if _loaded(f.ff, v):
+        return SITE, "commonjs_module"
     return (SITE, "star_import") if v.id in f.rivals else _OTHER
+
+
+def _loaded(ff: FileFacts, v: Variable) -> bool:
+    """Whether a CommonJS `require` or a dynamic `import()` binds `v`, whose module the
+    set does not follow."""
+    return any(ff.occs[d].role == "commonjs" for d in v.decls)
 
 
 def _rivals(
@@ -950,7 +998,7 @@ def _rivals(
     file the set lost: which binding a read finds depends on the statements' order, or
     on whether the star import ran (a try/except fallback)."""
     supply = p.modules.paths | p.modules.lost
-    if not any(p.resolve(path, s, ff.grammar).path in supply for s in ff.star_specs):
+    if not any(p.resolve(path, s, ff.grammar).path in supply for s in star_binds(ff)):
         return frozenset()
     return frozenset(v.id for v in by_scope.get((0, p.place.old), ()) if v.id not in targets)
 
@@ -970,6 +1018,10 @@ def _import_spec(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _reexport(f: _File, i: int, o: Occ) -> Verdict:
+    """`export { Foo } from "./m"`: renamed when it re-exports the target; left to the
+    agent when the set cannot tell what `./m` exports."""
+    if (f.path, i) in f.plan.modules.unbound_sites:
+        return SITE, "unbound_import"
     return (EDIT, f.plan.new) if (f.path, i) in f.plan.modules.reexports else _OTHER
 
 
@@ -977,20 +1029,24 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     """`pm.Foo`: the target's when every import of the receiver names a module in the
     set; left to the agent when only some do, when it starts with a module imported by
     a computed name (`importlib.import_module(x).Foo`), when its root's bindings were
-    not read, or when its root is free and a star import may supply it (`certain`)."""
+    not read, or when its root is free and a star import may supply it (`certain`); a
+    module `require` or `import()` loads is CommonJS's, or a dynamic import's
+    (`commonjs_module`)."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
-    if o.receiver_var == ROOT_FREE and f.ff.star_specs:
+    if o.receiver_var == ROOT_FREE and star_binds(f.ff):
         return EDIT, f.plan.new
     if o.receiver_var < 0:
         return _OTHER
     v = f.ff.variables[o.receiver_var]
+    if _loaded(f.ff, v):
+        return SITE, "commonjs_module"
     if v.dynamic_module:
         return SITE, "dynamic_dispatch"
     if (f.path, i) in f.plan.modules.unbound_sites:
         return SITE, "unbound_import"
-    into = _into(f, receiver_specs(v, o.receiver))
+    into = _into(f, receiver_specs(v, o.receiver, f.ff.grammar))
     if not any(into):
         return _OTHER
     return (EDIT, f.plan.new) if all(into) else (SITE, "unbound_import")
@@ -1144,9 +1200,13 @@ def _member_target(f: _File, i: int, o: Occ) -> Verdict:
     if o.var >= 0 and _requests(f, f.ff.variables[o.var]):
         return _fixture_request(f, f.ff.variables[o.var])
     rule = _MEMBER_ROLES.get(o.role)
-    if rule is not None:
-        return rule(f, i, o)
-    return _MENTION if o.role in _TEXT_ROLES else _OTHER
+    if rule is None:
+        return _MENTION if o.role in _TEXT_ROLES else _OTHER
+    got = rule(f, i, o)
+    if got[0] == EDIT and o.role == "member" and o.var >= 0:
+        # `{ old } = x` binds a variable of the name too, which keeps it
+        return EDIT, f"{p.new}: {o.name}"
+    return got
 
 
 def _in_family(f: _File, cls: Scope) -> bool:
@@ -1200,7 +1260,7 @@ def _names_owner(f: _File, v: Variable, dotted: str) -> bool:
     if dotted == v.name:
         return v.id in f.owner_vars
     head, _, last = dotted.rpartition(".")
-    into = _into(f, receiver_specs(v, head)) if last == f.plan.place.owner else []
+    into = _into(f, receiver_specs(v, head, f.ff.grammar)) if last == f.plan.place.owner else []
     return bool(into) and all(into)
 
 
@@ -1271,7 +1331,7 @@ def _other_class(f: _File, cls: Variable, dotted: str) -> bool:
     p = f.plan
     head, _, last = dotted.rpartition(".")
     if head:  # `mod.Other` through `import pkg.mod as mod`
-        pairs = [(spec, last) for spec in receiver_specs(cls, head)]
+        pairs = [(spec, last) for spec in receiver_specs(cls, head, f.ff.grammar)]
     else:
         pairs = [(imp.module_spec, imp.imported) for imp in cls.imports]
     found = [(p.resolve(f.path, spec, f.ff.grammar), name) for spec, name in pairs]

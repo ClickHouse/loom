@@ -3,7 +3,9 @@ apply. It reads the files that keep edits and the files with a star import of a 
 the module set, with the new name's own occurrences and bindings already in their facts,
 and the index's definitions of the new name. A star import from outside the module set
 never shadows an edit: `bind.certain` keeps every module-scope binding it may rebind out
-of the diff, and the module set holds no file with one. Pure."""
+of the diff, and the module set holds no file with one. A JavaScript module exports one
+binding per name, so a file of the set that exports another under the new name, or a
+barrel whose other `export *` does, conflicts too. Pure."""
 
 from __future__ import annotations
 
@@ -15,16 +17,19 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     Bindings,
     FileFacts,
+    Occ,
     Scope,
     Variable,
     chain,
     class_of,
+    lexical,
     lookup_chain,
+    star_binds,
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
-from server.code.domain.rename.modules import ModuleSet
+from server.code.domain.rename.modules import ModuleSet, Resolver
 
 
 def shadowing(
@@ -34,19 +39,23 @@ def shadowing(
     place: Placement,
     new: str,
     modules: ModuleSet,
+    resolve: Resolver,
 ) -> list[tuple[str, int]]:
     """(path, line) of every conflict, sorted, at most MAX_CONFLICTS: the new name
     already bound where the target binds (declared), bound between an edited reference
     and the target (capture), or read through the target's scope today (reverse
-    capture: a rename to `len` would take over `len(...)`); in a file with a star import
-    of a file of the module set, whether or not it keeps edits, a binding or a free read
-    of the new name, which the star import would then supply; for a member target, a
-    member of that name in the owner's class family or in another base of one of its
-    subclasses; and for a fixture target, each fixture of that name in the repository
-    (`_fixtures`). `modules` is the module set `bind` read, and `facts` must hold every
-    file that star-imports a file of it, those that never name the old name included,
-    parsed for the new name: the handler adds them from the index's include edges into
-    the set's files."""
+    capture: a rename to `len` would take over `len(...)`); in a JavaScript file of the
+    module set that keeps edits, an export of the new name (`_exports`); in a file with
+    a star import of a file of the module set, whether or not it keeps edits, a binding
+    or a free read of the new name, which the star import would then supply, and in a
+    JavaScript barrel, an export of it or another `export *` of a module that defines it
+    (`_star_taken`, `_other_stars`); for a member target, a member of that name in the
+    owner's class family or in another base of one of its subclasses; and for a fixture
+    target, each fixture of that name in the repository (`_fixtures`). `modules` is the
+    module set `bind` read, and `resolve` the resolver it was built with. `facts` must
+    hold every file that star-imports a file of the set, those that never name the old
+    name included, parsed for the new name: the handler adds them from the index's
+    include edges into the set's files."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]
@@ -56,9 +65,12 @@ def shadowing(
             out.update((path, line) for line in _declared(ff, bound, v, new))
             out.update((path, line) for line in _captured(ff, bound, v, new))
             out.update((path, line) for line in _reverse(ff, v, new))
+        if place.scope == "module" and path in modules.paths and not star_binds(ff):
+            out.update((path, o.line) for o in ff.occs if _exports(o, new))
     if place.scope == "module":
         for path in modules.star_paths:
             out.update((path, line) for line in _star_taken(facts[path], new))
+            out.update(_other_stars(path, facts[path], ix, modules, resolve, new))
     if place.scope == "member":
         out.update(_members(facts, ix, place, new, sites.mixins))
     if place.fixture:
@@ -79,7 +91,7 @@ def _captured(ff: FileFacts, bound: Bindings, v: Variable, new: str) -> list[int
         for s in lookup_chain(ff.scopes, r.scope):
             if s.id == v.scope:
                 break
-            if (s.id, new) in bound:
+            if any(lexical(w) for w in bound.get((s.id, new), ())):
                 out.append(r.line)
                 break
     return out
@@ -105,10 +117,58 @@ def _reverse(ff: FileFacts, v: Variable, new: str) -> list[int]:
 def _star_taken(ff: FileFacts, new: str) -> list[int]:
     """In a file a star import will supply the new name to: a module-scope binding of the
     new name, which then decides what the file exports under it, and a free read of the
-    new name, which the star import would answer."""
+    new name, which the star import would answer. A JavaScript `export *` binds nothing
+    in the file, and the file's own exports of the name come before it."""
     out = [ff.occs[v.decls[0]].line for v in ff.variables if v.scope == 0 and v.name == new]
-    out += [q.line for q in ff.occs if q.name == new and q.role in RESOLVED and q.var < 0]
+    if star_binds(ff):
+        out += [q.line for q in ff.occs if q.name == new and q.role in RESOLVED and q.var < 0]
+    else:
+        out += [q.line for q in ff.occs if _exports(q, new)]
     return out
+
+
+def reads_census(place: Placement, facts: Mapping[str, FileFacts], modules: ModuleSet) -> bool:
+    """Whether `shadowing` reads the index's definitions of the new name, so a census cut
+    short leaves it unsure: a member target's (`_members`), a fixture target's
+    (`_fixtures`), and a module target's with a JavaScript barrel (`_other_stars`)."""
+    if place.scope == "member" or place.fixture:
+        return True
+    return place.scope == "module" and any(_barrel(facts[p]) for p in modules.star_paths)
+
+
+def _barrel(ff: FileFacts) -> bool:
+    """A parsed file whose star imports bind no name in it: a JavaScript `export *`."""
+    return ff.status == "ok" and not star_binds(ff)
+
+
+def _exports(o: Occ, new: str) -> bool:
+    """Whether `o` exports a binding under the new name: `export { Bar }`,
+    `export { Bar } from`, or an alias that names it (`export { X as Bar }`,
+    `export * as Bar from`)."""
+    if o.name != new:
+        return False
+    if o.role == "export_spec":
+        return not o.spec
+    return o.role == "reexport_spec" or (o.role == "key" and o.spec == "export")
+
+
+def _other_stars(
+    path: str,
+    ff: FileFacts,
+    ix: IndexFacts,
+    modules: ModuleSet,
+    resolve: Resolver,
+    new: str,
+) -> list[tuple[str, int]]:
+    """A JavaScript barrel's `export *` of a module outside the set that defines the new
+    name at module level, by the index: two of them export one name ambiguously, and the
+    barrel then exports neither. The statement's line is not read, so the file is the
+    site."""
+    if not _barrel(ff):
+        return []
+    defines = {d.path for d in ix.new_name_defs if "::" not in d.parent}
+    found = (resolve(path, spec, ff.grammar) for spec in ff.star_specs)
+    return [(path, 0) for r in found if r.path in defines and r.path not in modules.paths]
 
 
 def _members(

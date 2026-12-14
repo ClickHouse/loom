@@ -1023,8 +1023,10 @@ jobs:
         name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
+      # every part: the TypeScript rename fixture's tests run under Node's type
+      # stripping (22.18 or later) in whichever part holds them
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part == '1'
+        if: matrix.part != 'isolation'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false

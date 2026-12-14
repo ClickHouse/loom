@@ -622,11 +622,11 @@ def test_several_qualified_names_answer_ambiguous(world: World) -> None:
 
 
 def test_an_unsupported_language_is_unavailable(world: World) -> None:
-    world.rows["Foo"] = [_row("src.models::Foo", "class", "src/models.ts", 1, 3)]
+    world.rows["Foo"] = [_row("src.models::Foo", "class", "src/models.go", 1, 3)]
     out = _call(name="Foo")
     assert out.verdict == "unavailable" and out.causes == ["language_unsupported"]
     assert [(u.site, u.cause) for u in out.unresolved] == [
-        ("src/models.ts:1:", "language_unsupported")
+        ("src/models.go:1:", "language_unsupported")
     ]
     assert set(out.next_steps) == {"language_unsupported"}
     assert world.traces[0]["route"] == "rename_plan_refused"
@@ -1072,7 +1072,7 @@ def test_a_new_name_census_cut_short_keeps_a_member_rename_from_complete(
 def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     world: World, monkeypatch: pytest.MonkeyPatch, name: str, new_name: str, scope: str
 ) -> None:
-    """Only a member or fixture target's shadowing check reads the new name's census."""
+    """A Python module or nested target's shadowing check reads no new-name census."""
     _add(world, {"pkg/nest.py": NEST})
     world.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
     world.rows[new_name] = [
@@ -1084,6 +1084,39 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     assert out.target is not None and out.target.scope == scope
     assert out.verdict == "complete" and out.epistemic == "exact", (out.causes, out.unresolved)
     assert "new_name_too_common" not in out.causes
+    _apply(world, out.diff)
+
+
+@pytest.mark.parametrize(
+    ("barrel", "census"),
+    [('export * from "./w";\n', True), ('export { Widget } from "./w";\n', False)],
+)
+def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel_unsure(
+    world: World, monkeypatch: pytest.MonkeyPatch, barrel: str, census: bool
+) -> None:
+    """A barrel's `export *` makes the shadowing check read the census for another
+    `export *` that reaches a module defining the new name; a named re-export does not."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/index.ts": barrel.encode(),
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [
+        _row(f"m{i:03}::Gadget", "class", f"m{i:03}.ts", 1, 1)
+        for i in range(limits.MAX_SAME_NAME_DEFS + 1)
+    ]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.target is not None and out.target.scope == "module"
+    assert ("new_name_too_common" in out.causes) == census, (out.causes, out.unresolved)
+    assert out.verdict == ("review_unresolved" if census else "complete")
+    assert {f.path for f in out.files} == {"src/w.ts", "src/use.ts"} | (
+        set() if census else {"src/index.ts"}
+    )
     _apply(world, out.diff)
 
 

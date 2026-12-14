@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from server.code.domain.declaration import parser_for
+from server.code.domain.declaration import grammar_for, parser_for
 from server.code.domain.rename.bind import bind, place
 from server.code.domain.rename.conflicts import shadowing
 from server.code.domain.rename.facts import FileFacts, file_facts
@@ -33,15 +33,15 @@ def _conflicts(
     others: Mapping[str, str] | None = None,
     **kw: object,
 ) -> list[tuple[str, int]]:
-    """The conflicts of renaming `target`, defined in `m.py`, with `others` beside it.
-    A member target's facts are searched for its family classes too."""
+    """The conflicts of renaming `target`, defined in `source`, its file, with `others`
+    beside it. A member target's facts are searched for its family classes too."""
     family = kw.get("family")
     subclasses = family.subclasses if isinstance(family, Family) else ()
     names = tuple(n for n in (target.name, new, owner, *(d.name for d in subclasses)) if n)
     facts: dict[str, FileFacts] = {}
-    for path, text in {"m.py": source, **(others or {})}.items():
-        data = text.encode()
-        facts[path] = file_facts(path, "b", "python", data, parser_for("python").parse(data), names)
+    for path, text in {target.path: source, **(others or {})}.items():
+        data, grammar = text.encode(), grammar_for(path) or ""
+        facts[path] = file_facts(path, "b", grammar, data, parser_for(grammar).parse(data), names)
     ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(), frozenset(), None, ())
     ix = replace(ix, **kw)  # type: ignore[arg-type]
     found = place(ix, facts)
@@ -50,7 +50,7 @@ def _conflicts(
     decls = found.owner_decls if owner else found.decls
     modules = module_set(owner or target.name, decls, facts, resolve)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
-    return shadowing(sites, facts, ix, found, new, modules)
+    return shadowing(sites, facts, ix, found, new, modules, resolve)
 
 
 @pytest.mark.parametrize(
@@ -336,3 +336,48 @@ def test_a_member_of_the_new_name_on_a_base_named_like_a_family_class_is_a_confl
         includes={"user.py": frozenset({"m.py"})},
     )
     assert found == [("ext/orm/models.py", 2)]
+
+
+TS_FOO = Def("src.m::Foo", "Foo", "class", "src/m.ts", 1, 1, ("t",))
+TS_PATHS = frozenset({"src/m.ts", "src/index.ts", "src/other.ts", "src/use.ts"})
+
+
+@pytest.mark.parametrize(
+    ("models", "others", "expected"),
+    [
+        # the file exports another binding under the new name
+        ('export class Foo {}\nexport { Baz as Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
+        ('export class Foo {}\nexport { Bar } from "./other";\n', {}, [("src/m.ts", 2)]),
+        # a barrel that re-exports the target exports the new name itself
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport { Bar } from "./other";\n'},
+            [("src/index.ts", 2)],
+        ),
+        # ... or star-exports a module the index says defines it
+        (
+            "export class Foo {}\n",
+            {"src/index.ts": 'export * from "./m";\nexport * from "./other";\n'},
+            [("src/index.ts", 0)],
+        ),
+        # a member or a type of the new name elsewhere shadows nothing
+        (
+            "export class Foo {}\nconst o = { Bar: 1, x: Foo };\n",
+            {"src/use.ts": 'import { Foo } from "./m";\nfunction f() { return Foo; }\n'},
+            [],
+        ),
+    ],
+)
+def test_a_javascript_module_that_exports_the_new_name_is_a_conflict(
+    models: str, others: dict[str, str], expected: list[tuple[str, int]]
+) -> None:
+    other = Def("src.other::Bar", "Bar", "class", "src/other.ts", 1, 1, ("o",))
+    got = _conflicts(
+        models,
+        "Bar",
+        TS_FOO,
+        others={"src/other.ts": "export class Bar {}\n", **others},
+        new_name_defs=(other,),
+        indexed=TS_PATHS,
+    )
+    assert got == expected

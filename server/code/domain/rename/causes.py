@@ -133,7 +133,8 @@ NEXT_STEP: dict[str, str] = {
     " rename the family together in your editor.",
     "external_base": "A base class outside the index may define this member;"
     " check before renaming.",
-    "commonjs_module": "CommonJS exports and requires are not bound; edit them together.",
+    "commonjs_module": "CommonJS exports, requires and dynamic imports are not bound;"
+    " edit them together.",
     "changed_since_index": "This file differs locally from as_of;"
     " rename this site after applying the diff.",
     "index_stale_file": "The index has not read this file at as_of yet; call again after it"

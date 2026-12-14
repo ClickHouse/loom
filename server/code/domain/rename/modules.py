@@ -14,7 +14,11 @@ see neither its `__all__` nor what it sets through `globals()`, and so may the f
 leave another object. `from pkg import Foo` names the target through `pkg` only: when
 `pkg/Foo.py` is a submodule, it binds that module. Pure.
 
-Python is resolved here; TypeScript and JavaScript add their ladder to `_RESOLVERS`.
+A TypeScript or JavaScript specifier resolves with the ingest's candidate ladder against
+the importer's include edges (`_typescript`). Only a namespace import (`import * as m`)
+binds a module, so `m.Foo` is the only receiver through a module; an import binds the
+name it imports from the module, and re-exports it when an `export` names it; a barrel
+re-exports what `export { Foo } from` and `export * from` name, and binds none of it.
 """
 
 from __future__ import annotations
@@ -31,7 +35,9 @@ from server.code.domain.extract.lang_python import (
     module_scope,
     roots_for,
 )
-from server.code.domain.rename.facts import DOTTED_NAME, FileFacts, Variable
+from server.code.domain.extract.lang_typescript import IMPORT_EXTS
+from server.code.domain.extract.lang_typescript_imports import import_candidates
+from server.code.domain.rename.facts import DOTTED_NAME, FileFacts, Variable, star_binds
 from server.code.domain.rename.limits import MAX_FOLLOW
 
 
@@ -184,8 +190,47 @@ def _submodule(
     return ""
 
 
+# TypeScript and JavaScript specifiers that name a repository file whether or not one
+# matches: relative ones, and the root aliases and subpath imports a bundler or
+# `package.json` maps.
+_LOCAL_SPECS = (".", "@/", "~/", "#")
+
+
+def _typescript(
+    path: str, spec: str, includes: frozenset[str], roots: tuple[str, ...], indexed: Set[str]
+) -> Resolved:
+    """The first file of the ingest's candidate ladder among the importer's includes; for
+    a relative specifier, among the indexed files, since the ladder reads no other input;
+    for another, the one include whose path, without its extension or `/index`, ends with
+    the specifier's last two segments, which covers a `tsconfig` path alias only the
+    ingest resolves. Else a local specifier is unbound and any other a package."""
+    cands = import_candidates(path, spec)
+    hit = next((c for c in cands if c in includes), "")
+    if not hit and spec.startswith("."):
+        hit = next((c for c in cands if c in indexed), "")
+    if not hit and not spec.startswith(".") and len(parts := spec.split("/")) >= 2:
+        tail = "/" + "/".join(parts[-2:])
+        found = [p for p in includes if f"/{_stem(p)}".endswith(tail)]
+        hit = found[0] if len(found) == 1 else ""
+    if hit:
+        return Resolved("path", hit)
+    return UNBOUND if spec.startswith(_LOCAL_SPECS) else EXTERNAL
+
+
+def _stem(path: str) -> str:
+    """A TypeScript or JavaScript file's path without its extension or `/index`."""
+    for ext in sorted(IMPORT_EXTS, key=len, reverse=True):  # `.d.ts` before `.ts`
+        if path.endswith(ext):
+            path = path[: -len(ext)]
+            break
+    return path.removesuffix("/index")
+
+
 _RESOLVERS: dict[str, Callable[[str, str, frozenset[str], tuple[str, ...], Set[str]], Resolved]] = {
-    "python": _python
+    "python": _python,
+    "typescript": _typescript,
+    "tsx": _typescript,
+    "javascript": _typescript,
 }
 
 
@@ -220,14 +265,18 @@ def resolver(
     return resolve
 
 
-def _through(v: Variable, receiver: str) -> list[tuple[str, list[str]]]:
+def _through(v: Variable, receiver: str, grammar: str) -> list[tuple[str, list[str]]]:
     """For each import of `v`, the root variable of a dotted receiver: the module the
     import statement imports, and the receiver's names past it, each read as an
-    attribute of the module before it; none when the receiver is no module path."""
+    attribute of the module before it; none when the receiver is no module path. In
+    TypeScript and JavaScript, only a namespace import's own name is a module."""
     root, _, rest = receiver.partition(".")
     if root != v.name or not DOTTED_NAME.fullmatch(receiver):
         return []
     tail = rest.split(".") if rest else []
+    if grammar != "python":
+        found = [imp.module_spec for imp in v.imports if imp.kind == "namespace_import"]
+        return [] if tail else [(spec, []) for spec in found]
     out = []
     for imp in v.imports:
         if imp.kind == "import":  # `import a.b` binds `a`, imports `a.b`, and reaches `a.c`
@@ -241,11 +290,13 @@ def _through(v: Variable, receiver: str) -> list[tuple[str, list[str]]]:
     return out
 
 
-def receiver_specs(v: Variable, receiver: str) -> list[str]:
-    """The module a dotted receiver names through each import of its root variable `v`:
-    `pm.sub` with `import pkg.models as pm` is `pkg.models.sub`; none when it is no
-    module path."""
-    return [join_spec(m, ".".join(names)) if names else m for m, names in _through(v, receiver)]
+def receiver_specs(v: Variable, receiver: str, grammar: str) -> list[str]:
+    """The module a dotted receiver of a `grammar` file names through each import of its
+    root variable `v`: `pm.sub` with `import pkg.models as pm` is `pkg.models.sub`; none
+    when it is no module path."""
+    return [
+        join_spec(m, ".".join(names)) if names else m for m, names in _through(v, receiver, grammar)
+    ]
 
 
 class ModuleAttr(NamedTuple):
@@ -268,7 +319,7 @@ def module_attrs(
     imports the submodule and binds it as the attribute after the package's module
     ran."""
     out = []
-    for module, names in _through(v, receiver):
+    for module, names in _through(v, receiver, grammar):
         for j, name in enumerate(names):
             r = resolve(path, module, grammar)
             if r.kind == "path":
@@ -310,7 +361,7 @@ def binds_unseen(path: str, ff: FileFacts, resolve: Resolver, paths: Set[str]) -
     that may bind a name by a computed one (`Scope.dynamic`: `exec`, `setattr`,
     `globals()`)."""
     return ff.scopes[0].dynamic or any(
-        resolve(path, s, ff.grammar).path not in paths for s in ff.star_specs
+        resolve(path, s, ff.grammar).path not in paths for s in star_binds(ff)
     )
 
 
@@ -462,9 +513,10 @@ def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) ->
 
 def _reexports(ff: FileFacts, v: Variable) -> bool:
     """Whether an import of `ff`'s module reaches its variable `v`: a Python module-level
-    binding always does, a JavaScript one when an `export` names it."""
+    binding always does, a JavaScript one when an `export` names it under its own name."""
     return v.scope == 0 and (
-        ff.grammar == "python" or any(o.role == "export_spec" and o.var == v.id for o in ff.occs)
+        ff.grammar == "python"
+        or any(o.role == "export_spec" and o.var == v.id and not o.spec for o in ff.occs)
     )
 
 
@@ -559,12 +611,16 @@ def _pending(
                     lost.add(exporter)
             else:
                 read.append(_Read((path, v.id), exporter, found))
-    # each file outside the set with what its star imports name, when it is not lost
+    # each file outside the set with what its star imports and its re-exports of the name
+    # (`export { Foo } from`) name, when it is not lost
     stars: list[tuple[str, list[Resolved]]] = []
     for path, ff in parsed:
-        if path in g.paths or path in lost or not ff.star_specs:
+        if path in g.paths or path in lost:
             continue
-        found = _resolved(resolve, path, ff, ff.star_specs)
+        specs = [o.spec for o in ff.occs if o.role == "reexport_spec" and o.name == name]
+        if not (specs := [*ff.star_specs, *specs]):
+            continue
+        found = _resolved(resolve, path, ff, specs)
         reads.ask(found)
         if not reads.all_read(found) or any(r.kind == "unbound" for r in found):
             lost.add(path)
@@ -586,8 +642,9 @@ def _getattr_only(
     """Whether the name, read from one of the modules `specs` names in `path` (`found`),
     reaches a parsed repository file that binds no module-level variable of the name,
     has no star import and has no submodule of the name: the read then finds the
-    module's `__getattr__` (PEP 562), which may return the target, or fails."""
-    return any(
+    module's `__getattr__` (PEP 562), which may return the target, or fails. A
+    JavaScript module has none."""
+    return ff.grammar == "python" and any(
         r.kind == "path"
         and not _may_export(name, r, facts)
         and resolve(path, join_spec(spec, name), ff.grammar).kind != "path"
@@ -621,10 +678,10 @@ def _unbound_sites(
             member = o.role == "member" and o.receiver_var >= 0
             root = ff.variables[o.receiver_var] if member else None
             attrs: list[ModuleAttr] = []
-            if o.role == "import_spec" and o.spec:
+            if o.role in ("import_spec", "reexport_spec") and o.spec:
                 specs = [o.spec]
             elif root is not None:
-                specs = receiver_specs(root, o.receiver)
+                specs = receiver_specs(root, o.receiver, ff.grammar)
                 attrs = module_attrs(path, ff.grammar, root, o.receiver, resolve)
             else:
                 continue

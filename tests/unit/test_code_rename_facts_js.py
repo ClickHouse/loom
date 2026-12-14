@@ -1,0 +1,378 @@
+"""Pass A over TypeScript and JavaScript: each occurrence of a searched name gets its role,
+the scope its lookup starts in and the variable it resolves to, by the language's own
+scoping rules; and Pass B over those facts, for the rules only these languages have."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+import pytest
+
+from server.code.domain.declaration import grammar_for, parser_for
+from server.code.domain.rename.bind import bind, place
+from server.code.domain.rename.facts import ROOT_FREE, FileFacts, file_facts, method_of
+from server.code.domain.rename.index_facts import Def, Family, IndexFacts
+from server.code.domain.rename.modules import module_set, resolver
+
+pytest.importorskip("tree_sitter_typescript")
+pytest.importorskip("tree_sitter_javascript")
+
+
+def _facts(source: str, *names: str, path: str = "src/m.ts") -> FileFacts:
+    data, grammar = source.encode(), grammar_for(path) or ""
+    return file_facts(path, "blob", grammar, data, parser_for(grammar).parse(data), names)
+
+
+def _where(ff: FileFacts, var: int) -> str:
+    """The scope a variable binds in, as `kind:owner`; `free` for no variable."""
+    if var < 0:
+        return "free"
+    scope = ff.scopes[ff.variables[var].scope]
+    return f"{scope.kind}:{scope.owner}"
+
+
+def _occs(source: str, name: str = "Foo", path: str = "src/m.ts") -> list[tuple[int, str, str]]:
+    """(line, role, where its variable binds) of every occurrence of `name`."""
+    ff = _facts(source, name, "Bar", path=path)
+    return [(o.line, o.role, _where(ff, o.var)) for o in ff.occs if o.name == name]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # `var` binds in its function, past the blocks around it; `let` and `const` in
+        # the nearest block, and a read outside it finds the outer binding
+        (
+            "function f() {\n  if (a) { var Foo = 1; }\n  return Foo;\n}\n",
+            [(2, "decl", "function:f"), (3, "ref", "function:f")],
+        ),
+        (
+            "let Foo = 1;\nfunction f() {\n  if (a) { const Foo = 2; Foo; }\n  return Foo;\n}\n",
+            [
+                (1, "decl", "module:"),
+                (3, "decl", "block:"),
+                (3, "ref", "block:"),
+                (4, "ref", "module:"),
+            ],
+        ),
+        (
+            "for (var Foo of xs) {}\nfor (let Foo = 0; ; ) { Foo; }\nFoo;\n",
+            [
+                (1, "decl", "module:"),
+                (2, "decl", "block:"),
+                (2, "ref", "block:"),
+                (3, "ref", "module:"),
+            ],
+        ),
+        # a function declaration binds in its block, and a read before it finds it
+        (
+            "Foo();\n{ Foo(); function Foo() {} }\nfunction Foo() {}\n",
+            [
+                (1, "ref", "module:"),
+                (2, "ref", "block:"),
+                (2, "decl", "block:"),
+                (3, "decl", "module:"),
+            ],
+        ),
+        # a function or class expression's name binds inside it alone
+        (
+            "const f = function Foo() { return Foo; };\nFoo;\n",
+            [(1, "decl", "function:Foo"), (1, "ref", "function:Foo"), (2, "ref", "free")],
+        ),
+        (
+            "const C = class Foo { static m() { return Foo; } };\nFoo;\n",
+            [(1, "decl", "class:C"), (1, "ref", "free"), (2, "ref", "free")],
+        ),
+        # parameters, defaults and `catch` bind in their function or clause
+        (
+            "function f(Foo, { a = Foo }, ...rest) { return Foo; }\n"
+            "const g = Foo => Foo;\ntry {} catch (Foo) { Foo; }\n",
+            [
+                (1, "decl", "function:f"),
+                (1, "ref", "function:f"),
+                (1, "ref", "function:f"),
+                (2, "decl", "function:"),
+                (2, "ref", "function:"),
+                (3, "decl", "block:"),
+                (3, "ref", "block:"),
+            ],
+        ),
+        # destructuring: a pattern's value binds, its key reads a member, and a shorthand
+        # does both; an assignment's pattern writes the variables it names
+        (
+            "const { Foo, a: { b: Foo2 }, c: Foo3 = Foo } = obj;\nlet [x, ...Foo4] = y;\n"
+            "({ Foo } = obj);\n",
+            [(1, "member", "module:"), (1, "ref", "module:"), (3, "shorthand", "module:")],
+        ),
+    ],
+)
+def test_bindings_and_reads_resolve_by_javascript_scopes(
+    source: str, expected: list[tuple[int, str, str]]
+) -> None:
+    assert _occs(source) == expected
+
+
+def test_imports_bind_the_module_scope_and_name_their_module() -> None:
+    source = (
+        'import Foo from "./a";\nimport { Foo as F, Bar } from "./b";\n'
+        'import * as Foo2 from "./c";\nimport { Foo as Foo3 } from "./d";\n'
+    )
+    ff = _facts(source, "Foo", "F", "Bar", "Foo2")
+    occs = {(o.line, o.name): o for o in ff.occs}
+    assert occs[(1, "Foo")].role == "decl"
+    assert ff.variables[occs[(1, "Foo")].var].imports[0][:3] == ("default_import", "./a", "default")
+    # an aliased specifier names the module's export, and the alias binds
+    assert (occs[(2, "Foo")].role, occs[(2, "Foo")].spec) == ("import_spec", "./b")
+    assert ff.variables[occs[(2, "F")].var].imports[0][:3] == ("import_alias", "./b", "Foo")
+    assert ff.variables[occs[(2, "Bar")].var].imports[0][:3] == ("import", "./b", "Bar")
+    assert ff.variables[occs[(3, "Foo2")].var].imports[0][:3] == ("namespace_import", "./c", "")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("const Foo = 1;\nexport { Foo };\n", [("decl", ""), ("export_spec", "")]),
+        ("const Foo = 1;\nexport { Foo as Bar };\n", [("decl", ""), ("export_spec", "Bar")]),
+        ('export { Foo } from "./m";\n', [("reexport_spec", "./m")]),
+        ('export { Foo as Baz } from "./m";\n', [("import_spec", "./m")]),
+        ('export { Baz as Foo } from "./m";\n', [("key", "export")]),
+        ('export * as Foo from "./m";\n', [("key", "export")]),
+    ],
+)
+def test_exports_name_the_local_binding_the_module_or_the_public_name(
+    source: str, expected: list[tuple[str, str]]
+) -> None:
+    ff = _facts(source, "Foo")
+    assert [(o.role, o.spec) for o in ff.occs] == expected
+    exported = [o for o in ff.occs if o.role == "export_spec"]
+    assert all(o.var == ff.occs[0].var for o in exported)  # the local binding
+
+
+def test_a_star_export_is_a_star_spec_and_a_named_one_is_not() -> None:
+    source = 'export * from "./a";\nexport * as N from "./b";\nexport { X } from "./c";\n'
+    assert _facts(source, "Foo").star_specs == ("./a",)
+
+
+def test_member_key_and_shorthand() -> None:
+    source = (
+        "o.Foo();\nconst x = { Foo: 1, Foo };\nconst y = { Foo() {} };\n"
+        "class C { Foo = 1; }\n<Foo.Bar Foo={1}>Foo</Foo.Bar>;\n"
+    )
+    assert _occs(source, path="src/m.tsx") == [
+        (1, "member", "free"),
+        (2, "key", "free"),
+        (2, "shorthand", "free"),
+        (3, "decl", "object:y"),
+        (4, "decl", "class:C"),
+        (5, "ref", "free"),
+        (5, "key", "free"),
+        (5, "jsx_text", "free"),
+        (5, "ref", "free"),
+    ]
+
+
+def test_a_type_and_a_value_of_one_name_are_two_variables() -> None:
+    source = (
+        "interface Foo {}\nconst Foo = 1;\nlet x: Foo = Foo;\nclass Bar {}\nlet y: Bar = Bar;\n"
+    )
+    ff = _facts(source, "Foo", "Bar")
+    foo = [v for v in ff.variables if v.name == "Foo"]
+    assert [(v.kinds, v.type_only, v.value_only) for v in foo] == [
+        (("interface",), True, False),
+        (("const",), False, True),
+    ]
+    reads = {(o.line, o.col): o for o in ff.occs if o.line in (3, 5)}
+    assert (reads[(3, 7)].role, reads[(3, 7)].var) == ("type_ref", foo[0].id)
+    assert (reads[(3, 13)].role, reads[(3, 13)].var) == ("ref", foo[1].id)
+    # a class is both
+    assert reads[(5, 7)].var == reads[(5, 13)].var >= 0
+
+
+def test_with_or_a_direct_eval_makes_the_file_dynamic() -> None:
+    assert _facts("with (o) { Foo; }\n", "Foo", path="src/m.js").scopes[0].dynamic
+    assert _facts("function f() { eval('Foo'); }\n", "Foo").scopes[0].dynamic
+    assert not _facts("o.eval('Foo');\nconst w = 'with (x)';\n", "Foo").scopes[0].dynamic
+
+
+def test_this_passes_through_arrow_functions_to_the_method() -> None:
+    source = (
+        "class C {\n  save() {\n    this.save();\n    xs.map(() => this.save());\n"
+        "    xs.map(function () { this.save(); });\n  }\n  run = () => this.save();\n}\n"
+    )
+    ff = _facts(source, "save")
+    found = {o.line: method_of(ff, o) for o in ff.occs if o.role == "member"}
+    assert {line: m.owner if m else None for line, m in found.items()} == {
+        3: "save",
+        4: "save",
+        5: None,  # a function's own `this`
+        7: "",  # a field's initializer, whose `this` is the instance too
+    }
+    assert all(o.receiver_var == ROOT_FREE for o in ff.occs if o.role == "member")
+
+
+def test_enum_and_interface_members_bind_in_their_body() -> None:
+    source = "enum Color { Foo, Bar = 2 }\ninterface I { Foo: number; Bar(): void }\nColor.Foo;\n"
+    assert _occs(source) == [
+        (1, "decl", "class:Color"),
+        (2, "decl", "class:I"),
+        (3, "member", "free"),
+    ]
+    ff = _facts(source, "Foo")
+    assert ff.occs[-1].receiver == "Color"
+
+
+def test_a_parameter_property_binds_the_parameter() -> None:
+    source = "class C {\n  constructor(private Foo: number) { Foo; this.Foo; }\n}\n"
+    assert _occs(source) == [
+        (2, "decl", "function:constructor"),
+        (2, "ref", "function:constructor"),
+        (2, "member", "free"),
+    ]
+
+
+def test_a_generic_class_reads_its_type_parameters_in_its_methods_and_bases() -> None:
+    source = "class C<Foo> extends B<Foo> {\n  m(x: Foo): Foo { return x; }\n}\nlet y: Foo;\n"
+    assert _occs(source) == [
+        (1, "decl", "annotation:"),
+        (1, "type_ref", "annotation:"),
+        (2, "type_ref", "annotation:"),
+        (2, "type_ref", "annotation:"),
+        (4, "type_ref", "free"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'const { Foo } = require("./m");\n',
+        'const Foo = require("./m").Foo;\n',
+        'const m = require("./m");\nm.Foo;\n',
+        "exports.Foo = 1;\n",
+        "module.exports = { Foo };\n",
+        "module.exports = { Foo: 1 };\n",
+        'import Foo = require("./m");\n',
+        'const { Foo } = await import("./m");\n',
+    ],
+)
+def test_commonjs_sites(source: str) -> None:
+    """A name CommonJS exports or loads, or a member of what `require` or `import()`
+    loads, read through the variable it is bound to."""
+    ff = _facts(source, "Foo")
+    for o in ff.occs:
+        if o.name == "Foo" and o.role != "commonjs":
+            assert o.role == "member"
+            assert ff.occs[ff.variables[o.receiver_var].decls[0]].role == "commonjs"
+
+
+def test_strings_name_their_lookup() -> None:
+    source = (
+        'o["Foo"];\nif ("Foo" in o) {}\nReflect.get(o, "Foo");\nlog(`Foo ${Foo}`);\n'
+        "// Foo\n/Foo/;\nlog('a Foo');\n"
+    )
+    ff = _facts(source, "Foo")
+    assert [(o.line, o.role, o.call_name) for o in ff.occs] == [
+        (1, "string_exact", "[]"),
+        (2, "string_exact", "in"),
+        (3, "string_exact", "Reflect.get"),
+        (4, "string", "log"),
+        (4, "ref", ""),
+        (5, "comment", ""),
+        (6, "text", ""),
+        (7, "string", "log"),
+    ]
+
+
+# ---------------------------------------------------------------------------- Pass B
+
+
+def _plan(
+    files: Mapping[str, str], target: Def, new: str = "Bar", **kw: object
+) -> dict[tuple[str, int], str]:
+    """(path, line) -> each site's label ('edit', a cause, 'mention') of renaming `target`."""
+    facts = {path: _facts(text, target.name, new, path=path) for path, text in files.items()}
+    ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(files), frozenset(), None, ())
+    found = place(ix, facts)
+    assert found is not None
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    modules = module_set(target.name, found.decls, facts, resolve)
+    sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
+    out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}
+    out |= {(u.path, u.line): u.cause for u in sites.unresolved}
+    out |= {k: "mention" for k in sites.mentions}
+    return out
+
+
+FOO = Def("src.models::Foo", "Foo", "class", "src/models.ts", 1, 1, ("t",))
+
+
+def test_a_module_target_renames_imports_namespace_members_barrels_and_shorthands() -> None:
+    files = {
+        "src/models.ts": "export class Foo {}\nexport class FooBar extends Foo {}\n",
+        "src/index.ts": 'export * from "./models";\nexport { Foo as Default } from "./models";\n',
+        "src/use.ts": (
+            'import { Foo } from "./index";\nimport * as m from "./models";\n'
+            "new m.Foo();\nconst o = { Foo };\n// Foo\n"
+        ),
+        "src/other.ts": "const Foo = 1;\nFoo;\n",
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/models.ts", 2): "edit",
+        ("src/index.ts", 2): "edit",
+        ("src/use.ts", 1): "edit",
+        ("src/use.ts", 3): "edit",
+        ("src/use.ts", 4): "edit",
+        ("src/use.ts", 5): "mention",
+    }
+
+
+def test_a_type_beside_a_value_of_the_name_is_the_agents() -> None:
+    files = {"src/models.ts": "export class Foo {}\nexport interface Foo { x: number }\n"}
+    assert set(_plan(files, FOO).values()) == {"rebound_name"}
+
+
+def test_commonjs_and_a_dynamic_scope_are_the_agents() -> None:
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/a.js": 'const { Foo } = require("./models");\nnew Foo();\n',
+        "src/b.js": "with (o) { Foo; }\n",
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/a.js", 1): "commonjs_module",
+        ("src/a.js", 2): "commonjs_module",
+        ("src/b.js", 1): "dynamic_scope",
+    }
+
+
+def test_a_method_renames_through_this_and_a_typed_receiver() -> None:
+    save = Def("src.models::Foo::save", "save", "function", "src/models.ts", 2, 2, ("s",))
+    source = (
+        "export class Foo {\n  save() {}\n  run() { this.save(); }\n}\n"
+        "const f = new Foo();\nf.save();\nfunction g(x: Foo) { x.save(); }\n"
+    )
+    owner = Def("src.models::Foo", "Foo", "class", "src/models.ts", 1, 4, ("o",))
+    assert _plan_member({"src/models.ts": source}, save, owner) == {
+        ("src/models.ts", 2): "edit",
+        ("src/models.ts", 3): "edit",
+        ("src/models.ts", 6): "edit",
+        ("src/models.ts", 7): "edit",
+    }
+
+
+def _plan_member(files: Mapping[str, str], target: Def, owner: Def) -> dict[tuple[str, int], str]:
+    """(path, line) -> each edit's or site's label of renaming the method `target` of
+    `owner` to `store`."""
+    facts = {
+        path: _facts(text, target.name, "store", owner.name, path=path)
+        for path, text in files.items()
+    }
+    family = Family(owner, (), (), (), (), (), True)
+    ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(files), frozenset(), family, ())
+    found = place(ix, facts)
+    assert found is not None and found.scope == "member"
+    resolve = resolver(ix.includes, ix.roots, ix.indexed)
+    modules = module_set(owner.name, found.owner_decls, facts, resolve)
+    sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, "store")
+    out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}
+    return out | {(u.path, u.line): u.cause for u in sites.unresolved}

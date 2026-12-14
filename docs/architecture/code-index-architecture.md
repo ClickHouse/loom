@@ -1208,6 +1208,17 @@ nothing but its cache rows; the agent applies the diff.
   reach the set counts as a star importer and the plan is not kept; an include-edge read
   cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
   is unresolved, never guessed.
+- **TypeScript and JavaScript.** One scope walker (`js_scopes`) serves the `typescript`,
+  `tsx` and `javascript` grammars. A TypeScript name binds in the type space, the value
+  space or both, so an interface and a value of one name are two bindings, and a type
+  reference reads only the type space. An import resolves through its relative specifier
+  and the index's include edges. `export *` and named re-exports join their files to the
+  module set, and `export *` binds no local name in its own file. A namespace import
+  (`import * as m`) is the one receiver that reads a module's names. `require`,
+  `exports`, `module.exports` and a dynamic `import()` are not bound: their sites are
+  `commonjs_module`, left to the agent. A class member binds through `this` in the
+  class's methods, field initializers and static blocks, and through a receiver whose
+  annotated or constructed type is the class.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

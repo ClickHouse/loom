@@ -964,8 +964,9 @@ where to investigate; it does not establish that an API remains compatible.
 
 `code.rename_plan` answers a rename of one definition as a diff `git apply` takes. The
 plan is read from the indexed commit (`as_of`); nothing is written to the repository,
-the mirror or the index. Python is planned; a definition in any other language answers
-`unavailable` with `language_unsupported`.
+the mirror or the index. Python (`.py`, `.pyi`), TypeScript (`.ts`, `.mts`, `.cts`,
+`.tsx`) and JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`) are planned; a definition in any
+other language answers `unavailable` with `language_unsupported`.
 
 Name the definition by `name` (a qualified name, `path:symbol`, or `path:line` of the
 definition's own line) or by `symbol_id`, and give `new_name`. `changed_paths` lists the

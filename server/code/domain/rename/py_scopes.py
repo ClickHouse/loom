@@ -432,6 +432,11 @@ def _target_role(node: Any) -> tuple[Role, VarKind | None]:
     return "ref", None
 
 
+def space(role: Role, kind: VarKind | None) -> str:
+    """Python binds one namespace: every read finds every binding."""
+    return ""
+
+
 def redirect(node: Any) -> str:
     """'global' or 'nonlocal' for a name such a statement lists, else ''."""
     t = node.parent.type

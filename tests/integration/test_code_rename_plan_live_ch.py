@@ -1,9 +1,11 @@
 """`code.rename_plan` over a real index: the Python fixture under `tests/fixtures/rename/py/`
-committed to a git repository, ingested file by file into the live ClickHouse, and planned
-through the handler with the repository as the namespace's mirror. The diff applies, the
-fixture's own tests pass on the renamed tree and fail on a textual replace; the sites the
-plan cannot bind, local edits, refusals, paging, a stale file and another namespace's
-symbol id answer as the op promises. Skips without LOOM_CH_HOST."""
+and the TypeScript one under `tests/fixtures/rename/ts/`, each committed to a git
+repository, ingested file by file into the live ClickHouse, and planned through the
+handler with the repository as the namespace's mirror. The diff applies, the fixture's own
+tests pass on the renamed tree and fail on a textual replace; the sites the plan cannot
+bind, local edits, refusals, paging, a stale file and another namespace's symbol id answer
+as the op promises. Skips without LOOM_CH_HOST; the TypeScript case skips without a `node`
+that strips types."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.asyncio
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "rename" / "py"
+TS_FIXTURE = FIXTURE.parent / "ts"
 
 
 def _git(work: Path, *args: str, stdin: bytes | None = None) -> str:
@@ -68,7 +71,10 @@ async def _ingest(w: Any, ns: str, sha: str, paths: list[str]) -> None:
 
 
 @pytest.fixture
-async def world(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+async def world(
+    ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Any:
+    """The fixture `request.param` names, the Python one by default, indexed at its head."""
     from server.code.store.index import CodeRepo
     from server.core.background import drain_task_sets
     from server.core.ch import get_client
@@ -83,7 +89,7 @@ async def world(ch_client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(settings, "code_self_service_enabled", False)
     work = tmp_path / "work"
-    shutil.copytree(FIXTURE, work)
+    shutil.copytree(getattr(request, "param", FIXTURE), work)
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-qm", "fixture")
@@ -123,6 +129,25 @@ def _apply(work: Path, diff: str, *, cwd: str = "", check: bool = False) -> None
         ["sh", "-c", line], cwd=work / cwd, input=diff.encode(), capture_output=True
     )
     assert done.returncode == 0, done.stderr.decode()
+
+
+def _node_test(work: Path) -> int:
+    """The TypeScript fixture's tests, run by Node with its types stripped."""
+    return subprocess.run(
+        ["node", "--test", "src/use.test.ts"], cwd=work, capture_output=True
+    ).returncode
+
+
+def _node_strips_types() -> str:
+    """Why the TypeScript fixture's tests cannot run here, or ''."""
+    if shutil.which("node") is None:
+        return "node is not installed"
+    done = subprocess.run(
+        ["node", "-p", "Boolean(process.features.typescript)"], capture_output=True
+    )
+    if done.stdout.decode().strip() != "true":
+        return "this node does not strip TypeScript types (Node 22.18 or later does)"
+    return ""
 
 
 def _pytest(work: Path) -> int:
@@ -167,6 +192,41 @@ async def test_a_python_rename_applies_and_the_fixture_tests_pass(
     for path in sed.rglob("*.py"):
         path.write_text(path.read_text().replace("Foo", "Account"))
     assert _pytest(sed) != 0
+
+
+@pytest.mark.parametrize("world", [TS_FIXTURE], indirect=True)
+async def test_a_typescript_rename_applies_and_the_fixture_tests_pass(
+    world: Any, tmp_path: Path
+) -> None:
+    if why := _node_strips_types():
+        pytest.skip(why)
+    w = world
+    out = await _plan(w, name="Foo")
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+    assert out.target is not None and out.target.scope == "module"
+    assert sorted(f.path for f in out.files) == ["src/models.ts", "src/use.test.ts", "src/use.ts"]
+    added = {
+        line[1:].strip()
+        for line in out.diff.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    }
+    # the barrel's import, the namespace member, the object key and the base
+    assert {
+        'import { Account } from "./index.ts";',
+        "return new m.Account(size);",
+        "return { Foo: Account };",
+        "export class FooBar extends Account {}",
+    } <= added, out.diff
+    assert "export function foo(): Account {" in added, out.diff  # `foo` is another name
+    assert not any("AccountBar" in a for a in added), out.diff
+    _apply(w.work, out.diff, cwd="src")
+    assert _node_test(w.work) == 0
+    # A textual replace renames what is text too, and the fixture's tests see it.
+    sed = tmp_path / "sed"
+    shutil.copytree(TS_FIXTURE, sed)
+    for path in sed.rglob("*.ts"):
+        path.write_text(path.read_text().replace("Foo", "Account"))
+    assert _node_test(sed) != 0
 
 
 async def test_a_call_through_an_untyped_parameter_is_left_to_the_agent(world: Any) -> None:

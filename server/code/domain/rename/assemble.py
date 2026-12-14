@@ -1,7 +1,12 @@
 """What one build's reads become: Pass B over the placed target, shadowing, the sites and
 mentions with their line text, the caps, the verdict and every edited file's diff, as the
 compact `Plan` the cache stores and every page reads. Pure; the app runs it on the rename
-pass pool, so a large plan never holds the event loop."""
+pass pool, so a large plan never holds the event loop.
+
+Python, TypeScript and JavaScript are planned: a TypeScript or JavaScript target's names
+cross into the files of all three of its grammars (`.ts`, `.tsx`, `.js` and their module
+forms), whose scopes `js_scopes` reads.
+"""
 
 from __future__ import annotations
 
@@ -14,7 +19,7 @@ from server.code.domain.git_blob import blob_sha
 from server.code.domain.identifiers import identifier_columns
 from server.code.domain.rename.bind import DECL_KINDS, Placement, Unresolved, bind
 from server.code.domain.rename.causes import BLOCKING, CAPPED, VERDICT_OF_REFUSAL
-from server.code.domain.rename.conflicts import shadowing
+from server.code.domain.rename.conflicts import reads_census, shadowing
 from server.code.domain.rename.facts import FileFacts
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import (
@@ -32,15 +37,22 @@ from server.code.domain.rename.plan import Edit, FilePlan, Plan, TargetInfo
 from server.code.domain.units import estimate_tokens
 
 # The grammars whose scopes a plan reads; a target in any other answers language_unsupported.
-RENAME_GRAMMARS = frozenset({"python"})
+RENAME_GRAMMARS = frozenset({"python", "typescript", "tsx", "javascript"})
 # The index kinds a plan can place a declaration of.
 RENAME_KINDS = frozenset(DECL_KINDS)
 # Index kinds of a definition whose members are member targets.
 OWNER_KINDS = frozenset({"class", "interface", "enum"})
 # Per grammar: the grammars its names cross into, and the files of its family the plan
-# does not parse (a notebook, a Cython module).
-_FAMILIES: dict[str, frozenset[str]] = {"python": frozenset({"python"})}
-_UNPARSED_SUFFIXES: dict[str, tuple[str, ...]] = {"python": (".ipynb", ".pyx")}
+# does not parse (a notebook, a Cython module, a component file whose script imports it).
+_SCRIPTS = frozenset({"typescript", "tsx", "javascript"})
+_FAMILIES: dict[str, frozenset[str]] = {
+    "python": frozenset({"python"}),
+    **dict.fromkeys(_SCRIPTS, _SCRIPTS),
+}
+_UNPARSED_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "python": (".ipynb", ".pyx"),
+    **dict.fromkeys(_SCRIPTS, (".vue", ".svelte", ".astro", ".mdx")),
+}
 
 Site = tuple[str, str]  # ("path:line:text", cause)
 
@@ -136,8 +148,7 @@ def plan_from_facts(r: Reads) -> Plan:
     listed = _prefix(mentions[:MAX_MENTIONS], MENTIONS_MAX_CHARS, _string_chars)
     kept, over = _kept_unresolved(unresolved)
     edits_count = sum(len(e) for e in sites.edits.values())
-    # only a member or fixture target's `shadowing` reads the new name's census
-    census = r.place.scope == "member" or r.place.fixture
+    census = reads_census(r.place, r.facts, r.modules)
     causes = [*r.causes, *(c for c in ix.causes if census or c != "new_name_too_common")]
     causes += ["mentions_capped"] if len(listed) < len(mentions) else []
     causes += ["files_capped"] if len(sites.edits) > MAX_EDIT_FILES else []
@@ -156,7 +167,7 @@ def plan_from_facts(r: Reads) -> Plan:
     )
     if CAPPED.intersection(causes):
         return plan
-    if conflicts := shadowing(sites, r.facts, ix, r.place, t.new_name, r.modules):
+    if conflicts := shadowing(sites, r.facts, ix, r.place, t.new_name, r.modules, r.resolve):
         found_at = [(lines.site(path, line), "shadowing") for path, line in conflicts]
         return replace(
             plan,

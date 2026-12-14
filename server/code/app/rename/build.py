@@ -408,8 +408,10 @@ async def _index_wave1(b: _Build) -> IndexFacts:
     however the call named it. A new-name census cut at MAX_SAME_NAME_DEFS is
     `new_name_too_common`, which a member or fixture target's plan keeps: its shadowing
     check finds a member of the family or a fixture of the new name in a file that does
-    not hold the old name only through it. The parse decides the target's scope, so
-    `assemble.plan_from_facts` drops the cause for any other."""
+    not hold the old name only through it. So does a module target's with a JavaScript
+    barrel, whose other `export *` may reach a module defining the new name. The parse
+    decides the target's scope and the module set, so `assemble.plan_from_facts` drops
+    the cause for any other (`conflicts.reads_census`)."""
     req, t = b.req, b.t
     with code_span("rename.index"):
         (same, too_common), (new_defs, new_too_common) = await asyncio.gather(
@@ -445,9 +447,12 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
     files among them declare, read as the ingest reads them for its import ladder: the
     manifests' text from the mirror at as_of (`py_layouts`). No layout when the mirror
     does not answer: an import through a declared root is then unresolved, and the plan
-    is not kept."""
+    is not kept. A TypeScript or JavaScript plan resolves its imports against include
+    edges and live paths alone, and reads no manifest."""
     req = b.req
     live = frozenset(await req.repo.live_path_set(req.org, req.ns))
+    if b.t.grammar != "python":
+        return live, None
     manifests = layout_manifests(live)
     with code_span("rename.layout"):
         try:
