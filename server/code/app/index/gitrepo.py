@@ -1685,8 +1685,8 @@ async def blob_ids_at(
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
     as is one git reads as relative to its working directory (`./`, `../`), which a
-    bare mirror refuses and which no tree holds. A line-break name, which a batch line
-    cannot name (`_batch_paths`), uses exact, NUL-terminated tree metadata instead."""
+    bare mirror refuses and which no tree holds. Line-break names use exact,
+    NUL-terminated tree metadata instead of the line-based batch."""
     wanted = _batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]

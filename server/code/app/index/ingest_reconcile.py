@@ -14,6 +14,7 @@ from server.code.domain.extract.edges_treesitter import Edge
 from server.code.domain.extract.lang_sql_dialect import CONF_FOLDER, FACET_DIALECT
 from server.code.domain.extract.lang_sql_model import SQL_LANG, Facet
 from server.code.domain.extract.treesitter import ParsedFile
+from server.code.domain.index.definition_revision import definition_outputs
 from server.code.store.index import CodeRepo, build_row
 
 logger = logging.getLogger("loom.code_index.ingest")
@@ -129,6 +130,11 @@ async def write_symbol_diff(
         }
         for s in symbols
     ]
+    published = {
+        **existing_sym_keys,
+        **{(r["qualified_name"], r["symbol_id"]): r for r in sym_rows},
+    }
+    stats.definition_outputs = definition_outputs(published[key] for key in new_sym_keys)
     await repo.insert_rows("code_symbols", sym_rows + sym_tombstones)
     return bool(sym_rows or sym_tombstones)
 

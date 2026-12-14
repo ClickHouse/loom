@@ -578,6 +578,12 @@ class _Repo:
     async def live_file_hashes(self, org, ns):
         return {p: "h" for p in self.paths}
 
+    async def live_file_publications(self, org, ns):
+        return dict.fromkeys(self.paths, 1)
+
+    async def live_definition_outputs(self, org, ns, paths, expected):
+        return {}
+
     async def symbol_resolution_revision(self, org, ns):
         return "symbols"
 

@@ -7225,7 +7225,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
-    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.inspect": {
+        "document_budget_bytes": "",
+        "finding": "",
+        "sample_cursor": "",
+        "section_budget_bytes": "",
+    },
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
@@ -7242,6 +7247,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.synthesize": {"include_hidden": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
+        "check": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",
@@ -16125,6 +16131,8 @@ class KnowledgeInspectInput(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -16136,6 +16144,8 @@ class KnowledgeInspectBody(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16417,6 +16427,8 @@ class FindingSection(TypedDict, total=False):
     section: Required[str]
     detail: NotRequired[str]
     line: NotRequired[int]
+    group: NotRequired[int]
+    boilerplate: NotRequired[bool]
 
 
 class LowPrecision(TypedDict, total=False):
@@ -19345,7 +19357,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: Required[str]
     namespace: Required[str]
@@ -19355,6 +19367,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19382,7 +19395,7 @@ class SeenSource(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -19392,6 +19405,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19415,6 +19429,7 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     auto_anchors: NotRequired[bool]
+    check: NotRequired[bool]
     chunks_reindexed: NotRequired[int]
     confirm_results: NotRequired[list["ConfirmResultOut"]]
     note: NotRequired[str]

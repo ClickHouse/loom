@@ -76,6 +76,25 @@ async def _none():
     return None
 
 
+def _edge_receipt(repo, target="new"):
+    """Start edge-only tests after the definition inventory has been checkpointed."""
+    repo.state[repair.KEY] = {
+        "value": target,
+        "detail": json.dumps(
+            {
+                "target": target,
+                "phase": "edges",
+                "through": "",
+                "definition_versions": dict.fromkeys(repo.paths, 1),
+                "definition_outputs": {},
+                "definition_through": max(repo.paths, default=""),
+                "definition_languages": list(es.LANGUAGE_FAMILIES),
+                "definition_stages": ["symbol"],
+            }
+        ),
+    }
+
+
 @pytest.mark.asyncio
 async def test_stable_large_sweep_scans_definitions_twice(walk, monkeypatch):
     from unittest.mock import AsyncMock
@@ -652,10 +671,10 @@ async def test_completion_keeps_revision_from_before_the_final_hash_read(walk, m
     )
     monkeypatch.setattr(walk.repo, "live_file_hashes", publish_after_read)
     await walk.step()
-    assert repair.read(walk.repo.state)["completed"]
-    assert repair.read(walk.repo.state)["corpus_revision"] == 7
+    assert not repair.read(walk.repo.state)["completed"]
+    assert repair.read(walk.repo.state)["phase"] == "definitions"
     await walk.step()
-    assert walk.edges[-1] == ["0.cpp"]
+    assert walk.definitions[-1] == ["0.cpp"]
     assert not repair.read(walk.repo.state)["completed"]
 
 
@@ -667,6 +686,7 @@ def partial_walk(walk, monkeypatch):
     from server.code.app.index.round_reads import RoundReads
 
     walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    _edge_receipt(walk.repo)
     walk.now = 0.0
     walk.started = []
     walk.durable = []
@@ -1078,11 +1098,14 @@ async def test_a_suffix_added_on_the_last_page_delays_completion(walk, monkeypat
 
     monkeypatch.setattr(dependents, "reextract_paths", publish_suffix)
     await walk.step()
-    assert repair.read(walk.repo.state)["through"] == "c.py"
+    assert repair.read(walk.repo.state)["definition_through"] == "c.py"
+    assert repair.read(walk.repo.state)["phase"] == "definitions"
     assert not repair.read(walk.repo.state).get("completed")
     assert walk.repo.state["extractor_stamp"]["value"] == "old"
-    await walk.step()
-    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["z.cpp"]]
+    for _ in range(4):
+        await walk.step()
+    assert walk.definitions[-1] == ["z.cpp"]
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["a.cpp"], ["b.cpp"], ["c.py"], ["z.cpp"]]
     assert repair.read(walk.repo.state)["completed"]
 
 
@@ -1110,9 +1133,10 @@ async def test_late_file_changes_reopen_the_completed_dependency_walk(walk, monk
     monkeypatch.setattr(walk.repo, "set_state", change_after_check)
     await walk.step()
     assert changed
-    for _ in range(4):
+    for _ in range(8):
         await walk.step()
     assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["0.cpp"], ["a.cpp"], ["b.cpp"], ["c.py"]]
+    assert ["0.cpp"] in walk.definitions
     assert repair.read(walk.repo.state)["completed"]
     assert not walk.result.errors
 
@@ -1134,8 +1158,12 @@ async def test_final_definition_page_refreshes_files_before_starting_dependencie
     monkeypatch.setattr(reconcile, "heal", heal)
     for _ in range(3):
         await walk.step()
+    assert not walk.edges
+    assert repair.read(walk.repo.state)["phase"] == "definitions"
+    for _ in range(4):
+        await walk.step()
+    assert ["0.cpp"] in walk.definitions
     assert walk.edges == [["0.cpp"]]
-    assert repair.read(walk.repo.state)["through"] == "0.cpp"
 
 
 @pytest.mark.asyncio
@@ -1165,6 +1193,7 @@ async def test_required_header_outcomes_survive_successive_dependency_passes(
     paths = ["src/Processors/Holder.cpp", "src/Processors/Other.cpp"]
     walk.repo.paths = paths
     walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    _edge_receipt(walk.repo)
     for method in (
         "live_chunks_for_path",
         "live_chunk_index_for_path",
@@ -1375,10 +1404,7 @@ async def test_old_head_completion_replays_primary_bytes_at_new_head(
         def __init__(self):
             _Repo.__init__(self, [path], _state("current", {"completed": True}, stages=CUR))
             _StubRepo.__init__(self)
-            self.state[repair.KEY] = {
-                "value": "current",
-                "detail": json.dumps({"target": "current", "phase": "edges", "through": ""}),
-            }
+            _edge_receipt(self, "current")
 
         async def live_file_hashes(self, *_):
             return {path: sha256(new).hexdigest()}
@@ -1549,10 +1575,10 @@ async def test_legacy_completion_cannot_erase_the_obligation(walk):
     await walk.step()
     # A legacy worker finishes its own definition walk and overwrites only its keys.
     walk.repo.state.update(_state("new", {"completed": True, "stages": ["symbol"]}, stages=CUR))
-    for _ in range(3):
+    for _ in range(4):
         await walk.step()
     assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"]]
-    assert len(walk.definitions) == 1
+    assert walk.definitions == [["a.cpp"], ["b.cpp"], ["c.py"]]
     assert repair.read(walk.repo.state)["completed"]
 
 
@@ -1601,6 +1627,7 @@ async def test_dependency_page_resolves_against_repaired_header_not_the_primed_c
 
     monkeypatch.setattr("server.code.app.index.dependents.reextract_paths", reextract)
     walk.repo.state = _state("new", {"completed": True}, stages=CUR)
+    _edge_receipt(walk.repo)
     await walk.step()
     assert resolved[("DB::Holder::Holder", 13)] == (W1, 1.0)
 
@@ -1758,11 +1785,31 @@ async def test_header_terminal_timeout_retries_after_policy_change(monkeypatch, 
 @pytest.mark.asyncio
 async def test_completed_symbol_walk_without_a_receipt_gets_repaired(walk):
     walk.repo.state = _state("new", {"completed": True, "stages": ["symbol"]}, stages=CUR)
-    for _ in range(3):
+    for _ in range(5):
         await walk.step()
-    assert not walk.definitions
+    assert walk.definitions == [["a.cpp"], ["b.cpp"], ["c.py"]]
     assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"]]
     assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("completed", [False, True])
+async def test_legacy_receipt_replays_definitions_instead_of_adopting_old_writer(walk, completed):
+    walk.repo.state = _state(
+        "new", {"completed": True, "stages": ["symbol"], "languages": ["cpp"]}, stages=CUR
+    )
+    walk.repo.state[repair.KEY] = {
+        "value": "new",
+        "detail": json.dumps({"target": "new", "phase": "edges", "completed": completed}),
+    }
+    for _ in range(6):
+        await walk.step()
+    assert walk.definitions == [["a.cpp"], ["b.cpp"]]
+    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"]]
+    receipt = repair.read(walk.repo.state)
+    assert receipt["completed"]
+    assert receipt["definition_stages"] == ["symbol"]
+    assert receipt["definition_languages"] == ["cpp"]
 
 
 @pytest.mark.asyncio
@@ -1806,10 +1853,363 @@ async def test_a_new_suffix_path_joins_the_remaining_dependency_walk(walk):
     for _ in range(3):
         await walk.step()
     walk.repo.paths.append("d.cpp")
-    for _ in range(3):
+    for _ in range(4):
         await walk.step()
-    assert walk.edges == [["a.cpp"], ["b.cpp"], ["c.py"], ["d.cpp"]]
+    assert walk.definitions[-1] == ["d.cpp"]
+    assert walk.edges == [["a.cpp"], ["a.cpp"], ["b.cpp"], ["c.py"], ["d.cpp"]]
     assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "steps,path",
+    [(1, "0.cpp"), (3, "0.cpp"), (3, "d.cpp")],
+    ids=["behind-definition-frontier", "during-edges-prefix", "during-edges-suffix"],
+)
+async def test_file_indexed_by_old_writer_is_rebuilt_before_stamp(walk, steps, path):
+    for _ in range(steps):
+        await walk.step()
+    walk.repo.paths.append(path)
+    for _ in range(12):
+        await walk.step()
+        if repair.read(walk.repo.state).get("completed"):
+            break
+    assert not walk.result.errors
+    assert repair.read(walk.repo.state).get("completed")
+    assert any(path in page for page in walk.definitions)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steps", [1, 3, 5])
+async def test_same_content_overwrite_replays_definitions_after_restart(walk, monkeypatch, steps):
+    from unittest.mock import AsyncMock
+
+    versions = dict.fromkeys(walk.repo.paths, 1)
+    monkeypatch.setattr(
+        walk.repo, "live_file_publications", AsyncMock(side_effect=lambda *_: dict(versions))
+    )
+    monkeypatch.setattr(
+        walk.repo, "file_corpus_revision", AsyncMock(side_effect=lambda *_: sum(versions.values()))
+    )
+    for _ in range(steps):
+        await walk.step()
+    versions["a.cpp"] = 2
+    # Only persisted JSON survives; no in-memory pass state can hide the overwrite.
+    walk.repo.state = json.loads(json.dumps(walk.repo.state))
+    before = len(walk.definitions)
+    for _ in range(10):
+        await walk.step()
+        if repair.read(walk.repo.state).get("completed"):
+            break
+    assert not walk.result.errors
+    assert walk.definitions[before] == ["a.cpp"]
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+async def test_overwrite_during_heal_does_not_checkpoint_the_other_writer(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    versions = dict.fromkeys(walk.repo.paths, 1)
+    monkeypatch.setattr(
+        walk.repo, "live_file_publications", AsyncMock(side_effect=lambda *_: dict(versions))
+    )
+
+    async def heal(_repo, _cfg, head, paths, **_kw):
+        versions[paths[0]] = 3  # another writer wins after this heal published version 2
+        return SimpleNamespace(
+            files=1,
+            attempted=1,
+            errors=0,
+            identical=0,
+            file_stats=[SimpleNamespace(path=paths[0], file_version=2)],
+        )
+
+    monkeypatch.setattr("server.code.app.index.reconcile.heal", heal)
+    await walk.step()
+    receipt = repair.read(walk.repo.state)
+    assert receipt["phase"] == "definitions"
+    assert receipt["definition_through"] == ""
+    assert receipt["definition_versions"] == {}
+    assert not walk.edges
+    assert not walk.result.errors
+
+
+@pytest.mark.asyncio
+async def test_old_writer_during_final_edge_page_reopens_definitions(walk, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    versions = dict.fromkeys(walk.repo.paths, 1)
+    monkeypatch.setattr(
+        walk.repo, "live_file_publications", AsyncMock(side_effect=lambda *_: dict(versions))
+    )
+    for _ in range(4):
+        await walk.step()
+
+    async def reextract(_repo, _org, _ns, paths, **kw):
+        versions["a.cpp"] = 2
+        return DependentsResult(reingested=len(paths))
+
+    monkeypatch.setattr("server.code.app.index.dependents.reextract_paths", reextract)
+    await walk.step()
+    receipt = repair.read(walk.repo.state)
+    assert receipt["phase"] == "definitions"
+    assert not receipt["completed"]
+    assert receipt["definition_through"] == ""
+    assert walk.repo.state["extractor_stamp"]["value"] == "old"
+
+
+@pytest.mark.asyncio
+async def test_new_file_publication_cannot_hide_an_old_symbol_writer(walk, monkeypatch):
+    import hashlib
+    import itertools
+
+    from server.code.app.index import ingest
+    from server.code.domain.extract.treesitter import ParsedFile, Symbol
+    from tests.unit.test_code_ingest_stage_scope import _Repo as IngestRepo
+
+    source = b"int f() { return 1; }\n"
+    written, overwritten = asyncio.Event(), asyncio.Event()
+
+    class RaceRepo(IngestRepo):
+        async def insert_rows(self, table, rows):
+            await super().insert_rows(table, rows)
+            for row in rows:
+                key = ("qualified_name", "symbol_id") if table == "code_symbols" else ("path",)
+                live = self.live.setdefault(table, [])
+                live[:] = [r for r in live if any(r[k] != row[k] for k in key)]
+                live.append(dict(row))
+            if table == "code_symbols" and asyncio.current_task().get_name() == "new_writer":
+                written.set()
+                await overwritten.wait()
+
+    repo = RaceRepo()
+    versions = itertools.count(1)
+    monkeypatch.setattr("server.code.store.index.rows.version_now", lambda: next(versions))
+    monkeypatch.setattr(ingest, "chunks_and_facets", lambda *_: ([], {}, [], []))
+
+    async def no_facets(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(ingest, "_facet_stage", no_facets)
+
+    async def write(return_type):
+        symbol = Symbol(
+            qualified_name="f",
+            name="f",
+            kind="function",
+            signature="int f()",
+            path="a.cpp",
+            start_line=1,
+            end_line=1,
+            return_type=return_type,
+        )
+        return await ingest.ingest_file(
+            repo,
+            "o",
+            "n",
+            path="a.cpp",
+            source=source,
+            commit_sha="c" * 40,
+            embedding_model="fake",
+            parsed=(
+                ParsedFile(path="a.cpp", lang="cpp", source=source, symbols=[symbol]),
+                "",
+                True,
+            ),
+            stages=frozenset({"symbol"}),
+            live_content_hash=hashlib.sha256(source).hexdigest(),
+        )
+
+    async def old_writer():
+        await written.wait()
+        try:
+            await write("")
+        finally:
+            overwritten.set()
+
+    stats, _ = await asyncio.gather(
+        asyncio.create_task(write("int"), name="new_writer"), old_writer()
+    )
+    assert repo.live["code_symbols"][0]["return_type"] == ""
+    assert repo.live["code_files"][0]["version"] == stats.file_version
+    walk.repo.paths = ["a.cpp"]
+
+    async def file_versions(*_args):
+        return {"a.cpp": stats.file_version}
+
+    async def symbols(*_args):
+        from server.code.domain.index.definition_revision import definition_outputs
+
+        return definition_outputs(repo.live["code_symbols"])
+
+    monkeypatch.setattr(walk.repo, "live_file_publications", file_versions)
+    monkeypatch.setattr(walk.repo, "live_definition_outputs", symbols)
+    detail = {
+        "target": "new",
+        "phase": "edges",
+        "definition_through": "a.cpp",
+        "definition_languages": ["cpp"],
+        "definition_versions": {"a.cpp": stats.file_version},
+        "definition_outputs": stats.definition_outputs,
+    }
+    assert await repair.validate_definitions(walk.repo, _cfg(), detail)
+    assert detail["phase"] == "definitions"
+    assert detail["definition_through"] == ""
+
+
+@pytest.mark.asyncio
+async def test_global_symbol_collision_converges_with_bounded_page_checks(walk, monkeypatch):
+    from server.code.domain.index.definition_revision import definition_outputs
+
+    actual, checked, healed = {}, [], []
+
+    async def heal(_repo, _cfg, head, paths, **_kw):
+        healed.append(list(paths))
+        stats = []
+        for path in paths:
+            outputs = (
+                definition_outputs(
+                    [
+                        {
+                            "qualified_name": "main",
+                            "symbol_id": "shared",
+                            "name": "main",
+                            "kind": "function",
+                            "signature": "int main()",
+                            "return_type": "int",
+                            "path": path,
+                        }
+                    ]
+                )
+                if path.endswith(".cpp")
+                else {}
+            )
+            actual.update(outputs)
+            stats.append(SimpleNamespace(path=path, file_version=1, definition_outputs=outputs))
+        return SimpleNamespace(
+            files=len(paths), attempted=len(paths), errors=0, identical=0, file_stats=stats
+        )
+
+    async def read_outputs(_org, _ns, paths, expected):
+        checked.append(list(paths))
+        return dict(actual)
+
+    monkeypatch.setattr("server.code.app.index.reconcile.heal", heal)
+    monkeypatch.setattr(walk.repo, "live_definition_outputs", read_outputs)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 2)
+    for _ in range(4):
+        await walk.step()
+    assert not walk.result.errors
+    assert repair.read(walk.repo.state)["completed"]
+    assert healed == [["a.cpp", "b.cpp"], ["c.py"]]
+    assert checked[:2] == [["a.cpp", "b.cpp"], ["c.py"]]
+    assert list(repair.read(walk.repo.state)["definition_outputs"].values())[0][0] == "b.cpp"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["chunk", "edge", "guard"])
+async def test_non_symbol_upgrade_does_not_certify_untouched_symbols(walk, monkeypatch, stage):
+    from unittest.mock import AsyncMock
+
+    walk.repo.state = _state("old", {"completed": True}, stages={**CUR, stage: "previous"})
+    _edge_receipt(walk.repo, "old")
+    read = AsyncMock(return_value={"untouched": ["a.cpp", "digest", "1"]})
+    monkeypatch.setattr(walk.repo, "live_definition_outputs", read)
+    versions = dict.fromkeys(walk.repo.paths, 1)
+    monkeypatch.setattr(
+        walk.repo, "live_file_publications", AsyncMock(side_effect=lambda *_: dict(versions))
+    )
+    monkeypatch.setattr(
+        walk.repo, "file_corpus_revision", AsyncMock(side_effect=lambda *_: sum(versions.values()))
+    )
+    await walk.step()
+    versions["a.cpp"] += 1
+    for _ in range(8):
+        await walk.step()
+    assert not walk.result.errors
+    assert repair.read(walk.repo.state)["completed"]
+    assert walk.repo.state["extractor_stamp"]["value"] == "new"
+    versions["a.cpp"] += 1
+    for _ in range(8):
+        await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
+    read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_symbol_publication_order_controls_collision_expectations(walk, monkeypatch):
+    import itertools
+
+    from server.code.app.index.ingest_reconcile import write_symbol_diff
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.domain.extract.treesitter import Symbol
+    from server.code.domain.index.definition_revision import definition_outputs
+    from tests.unit.test_code_ingest_stage_scope import _Repo as IngestRepo
+
+    class Repo(IngestRepo):
+        async def live_symbols_for_path(self, _org, _ns, path, _tier):
+            return [r for r in self.live.get("code_symbols", []) if r["path"] == path]
+
+        async def insert_rows(self, table, rows):
+            await super().insert_rows(table, rows)
+            live = self.live.setdefault(table, [])
+            for row in rows:
+                live[:] = [r for r in live if r["symbol_id"] != row["symbol_id"]]
+                live.append(dict(row))
+
+    repo = Repo()
+    versions = itertools.count(1)
+    monkeypatch.setattr("server.code.store.index.rows.version_now", lambda: next(versions))
+    walk.repo.paths = ["a.cpp", "b.cpp"]
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 2)
+    completed = []
+
+    async def heal(_repo, _cfg, head, paths, **_kw):
+        b_written, a_done = asyncio.Event(), asyncio.Event()
+        stats = []
+
+        async def write(path):
+            if path == "a.cpp":
+                await b_written.wait()
+            result = FileIngestStats(path, file_version=1)
+            symbol = Symbol(
+                qualified_name="main",
+                name="main",
+                kind="function",
+                signature="int main()",
+                path=path,
+                start_line=1,
+                end_line=1,
+                return_type="int",
+            )
+            await write_symbol_diff(repo, "o", "n", path, [symbol], head, result)
+            if path == "b.cpp":
+                b_written.set()
+                await a_done.wait()
+            stats.append(result)
+            if path == "a.cpp":
+                a_done.set()
+
+        await asyncio.gather(*(write(path) for path in paths))
+        completed.append([s.path for s in stats])
+        assert repo.live["code_symbols"][0]["path"] == "a.cpp"
+        return SimpleNamespace(
+            files=len(paths), attempted=len(paths), errors=0, identical=0, file_stats=stats
+        )
+
+    async def outputs(*_args):
+        return definition_outputs(repo.live.get("code_symbols", []))
+
+    monkeypatch.setattr("server.code.app.index.reconcile.heal", heal)
+    monkeypatch.setattr(walk.repo, "live_definition_outputs", outputs)
+    for _ in range(4):
+        await walk.step()
+    assert completed == [["a.cpp", "b.cpp"]]
+    receipt = repair.read(walk.repo.state)
+    assert receipt["completed"]
+    assert list(receipt["definition_outputs"].values())[0][0] == "a.cpp"
+    assert not walk.result.errors
 
 
 @pytest.mark.asyncio
@@ -1820,7 +2220,12 @@ async def test_target_change_restarts_definitions_and_the_edge_frontier(walk, mo
     monkeypatch.setattr(es, "stage_stamps", lambda: {**CUR, "symbol": "s2"})
     await walk.step()
     assert walk.definitions[-1] == ["a.cpp"]
-    assert repair.read(walk.repo.state) == {"target": "next", "phase": "definitions", "through": ""}
+    receipt = repair.read(walk.repo.state)
+    assert receipt["target"] == "next"
+    assert receipt["phase"] == "definitions"
+    assert receipt["through"] == ""
+    assert receipt["definition_through"] == "a.cpp"
+    assert receipt["definition_versions"] == {"a.cpp": 1}
 
 
 @pytest.mark.asyncio
@@ -1850,7 +2255,7 @@ async def test_migration_visits_more_paths_than_the_ordinary_pending_queue_can_h
     walk.repo.paths = [f"{i:05}.cpp" for i in range(6001)]
     walk.repo.state = _state("new", {"completed": True}, stages=CUR)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1000)
-    for _ in range(7):
+    for _ in range(14):
         await walk.step()
     assert [p for page in walk.edges for p in page] == walk.repo.paths
     assert repair.read(walk.repo.state)["completed"]
@@ -1864,11 +2269,12 @@ async def test_coverage_readers_do_not_accept_a_legacy_stamp_with_pending_depend
     from server.code.app import path_guards
     from server.code.app.symbol import coverage
 
-    walk.repo.state.update(_state("new", {"completed": True}, stages=CUR))
-    walk.repo.state[repair.KEY] = {"detail": '{"target": "new", "phase": "edges"}'}
-    walk.repo.state.pop(repair.KEY)
+    walk.repo.state.update(_state("new", {"first_observation": True}, stages=CUR))
     assert await path_guards._guard_stage_converged(walk.repo, "o", "n")
     assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, True)
+    walk.repo.state.update(_state("new", {"completed": True}, stages=CUR))
+    assert not await path_guards._guard_stage_converged(walk.repo, "o", "n")
+    assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, False)
     walk.repo.state[repair.KEY] = {"detail": '{"target": "new", "phase": "edges"}'}
     assert not await path_guards._guard_stage_converged(walk.repo, "o", "n")
     assert await coverage._ctor_edge_coverage(walk.repo, "o", "n") == (False, False)

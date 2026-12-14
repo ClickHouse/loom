@@ -280,6 +280,40 @@ class SymbolsMixin(CodeRepoBase):
                     out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def live_definition_outputs(
+        self, org: str, ns: str, paths: list[str], expected: list[str]
+    ) -> dict[str, list[str]]:
+        """Parser outputs by global symbol key, including winners moved to another path."""
+        import json
+
+        from server.code.domain.index.definition_revision import definition_outputs
+
+        keys = {tuple(json.loads(key)) for key in expected}
+        for batch in _batched(paths, 100):
+            rows = await self._ch.query_all(
+                """
+                SELECT DISTINCT qualified_name, symbol_id FROM loom.code_symbols
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tier = 'treesitter' AND path IN {paths:Array(String)}
+                """,
+                {"org": org, "ns": ns, "paths": batch},
+            )
+            keys.update((str(row["qualified_name"]), str(row["symbol_id"])) for row in rows)
+        outputs: dict[str, list[str]] = {}
+        for batch in _batched(sorted(keys), 1000):
+            match, params = _reconcile_key_match(batch)
+            rows = await self._ch.query_all(
+                f"""
+                SELECT qualified_name, symbol_id, name, kind, signature, return_type, path, version
+                FROM loom.code_symbols FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = 'treesitter' AND {match} AND tombstoned_at IS NULL
+                """,
+                {"org": org, "ns": ns, **params},
+            )
+            outputs.update(definition_outputs(rows))
+        return outputs
+
     async def scip_kinds_for_keys(
         self, org: str, ns: str, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:
