@@ -17,7 +17,6 @@ from server.core.schema.partition_layout import (
     UNPARTITIONED,
     drop_partition_key,
 )
-from server.core.schema.table_rebuild import created_table
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -29,7 +28,7 @@ STATEMENTS = [
 
 
 def _creates(table: str) -> list[str]:
-    return [stmt for stmt in STATEMENTS if created_table(stmt) == table]
+    return [stmt for stmt in STATEMENTS if table_rebuild.created_table(stmt) == table]
 
 
 def _placed(table: str) -> bool:
@@ -67,7 +66,7 @@ def test_the_index_tables_keep_their_partitions() -> None:
 
 def test_only_the_listed_creates_change() -> None:
     changed = [stmt for stmt in STATEMENTS if drop_partition_key(stmt) != stmt]
-    assert {created_table(stmt) for stmt in changed} == UNPARTITIONED
+    assert {table_rebuild.created_table(stmt) for stmt in changed} == UNPARTITIONED
     for stmt in changed:
         dropped = [line for line in stmt.splitlines() if line.startswith("PARTITION BY ")]
         assert len(dropped) == 1

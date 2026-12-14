@@ -908,7 +908,10 @@ def _apply_pending(
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
     unpartitioned = pg.enabled()
     if unpartitioned:
-        print("  · memory and tenant tables are created with no partition key (Postgres authority)")
+        print(
+            "  · a memory or tenant table this run creates gets no partition key"
+            " (Postgres authority)"
+        )
 
     def record(f: Path) -> None:
         _record(ch, f.name, _checksum(f.read_text()))

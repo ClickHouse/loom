@@ -64,7 +64,7 @@ def test_a_new_postgres_deployment_creates_the_tables_unpartitioned(ch_client: A
             timeout=900,
         )
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "created with no partition key (Postgres authority)" in done.stdout
+        assert "creates gets no partition key (Postgres authority)" in done.stdout
 
         files = len(list(MIGRATIONS_DIR.glob("*.sql")))
         ledger = ch_client.query(f"SELECT count() FROM {schema}._migrations FINAL").result_rows
