@@ -837,7 +837,9 @@ one value are taken in row order and the sort keeps no more rows than the pool h
 second sort key is not a shape the codes serve, so codes first an inner read ranks by the
 distance alone and the outer read puts the rows it took in row order where they tie. That
 pool holds the rows the codes kept, as on every codes-first read: of rows that hold one
-value any number can be missing, wherever they rank.
+value any number can be missing, wherever they rank. A replica that rejects the codes
+flag gets that statement again without it, and that read takes its tied rows in no row
+order either.
 `tests/unit/test_vector_search_query_shape.py` guards the shape. A
 `knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
 one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document

@@ -37,7 +37,8 @@ _EXPECTED_ORDER_BY = {
     "server/memory/app/search/ann_entity_boosts.py": ["ORDER BY distance ASC"],
     # The anchor pool's codes-first inner read: the distance alone, then the LIMIT. Its
     # row order for rows that tie on distance is the outer read's, over the rows this one
-    # took. The pool's exact statement carries no codes setting and sorts by two keys.
+    # took. The pool's exact statement carries no codes setting and sorts by the distance
+    # and then the row order.
     "server/memory/app/search/sql.py": ["ORDER BY distance ASC\n"],
 }
 

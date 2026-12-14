@@ -111,7 +111,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     (`vector_search_settings`), so where the codes apply the inner read ranks by the bare
     distance alone and the outer one puts the rows it took in row order where they tie. It
     returns the rows its codes kept: of rows that hold one value any number can be missing,
-    wherever they rank, as on every codes-first read."""
+    wherever they rank, as on every codes-first read. A replica that rejects the codes flag
+    gets that statement again without it (`ch_errors.strip_quantized_setting`): a
+    full-precision read that takes its tied rows in no row order either."""
     codes_sql = vector_search_settings(limit=limit, table="loom.memory_embeddings")
     if not codes_sql:
         return f"""

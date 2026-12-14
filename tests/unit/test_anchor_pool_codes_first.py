@@ -4,8 +4,6 @@ rows that tie on distance. Exact, it is one read with one sort and one LIMIT."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 
 from server.core.vectors import codes_state, patch_parts, quantized_setting
@@ -13,19 +11,6 @@ from server.memory.app.search.sql import anchor_pool_sql
 from server.settings import settings
 
 _CODES = "vector_search_use_quantized_codes = 1"
-
-
-@pytest.fixture
-def coded(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A server that knows the codes setting, and no reading of its tables yet."""
-    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    quantized_setting.set_quantized_codes_supported(True)
-    codes_state.reset()
-    patch_parts.reset()
-    yield
-    quantized_setting.set_quantized_codes_supported(None)
-    codes_state.reset()
-    patch_parts.reset()
 
 
 def _text(statement: str) -> str:
@@ -39,7 +24,7 @@ _ROW_ORDER = " ) ORDER BY distance ASC, agent, user_id, session_id, memory_key"
 
 
 def test_codes_first_the_inner_read_has_one_bare_sort_key_and_the_pools_limit(
-    coded: None,
+    codes_first_reads: None,
 ) -> None:
     text = _text(anchor_pool_sql("e.org = {org:String}", 30))
     assert "cosineDistance(e.embedding, {qv:Array(Float32)}) AS distance," in text
@@ -69,13 +54,13 @@ def test_a_server_without_the_codes_setting_reads_the_pool_exact() -> None:
 
 
 def test_the_deployment_switch_off_reads_the_pool_exact(
-    coded: None, monkeypatch: pytest.MonkeyPatch
+    codes_first_reads: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "vector_search_quantized_codes", False)
     _exact_form(_text(anchor_pool_sql("e.org = {org:String}", 30)))
 
 
-def test_the_pools_codes_follow_the_table_it_reads(coded: None) -> None:
+def test_the_pools_codes_follow_the_table_it_reads(codes_first_reads: None) -> None:
     """A patch part on `loom.memory_embeddings`, or a plain column there, turns the codes
     off for the pool as for every other read of the table (`codes_state.codes_apply`)."""
     patch_parts.set_reading(1, "loom.memory_embeddings")

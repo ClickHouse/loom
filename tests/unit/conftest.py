@@ -1759,6 +1759,21 @@ def _vector_read_state_not_probed() -> Iterator[None]:
     patch_parts.reset()
 
 
+@pytest.fixture
+def codes_first_reads(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A deployment with the codes switch on whose replicas know the codes setting, so a
+    read of a coded table is codes first. The table readings start empty
+    (`_vector_read_state_not_probed`); a test that wants a patch part or a plain column
+    sets that reading."""
+    from server.core.vectors import quantized_setting
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    quantized_setting.set_quantized_codes_supported(True)
+    yield
+    quantized_setting.set_quantized_codes_supported(None)
+
+
 @pytest.fixture(autouse=True)
 def _revocation_snapshot_loaded() -> Iterator[None]:
     """A unit test models a booted process: the revocation snapshot, the

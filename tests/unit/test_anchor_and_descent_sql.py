@@ -5,13 +5,9 @@ has, exact and codes first."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 
-from server.core.vectors import codes_state, patch_parts, quantized_setting
 from server.memory.app.search.sql import anchor_pool_sql, digest_descent_sql
-from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, VECTOR, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -29,19 +25,6 @@ def _row(user: str, session: str, key: str = "user_city", scope: str = "private"
 
 def _setup(*rows: str) -> list[str]:
     return [*EMBEDDINGS, *rows]
-
-
-@pytest.fixture
-def coded(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """A server that knows the codes setting, and no reading of its tables yet."""
-    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    quantized_setting.set_quantized_codes_supported(True)
-    codes_state.reset()
-    patch_parts.reset()
-    yield
-    quantized_setting.set_quantized_codes_supported(None)
-    codes_state.reset()
-    patch_parts.reset()
 
 
 _POOL = {"org": "o", "qv": [0.1] * 3072, "limit": 3}
@@ -62,7 +45,7 @@ def test_the_anchor_pool_takes_tied_rows_in_row_order() -> None:
 
 
 def test_codes_first_the_anchor_pool_returns_its_rows_nearest_first_ties_in_row_order(
-    coded: None,
+    codes_first_reads: None,
 ) -> None:
     statement = anchor_pool_sql("e.org = {org:String}", _POOL["limit"])
     assert "vector_search_use_quantized_codes = 1" in statement and "WITH TIES" not in statement
@@ -109,7 +92,9 @@ def test_the_anchor_pool_keeps_only_its_pool_of_many_tied_rows() -> None:
     assert [r["session_id"] for r in got] == [f"s{n:05d}" for n in range(30)]
 
 
-def test_codes_first_the_anchor_pool_keeps_only_its_pool_of_many_tied_rows(coded: None) -> None:
+def test_codes_first_the_anchor_pool_keeps_only_its_pool_of_many_tied_rows(
+    codes_first_reads: None,
+) -> None:
     statement = anchor_pool_sql("e.org = {org:String}", 30)
     assert "vector_search_use_quantized_codes = 1" in statement
     got = run(_setup(_TIED), _capped(statement), {**_POOL, "limit": 30})
