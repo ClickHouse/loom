@@ -5494,7 +5494,7 @@ full stop covers it.
      the mixed-version gate does not check this rule.
 
 278. **A knowledge job is held by its row's lease** (Postgres migration
-     `047_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
+     `048_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
      authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
      alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
      under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the
