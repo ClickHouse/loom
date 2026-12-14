@@ -6,9 +6,11 @@ The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads 
 revisions, each cut from what the scope still holds, so a page's hold grows with the
 page, not the scope, but for one read: a user page tests the tags of every consolidated
 head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
-scope's refusal locks exclusively, and a user's erasure the organization's too
-(`refusals.lock_postgres`), which orders it against commits and their erasure and
-refusal checks. A commit that has not taken its refusal locks yet answers 503 at once
+scope's refusal locks exclusively, which orders it against commits and their erasure and
+refusal checks: a namespace page its namespaces; a user page the user's `user_erasure`
+lock, then, once it has read its cut, the cut's namespaces, so a commit of another user
+in another namespace goes on (`refusals.lock_erasure`, `refusals.lock_namespaces`). A
+commit that has not taken its refusal locks yet answers 503 at once
 (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
 erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
 links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
@@ -227,16 +229,18 @@ async def _erase_page(
 
     refusals = current_policy()
     async with conn.transaction():
-        for value in names if user_id is None else [user_id]:
-            await refusals.lock_postgres(
-                conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
-            )
+        await refusals.lock_erasure(conn, org, user_id)
+        if user_id is None:
+            await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
         if user_id is not None and cut:
+            # A dependent is in the namespace of the row that fed it: with the cut's
+            # namespaces held, no commit adds one there before the page's commit.
+            await refusals.lock_namespaces(conn, org, [ns for ns, _ in cut])
             found = await conn.fetch(
                 _DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id
             )

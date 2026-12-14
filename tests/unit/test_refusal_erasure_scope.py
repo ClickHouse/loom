@@ -1,8 +1,10 @@
 """An unfinished erasure holds back only the intake it may reach.
 
 A namespace erasure waits out writes to its own namespaces: its policy read, its Postgres
-locks and its ClickHouse stripes name that scope. A user erasure also binds writers its
-capture finds only as it runs (`erased_identity`), so it holds the whole organization.
+locks and its ClickHouse stripes name that scope. A user erasure's policy read and
+ClickHouse stripes hold the whole organization, since its refusals also bind writers its
+capture finds only as it runs (`erased_identity`); a page of its Postgres step holds back
+only the writes of its user and of the namespaces of its cut.
 """
 
 from __future__ import annotations
@@ -65,12 +67,13 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
 
 
 class _Locks:
-    """Records each statement: a lock or a try-lock as its function and scope, a SET as
-    itself. The scope `refuse` is held: its try-lock answers False, and a lock of it
-    raises the driver's 55P03, as a lock_timeout does."""
+    """Records each statement: a lock as its function and scope, a try of several names
+    as its function and their scopes, a SET as itself. The scope `refuse` is held: a try
+    that names it answers False, and a lock of it raises the driver's 55P03, as a
+    lock_timeout does."""
 
     def __init__(self, refuse: str | None = None) -> None:
-        self.taken: list[tuple[str, str] | str] = []
+        self.taken: list[tuple[str, Any] | str] = []
         self.refuse = refuse
 
     async def execute(self, sql: str, name: str | None = None) -> None:
@@ -83,9 +86,10 @@ class _Locks:
             )
         self.taken.append((_function(sql), name))
 
-    async def fetchval(self, sql: str, name: str) -> bool:
-        self.taken.append((_function(sql), name))
-        return name != self.refuse
+    async def fetchval(self, sql: str, names: list[str]) -> bool:
+        assert sql == refusals._TRY_SHARED
+        self.taken.append((_TRY, names))
+        return self.refuse not in names
 
 
 def _function(sql: str) -> str:
@@ -96,43 +100,59 @@ _SHARED, _EXCLUSIVE = "pg_advisory_xact_lock_shared", "pg_advisory_xact_lock"
 _TRY = "pg_try_advisory_xact_lock_shared"
 
 
-@pytest.mark.parametrize(
-    ("kind", "value", "org_lock"),
-    [("namespace", "n", _SHARED), ("user_id", "u", _EXCLUSIVE)],
-)
-async def test_an_erasure_locks_its_scope_and_only_a_user_erasure_locks_the_organization_exclusively(
-    kind: str, value: str, org_lock: str
-) -> None:
+async def test_a_namespace_erasure_shares_the_organization_lock_and_holds_its_namespaces() -> None:
     """An erasure sets no lock_timeout: it waits on its own connection for as long as the
     writers ahead of it take."""
     conn = _Locks()
-    await refusals.lock_postgres(conn, [], erasure=(kind, "o", value))
+    await refusals.lock_erasure(conn, "o")
+    await refusals.lock_namespaces(conn, "o", ["n2", "n1", "n2"])
     assert conn.taken == [
-        (org_lock, refusals._scope("org", "o", "")),
-        (_EXCLUSIVE, refusals._scope(kind, "o", value)),
+        (_SHARED, refusals._scope("org", "o", "")),
+        (_EXCLUSIVE, refusals._scope("namespace", "o", "n1")),
+        (_EXCLUSIVE, refusals._scope("namespace", "o", "n2")),
+    ]
+
+
+async def test_a_user_erasure_holds_the_organization_and_its_users_erasure_lock() -> None:
+    conn = _Locks()
+    await refusals.lock_erasure(conn, "o", "u")
+    assert conn.taken == [
+        (_EXCLUSIVE, refusals._scope("org", "o", "")),
+        (_EXCLUSIVE, refusals._scope("user_erasure", "o", "u")),
     ]
 
 
 @pytest.mark.parametrize(("forgetting", "user_lock"), [(False, _SHARED), (True, _EXCLUSIVE)])
-async def test_a_writer_does_not_queue_for_the_organization_and_namespace_locks(
+async def test_a_writer_tries_its_namespace_and_user_erasure_locks_in_one_statement(
     monkeypatch: pytest.MonkeyPatch, forgetting: bool, user_lock: str
 ) -> None:
-    """Only an erasure takes the organization or namespace lock exclusively, so a writer
-    only tries them and waits for its user lock under the commit's bound."""
+    """Only an erasure takes the namespace or `user_erasure` lock exclusively, so a writer
+    only tries them, never the organization's, and waits for its user lock under the
+    commit's bound."""
     monkeypatch.setattr(pg.settings, "pg_commit_lock_timeout_ms", 1234)
     conn = _Locks()
-    await refusals.lock_postgres(conn, [_ROW], forgetting=forgetting)
+    other = {**_ROW, "namespace": "m", "user_id": "v"}
+    await refusals.lock_postgres(conn, [_ROW, other, _ROW], forgetting=forgetting)
+    scopes = [("namespace", "m"), ("namespace", "n"), ("user_erasure", "u"), ("user_erasure", "v")]
+    tried = sorted(refusals._scope(kind, "o", value) for kind, value in scopes)
     assert conn.taken == [
-        (_TRY, refusals._scope("org", "o", "")),
-        (_TRY, refusals._scope("namespace", "o", "n")),
+        (_TRY, tried),
         "SET LOCAL lock_timeout = 1234",
         (user_lock, refusals._scope("user_id", "o", "u")),
+        (user_lock, refusals._scope("user_id", "o", "v")),
     ]
 
 
-@pytest.mark.parametrize("kind", ["org", "namespace"])
-async def test_a_writer_an_erasure_holds_back_is_refused_at_once(kind: str) -> None:
-    value = {"org": "", "namespace": "n"}[kind]
+async def test_a_writer_of_no_row_tries_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`bool_and` over no row is NULL, which would read as a refusal."""
+    monkeypatch.setattr(pg.settings, "pg_commit_lock_timeout_ms", 1234)
+    conn = _Locks()
+    await refusals.lock_postgres(conn, [])
+    assert conn.taken == ["SET LOCAL lock_timeout = 1234"]
+
+
+@pytest.mark.parametrize(("kind", "value"), [("namespace", "n"), ("user_erasure", "u")])
+async def test_a_writer_an_erasure_holds_back_is_refused_at_once(kind: str, value: str) -> None:
     conn = _Locks(refuse=refusals._scope(kind, "o", value))
     with pytest.raises(refusals.RefusalLocked) as raised:
         await refusals.lock_postgres(conn, [_ROW])
@@ -151,6 +171,86 @@ async def test_a_user_lock_wait_that_times_out_is_not_an_erasure_refusal() -> No
     conn = _Locks(refuse=refusals._scope("user_id", "o", "u"))
     with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
         await refusals.lock_postgres(conn, [_ROW])
+
+
+class _Waits(Exception):
+    """A lock the session would queue for."""
+
+
+class _Advisory:
+    """Transaction advisory locks shared by sessions, with Postgres's conflicts: a shared
+    lock conflicts with another session's exclusive one, an exclusive lock with any."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, dict[object, bool]] = {}
+
+    def take(self, session: object, name: str, *, exclusive: bool) -> bool:
+        holders = self.held.setdefault(name, {})
+        if any(s is not session and (x or exclusive) for s, x in holders.items()):
+            return False
+        holders[session] = holders.get(session, False) or exclusive
+        return True
+
+    def end(self, *sessions: object) -> None:
+        for holders in self.held.values():
+            for session in sessions:
+                holders.pop(session, None)
+
+
+class _Session:
+    """One transaction on `_Advisory`: a try answers whether it took every name; a lock
+    that would queue raises `_Waits`."""
+
+    def __init__(self, locks: _Advisory) -> None:
+        self.locks = locks
+
+    async def execute(self, sql: str, name: str | None = None) -> None:
+        if name is not None and not self.locks.take(
+            self, name, exclusive=_function(sql) == _EXCLUSIVE
+        ):
+            raise _Waits(name)
+
+    async def fetchval(self, sql: str, names: list[str]) -> bool:
+        assert sql == refusals._TRY_SHARED
+        # Every name is tried, as bool_and over the rows does.
+        return all([self.locks.take(self, name, exclusive=False) for name in names])
+
+
+def _write(namespace: str, user: str) -> dict[str, Any]:
+    return {**_ROW, "namespace": namespace, "user_id": user}
+
+
+async def test_a_user_erasure_page_refuses_only_its_users_and_its_cuts_writes() -> None:
+    """A page holding the user's locks and its cut's namespace: another user's write to
+    another namespace of the organization goes on; a write of the erased user anywhere,
+    and any write to a namespace of the cut, is refused at once."""
+    locks = _Advisory()
+    page = _Session(locks)
+    await refusals.lock_erasure(page, "o", "u")
+    await refusals.lock_namespaces(page, "o", ["cut"])
+    await refusals.lock_postgres(_Session(locks), [_write("elsewhere", "v")])
+    for refused in (_write("elsewhere", "u"), _write("cut", "v"), _write("cut", "-")):
+        with pytest.raises(refusals.RefusalLocked):
+            await refusals.lock_postgres(_Session(locks), [refused])
+    # Another organization's erasure is not ordered behind it.
+    await refusals.lock_erasure(_Session(locks), "other", "u")
+
+
+async def test_the_erasure_pages_of_an_organization_order_on_its_lock() -> None:
+    """Namespace pages share the organization's lock and a user page holds it exclusively,
+    so no other erasure removes rows of a user page's cut between the cut's read and its
+    namespace locks."""
+    locks = _Advisory()
+    namespace_pages = [_Session(locks), _Session(locks)]
+    for namespace_page in namespace_pages:
+        await refusals.lock_erasure(namespace_page, "o")
+    with pytest.raises(_Waits):
+        await refusals.lock_erasure(_Session(locks), "o", "u")
+    locks.end(*namespace_pages)
+    await refusals.lock_erasure(_Session(locks), "o", "u")
+    for user in (None, "v"):
+        with pytest.raises(_Waits):
+            await refusals.lock_erasure(_Session(locks), "o", user)
 
 
 def _stripes(kind: str, value: str) -> set[str]:

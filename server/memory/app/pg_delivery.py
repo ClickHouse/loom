@@ -362,11 +362,11 @@ async def publish_claims(
     row, publishes a stub of it. A pass that ends without an outcome for a claim
     (ClickHouse unavailable, a Postgres outage, a cancellation) releases it: taken over
     again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
-    the mark of the publish that was running (`_Pass`). The claims of a namespace an
-    erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
-    goes on to the next namespace. A namespace of an org that is not active now
-    (`org_registry.takes_work` against `refused`) gets nothing, not even a release: its
-    claims wait for their lease to run out."""
+    the mark of the publish that was running (`_Pass`). The claims of a namespace whose
+    send an erasure's refusal lock refuses (`refusals.RefusalLocked`) are released the
+    same way, and the pass goes on to the next namespace. A namespace of an org that is
+    not active now (`org_registry.takes_work` against `refused`) gets nothing, not even a
+    release: its claims wait for their lease to run out."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
     groups: dict[tuple[str, str], list[Claimed]] = {}

@@ -3045,9 +3045,10 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
 async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_other_lock_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A commit does not queue for its organization's or namespace's refusal lock, so an
-    erasure holding one answers it 503 at once; it waits for its user lock and later locks
-    at most LOOM_PG_COMMIT_LOCK_TIMEOUT_MS, so a forget or a slow commit gives its pooled
+    """A commit tries its namespace's refusal lock and its user's erasure lock in one
+    statement and does not queue for them, so an erasure holding one answers it 503 at
+    once; it waits for its user lock and later locks at most
+    LOOM_PG_COMMIT_LOCK_TIMEOUT_MS, so a forget or a slow commit gives its pooled
     connection back."""
     from contextlib import asynccontextmanager
 
@@ -3064,7 +3065,7 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
     class _Conn:
         async def execute(self, sql: str, *args: object) -> None:
             first.append((sql, args))
-            if len(first) == 4:  # the user lock: what follows is not this test's
+            if len(first) == 3:  # the user lock: what follows is not this test's
                 raise _Stop()
 
         async def fetchval(self, sql: str, *args: object) -> bool:
@@ -3088,11 +3089,10 @@ async def test_a_commit_does_not_queue_for_its_refusal_locks_and_bounds_its_othe
     }
     with pytest.raises(_Stop):
         await pg_memory.commit_versions([row], [{}], writer="human:test", rules={})
-    try_lock = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
     lock = "SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    tried = [refusals._scope("namespace", "o", "n"), refusals._scope("user_erasure", "o", "-")]
     assert first == [
-        (try_lock, (refusals._scope("org", "o", ""),)),
-        (try_lock, (refusals._scope("namespace", "o", "n"),)),
+        (refusals._TRY_SHARED, (tried,)),
         ("SET LOCAL lock_timeout = 1234", ()),
         (lock, (refusals._scope("user_id", "o", "-"),)),
     ]

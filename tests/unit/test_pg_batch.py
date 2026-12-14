@@ -829,9 +829,9 @@ async def test_a_refused_retirement_is_tried_commit_by_commit_until_one_goes_una
 async def test_a_flush_an_erasure_holds_back_sends_each_commit_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An erasure holding one organization's refusal lock refuses the flush's send before
-    anything is sent: each commit is sent alone, the other organization's lands, and the
-    erased one's is handed to the delivery worker at once."""
+    """An erasure holding a refusal lock of one organization refuses the flush's send
+    before anything is sent: each commit is sent alone, the other organization's lands,
+    and the erased one's is handed to the delivery worker at once."""
     batch = _Batching(monkeypatch)
     batch.erased = {"erased"}
     done = await asyncio.gather(
