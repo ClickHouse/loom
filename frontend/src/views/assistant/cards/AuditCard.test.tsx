@@ -258,6 +258,17 @@ const owner: WhoAmI = {
 
 const STARTER = "How is this namespace being used?";
 
+/** Open a select and choose the option of `value`: Click UI's items carry no option role
+ *  and two selects of the card show the same words, so an item is addressed by its value. */
+async function pick(select: HTMLElement, value: string) {
+  await userEvent.click(select);
+  const option = () => document.querySelector<HTMLElement>(`[cui-select-item][data-value="${value}"]`);
+  await waitFor(() => expect(option()).not.toBeNull());
+  await userEvent.click(option() as HTMLElement);
+}
+
+const overTimeSelect = (card: HTMLElement) => within(card).queryByLabelText("Over time window");
+
 /** Choose the audit starter; the card, once its read landed. */
 async function openAudit() {
   render(<InsightsHarness />);
@@ -302,8 +313,8 @@ describe("Assistant: the audit card", () => {
     // The card's own provenance: Loom's read, not the model's.
     expect(await within(panel).findByTestId("assistant-card-provenance")).toHaveTextContent("Loom's own read");
 
-    await userEvent.click(within(panel).getByLabelText("Audit window"));
-    await userEvent.click(await screen.findByText("30 days"));
+    // The closed Over time select shows "30 days" too: the option is picked by its value.
+    await pick(within(panel).getByLabelText("Audit window"), String(30 * 86_400));
     await waitFor(() => expect(auditNamespace).toHaveBeenCalledTimes(2));
     expect(vi.mocked(auditNamespace).mock.calls[1][1]).toMatchObject({ windowSeconds: 30 * 86_400 });
 
@@ -830,6 +841,142 @@ describe("Assistant: the audit card", () => {
     expect(namespaceFindingsHistory).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(cells("audit.exact_key_store")).toEqual(["9", "6", "+3", utcDay(NEWEST)]));
     expect(overTimeSection()).not.toHaveTextContent("could not be read");
+  });
+
+  // Fails when the choice is not sent, is sent before it is made, resets the audit's
+  // window, or is lost by the audit's window or a Read again.
+  it("the Over time select reads the stored counts again over 90 days", async () => {
+    vi.mocked(namespaceFindingsHistory).mockResolvedValueOnce(HISTORY);
+    const card = await openAudit();
+    // The first read names no window: the op's default.
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[0][1]?.days).toBeUndefined();
+    expect(screen.getByTestId("over-time-stored")).toHaveTextContent("3 of 30 days stored");
+    const select = overTimeSelect(card) as HTMLElement;
+    expect(select).toHaveTextContent("30 days");
+    // It follows the audit's window in the card's controls, above the body it reads again.
+    const audit = within(card).getByLabelText("Audit window");
+    expect(audit.compareDocumentPosition(select) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(select.compareDocumentPosition(overTimeSection()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // The three reads that follow answer over 90 days; a later test reads the default.
+    const ninety = { ...HISTORY, window_days: 90 };
+    vi.mocked(namespaceFindingsHistory)
+      .mockResolvedValueOnce(ninety)
+      .mockResolvedValueOnce(ninety)
+      .mockResolvedValueOnce(ninety);
+    await pick(select, "90");
+    await waitFor(() => expect(namespaceFindingsHistory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[1][0]).toEqual({ org: "dev", namespace: "team-alerts" });
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[1][1]).toMatchObject({ days: 90 });
+    // The whole card is read again, the audit over the window it had.
+    expect(auditNamespace).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(auditNamespace).mock.calls[1][1]).toMatchObject({ windowSeconds: 7 * 86_400 });
+    await waitFor(() => expect(screen.getByTestId("over-time-stored")).toHaveTextContent("3 of 90 days stored"));
+    expect(overTimeSelect(card)).toHaveTextContent("90 days");
+
+    // The audit's window keeps the chosen days, and the choice kept the audit's window.
+    await pick(within(card).getByLabelText("Audit window"), String(30 * 86_400));
+    await waitFor(() => expect(namespaceFindingsHistory).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[2][1]).toMatchObject({ days: 90 });
+    expect(vi.mocked(auditNamespace).mock.calls[2][1]).toMatchObject({ windowSeconds: 30 * 86_400 });
+    await userEvent.click(within(card).getByRole("button", { name: "Read again" }));
+    await waitFor(() => expect(namespaceFindingsHistory).toHaveBeenCalledTimes(4));
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[3][1]).toMatchObject({ days: 90 });
+    expect(vi.mocked(auditNamespace).mock.calls[3][1]).toMatchObject({ windowSeconds: 30 * 86_400 });
+    await waitFor(() => expect(overTimeSelect(card)).toHaveTextContent("90 days"));
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  // Fails when the select is offered where no stored count was read: its choice would
+  // read nothing the card shows.
+  it("no Over time select where the counts were not read", async () => {
+    // A token narrowed to one user: the server refuses it the stored counts.
+    localStorage.setItem("loom_token_v1", token({ read_user_id: "ada" }));
+    const narrowed = await openAudit();
+    expect(overTimeSection()).toHaveTextContent("Stored counts need a token for the whole namespace.");
+    expect(overTimeSelect(narrowed)).toBeNull();
+    expect(within(narrowed).getByLabelText("Audit window")).toBeInTheDocument();
+    cleanup();
+    resetInsights();
+    localStorage.clear();
+
+    // A server that does not serve the op.
+    vi.mocked(namespaceFindingsHistory).mockRejectedValueOnce(new ApiError({ status: 404, code: "UNKNOWN_OP" }));
+    const absent = await openAudit();
+    await within(absent).findByTestId("assistant-card-provenance");
+    expect(screen.queryByTestId("audit-over-time")).toBeNull();
+    expect(overTimeSelect(absent)).toBeNull();
+    cleanup();
+    resetInsights();
+
+    // A card stored without the counts.
+    const readAt = Date.now() - 3 * 86_400_000;
+    const turn: Turn = {
+      id: "restored",
+      question: STARTER,
+      answer: "",
+      state: "card",
+      card: { op: "namespace.audit", args: {}, data: AUDIT, readAt },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [turn] });
+    render(<InsightsHarness />);
+    await screen.findByTestId("audit-summary");
+    expect(overTimeSelect(screen.getByTestId("assistant-card"))).toBeNull();
+    cleanup();
+    resetInsights();
+
+    // A first read that failed: the card holds no answer.
+    vi.mocked(auditNamespace).mockRejectedValueOnce(new Error("upstream timed out"));
+    render(<InsightsHarness />);
+    await userEvent.click(await screen.findByRole("button", { name: STARTER }));
+    await screen.findByTestId("assistant-card-refused");
+    const failed = screen.getByTestId("assistant-card");
+    expect(overTimeSelect(failed)).toBeNull();
+    expect(within(failed).getByLabelText("Audit window")).toBeInTheDocument();
+  });
+
+  // Fails when stored counts that could not be read leave no way to choose their window.
+  it("offers the Over time select where the stored counts failed to load", async () => {
+    vi.mocked(namespaceFindingsHistory).mockRejectedValueOnce(new Error("upstream timed out"));
+    const card = await openAudit();
+    expect(overTimeSection()).toHaveTextContent("The stored counts could not be read. Read again to retry.");
+    expect(overTimeSelect(card)).toHaveTextContent("30 days");
+  });
+
+  // Fails when a stored card reads again to show its window, shows the default over a
+  // stored choice, or sends a stored value the card does not offer.
+  it("a restored card shows the window it was read with", async () => {
+    const readAt = Date.now() - 3 * 86_400_000;
+    const data = { ...AUDIT, over_time: overTime({ ...HISTORY, window_days: 90 }) };
+    const restored = (overTimeDays: number): Turn => ({
+      id: "restored",
+      question: STARTER,
+      answer: "",
+      state: "card",
+      card: { op: "namespace.audit", args: { overTimeDays }, data, readAt },
+      at: readAt,
+    });
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [restored(90)] });
+    render(<InsightsHarness />);
+    const card = await screen.findByTestId("assistant-card");
+    expect(overTimeSelect(card)).toHaveTextContent("90 days");
+    expect(screen.getByTestId("over-time-stored")).toHaveTextContent("3 of 90 days stored");
+    expect(auditNamespace).not.toHaveBeenCalled();
+    expect(namespaceFindingsHistory).not.toHaveBeenCalled();
+    cleanup();
+    resetInsights();
+
+    // A stored value that is not one of the card's windows reads as unset.
+    useChat.setState({ id: "c1", namespace: "team-alerts", turns: [restored(45)] });
+    render(<InsightsHarness />);
+    const other = await screen.findByTestId("assistant-card");
+    expect(overTimeSelect(other)).toHaveTextContent("30 days");
+    const again = within(other).getByRole("button", { name: "Read again" });
+    await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
+    await userEvent.click(again);
+    await waitFor(() => expect(namespaceFindingsHistory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(namespaceFindingsHistory).mock.calls[0][1]?.days).toBeUndefined();
   });
 
   it("a failed audit fails the card whatever the history answered, and the window reads both again", async () => {

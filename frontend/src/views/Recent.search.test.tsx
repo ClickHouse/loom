@@ -33,6 +33,11 @@ const entry = (memory_key: string): MemoryListEntry => ({
 // A ranked hit as the server names its row: writer in full and the revision it was read at.
 const writer = { agent: "claude-desktop", user_id: "user", session_id: "one", version: 1, version_text: "1" };
 
+// The lead-in over an answer's notes, and two notes as the server words them.
+const MISSING = "Part of this answer is missing:";
+const RERANK = "rerank: input_order_kept (ReadTimeout)";
+const LEXICAL = "memory.search: lexical_leg_skipped (TimeoutError)";
+
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -1897,5 +1902,123 @@ describe("Recent search under Verified by another person", () => {
     // The keyword half runs as it does for any search.
     await waitFor(() => expect(keywordReads().length).toBeGreaterThan(0));
     expect(screen.queryByText("Keyword matches are hidden while this filter is on")).toBeNull();
+  });
+
+  // Fails when an answer whose rows are withheld loses the note that says why.
+  it("an unchecked review filter keeps its note", async () => {
+    const dropped = "memory.search: review_check_rows_dropped (TimeoutError)";
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ degraded: [dropped] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText("Reviews could not be checked, so no memory is shown.")).toBeInTheDocument();
+    const notes = must((await screen.findByText(MISSING)).closest<HTMLElement>("[role=status]"), "notes");
+    expect(within(notes).getByText(dropped)).toBeInTheDocument();
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    expect(screen.queryByText("No memory here was verified by another person")).toBeNull();
+  });
+
+  // Fails when a filtered answer with a note and no hit reads as "nobody verified one".
+  it("a filtered search with a note and no hit shows no empty state", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => answer({ results: [], degraded: [RERANK] }));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    expect(await screen.findByText(RERANK)).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("0 matches"));
+    expect(screen.queryByText("No memory here was verified by another person")).toBeNull();
+  });
+});
+
+describe("Recent search with an answer that left something out", () => {
+  const toolbar = () => screen.getByLabelText("Search and filters");
+  const noMatch = (_: string, el: Element | null) => (el?.textContent ?? "").startsWith("No memories match");
+  const ranked = (over: Record<string, unknown> = {}) =>
+    ({
+      results: [{ ...writer, memory_key: "coffee_pref", memory_type: "semantic", similarity: 0.7, rank_score: 0.8 }],
+      embedding_model: "fake",
+      ...over,
+    }) as never;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNamespaceRoleCache();
+    vi.mocked(listMemories).mockImplementation(async (_id, _limit, opts) =>
+      opts?.contains
+        ? { entries: [], total: 0, today: 0, truncated: false }
+        : { entries: [entry("coffee_pref"), entry("tea_pref")], total: 2, today: 2, truncated: false },
+    );
+    useStore.setState({
+      authed: true,
+      whoami: admin,
+      myNamespaces: [row("alice", "admin")],
+      identity: { org: "dev", namespace: "alice", agent: "loom-ui" },
+      view: "memories",
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ whoami: null, myNamespaces: null, identity: null });
+  });
+
+  // Fails when a search whose answer carries notes shows none, rewords one, or draws
+  // them above the count.
+  it("shows what a search's answer is missing under the toolbar", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => ranked({ degraded: [RERANK, LEXICAL] }));
+    render(<Recent />);
+    await screen.findByText("tea_pref");
+    expect(screen.queryByText(MISSING)).toBeNull();
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const notes = must((await screen.findByText(MISSING)).closest<HTMLElement>("[role=status]"), "notes");
+    expect(
+      within(notes)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual([RERANK, LEXICAL]);
+    expect(toolbar().compareDocumentPosition(notes) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The hit is still listed and counted.
+    expect(screen.getByText("coffee_pref")).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
+  });
+
+  // Fails when a partial answer with no hit says no memory matches.
+  it("a degraded search with no hit shows the notes and never the empty state", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => ranked({ results: [], degraded: [RERANK] }));
+    render(<Recent />);
+    await screen.findByText("tea_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "zebra");
+
+    expect(await screen.findByText(RERANK)).toBeInTheDocument();
+    await waitFor(() => expect(toolbar()).toHaveTextContent("0 matches"));
+    expect(screen.queryByText(noMatch)).toBeNull();
+    expect(screen.queryByText("tea_pref")).toBeNull();
+
+    // The same search with a complete answer is the empty state.
+    cleanup();
+    vi.mocked(searchMemory).mockImplementation(async () => ranked({ results: [] }));
+    render(<Recent />);
+    await screen.findByText("tea_pref");
+    await userEvent.type(screen.getByLabelText("Search memories"), "zebra");
+    expect((await screen.findAllByText(noMatch)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(MISSING)).toBeNull();
+  });
+
+  // Fails when a search's notes stand over the browse list.
+  it("the notes leave when the box is cleared", async () => {
+    vi.mocked(searchMemory).mockImplementation(async () => ranked({ degraded: [RERANK] }));
+    render(<Recent />);
+    await screen.findByText("tea_pref");
+    const box = screen.getByLabelText("Search memories");
+    await userEvent.type(box, "pref");
+    expect(await screen.findByText(RERANK)).toBeInTheDocument();
+    await userEvent.clear(box);
+    await waitFor(() => expect(screen.queryByText(MISSING)).toBeNull());
+    expect(screen.queryByText(RERANK)).toBeNull();
+    expect(await screen.findByText("tea_pref")).toBeInTheDocument();
   });
 });

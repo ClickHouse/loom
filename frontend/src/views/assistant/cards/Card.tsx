@@ -12,6 +12,7 @@ import type {
   NamespaceTune,
   NamespaceWorklist,
 } from "../../../api";
+import { FINDINGS_HISTORY_DEFAULT_DAYS, FINDINGS_HISTORY_WINDOWS } from "../../../api";
 import { Loading, SectionHeading, Unavailable } from "../../../components/ui";
 import { ListTime } from "../../../components/ui/ListTime";
 import { openGraphAt } from "../../../lib/graphLink";
@@ -29,7 +30,8 @@ import { INSPECTED_AS } from "../subjects";
 import { AuditBody } from "./AuditBody";
 import { roleReason, ROLE_LOADING } from "../../../lib/callReason";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
-import { isFresh, readCard, startStarter, useCardGate } from "./cardStore";
+import { daysLabel, OVER_TIME, OVER_TIME_WINDOW } from "../../../lib/worklistWords";
+import { isFresh, overTimeDaysOf, readCard, startStarter, useCardGate } from "./cardStore";
 import { MentorBody } from "./MentorBody";
 import type { OverTimeRead } from "./overTime";
 import { askNow, asks, useStarterPrefs } from "./prefs";
@@ -92,9 +94,11 @@ function footer(card: TurnCard): ReactNode {
   }
 }
 
-/** The controls a card re-reads with: the audit's window and the mentor's agent and window,
- *  selects with no model call; and the tune card's entity type toggle, the one that takes a
- *  model call. `blocked` is the card's own gate, which its Read again shows. */
+/** The controls a card re-reads with: the audit's window and its Over time window, and the
+ *  mentor's agent and window, selects with no model call; and the tune card's entity type
+ *  toggle, the one that takes a model call. They sit outside the body, which every read
+ *  replaces, so a select keeps the focus through its own read. `blocked` is the card's own
+ *  gate, which its Read again shows. */
 function Controls({
   card,
   reread,
@@ -105,19 +109,39 @@ function Controls({
   blocked: string | null;
 }) {
   if (card.op === "namespace.tune") return <TuneControls card={card} reread={reread} blocked={blocked} />;
-  if (card.op === "namespace.audit")
+  if (card.op === "namespace.audit") {
+    const read = card.data as OverTimeRead | undefined;
+    // The Over time window is offered where the section shows a read that ran: not before
+    // the first answer, to a narrowed token, where the server does not serve the stored
+    // counts, or on a card stored without them.
+    const counted = read?.over_time !== undefined || read?.over_time_unread === "failed";
     return (
-      <div className="w-40">
-        <Select
-          label="Window"
-          triggerProps={{ "aria-label": "Audit window" }}
-          value={String(card.args.windowSeconds ?? DEFAULT_WINDOW)}
-          onSelect={(v) => reread({ windowSeconds: Number(v) })}
-          disabled={card.busy}
-          options={AUDIT_WINDOWS.map((w) => ({ value: String(w.seconds), label: w.label }))}
-        />
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-40">
+          <Select
+            label="Window"
+            triggerProps={{ "aria-label": "Audit window" }}
+            value={String(card.args.windowSeconds ?? DEFAULT_WINDOW)}
+            onSelect={(v) => reread({ windowSeconds: Number(v) })}
+            disabled={card.busy}
+            options={AUDIT_WINDOWS.map((w) => ({ value: String(w.seconds), label: w.label }))}
+          />
+        </div>
+        {counted && (
+          <div className="w-40">
+            <Select
+              label={OVER_TIME}
+              triggerProps={{ "aria-label": OVER_TIME_WINDOW }}
+              value={String(overTimeDaysOf(card.args) ?? FINDINGS_HISTORY_DEFAULT_DAYS)}
+              onSelect={(v) => reread({ overTimeDays: Number(v) })}
+              disabled={card.busy}
+              options={FINDINGS_HISTORY_WINDOWS.map((days) => ({ value: String(days), label: daysLabel(days) }))}
+            />
+          </div>
+        )}
       </div>
     );
+  }
   if (card.op === "mentor.brief") {
     const r = card.data as MentorBriefResult | undefined;
     return (
@@ -292,7 +316,13 @@ function Body({
         />
       );
     case "namespace.worklist":
-      return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
+      return (
+        <WorklistBody
+          result={card.data as NamespaceWorklist}
+          namespace={namespace}
+          blocked={gate("namespace.worklist")}
+        />
+      );
     case "graph":
       return null;
   }

@@ -31,6 +31,7 @@ import { SearchScores, SearchWhy } from "../components/SearchWhy";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
@@ -460,6 +461,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
     searchExtra,
     searchAbstain,
     rankedError,
+    searchNotes,
     keywordTotal,
     keywordKeys,
     keywordFor,
@@ -1138,6 +1140,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
           }
         />
       )}
+      {/* What the search's answer left out: the last notice under the count. Nothing while
+          the list is not a search, and no node for a complete answer. */}
+      <DegradedNotes notes={searchNotes} className="mb-3" />
 
       {checklist && (
         <GettingStarted
@@ -1246,6 +1251,8 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             !ranking &&
             !rankedError &&
             reviewFilter == null &&
+            // A partial answer is not an empty one: its notes stand under the count.
+            searchNotes.length === 0 &&
             !filterPending && (
               <ListState
                 kind="empty"
@@ -1287,6 +1294,7 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             !searching &&
             !ranking &&
             !rankedError &&
+            searchNotes.length === 0 &&
             filterRead &&
             !filterPending &&
             (showDeleted && !narrowed ? null : (
