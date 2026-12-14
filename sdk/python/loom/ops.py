@@ -7216,6 +7216,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.upsert": {"expected_revision": "outcome"},
     "memory.for_file": {"include_documents": ""},
+    "memory.set_from_messages": {"source_class": ""},
 }
 
 

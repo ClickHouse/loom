@@ -208,14 +208,13 @@ this machine, they also carry the tags the plugins stamp in their default projec
 `project:<name>`, the name of the folder's checkout (or of the folder outside one), and,
 when the checkout has a remote, `repo:<id>` from that remote. `LOOM_PROJECT_NAME` and
 `LOOM_REPO_REMOTE` in the shell that runs the import apply to the checkout it runs in
-alone, not to a repository nested in it, as the plugin applies them to the session it
-runs in. The import does not
-know the branch a session ran on or its line of work, so it sends no `branch:` or
-`lineage:` tag and no run id. It sends no capture review fields either: a memory it stores
-is served without waiting for your review, even with capture review on
+alone, not to a repository nested in it, as the plugin applies them to the session it runs
+in. The import does not know the branch a session ran on or its line of work, so it sends
+no `branch:` or `lineage:` tag and no run id. It sends no capture review fields either: a
+memory it stores is served without waiting for your review, even with capture review on
 (`LOOM_CAPTURE_REVIEW`, or `capture_review` in `~/.loom/config.json`), so that an import
-of many windows does not push your plugin captures out of the review queue. A request
-to forget in an imported session retires what the same session's earlier windows stored,
+of many windows does not push your plugin captures out of the review queue. A request to
+forget in an imported session retires what the same session's earlier windows stored,
 which was said before it, and no memory another session or agent stored, which may hold
 what you said after it. A window the server fails to extract is retried after the
 session's later windows, so a request to forget in a later window does not retire what
@@ -244,11 +243,11 @@ ended the run.
 During a rolling upgrade, the replica that answers the import's capability check may take
 the field while the one that takes a call does not. That replica queues the call, and the
 memories from it are stored `extracted`. The import names that call's queue id, writes
-that window's turns, so a rerun does not queue it again, and holds back the rest as
-above, with the cause `a server replica that does not take source_class on
-memory.set_from_messages queued a call`. It exits with code 4 even when that was the last window, after
-a line that names the queue ids of those calls and the batch's tag, which their memories
-carry.
+that window's turns, so a rerun does not queue it again, and holds back the rest as above,
+with the cause `a server replica that does not take source_class on
+memory.set_from_messages queued a call`. It exits with code 4 even when that was the last
+window, after a line that names the queue ids of those calls and the batch's tag, which
+their memories carry.
 
 ### Undo an import
 

@@ -48,4 +48,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.upsert": {"expected_revision": "outcome"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A declared class only a server that applies it keeps: `ignored_args` alone tells.
+    "memory.set_from_messages": {"source_class": ""},
 }
