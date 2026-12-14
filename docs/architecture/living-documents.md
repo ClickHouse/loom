@@ -19,7 +19,8 @@ and [anchors](#anchors-channels-forms-repository-scope) describe how a write rec
 document's sections and the code its text says it describes, and [properties](#properties)
 how its frontmatter's values are served and filtered.
 [The stale list](#the-stale-list-and-check-state) describes how a reader lists the
-marked documents with each repository's check state.
+marked documents with each repository's check state. [The document check](#the-document-check)
+describes how `knowledge.inspect` finds broken anchors and links from what writes stored.
 
 | Term         | Meaning                                                                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -918,23 +919,23 @@ document, grouped under `FINAL`, its oldest alarm (or opening), whether every op
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
 page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
 document with no live row is dropped, so a page can hold fewer rows than `limit` while a
-cursor follows it. The tag, date, `property_equals` and withhold filters reach that
-statement as a term over the two key columns (`documents.documents_term`), built only
-when one is set, from the clauses the list by time uses, so each keeps the same documents
-in either order. A list's cursor is bound to the org, its order and its namespaces
-(`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
-are derived and gated again on every page, so one that gains its first open mark in the
-repository or loses its last between two pages leaves the keyset valid. A stale or
-`mine` list never reads the mirrored leg: it pages a namespace's own documents by their
-open marks or stewardship items, and a source's copy carries its marks where it is read
-(hits, `knowledge.get`, `knowledge.outline`, a plain list's row), keyed by the address it
-is stored at (`list_living.stored_at` on a list row). `mine` keeps the documents whose
-stewardship item the caller is responsible for, by the derivation `stewardship.list`
-uses, and fails the list when a namespace's items cannot be derived, never serving a cut
-list as whole. A stale list derives the same items after its rows are read, for the
-namespaces on the page alone, to fill `steward` and `responsible`, which degrade
-(`stewards_unread`) when a namespace's items cannot be derived or it holds more than one
-read derives.
+cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
+filters reach that statement as a term over the two key columns
+(`documents.documents_term`), built only when one is set, from the clauses the list by
+time uses, so each keeps the same documents in either order. A list's cursor is bound to
+the org, its order and its namespaces (`encode_bound_cursor`), and a `repo` list's to the
+repository alone: its namespaces are derived and gated again on every page, so one that
+gains its first open mark in the repository or loses its last between two pages leaves
+the keyset valid. A stale or `mine` list never reads the mirrored leg: it pages a
+namespace's own documents by their open marks or stewardship items, and a source's copy
+carries its marks where it is read (hits, `knowledge.get`, `knowledge.outline`, a plain
+list's row), keyed by the address it is stored at (`list_living.stored_at` on a list
+row). `mine` keeps the documents whose stewardship item the caller is responsible for, by
+the derivation `stewardship.list` uses, and fails the list when a namespace's items
+cannot be derived, never serving a cut list as whole. A stale list derives the same items
+after its rows are read, for the namespaces on the page alone, to fill `steward` and
+`responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
+derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
@@ -1049,6 +1050,94 @@ each call to 1 s and starts none past its deadline (the read's bound less 250 ms
 before an edit), keeps the merge base per (HEAD, ref) in session state (the 32 newest) and
 runs no comparison once the session's document tokens are spent or for a row the agent
 context was shown already. The CLI memoizes the same calls for one command.
+
+## The document check
+
+`knowledge.inspect` runs five rules over what writes and workers stored
+(`document_checks.run_checks`), after its chunk checks, each a `DocumentFinding` naming
+the documents and sections it found. No rule reads a document's text and none calls a
+model, so a re-run after the fixes finds nothing.
+
+| Rule                   | Reads                                                                                                                                                        | A place                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `anchor_broken`        | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved`, by the code namespaces of the repositories the namespace's records are scoped to | `(source_uri, anchor_key)`, the anchor as declared and its state |
+| `anchor_invalid`       | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                     | `(source_uri, index)`, the warning's sentence and section        |
+| `document_link_broken` | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)         | `(source_uri, ordinal)`, the link as written and its line        |
+| `derived_from_gone`    | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                        | `(source_uri, edge_id)`, the source's state, never its address   |
+| `anchor_precision_low` | `document_marks.precision_counts`: one repository's closed code parts over 30 days, in the namespaces the caller reads                                       | none; `repositories` lists each low channel or change kind       |
+
+`anchor_broken` leaves out an anchor whose reason is `repository_unknown` or
+`no_repository_scope` (`anchor_invalid` reports the declaration) and one in a repository
+not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
+backticked name waits out its window with no finding.
+
+**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+(`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
+that opens one included), code spans, comments and the passages the original hid
+([hidden text](#hidden-text)), at most 500, each with its section
+key, line, target as written and one or two addresses; a text with more sets
+`md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
+same link twice on a line is two places and a long target never lengthens a cursor. A
+repository document's relative link to a Markdown file is the file's document address
+(`repo-doc:<id>:<path>`); a Loom page's relative link holds at the path resolved against
+the page's folder or at the path as written, and a page whose address has a host
+(`doc://story/a.md`) keeps its scheme and host; a synced page's or a file's relative link
+points at its origin and is not followed. A relative link points into the namespace the
+document is in (`target_namespace` `''`). A `knowledge:<namespace>/<source_uri>` link
+names its namespace, the document's own too: `knowledge.move` carries the parse record to
+the new namespace unchanged, and the link still points where it was written to. A link to
+a file of the repository whose trunk is the namespace, which the index holds at the head,
+is not broken even when the mirror left the file out (`memory_links.present_paths`); an
+address naming another repository holds no document the mirror writes there, and is
+checked as an address. A link into another namespace is broken when the caller cannot
+read the target (an unreadable namespace, a withheld copy) or no live document is there:
+the two read alike.
+
+**Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
+later, current for its document's text (`CURRENT_SQL`, `_current_of_live`).
+`document_parses.parse_coverage` counts the live documents with no current record and
+those with one from before the links were stored; `skipped` names them per rule as "not
+checked", with the anchor worker's state when its reconcile leg is off, and the finding
+is `samples_complete: false`. It also counts the current records with `md_links_cut`:
+`skipped` says their links past the 500th were not checked, and the count is a floor. A
+document is never read as clean for want of a record.
+
+**Paging.** Every rule's places sort by their key. A finding lists the first
+`sample_limit` places, and `next_sample_cursor` resumes after the last one listed:
+`finding: <code>` with `sample_cursor` answers that code alone, its count covering the
+places from the cursor on. The cursor is the code, its rule version and the key, base64;
+one of another code or version is refused. A key takes at most 4,096 characters, which
+holds any address of up to about 3,000 UTF-8 bytes: past the last place of a longer
+address no cursor is served and `skipped` says so, since a cut key would resume at or
+before the page it ends and repeat it. A report with `sample_limit: 0` lists nothing and
+serves no cursor. A read stops at 10,000 rows: the count is then a floor, `skipped` says
+so, and the cursor resumes after the last row read. For links the line counts links, not
+problems: the check for repository files held at the head runs after the cut. The links
+into other namespaces stop at 5,000, which `skipped` names on a line of its own; no
+cursor goes past them. `anchor_broken` and flag precision read the repositories of the
+namespace's scope by id, the first 200 (`repos_of_namespaces`): past them `skipped` says
+the rest were not checked, and the count is a floor. A copy the bound withholds is
+counted and never named, and a report of one withheld copy answers as an address that
+holds nothing.
+
+**Flag precision.** For each repository of the namespace's scope the caller reads,
+`check_rules.precision` folds the closed parts by channel, state, change kind,
+definition kind and closer: a close by a text or anchor change (or a removed section
+over code that is gone) is a true flag, a confirm or turning automatic anchors off a
+false one, a text change of no visible word `format_only`, a part whose code returned
+`returned`, and the rest `other`, all three beside the ratio. A moved part counts under
+its state alone. A channel or change kind with at least 10 judged closes and fewer than
+half true is low, and names the switch that turns it down. `repositories[].precision`
+serves every bucket, the confirms by person and agent (a person through the CLI without
+a terminal is stored as an agent), and the open marks older than the window. A report of
+one document does not judge a repository.
+
+**Failures.** A rule whose read fails is skipped by name and the others run; a store that
+is down fails the call. A namespace whose documents are copies served per reader runs no
+rule. In one-document mode every rule but precision reads that document's rows alone,
+through its key or the `source_uri` bloom index, and its live-document subqueries are
+point reads; the link check still reads the namespace's live addresses, where its links
+point.
 
 ## Browsing documents
 
@@ -1229,8 +1318,8 @@ text says, and no model reads it.
   the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
   anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
   blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
-  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
+  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
   ([one section, not the document](#the-file-hooks-documents)).
 
 ### Exclusion
@@ -1258,6 +1347,49 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   or not served.
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
+
+### Review
+
+A person decides which passages agents read: `knowledge.update_metadata hidden_visible` takes a list of passage hashes,
+`"all_current"` for every detected passage the document holds now, or `[]` to show none
+(`hidden_visible.plan_visible`). It is refused for anyone but a person over HTTP (403 `person_only`, before any read),
+for a hash that is not a detected passage of the document (422 `hidden_passage_unknown`, with the entry's index), and
+while a replica still runs a build without the columns (503 `rollout_incomplete`: an older build would serve a shown
+passage as hidden, or drop the choice on its next write).
+
+- **Stored on the document.** `hidden_visible`, `hidden_visible_by`, `hidden_visible_at` and `hidden_reviewed` (every
+  detected passage the person saw when choosing) are sticky columns: every write carries them, whatever its text. A
+  passage counts as shown only while the text still holds it, since spans verify against the text they serve.
+- **Chunks follow.** When the choice changes a chunk's `hidden`, the edit copies the revision's chunks in place with the
+  new flags (`chunks.copy_revision` with `ChunkFlags`, one entry per `chunk_idx`; a chunk the flags do not name is
+  written hidden), the index rows first for the chunks it shows, then writes the row over them. A choice that changes
+  no flag writes the row alone.
+- **Audited.** The edit audits `knowledge.hidden_visible` with the hashes and counts, never the text. A write that
+  brings a detected passage nobody reviewed into a reviewed document audits `knowledge.hidden_text_new` once, and the
+  list row says `hidden_new_since_review`.
+
+### Recheck
+
+Documents written before their extractor checked for hidden text read as not checked. `knowledge.ingest recheck_hidden`
+queues a job for one live document with a stored original (409 `no_original` without one, 422 `not_extracted` for text
+no extraction checks, 422 `recheck_fields` for a field that describes an upload), carrying the document's identity and
+actor and its revision as the expected one. The job extracts the original again, renders it as the live text was
+rendered (blocks for an ingested file, Markdown for a synced one) and compares the text with the live revision's
+exactly, not by `content_sha256`, which folds whitespace and NFKC forms while the spans are offsets into the text: a
+difference fails the job `text_changed` and publishes nothing. Otherwise it publishes the same revision again, under the
+source's claim, through the internal route `internal:recheck-hidden`, which the document review lets through:
+
+- **Re-flag.** The revision's chunks are copied with flags from the new spans, as a review's edit copies them, or kept
+  when no flag changes.
+- **Re-cut.** A synced document whose new spans change its section split (a hidden line that reads as a heading,
+  `hidden_text.shape_changed`) is cut again with the passages apart, each chunk's stored vector reused when its embedding
+  input is unchanged. An ingested document's chunks follow its blocks, which a hidden passage never opens.
+- **Rolling upgrade.** The request waits for the whole fleet (503 `rollout_incomplete`): an older worker would read the
+  job as an upload and publish a new revision.
+
+`loom docs recheck-hidden` counts the not-checked documents per namespace (`knowledge.inspect hidden_text`), and with
+`--apply` queues the jobs a few at a time from the `knowledge.list hidden_not_checked` listing, keeping its progress in
+`~/.loom/recheck-hidden/` for `--resume`. With `--json` its standard output is one JSON object per namespace.
 
 ## Coverage
 
@@ -1544,6 +1676,76 @@ owner never serves again. The scrubbed pages become reconcile focus items, so th
 leg marks them `gone`. The links cursor is reset when it names an erased document, and
 the tombstone purge pages both tables.
 
+## Replaces
+
+A `replaces` link is an edge of kind `replaces` in the same tables, from the replacing
+document to the replaced one. Feature: [replaces and renames](../features/living-documents.md#replaces-and-renames).
+
+**Declaring.** A link has two declarers: a write's `replaces` field, and the frontmatter
+keys `replaces` and `supersedes` (`frontmatter.link_entries`), recorded on each edge as
+`declared_by`. `document_links.parse_address` reads an entry: a `source_uri` in the
+declaring namespace, `knowledge:<namespace>/<source_uri>`, or, for a repository's own
+document, a path relative to it or to the repository's root that never leaves the
+repository. `link_targets.resolve` checks the field before anything is embedded: WRITER
+on the target's namespace (implied in the declaring one; an unverified answer is a 503),
+checked on its own even where a source of the same write names the address, and a target
+that is live, already named by a live replaces edge of the declaring document (a link
+outlives its target's delete: only the replacer ends it), or deleted in the declaring
+namespace and held by no one user (a rename that deleted first), never a withheld copy.
+Any other entry is refused with one 422, `replaces_unknown`, whose text is the same for
+every cause. The frontmatter half
+runs at every parse, inside `link_effects.plan_links` (`link_targets.frontmatter_targets`),
+and never refuses: an entry not linked is a `link_warning`, stored on the parse record and
+answered by the write. A write whose record stays current writes it again when its
+warnings changed (`RevisionPlan.kept`): the writer's grants decide them. The grant on
+another namespace is checked only inside a request (`invocation.call_transport()`): a
+sync's or a worker's parse keeps a stored edge to it, else warns `unverified`, so a parse
+with no caller never gains a writer's reach.
+
+**Planning.** `document_links.plan_replaces` takes the stored edges, the field (None keeps
+the edges it declared) and the frontmatter (None, a failed parse, keeps its edges): the
+union by address, the field winning a tie of `declared_by`. A dropped edge is ended and a
+changed declarer writes a new version. A delete ends every replaces edge the document
+declares (`end_all`). A write whose text is unchanged, and `knowledge.update_metadata`
+with `replaces`, still apply the field.
+
+**Effects.** Each new edge adds a `CloseReplaced` effect on its target: `write_effects`
+closes every open mark of the target, code and source, `replaced`, with the edge's id in
+`replaced_edge`, in the name of the replacer's writer, in the claim waves of the source
+effects. While a live edge names a document no mark opens on it: `anchoring` plans none
+(`MarkPlanInput.replaced`), its own write records its sources but raises no source part
+(`link_effects.plan_links`, which reads S2 only when a part would be raised), the follow
+leg writes no raise (`anchor_subject.write_edits`) and a source observation skips it.
+The links leg ends an edge whose declaring document is no longer live or whose target is
+gone (`EndReplaces`), and closes the marks a crash left open on a target.
+
+**Upgrade.** `PARSE_VERSION` is 5. The reconcile leg re-parses the documents parsed
+before, and its `plan_links` call with frontmatter-only items creates their frontmatter
+edges; field edges exist only from writes. An older build keeps no frontmatter edge in
+step with its text, so a parse over a record of an older version reads the document's
+edges even when neither text names a link (`LinkItem.older_record`), and ends an edge
+whose key that build's edit dropped.
+
+**Reads.** `links_read.page_links(..., replaced_by=True)` reads, beside a page's own
+edges, the live replaces edges naming its documents (S2), only for the marks reads that
+serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's history),
+and `links_read.serve` picks each document's replacer: of the live ones
+(`page_documents`), one the reader reads first, then the newest edge version. One the
+reader cannot read is served as `readable: false` alone. A hit with a replacer ranks
+below its peers as a demoting mark does, its note leads with the replaced line
+(`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced` with
+`next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
+`found: false`, and `replaces`; a list row answers `replaced_by`
+(`links_read.replacers`), and a list whose links read fails serves its rows without it
+and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
+link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
+`page_links` also reads the ended replaces edges naming the document, and `serve` maps
+each edge id to its declaring document as the reader may know of it. `exclude_replaced`
+adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
+of the listed namespaces, decided on `document_links FINAL`, binding its own org and
+namespaces) to the list and folder statements and to a stale list's document term; a
+mirrored copy is never a target, so the mirror leg is unchanged.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -1674,12 +1876,19 @@ the tombstone purge pages both tables.
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 - `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
   rules in its parser module.
+- `server/knowledge/app/document_checks.py`: `run_checks`, `CHECKS`, `after_key`;
+  `server/knowledge/domain/check_rules.py`: `CODES`, `encode_cursor`, `page`, `precision`;
+  `server/knowledge/domain/md_links.py`: `links`, `target`.
 - `server/knowledge/domain/document_links.py`: `observe`, `plan_derived`, `target_key`;
   `server/knowledge/store/document_links.py`; `server/knowledge/app/link_targets.py`:
   `resolve`, `readable`, `heads`; `server/knowledge/app/link_effects.py`: `plan_links`,
   `source_changes`, `write_effects`; `server/knowledge/app/link_pass.py`: `verify_links`,
   `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
   `server/knowledge/app/link_confirm.py`: `confirm_sources`.
+- `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
+  `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
+  `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
+  `replaced`, `replaced_targets_sql`.
 
 ## Related
 

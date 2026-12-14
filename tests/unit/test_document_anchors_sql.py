@@ -29,6 +29,7 @@ from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, R
 from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.md_links import DocLink, TextLinks
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store.document_marks import DocIdentity, DocRow
 from server.knowledge.store.document_parses import ParseRow
@@ -119,6 +120,9 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         at=AT,
         rec=None,
         auto_anchors=True,
+        links=TextLinks(
+            [DocLink("billing", 12, "setup.md", "", "guide/setup.md", "setup.md")], cut=True
+        ),
     )
 
 

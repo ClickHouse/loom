@@ -94,7 +94,7 @@ BASELINE = {
     "server/knowledge/app/conversations.py": 1,
     "server/knowledge/app/download_routes.py": 2,
     "server/knowledge/app/extractors.py": 3,
-    "server/knowledge/app/ingest_run.py": 3,
+    "server/knowledge/app/ingest_run.py": 2,
     "server/knowledge/app/originals.py": 7,
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,

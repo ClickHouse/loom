@@ -296,6 +296,33 @@ test("a Stop redacts a secret in each turn it sends, from the transcript and fro
   removeTmp(dir);
 });
 
+test("a Stop sends a prompt typed after an IDE's open-file block without the block, and nothing for the block alone", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-ide-"));
+  const transcript = path.join(dir, "t.jsonl");
+  const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
+  const rows = [
+    { type: "user", uuid: "u0", message: { content: [{ type: "text", text: ide }, { type: "text", text: "fix the bug" }] } },
+    { type: "assistant", uuid: "a1", message: { content: [{ type: "text", text: "fixed" }] } },
+    { type: "user", uuid: "u2", message: { content: `${ide}\nnow the test` } },
+    { type: "user", uuid: "u3", message: { content: ide } },
+  ];
+  fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  await withLoom(async (url, appended) => {
+    const env = hostEnv({ PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LOOM_BASE_URL: url, LOOM_API_KEY: fakeToken() });
+    env.LOOM_CONV_SETTLE_MS = "0";
+    await stop(env, { session_id: "conv-ide", transcript_path: transcript, cwd: dir });
+    // The flusher writes the cursor once every append landed.
+    assert.ok(await until(() => fs.existsSync(path.join(dir, "loom-conv-conv-ide.offset"))), "the flusher moved the cursor");
+    const sent = appended.bodies.map((b) => JSON.parse(b)).map((b) => [b.msg_id, b.content]);
+    assert.deepEqual(sent, [
+      ["u0", "fix the bug"],
+      ["a1", "fixed"],
+      ["u2", "now the test"],
+    ]);
+  });
+  removeTmp(dir);
+});
+
 test("a subagent's loom: off-record row sets no span and holds back no turn after it", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-sidechain-"));
   const transcript = path.join(dir, "t.jsonl");

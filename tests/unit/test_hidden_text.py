@@ -244,6 +244,32 @@ def test_chunk_marks_by_overlap() -> None:
         ChunkMark("vanish", "h1", 1),  # not located: hidden while any span is excluded
     ]
     assert hidden_text.chunk_marks([None], spans[1:]) == [VISIBLE]
+    # Every passage shown: a chunk not located still names one, so a later choice that
+    # hides it again knows the chunk may hold it.
+    assert hidden_text.chunk_marks([None], spans, {"h1"}) == [ChunkMark("vanish", "h1", 0)]
+
+
+def test_reflagged_serves_a_chunk_only_once_every_passage_it_may_hold_is_shown() -> None:
+    text = "keep\n\nAAA\n\nBBB"
+    spans = [
+        HiddenSpan("a", "vanish", "", 6, 9),
+        HiddenSpan("b", "low_contrast", "", 11, 14),
+    ]
+    stored = [
+        ("keep", VISIBLE),
+        ("AAA\n\nBBB", ChunkMark("vanish", "a", 1)),  # two passages, named by the first
+        ("cut otherwise", ChunkMark("vanish", "a", 1)),  # not found in the text
+        ("cut otherwise too", VISIBLE),  # holds no detected passage
+        ("keep", ChunkMark("vanish", "a", 1)),  # found where no passage is: its own counts
+    ]
+
+    one = hidden_text.reflagged(text, spans, stored, {"a"})
+    both = hidden_text.reflagged(text, spans, stored, {"a", "b"})
+
+    assert [m.hidden for m in one] == [0, 1, 1, 0, 0]
+    assert [m.hidden for m in both] == [0, 0, 0, 0, 0]
+    assert [m.hidden for m in hidden_text.reflagged(text, spans, stored, ())] == [0, 1, 1, 0, 1]
+    assert [(m.reason, m.passage) for m in one] == [(m.reason, m.passage) for _, m in stored]
 
 
 def test_label_wording() -> None:

@@ -782,6 +782,9 @@ type ConfirmIn = wire.ConfirmIn
 // ConfirmResultOut is a model used by Loom operations.
 type ConfirmResultOut = wire.ConfirmResultOut
 
+// ConfirmShares is a model used by Loom operations.
+type ConfirmShares = wire.ConfirmShares
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
 
@@ -1487,6 +1490,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
+// FindingSection is a model used by Loom operations.
+type FindingSection = wire.FindingSection
+
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
 
@@ -1597,6 +1603,12 @@ type HelpSearchOutput = wire.HelpSearchOutput
 
 // HiddenPassageOut is a model used by Loom operations.
 type HiddenPassageOut = wire.HiddenPassageOut
+
+// HiddenReasonCount is a model used by Loom operations.
+type HiddenReasonCount = wire.HiddenReasonCount
+
+// HiddenTextTotals is a model used by Loom operations.
+type HiddenTextTotals = wire.HiddenTextTotals
 
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow = wire.HookDocumentRow
@@ -1780,6 +1792,15 @@ type InventorySection = wire.InventorySection
 
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
+
+// KeepCall is a model used by Loom operations.
+type KeepCall = wire.KeepCall
+
+// KeepCallArguments is a model used by Loom operations.
+type KeepCallArguments = wire.KeepCallArguments
+
+// KeptOldEdge is a model used by Loom operations.
+type KeptOldEdge = wire.KeptOldEdge
 
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
@@ -2474,6 +2495,9 @@ type LineageCandidate = wire.LineageCandidate
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
 
+// LinkWarningOut is a model used by Loom operations.
+type LinkWarningOut = wire.LinkWarningOut
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 
@@ -2488,6 +2512,9 @@ type LiveSourceRef = wire.LiveSourceRef
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
+
+// LowPrecision is a model used by Loom operations.
+type LowPrecision = wire.LowPrecision
 
 // MCPUse is a model used by Loom operations.
 type MCPUse = wire.MCPUse
@@ -3452,6 +3479,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
 
+// NotLive is a model used by Loom operations.
+type NotLive = wire.NotLive
+
 // ObserveCrystallizeInput is the request to observe.crystallize.
 type ObserveCrystallizeInput = wire.ObserveCrystallizeInput
 
@@ -3725,6 +3755,9 @@ type PostingsState = wire.PostingsState
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
 
+// PrecisionBucket is a model used by Loom operations.
+type PrecisionBucket = wire.PrecisionBucket
+
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
 
@@ -3983,14 +4016,23 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// ReplacedByOut is a model used by Loom operations.
+type ReplacedByOut = wire.ReplacedByOut
+
 // ReplacedMemory is a model used by Loom operations.
 type ReplacedMemory = wire.ReplacedMemory
+
+// ReplacesOut is a model used by Loom operations.
+type ReplacesOut = wire.ReplacesOut
 
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals = wire.RepoAnchorTotals
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
+
+// RepoPrecision is a model used by Loom operations.
+type RepoPrecision = wire.RepoPrecision
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
@@ -4264,6 +4306,12 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SettledNote is a model used by Loom operations.
+type SettledNote = wire.SettledNote
+
+// SettledRow is a model used by Loom operations.
+type SettledRow = wire.SettledRow
 
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
@@ -7758,7 +7806,10 @@ func (s KnowledgeService) Grep(ctx context.Context, pattern string, opts ...Opti
 }
 
 // Ingest calls knowledge.ingest.
-func (s KnowledgeService) Ingest(ctx context.Context, in KnowledgeIngestInput) (*KnowledgeIngestOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Ingest(ctx context.Context, sourceURI string, opts ...Option[KnowledgeIngestInput]) (*KnowledgeIngestOutput, error) {
+	in := applyOptions(opts)
+	in.SourceURI = sourceURI
 	if in.Agent == nil && s.client.identity.Agent != "" {
 		in.Agent = Ptr(s.client.identity.Agent)
 	}

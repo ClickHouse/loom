@@ -5310,7 +5310,104 @@ full stop covers it.
      as N-1 does. A rollback changes no data; the mixed-version gate does not check this
      rule.
 
-272. **A Go module the tier moved past without building** (no migration): N's
+272. **The document check** (`loom.document_parses.md_links` and `md_links_cut`,
+     migration `230_document_parses_links.sql`): nothing is gated. N parses at
+     `PARSE_VERSION` 4 and stores the Markdown links a document check follows, and
+     whether the text holds more than it keeps; its reconcile re-parses every record N-1
+     wrote at 3, quietly, and N-1 never re-parses a record down, since it compares with
+     `<`. A record N-1 writes holds no links: N's
+     `document_link_broken` reads links only from a record at 4 or later and counts every
+     other document in `skipped` as not checked, never as clean, until N's reconcile
+     parses it again. N-1 does not know `knowledge.inspect`'s `finding` and
+     `sample_cursor`: it names them in `ignored_args` and answers the whole report, and
+     `APPLIED_FIELDS` names both, so the SDKs raise `NotAppliedError`. N's findings
+     carry the five document-check codes with `sections`, `next_sample_cursor` and
+     `repositories`, and its `repositories` totals `precision`; N-1 serves none of them,
+     and a client that needs a code reads its absence from `coverage` as not checked. A
+     rollback leaves the columns, which N-1 ignores.
+
+273. **Settling an edge's upstream note, and a decision's dependencies** (`reaffirm` and
+     `successor_key` of `memory.link`, `depends_on` of `decision.record`, the dependency
+     edges `decision.chain` walks): nothing is gated, nothing new is stored and no
+     migration runs. N-1 names `reaffirm` and `successor_key` in `ignored_args` and stores
+     the call as a plain link at `to_key`: the edge's explanation, evidence and confidence
+     become the call's, which a re-affirm leaves empty, and its author becomes the caller.
+     The new write time still settles the note. N-1 names `depends_on` in `ignored_args`
+     and records the decision without those edges. `APPLIED_FIELDS` names the three
+     fields, so the Python and TypeScript SDKs raise `NotAppliedError` when the call set
+     one. A `keep_call` sent through MCP `loom_op` passes no SDK: the caller reads
+     `ignored_args` in the answer, and sends a re-point again, which N moves to the
+     successor with the fields N-1 stored. A `decision.record` sent again restates the
+     decision and writes the edges. N-1 answers none of the new answer fields
+     (`watches_upstream`, `notes_settled`, `upstream_not_live`, `upstream_unknown`,
+     `repointed_to`, `kept_old_edge`, `depends_on_linked`, `depends_on_unknown`), and a
+     client reads an absent field as not served. N-1's `decision.chain` walks a
+     `derived_from` edge with its `from_key` upstream and skips `depends_on` edges; N walks
+     both from the key that rests on them to its upstream. N-1 still folds the relation
+     `from` onto `derived_from`, an edge N watches; N stores `from` as its own verb. A
+     rollback leaves the edges, which N-1 reads as before; the mixed-version gate does
+     not check this rule.
+
+274. **A person's review of hidden passages, and the recheck of earlier documents**
+     (`loom.documents.hidden_visible`, `hidden_visible_by`, `hidden_visible_at`,
+     `hidden_reviewed`, migration `231_hidden_text_review.sql`): gated on the fleet.
+     `knowledge.update_metadata hidden_visible` and `knowledge.ingest recheck_hidden`
+     answer 503 `OVERLOADED` (`reason: rollout_incomplete`, `retry_after_s` 30) until
+     every live replica runs migration 231 (`machines.fleet_at`). Without the gate an
+     N-1 replica would serve a shown passage as hidden and its next write would drop the
+     choice, and an N-1 worker would read a recheck job as an upload and publish a new
+     revision. N carries the four columns as sticky on every write. After a rollback, a
+     version row N-1 writes keeps them under the ClickHouse authority (`rmt_carry`, rule
+     2), so N serves the choice again once it is back; under the Postgres authority N-1
+     commits the head from the columns it knows (rule 38), which drops them, and the
+     passages read as hidden again, which fails closed. N's `knowledge.list`
+     `holds_hidden_text` and `hidden_not_checked` are fields N-1 names in `ignored_args`
+     and lists every document; `APPLIED_FIELDS` names them, so the SDKs raise
+     `NotAppliedError`, the dashboard drops its filter and says so, and
+     `loom docs recheck-hidden` exits 2 on such an answer, on a 422 whose `errors` say
+     `upload_id` is missing and on `rollout_incomplete`. N's list fields
+     `hidden_checked`, `holds_hidden_text`, `hidden_new_since_review` and
+     `hidden_reviewed_by` ride a row unasked when set, and the dashboard never names
+     them in `fields`, which N-1 refuses for a name it does not know; they and
+     `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
+     an absent field as not served. A rollback leaves the columns, which N-1 ignores.
+
+275. **The worklist's upstream changes** (the `upstream_changed` kind and `upstream_key` of
+     `namespace.worklist`, `staleness.upstream_flagged`, `upstream_flagged_lower_bound`
+     and `upstream_edges` of `memory.health`, `dependents_total` of `memory.backlinks`):
+     nothing is gated, nothing is stored and no migration runs; every answer is read from
+     the edges and versions both builds write. N-1 does not know the kind: it names it
+     in `unknown_kinds` and answers no total for it, and
+     `loom worklist --kind upstream_changed` exits 1 on that answer. It names
+     `upstream_key` in `ignored_args`, and `APPLIED_FIELDS` names the field, so the
+     Python and TypeScript SDKs raise `NotAppliedError`. The three staleness fields and
+     `dependents_total` are absent from N-1's answers, and a client reads an absent field
+     as not served. A rollback leaves nothing behind; the mixed-version gate does not
+     check this rule.
+
+276. **Replaces links** (no migration, `PARSE_VERSION` 5): nothing is gated. N's
+     `knowledge.add`, `knowledge.upsert`, `knowledge.update_metadata` and
+     `knowledge.bulk_add` entries take `replaces`, and `knowledge.list` takes
+     `exclude_replaced`; N-1 names them in `ignored_args` (an entry's field is dropped
+     unnamed), links nothing and answers no `replaces_linked`, which `APPLIED_FIELDS`
+     names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1 parses at
+     version 4 and makes no frontmatter edge; N's reconcile leg re-parses those records
+     (`parse_version < 5`, never `!=`, so N-1 never re-parses N's down) and makes them.
+     An N-1 edit that drops a frontmatter key leaves its edge: a parse over a record of
+     an older version (the reconcile's, or N's next write's) reads the document's edges
+     whatever the text names, so that edge ends there.
+     N-1 runs no replaces effects: a mark N-1 opens on a replaced document stays open
+     until N's links leg closes it `replaced`, and a replacer N-1 deletes keeps its
+     edges until the links leg ends them, while N's reads skip a replacer that is not
+     live. N-1 reads a `replaced` close as A2 wrote it. N serves `replaced_by` on hits,
+     `knowledge.get`, list rows and a `replaced` close of a mark's history, `replaces` on
+     `knowledge.get`, `link_warnings` on write answers and the `document_replaced`
+     guidance reason; N-1 serves none of them. A client built from a closed enum of
+     reasons reads `document_replaced` once regenerated, and an older Rust client fails
+     to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
+     inert rows.
+
+277. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5324,7 +5421,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 273)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 278)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5355,7 +5452,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-273. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+278. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

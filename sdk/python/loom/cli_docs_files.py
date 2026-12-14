@@ -14,7 +14,9 @@ piped output is the text as stored.
 
 `ls` exits 1 when the folder holds nothing, `cat` when the document holds no line in the
 range, `grep` when no line matched; `cat` exits 2 when the document does not exist or you
-cannot read it, and every command when the server does not support what it asked.
+cannot read it (for a deleted document another one replaces, after naming that one or,
+with --json, printing the answer), and every command when the server does not support
+what it asked.
 `loom knowledge` runs on the server host.
 """
 
@@ -200,6 +202,8 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
         doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
         if doc is None:
             return _no_such_document(args.address)
+        if not doc.get("found"):
+            return _replaced(args, doc, namespace=agent.namespace)
         content = str(doc.get("content") or "")
         if args.json:
             print(json.dumps(doc, indent=2, default=str))
@@ -220,6 +224,8 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
         )
         if doc is None:
             return _no_such_document(args.address)
+        if not doc.get("found"):
+            return _replaced(args, doc, namespace=agent.namespace)
         count = int(doc.get("line_count") or 0)
         lines = _range_lines(str(doc.get("content") or ""), at, min(last, count))
         if args.json:
@@ -241,6 +247,24 @@ def _range_lines(content: str, start: int, end: int) -> list[str]:
 
 def _no_such_document(target: str) -> int:
     warn("cli.no_such_document", cmd="cat", address=target)
+    return EXIT_FAILED
+
+
+def _replaced(args: argparse.Namespace, doc: Mapping[str, Any], *, namespace: str) -> int:
+    """A deleted address a live document replaces exits as no such document: with --json
+    the answer, else that document, as an address `cat` reads, when the reader may know
+    of it."""
+    if args.json:
+        print(json.dumps(doc, indent=2, default=str))
+        return EXIT_FAILED
+    target, replacer = line(args.address), doc["replaced_by"]
+    if not replacer.get("readable"):
+        text = CLI_TEXT["cli.files.replaced_unreadable"].format(address=target)
+    else:
+        ns, uri = str(replacer["namespace"]), str(replacer["source_uri"])
+        named = address(ns, uri, qualified=ns != namespace)
+        text = CLI_TEXT["cli.files.replaced"].format(address=target, replacer=line(named))
+    print(text, file=sys.stderr)
     return EXIT_FAILED
 
 

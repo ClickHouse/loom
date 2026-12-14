@@ -463,7 +463,7 @@ export function keptTurns(turns, view) {
  *  ended there and what is left may be that block's text, such as a file a
  *  shell command printed: text that still holds such a closing tag reads as
  *  nothing unless it is an `off-record` line, which only keeps more out. */
-function typedText(block) {
+export function typedText(block) {
   let text = block.trim();
   let stripped = false;
   for (let m = LEAD_BLOCK_RE.exec(text); m; m = LEAD_BLOCK_RE.exec(text)) {

@@ -77,6 +77,7 @@ _hidden_marked: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
+_hidden_recheck: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
@@ -375,6 +376,7 @@ def _init_anchor_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
+    global _hidden_recheck
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -395,6 +397,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _person_only_refusals = meter.create_counter(
         name="loom.knowledge.person_only_refusals",
         description="Acts only a person may take refused, by act and why: agent or mcp",
+        unit="1",
+    )
+    _hidden_recheck = meter.create_counter(
+        name="loom.knowledge.hidden_recheck",
+        description="Hidden-text recheck runs of live documents, by outcome: checked, "
+        "reflagged, text_changed, conflict, failed, cancelled, retried (the job runs again) "
+        "or published (the row landed and a later step failed)",
         unit="1",
     )
 
@@ -1155,6 +1164,16 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
         return
     try:
         _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_hidden_recheck(*, outcome: str) -> None:
+    """One hidden-text recheck run ended with `outcome`."""
+    if _hidden_recheck is None:
+        return
+    try:
+        _hidden_recheck.add(1, attributes={"outcome": str(outcome)[:16]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

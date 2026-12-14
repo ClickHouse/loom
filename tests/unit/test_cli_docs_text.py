@@ -87,6 +87,13 @@ KEYS = {
     "cli.confirm_commit_what.returned",
     "cli.files.ls_stopped",
     "cli.files.grep_stopped",
+    "cli.hidden.counts",
+    "cli.hidden.effect",
+    "cli.hidden.skipped",
+    "cli.hidden.unread",
+    "cli.hidden.replaced",
+    "cli.hidden.progress",
+    "cli.hidden.left",
 }
 
 

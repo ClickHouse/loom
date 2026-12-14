@@ -87,8 +87,14 @@ test("firstUserPrompt skips the local-command caveat and the echo of a command r
     type: "user",
     message: { role: "user", content: "<local-command-stdout>Set model to opus</local-command-stdout>" },
   };
+  const stderr = {
+    type: "user",
+    message: { role: "user", content: "<local-command-stderr>Unknown command: /modle</local-command-stderr>" },
+  };
   const request = { type: "user", message: { role: "user", content: "fix the failing search test" } };
   assert.equal(firstUserPrompt([caveat, echo, request]), "fix the failing search test");
+  // The error output is the one local-command block `userRowText` leaves in place.
+  assert.equal(firstUserPrompt([stderr, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([echo, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([caveat, echo, stdout, request]), "fix the failing search test");
   const messageFirst = {
@@ -104,6 +110,19 @@ test("firstUserPrompt keeps a slash command run with arguments as the goal", () 
   const skill =
     "<command-name>/review</command-name>\n<command-message>review</command-message>\n<command-args>the search PR</command-args>";
   assert.equal(firstUserPrompt([{ type: "user", message: { role: "user", content: skill } }]), skill);
+});
+
+test("a prompt typed after an IDE's open-file block is the goal and an open turn, without the block", () => {
+  const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
+  const at = new Date(Date.now() - 1000).toISOString();
+  const row = (content) => ({ type: "user", timestamp: at, message: { role: "user", content } });
+  for (const prompt of [row([{ type: "text", text: ide }, { type: "text", text: "fix the bug" }]), row(`${ide}\nfix the bug`)]) {
+    assert.equal(firstUserPrompt([prompt]), "fix the bug");
+    assert.equal(endedInsideTurn([prompt]), true);
+  }
+  // The block alone is no request: no goal, and no turn.
+  assert.equal(firstUserPrompt([row(ide)]), "");
+  assert.equal(endedInsideTurn([row(ide)]), false);
 });
 
 test("editedFiles lists edit tools only, first-touch order, deduped, sidechains skipped", () => {

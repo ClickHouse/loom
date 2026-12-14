@@ -58,6 +58,8 @@ UNKNOWN = {
     "section": "",
     "detail": "tag",
 }
+# The frontmatter's `replaces` names no document: stored, not linked.
+UNLINKED = {"code": "replaces_unknown", "key": "replaces", "declared": "doc://old.md", "detail": ""}
 
 
 def _stored(served: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -102,6 +104,9 @@ async def test_a_write_records_its_sections_and_anchors(
         outline = await a.call("knowledge.outline", {"source_uri": uri})
         listed = await a.call("knowledge.list", {})
     assert _stored(out["anchor_warnings"]) == [NEGATION, UNKNOWN]
+    assert [{k: v for k, v in w.items() if k != "message"} for w in out["link_warnings"]] == [
+        UNLINKED
+    ]
 
     doc = _document(ch_client, ns, uri)
     sections = keyed(uri, TEXT, [])
@@ -132,13 +137,16 @@ async def test_a_write_records_its_sections_and_anchors(
         "fm_auto_anchors": -1,
         "fm_check": -1,
         "anchor_warnings": rec["anchor_warnings"],
-        "link_warnings": "[]",
+        "link_warnings": rec["link_warnings"],
         "explicit_anchors": 2,
         "parsed_at": rec["parsed_at"],
         "tombstoned_at": None,
         "version": rec["version"],
+        "md_links": [],
+        "md_links_cut": 0,
     }
     assert json.loads(rec["anchor_warnings"]) == [NEGATION, UNKNOWN]
+    assert json.loads(rec["link_warnings"]) == [UNLINKED]
 
     rows = {r["kind"]: r for r in _rows(ch_client, "loom.document_anchors", ns, uri)}
     assert set(rows) == {"file", "symbol"}

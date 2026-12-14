@@ -372,8 +372,11 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
 
 
 async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of upstream notes: the watched edges out of keys, and the versions of
-    keys without their text."""
+    """The statements of upstream notes: the watched edges out of keys and into them, the
+    namespace's edge windows, and the versions of keys without their text and their
+    changes since a time."""
+    from datetime import UTC, datetime
+
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import operator_edges, upstream_reads
 
@@ -383,7 +386,18 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         else WHOLE_NAMESPACE
     )
     await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
+    # Every stored column of the watched edges out of one key, for an edge write to copy.
+    await operator_edges.watched_edge_rows(ORG, NS, "k1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
+    await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    await upstream_reads.changed_upstreams(
+        ORG, NS, {"k1": since, "k2": since}, scope=scope, limit=2_000, ch=ch
+    )
 
 
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
