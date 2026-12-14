@@ -2221,7 +2221,11 @@ in place, and beside it the columns the queue reads
 `knowledge.ingest_cancel` read it, and the ingest worker's queue reads the table with
 the rules `ingestions.due` describes, one org a statement and the orgs in turn: each pass
 reads the first org with a job to offer past the one the process read last, wrapping to the
-first.
+first. The statement reads the open jobs in org order and probes `knowledge_jobs_open` for
+an earlier open job of the source of each one due, so it stops at the org it picks, and
+reads every open job only when no org has one to offer (the oldest open job of each source
+leased or waiting out a retry). The due jobs ClickHouse's queue reads that Postgres holds
+open are left to this queue.
 
 - **Projection.** Once a version commits it is also inserted into
   `loom.knowledge_ingestions`, which reports and `knowledge.inspect` read. The insert is
@@ -2263,9 +2267,10 @@ first.
   deliveries; a run's next read, save or lease renewal finds no row and stops. Until
   `documents.tombstone` deletes the ingestion rows, a run finds the job in ClickHouse
   alone and runs it there, as under the ClickHouse authority; Postgres never holds a job
-  again once it is deleted. A projection that lands after `documents.tombstone` (an
-  insert that timed out and landed late) is found by the residue census, and the saga
-  runs again.
+  again once it is deleted. Nothing then holds a job whose run the erasure overtook, so
+  until that run's next renewal or save stops it, a run of ClickHouse's copy can run beside
+  it. A projection that lands after `documents.tombstone` (an insert that timed out and
+  landed late) is found by the residue census, and the saga runs again.
 - **Expiry.** The knowledge delivery pass deletes a job no run has saved for 30 days,
   as `loom.knowledge_ingestions`' TTL drops it, whether or not the ingest worker runs.
   Until the pass reaches it, no read of either store offers or waits on such a job

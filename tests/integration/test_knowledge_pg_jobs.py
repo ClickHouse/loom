@@ -187,8 +187,10 @@ async def test_an_erased_job_is_never_held_again(stores: None) -> None:
     row = _job(org)
     await pg_jobs.insert(row)
     await steps_pg.delete_pg_knowledge_by_namespace(org, "docs")
-    lease = await ingest_run._take(row)
-    assert isinstance(lease, leases.RowLease)  # its saves go to ClickHouse alone
+    taken = await ingest_run._take(row)
+    assert taken is not None
+    lease, read = taken
+    assert isinstance(lease, leases.RowLease) and read is None  # it runs in ClickHouse alone
     try:
         current = await ingest_run._read(row)
         assert current is not None and current["ingestion_id"] == row["ingestion_id"]

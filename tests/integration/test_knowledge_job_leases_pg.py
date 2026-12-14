@@ -131,6 +131,14 @@ async def test_the_queue_reads_one_org_a_statement_in_turn(dsn: str) -> None:
     assert await _offered("org-b") == [a["ingestion_id"]]
     await taken.release()
     assert await _offered("org-b") == [c["ingestion_id"]]
+    # A source's oldest job waiting out a retry holds its later one back.
+    await pg.execute(
+        "UPDATE loom.knowledge_jobs SET next_attempt_at = now() + interval '1 hour'"
+        " WHERE ingestion_id = $1",
+        a["ingestion_id"],
+    )
+    await _job("org-a", created_at=_now())
+    assert sorted(await _offered("org-c")) == sorted([b1["ingestion_id"], b2["ingestion_id"]])
 
 
 async def test_a_stale_run_is_offered_once_its_lease_has_passed(dsn: str) -> None:
@@ -183,3 +191,15 @@ async def test_an_expired_job_is_neither_offered_nor_waited_on(dsn: str) -> None
     assert await _offered() == [later["ingestion_id"]]
     assert expired["ingestion_id"] not in await _offered()
     assert not await pg_jobs.earlier_open(later)
+
+
+async def test_postgres_tells_which_of_clickhouse_s_due_jobs_it_holds_open(dsn: str) -> None:
+    from server.knowledge.store import pg_jobs
+
+    pending = await _job("acme")
+    ended = await _job("acme", source_uri="repo://b.sql", state="ready")
+    other = await _job("beta", namespace="wiki")
+    only_clickhouse = {**pending, "ingestion_id": str(uuid.uuid4())}
+    jobs = [pending, ended, other, only_clickhouse]
+    assert await pg_jobs.open_among(jobs) == {_key(pending), _key(other)}
+    assert await pg_jobs.open_among([]) == set()

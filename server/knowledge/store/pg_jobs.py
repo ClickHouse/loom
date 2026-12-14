@@ -80,16 +80,19 @@ _OFFERED = (
     f"{OPEN_JOB} AND {_LIVE} AND lease_until < now()"
     " AND ((state = 'pending' AND next_attempt_at <= now())"
     " OR (state = 'processing' AND updated_at <= now() - make_interval(secs => $1)))"
+    # The earlier job is probed for each job the terms above let through: as NOT EXISTS the
+    # planner may make it an anti join, which reads the index from the first org.
     # Unqualified names inside resolve to the earlier job `e`.
-    " AND NOT EXISTS (SELECT 1 FROM loom.knowledge_jobs e WHERE e.org = j.org"
+    " AND (SELECT 1 FROM loom.knowledge_jobs e WHERE e.org = j.org"
     f" AND e.namespace = j.namespace AND e.source_uri = j.source_uri AND {OPEN_JOB}"
-    f" AND {_LIVE} AND (created_at, ingestion_id) < (j.created_at, j.ingestion_id))"
+    f" AND {_LIVE} AND (created_at, ingestion_id) < (j.created_at, j.ingestion_id)"
+    " LIMIT 1) IS NULL"
     f" AND {org_registry.pg_refused_sql('j.org', 3)}"
 )
 # One org a statement: the first org past $4 with a job to offer, wrapping to the first,
-# each read in `knowledge_jobs_open`'s order. Its namespaces take turns, the one served
-# longest ago first, each offering one job, a stale run before a pending one
-# (`ingestions.due` describes the rules).
+# each read in org order, so the read stops at the first job it offers. Its namespaces take
+# turns, the one served longest ago first, each offering one job, a stale run before a
+# pending one (`ingestions.due` describes the rules).
 _DUE = f"""
 WITH pick AS (
     SELECT coalesce(
@@ -343,6 +346,22 @@ async def held_ids(org: str, namespace: str, ids: list[str]) -> set[str]:
     return {str(r["ingestion_id"]) for r in rows}
 
 
+async def open_among(jobs: Sequence[dict[str, Any]]) -> set[tuple[str, str, str]]:
+    """The (org, namespace, ingestion_id) of each of `jobs` held here open."""
+    storable = [j for j in jobs if _storable(j["org"], j["namespace"])]
+    if not storable:
+        return set()
+    rows = await pg.fetch(
+        "SELECT org, namespace, ingestion_id FROM loom.knowledge_jobs"
+        " WHERE (org, namespace, ingestion_id) IN"
+        f" (SELECT * FROM unnest($1::text[], $2::text[], $3::text[])) AND {OPEN_JOB}",
+        [j["org"] for j in storable],
+        [j["namespace"] for j in storable],
+        [j["ingestion_id"] for j in storable],
+    )
+    return {(str(r["org"]), str(r["namespace"]), str(r["ingestion_id"])) for r in rows}
+
+
 async def versions(org: str, namespace: str, limit: int) -> tuple[dict[str, int], bool]:
     """The versions of the namespace's live jobs a report compares: up to `limit` open
     ones and the `limit` most recently saved non-pending ones; and whether either read
@@ -398,7 +417,9 @@ async def due(
     """The worker's queue of one org: the first org past `after` with a job to offer,
     wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders them;
     a leased job is not offered. The `refused` orgs and deleted ones are left out
-    (`org_registry.work_refused`)."""
+    (`org_registry.work_refused`). The read stops at the first org with a job to offer,
+    so it reads every open job only when no org has one (each source's oldest open job
+    leased or waiting out a retry), probing each one due for an earlier one."""
     rows = await pg.fetch(_DUE, float(stale_after_s), int(limit), list(refused), after)
     return [_decode(r["row"]) for r in rows]
 

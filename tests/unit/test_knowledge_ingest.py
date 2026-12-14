@@ -2422,11 +2422,11 @@ def test_under_postgres_a_job_is_committed_run_and_projected(world: World, on_pg
     assert _status(job_id).state == "ready"
 
 
-def test_under_postgres_a_run_holds_its_job_by_the_row_and_takes_no_keeper_lease(
+def test_under_postgres_a_run_holds_its_job_by_the_row_and_takes_no_lease_on_its_id(
     world: World, on_pg: None
 ) -> None:
     """The run takes its job by the row's token and `lease_until`, and clears the lease when
-    it ends; it takes no lease on the job's id, so the worker sends Keeper nothing."""
+    it ends; it takes no lease on the job's id."""
     job_id = _ingest(world, _upload(world))
     assert _run(world, job_id) == "ready"
     assert world.name_leases == []
@@ -2574,6 +2574,15 @@ def test_under_postgres_a_job_only_clickhouse_holds_runs_there(
     assert world.name_leases == [(f"knowledge-ingest:{job_id}", True)]
 
 
+def test_under_postgres_a_job_neither_store_holds_takes_no_lease(world: World, on_pg: None) -> None:
+    """An erasure deleted the job from both stores after the queue offered it."""
+    job_id = _ingest(world, _upload(world))
+    offered = world.held.pop(job_id)["row"]
+    world.jobs = [r for r in world.jobs if r["ingestion_id"] != job_id]
+    assert asyncio.run(ingest_run.take_and_run(offered)) is None
+    assert world.name_leases == []
+
+
 def test_under_postgres_a_job_waits_for_an_earlier_one_only_clickhouse_holds(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2640,9 +2649,16 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     async def projected(limit: int, **_: Any) -> list[dict[str, Any]]:
         return [job("b"), job("c")]
 
+    async def open_among(jobs: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+        return {("o", "ns", "a"), ("o", "ns", "b")} & {
+            (j["org"], j["namespace"], j["ingestion_id"]) for j in jobs
+        }
+
     monkeypatch.setattr(pg_jobs, "due", held)
+    monkeypatch.setattr(pg_jobs, "open_among", open_among)
     monkeypatch.setattr(ingestions, "due", projected)
     monkeypatch.setattr(ingest_jobs, "_passes", itertools.count())
+    monkeypatch.setattr(ingest_jobs, "_last_org", "")
 
     def ids() -> list[str]:
         return [
@@ -2652,6 +2668,39 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     # ClickHouse's "b" is Postgres's too: offered once.
     assert ids() == ["a", "c", "b"]
     assert ids() == ["c", "a", "b"]  # the next pass leads with ClickHouse's
+
+
+def test_under_postgres_clickhouse_s_queue_leaves_the_jobs_postgres_holds_open_to_it(
+    monkeypatch: pytest.MonkeyPatch, on_pg: None
+) -> None:
+    """ClickHouse's queue reads every org, so a job of another org Postgres holds open
+    waits for that org's turn in Postgres's queue. A job only ClickHouse holds, and a
+    projection behind its ended job, are still offered."""
+    import itertools
+
+    from server.knowledge.app import ingest_jobs
+
+    def job(org: str, i: str) -> dict[str, Any]:
+        return {"org": org, "namespace": "ns", "ingestion_id": i}
+
+    async def held(limit: int, **_: Any) -> list[dict[str, Any]]:
+        return [job("a", "a1")]
+
+    async def projected(limit: int, **_: Any) -> list[dict[str, Any]]:
+        return [job("b", "b1"), job("b", "only-clickhouse"), job("b", "ended")]
+
+    async def open_among(jobs: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+        return {("a", "ns", "a1"), ("b", "ns", "b1")} & {
+            (j["org"], j["namespace"], j["ingestion_id"]) for j in jobs
+        }
+
+    monkeypatch.setattr(pg_jobs, "due", held)
+    monkeypatch.setattr(pg_jobs, "open_among", open_among)
+    monkeypatch.setattr(ingestions, "due", projected)
+    monkeypatch.setattr(ingest_jobs, "_passes", itertools.count(1))  # ClickHouse's lead
+    monkeypatch.setattr(ingest_jobs, "_last_org", "")
+    offered = asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+    assert [j["ingestion_id"] for j in offered] == ["only-clickhouse", "a1", "ended"]
 
 
 def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(

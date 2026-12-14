@@ -31,10 +31,13 @@ wrote it (`ingestion_id`), which is how a run tells its own publish. A job is
 taken under a lease, so two workers never run it at once (under the Postgres
 authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
 its id), and re-read under it, so a cancel (recorded apart from the job's versions,
-`ingest_jobs.request_cancel`) or a finished run is seen. A transient failure (an
-extractor, store or provider outage) puts the job back with a growing delay
-until `knowledge_ingest_max_attempts`; anything else, a source the extractor
-refuses included, fails the job with a typed code.
+`ingest_jobs.request_cancel`) or a finished run is seen. One case is the exception:
+once an erasure deletes a running job's Postgres row, nothing holds the job until
+its run's next renewal or save finds the row gone and stops it, and meanwhile a
+worker may run the copy ClickHouse still holds, under a lease row on its id. A
+transient failure (an extractor, store or provider outage) puts the job back with
+a growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
+extractor refuses included, fails the job with a typed code.
 """
 
 from __future__ import annotations
@@ -1154,14 +1157,14 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
     an earlier open job of its source (`_take`), an erasure deleted it while it ran,
     or the lease was lost (the job is another worker's then, and this run writes
     nothing more)."""
-    lease = await _take(job)
-    if lease is None:
+    taken = await _take(job)
+    if taken is None:
         return None
-    held = lease if isinstance(lease, pg_jobs.JobLease) else None
-    reset = _RUN_TOKEN.set(None if held is None else held.token)
+    lease, row = taken
+    reset = _RUN_TOKEN.set(None if row is None else lease.token)
     try:
         async with lease.renewed():
-            current = held.row if held is not None else await _read(job)
+            current = row if row is not None else await _read(job)
             if current is None or current["state"] not in OPEN_STATES:
                 return None
             # A due row read from a lagging replica can name a job that has since been put
@@ -1199,22 +1202,25 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
         _RUN_TOKEN.reset(reset)
 
 
-async def _take(job: dict[str, Any]) -> leases.Lease | None:
-    """The lease a run of `job` holds it under; None when another run holds it, or it is
-    expired, ended or waits behind an earlier open job of its source.
+async def _take(job: dict[str, Any]) -> tuple[leases.Lease, dict[str, Any] | None] | None:
+    """The lease a run of `job` holds it under, and the job as the take read it when
+    Postgres holds it (None: the run reads it under the lease, `_read`); None when another
+    run holds it, or it is gone, expired, ended or waits behind an earlier open job of its
+    source.
 
-    Under ClickHouse alone it is the deployment-wide lease on the job's id, and the run
-    reads the job under it (`_read`). Under the Postgres authority a job Postgres holds is
-    taken there (`pg_jobs.take`: its row's token and `lease_until`, no Keeper statement),
-    ClickHouse's version first adopted when an older build wrote a newer one, and its saves
-    carry the take's token; one only ClickHouse holds (an older build queued it, or an
-    erasure or the expiry deleted it from Postgres) runs in ClickHouse alone, as under the
-    ClickHouse authority (rolling upgrades, rule 40), under a lease row on its id
-    (`leases.RowLease`). A held job whose projection did not land (an ended one has no next
-    save to repair it) is projected again here, each time the queue offers it."""
+    Under ClickHouse alone the lease is the deployment-wide one on the job's id. Under the
+    Postgres authority a job Postgres holds is taken there (`pg_jobs.take`: its row's token
+    and `lease_until`, no Keeper statement), ClickHouse's version first adopted when an
+    older build wrote a newer one, and its saves carry the take's token; one only
+    ClickHouse holds (an older build queued it, or an erasure or the expiry deleted it from
+    Postgres) runs in ClickHouse alone, as under the ClickHouse authority (rolling upgrades,
+    rule 40), under a lease row on its id (`leases.RowLease`). A held job whose projection
+    did not land (an ended one has no next save to repair it) is projected again here, each
+    time the queue offers it."""
     name = f"knowledge-ingest:{job['ingestion_id']}"
     if not pg.enabled():
-        return await leases.take(name, ttl_s=JOB_LEASE_S)
+        lease = await leases.take(name, ttl_s=JOB_LEASE_S)
+        return None if lease is None else (lease, None)
     key = (job["org"], job["namespace"], job["ingestion_id"])
     held, projected = await ingest_jobs.both(*key)
     if (
@@ -1223,7 +1229,10 @@ async def _take(job: dict[str, Any]) -> leases.Lease | None:
     ):
         return None  # expired: `pg_jobs.expire` deletes it, and ClickHouse's queue skips it
     if held is None:
-        return await leases.take(name, ttl_s=JOB_LEASE_S, row=True)
+        if projected is None:
+            return None
+        lease = await leases.take(name, ttl_s=JOB_LEASE_S, row=True)
+        return None if lease is None else (lease, None)
     if projected is not None and int(projected["version"]) > int(held["version"]):
         await pg_jobs.adopt(projected)
         held = projected
@@ -1238,7 +1247,8 @@ async def _take(job: dict[str, Any]) -> leases.Lease | None:
         return None
     if await ingest_jobs.earlier_open(held):
         return None
-    return await pg_jobs.take(*key, ttl_s=JOB_LEASE_S)
+    taken = await pg_jobs.take(*key, ttl_s=JOB_LEASE_S)
+    return None if taken is None else (taken, taken.row)
 
 
 async def _read(job: dict[str, Any]) -> dict[str, Any] | None:

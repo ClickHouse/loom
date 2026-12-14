@@ -122,13 +122,13 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
 
 async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> list[dict[str, Any]]:
     """The worker's queue (`ingestions.due`). Under Postgres its own queue, one org a
-    pass with the orgs in turn (`pg_jobs.due`), and ClickHouse's due jobs it does not
-    offer (an older build's, or a projection behind its job), up to `limit` from each and
-    each one per namespace, interleaved; the two lead in turn from one pass to the next,
-    so neither waits out the other's backlog. A ClickHouse job whose source holds a later
-    job Postgres offers is offered too, and that later job waits for it
-    (`ingest_run._take`). Neither offers a job of the `refused` orgs
-    (`org_registry.work_refused`)."""
+    pass with the orgs in turn (`pg_jobs.due`), and ClickHouse's due jobs Postgres does
+    not hold open (one only ClickHouse holds, or a projection behind its ended job, which
+    `ingest_run._take` projects again), up to `limit` from each and each one per
+    namespace, interleaved; the two lead in turn from one pass to the next, so neither
+    waits out the other's backlog. A ClickHouse job whose source holds a later job
+    Postgres offers is offered too, and that later job waits for it (`ingest_run._take`).
+    Neither offers a job of the `refused` orgs (`org_registry.work_refused`)."""
     global _last_org
     projected = await ingestions.due(limit, stale_after_s=stale_after_s, refused=refused)
     if not pg.enabled():
@@ -136,7 +136,8 @@ async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> li
     held = await pg_jobs.due(limit, stale_after_s=stale_after_s, refused=refused, after=_last_org)
     if held:
         _last_org = held[0]["org"]
-    offered = {(j["org"], j["namespace"], j["ingestion_id"]) for j in held}
-    rest = [j for j in projected if (j["org"], j["namespace"], j["ingestion_id"]) not in offered]
+    # A job Postgres holds open is offered by its queue alone, in its org's turn.
+    open_here = await pg_jobs.open_among(projected)
+    rest = [j for j in projected if (j["org"], j["namespace"], j["ingestion_id"]) not in open_here]
     first, second = (held, rest) if next(_passes) % 2 == 0 else (rest, held)
     return [j for pair in itertools.zip_longest(first, second) for j in pair if j is not None]
