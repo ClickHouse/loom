@@ -336,6 +336,7 @@ class WorkerSupervisor:
                     # steps run under (`pass_context.git_fetch_timeout_s`).
                     ctx.git_fetch_timeout_s = float(settings.code_git_fetch_timeout_s)
                     deadline = spec.deadline_seconds(ctx.git_fetch_timeout_s)
+                    ctx.deadline_at = time.monotonic() + deadline
                     await _bounded_pass(spec, ctx, deadline)
                 in_pass = False
                 failures.ordinary = _after_pass(

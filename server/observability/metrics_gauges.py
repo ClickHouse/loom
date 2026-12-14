@@ -35,6 +35,9 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# (compiler tier, scope) -> the summed last runs of the entries this process runs it on
+# (`compiler_tier.run_tier`): scope `all`, and `active` for the entries run in 7 days.
+_code_tier_sweeps: dict[tuple[str, str], float] = {}
 
 
 class _TTLCache:
@@ -1002,6 +1005,24 @@ def _register_code_tier_gauges(meter: Any) -> None:
         # an annotation unit: an OTLP-to-Prometheus export names it loom_code_tiers_failing
         unit="{entry}",
     )
+
+    def _sweeps(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        with _worker_failure_lock:
+            items = list(_code_tier_sweeps.items())
+        return [Observation(s, attributes={"tier": t, "scope": scope}) for (t, scope), s in items]
+
+    meter.create_observable_gauge(
+        name="loom.code.tier_sweep_seconds",
+        callbacks=[_sweeps],
+        description=(
+            "Seconds one sweep of a compiler `tier` takes on this process: the last runs "
+            "of the entries it runs, summed; `scope` all, or active for the entries that "
+            "ran in the last 7 days. A tier waits at most a sweep for an entry's run"
+        ),
+        unit="s",
+    )
     meter.create_observable_gauge(
         name="loom.code.tier_entries",
         callbacks=[_points("entries")],
@@ -1378,6 +1399,22 @@ def _repair_walk_ages(_options: Any) -> Any:
         items = list(_repair_walk_started.items())
     now = time.time()
     return [Observation(max(0.0, now - t), attributes={"worker": w}) for w, t in items]
+
+
+def set_code_tier_sweep(tier: str, *, all_s: float, active_s: float) -> None:
+    """Publish a compiler tier's sweep seconds on this process. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _code_tier_sweeps[(tier, "all")] = float(all_s)
+            _code_tier_sweeps[(tier, "active")] = float(active_s)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def code_tier_sweeps() -> dict[tuple[str, str], float]:
+    """Snapshot of the sweep gauge (tests)."""
+    with _worker_failure_lock:
+        return dict(_code_tier_sweeps)
 
 
 def worker_partial_failures() -> dict[str, int]:

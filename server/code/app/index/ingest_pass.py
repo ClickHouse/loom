@@ -17,13 +17,15 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+import contextlib
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, tier_lags
+from server.code.app.index.entry_lock import entry_fenced, fencing
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -37,7 +39,7 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
-from server.core import org_registry
+from server.core import leases, org_registry, pg
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -165,6 +167,63 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
+    if not pg.enabled() or (org and namespace):
+        await _serve(result, budget, repos, org, namespace)
+        return
+    # In Postgres mode the leader's pass runs each entry under its refresh lease.
+    async with _refresh_leases(repos, result) as leased:
+        with fencing(leased):
+            served = [c for c in repos if (c.org, c.namespace) in leased]
+            await _serve(result, budget, served, leased=leased)
+
+
+@contextlib.asynccontextmanager
+async def _refresh_leases(
+    repos: list[Any], result: CodeIngestResult
+) -> AsyncIterator[dict[tuple[str, str], leases.Lease]]:
+    """The refresh lease of each entry, taken without waiting and kept renewed until the
+    block ends: the lease `code.refresh` takes, so this pass and a refresh or another
+    process never index one entry at once. An entry another process holds waits for the
+    next pass; one whose lease cannot be taken fails this pass."""
+    from server.code.app.ingest import LEASE_TTL_S, refresh_lease_name
+
+    leased: dict[tuple[str, str], leases.Lease] = {}
+    try:
+        for cfg in repos:
+            try:
+                lease = await leases.take(
+                    refresh_lease_name(cfg.org, cfg.namespace), ttl_s=LEASE_TTL_S, renew=True
+                )
+            except leases.LeaseUnavailable as e:
+                result.errors.append(f"{cfg.label}: refresh lease: {e.__cause__ or e}")
+                logger.warning("code_ingest: %s: refresh lease: %s", cfg.label, e.__cause__ or e)
+                pass_context.note_failure(e, cfg.namespace)
+                result.tier_failed(cfg, "ingest", caller_text(e))
+                continue
+            if lease is None:
+                logger.info("code_ingest: %s is being indexed elsewhere; skipped", cfg.label)
+                continue
+            leased[(cfg.org, cfg.namespace)] = lease
+        yield leased
+    finally:
+        for lease in leased.values():
+            await leases.release_shielded(lease)
+
+
+async def _serve(
+    result: CodeIngestResult,
+    budget: PassBudget,
+    repos: list[Any],
+    org: str = "",
+    namespace: str = "",
+    *,
+    leased: dict[tuple[str, str], leases.Lease] | None = None,
+) -> None:
+    """The phases of `_run` over the entries it selected. An entry whose refresh lease the
+    pass holds (`leased`) runs each of its units under it (`entry_fenced`): once the lease
+    is lost, the entry's writes fail and the pass goes on with the others. The lease of an
+    entry left with no unit after the commit phase is released then, so a `code.refresh`
+    of it runs without waiting for the rest of the pass."""
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
     # before the ones already served; the commit phase leaves the walk its
@@ -199,7 +258,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
                 continue  # no work on it starts: its purge waits for the work already on it
             # Its model calls are the namespace's, and when code.refresh runs the pass,
             # the caller's (its token's subject), as for any request.
-            with customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]):
+            with (
+                entry_fenced(cfg.org, cfg.namespace),
+                customer.for_org(cfg.org, namespace=cfg.namespace, subject=current_caller()[0]),
+            ):
                 plan = await _run_repo(cfg, result, commit_budget)
         except customer.HOLDS:
             continue  # a held call is no failure: the repository waits, watermark unmoved
@@ -211,6 +273,10 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
             continue
         if plan is not None:
             plans.append(plan)
+    if leased:
+        planned = {(p.cfg.org, p.cfg.namespace) for p in plans}
+        for key in [k for k in leased if k not in planned]:
+            await leases.release_shielded(leased.pop(key))
     await ingest_round_robin(plans, result, commit_budget)
     for leg, run, owing in (
         ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
@@ -226,7 +292,8 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
         )
     for plan in plans:
         pass_context.set_namespace(plan.cfg.namespace)
-        await _post_steps(plan, result)
+        with entry_fenced(plan.cfg.org, plan.cfg.namespace):
+            await _post_steps(plan, result)
         _ingest_served(plan.cfg, result)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
@@ -259,8 +326,11 @@ async def _run_leg(
         pass_context.set_namespace(plan.cfg.namespace)
         set_worker_identity("code_ingest", org=plan.cfg.org, namespace=plan.cfg.namespace)
         try:
-            with customer.for_org(
-                plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
+            with (
+                entry_fenced(plan.cfg.org, plan.cfg.namespace),
+                customer.for_org(
+                    plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
+                ),
             ):
                 await run(plan, result, budget)
         except customer.HOLDS:

@@ -1606,6 +1606,11 @@ class CodeSettings(BaseModel):
     # entries run side by side.
     # `loom code entry-lock` takes the same lock.
     code_scip_lock_dir: str = "var/cron/locks"
+    # Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index)
+    # waits, instead of its interval, after it ended before an entry whose last run
+    # would not fit the time the pass had left; the next pass starts at that entry
+    # (1 to 300).
+    code_tier_behind_interval_seconds: int = Field(default=5, ge=1, le=300)
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node

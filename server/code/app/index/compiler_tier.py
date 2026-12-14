@@ -12,20 +12,30 @@ conversion run in subprocesses; the tiers consume the JSON delta.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
 import os
 import subprocess
+import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
-from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
+from server.code.app.index.entry_lock import (
+    EntryLockHeld,
+    EntryLockLost,
+    check_held,
+    entry_lease,
+    entry_lock,
+    tier_lease_name,
+)
 from server.code.app.index.git_proxy import GitProxyRefused, NetworkGit
 from server.code.app.index.gitrepo import is_local_remote, upload_pack_args
 from server.code.app.index.output_mask import Unmasked
+from server.code.app.index.pass_budget import cut_key, rotate_to
 from server.code.app.index.producer_inference import worker_owns
 from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
@@ -33,9 +43,10 @@ from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
-from server.core import org_registry
+from server.core import org_registry, pg
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
+from server.observability import metrics_gauges
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import log_pass_errors, record_pass
@@ -56,6 +67,13 @@ _SKIPPED_LOGGED = 5
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
 # the window cannot be diffed, and only a full index can bring the tier back.
 BASE_UNKNOWN_EXIT = 3
+
+
+# Each entry's last run per tier, kept in process: (tier, org, namespace) -> (seconds it
+# took, when it ended). After a restart an entry's run is unknown, so it runs.
+_last_runs: dict[tuple[str, str, str], tuple[float, float]] = {}
+# loom.code.tier_sweep_seconds' active scope: the entries that ran in the last 7 days.
+_ACTIVE_S = 7 * 86400.0  # not a setting: the gauge's documented meaning
 
 
 class BaseUnknown(RuntimeError):
@@ -92,11 +110,19 @@ async def run_tier[R: TierResult](
 ) -> R:
     """One pass of a compiler tier over every configured entry it owns.
 
+    The pass starts at the entry the last one left as its cursor, and ends, marked behind,
+    before an entry whose last run would not fit the time it has left, the cursor on that
+    entry; a full sweep keeps the cursor where it began. So no entry waits more than one
+    sweep of the others, however long they run. An entry that applied a delta or failed
+    records how long it ran (`_note_run`).
+
     `run_repo(repo, cfg, result)` does one entry's work. A `BaseUnknown` clears the
     tier's `watermark` so the next run indexes in full; any other failure is isolated
     to its entry, recorded in `result.errors` and noted on the pass. With
     `entry_locked` the entry's lock is taken without waiting: a full re-index moving
-    the checkout makes the entry a skip, not an error. `runs_repo_code` marks a tier
+    the checkout makes the entry a skip, not an error. Without it, in Postgres mode, the
+    entry's `code_tier:` lease is taken the same way, so two processes never run one
+    entry's tier at once; ClickHouse-only takes none. `runs_repo_code` marks a tier
     that executes the repository's own build (C++ CMake configure): a self-registered
     entry gets it only inside the sandbox. Without the sandbox a self-registered
     entry with a network remote gets no tier at all (`unsandboxed_skip`). With
@@ -137,11 +163,18 @@ async def run_tier[R: TierResult](
     with record_pass(worker) as rec:
         repo = CodeRepo()
         # A repo whose org is not active on this cell waits.
-        for cfg in org_registry.taken(
-            configured_repos(), await org_registry.work_refused(), lambda c: c.org
-        ):
+        entries = list(
+            org_registry.taken(
+                configured_repos(), await org_registry.work_refused(), lambda c: c.org
+            )
+        )
+        _keep_runs(tier, entries)
+        entries = rotate_to(entries, pass_context.resume_cursor(), key=cut_key)
+        started_one = False
+        for cfg in entries:
             if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
+                _last_runs.pop((tier, cfg.org, cfg.namespace), None)
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
             if (
@@ -151,28 +184,110 @@ async def run_tier[R: TierResult](
             ):
                 result.skipped.append(f"{cfg.namespace}: {skip}")
                 continue
+            if started_one and _would_not_fit(tier, cfg, result):
+                break
+            started_one = True
+            # Where a pass the deadline cuts resumes.
+            pass_context.set_cursor(cut_key(cfg))
             result.repos_checked += 1
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
             pass_context.check_stop()
-            try:
-                if entry_locked:
-                    async with entry_lock(cfg.org, cfg.namespace, wait=False):
-                        await run_entry(repo, cfg)
-                else:
-                    await run_entry(repo, cfg)
-            except EntryLockHeld as held:
-                reason = f"{cfg.namespace}: entry lock held (full pass running)"
-                logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
-                result.skipped.append(reason)
-            except Exception as e:
-                logger.exception("%s: %s failed", worker, cfg.namespace)
-                result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
-                pass_context.note_failure(e, cfg.namespace)
-                if not isinstance(e, EntryLockLost):  # the entry is another host's now
-                    await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
+            await _visit(worker, tier, repo, cfg, result, run_entry, entry_locked=entry_locked)
+        else:
+            if entries:  # a full sweep: the next pass starts where this one did
+                pass_context.set_cursor(cut_key(entries[0]))
         log_pass_errors(logger, worker, result.errors)
         rec.outcome = tier_outcome(result, **(extras(result) if extras else {}))
     return result
+
+
+def _would_not_fit(tier: str, cfg: RepoConfig, result: TierResult) -> bool:
+    """Whether the entry's last run is longer than the time the pass has left: the pass
+    then ends before it, behind, with the cursor on it. An entry with no known run fits."""
+    last = _last_runs.get((tier, cfg.org, cfg.namespace))
+    left = pass_context.time_left()
+    if last is None or last[0] <= left:
+        return False
+    result.skipped.append(
+        f"{cfg.namespace}: its last run ({last[0]:.0f} s) would not fit the "
+        f"{left:.0f} s this pass has left; the next pass starts here"
+    )
+    pass_context.set_cursor(cut_key(cfg))
+    # An entry that failed this pass did not stop it: the time did.
+    pass_context.mark_behind(despite_failures=True)
+    return True
+
+
+def _entry_held(
+    tier: str, cfg: RepoConfig, *, entry_locked: bool
+) -> contextlib.AbstractAsyncContextManager[object]:
+    """What one entry's run holds: its lock with `entry_locked`, else in Postgres mode its
+    `code_tier:` lease; ClickHouse-only nothing."""
+    if entry_locked:
+        return entry_lock(cfg.org, cfg.namespace, wait=False)
+    if pg.enabled():
+        return entry_lease(cfg.org, cfg.namespace, tier_lease_name(tier, cfg.org, cfg.namespace))
+    return contextlib.nullcontext()
+
+
+async def _visit[R: TierResult](
+    worker: str,
+    tier: str,
+    repo: CodeRepo,
+    cfg: RepoConfig,
+    result: R,
+    run_entry: Callable[[CodeRepo, RepoConfig], Awaitable[None]],
+    *,
+    entry_locked: bool,
+) -> None:
+    """Run one entry under what it holds (`_entry_held`): a held entry is a skip, any
+    other failure the entry's error. A run that applied a delta or failed is noted with
+    how long it took (`_note_run`)."""
+    applied, failed, started = result.deltas_applied, len(result.errors), time.monotonic()
+    try:
+        async with _entry_held(tier, cfg, entry_locked=entry_locked):
+            await run_entry(repo, cfg)
+    except EntryLockHeld as held:
+        reason = (
+            f"{cfg.namespace}: entry lock held (full pass running)"
+            if entry_locked
+            else f"{cfg.namespace}: entry lease held (another process runs it)"
+        )
+        logger.warning("%s: %s — skipped (%s)", worker, reason, held.path)
+        result.skipped.append(reason)
+    except Exception as e:
+        logger.exception("%s: %s failed", worker, cfg.namespace)
+        result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
+        pass_context.note_failure(e, cfg.namespace)
+        if not isinstance(e, EntryLockLost):  # the entry is another host's now
+            await tier_health.record(repo, cfg.org, cfg.namespace, tier, e)
+    if result.deltas_applied > applied or len(result.errors) > failed:
+        _note_run(tier, cfg, time.monotonic() - started)
+
+
+def _note_run(tier: str, cfg: RepoConfig, seconds: float) -> None:
+    _last_runs[(tier, cfg.org, cfg.namespace)] = (seconds, time.time())
+    _publish_sweep(tier)
+
+
+def _keep_runs(tier: str, entries: Sequence[RepoConfig]) -> None:
+    """Forget the tier's runs of entries no longer configured."""
+    kept = {(tier, c.org, c.namespace) for c in entries}
+    for key in [k for k in _last_runs if k[0] == tier and k not in kept]:
+        del _last_runs[key]
+    _publish_sweep(tier)
+
+
+def _publish_sweep(tier: str) -> None:
+    """loom.code.tier_sweep_seconds for `tier`: the last runs of the entries this process
+    runs, summed, all of them and the ones that ran in the last 7 days."""
+    now = time.time()
+    runs = [run for key, run in _last_runs.items() if key[0] == tier]
+    metrics_gauges.set_code_tier_sweep(
+        tier,
+        all_s=sum(seconds for seconds, _ in runs),
+        active_s=sum(seconds for seconds, at in runs if now - at <= _ACTIVE_S),
+    )
 
 
 async def _record_success(

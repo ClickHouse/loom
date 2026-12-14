@@ -539,8 +539,12 @@ The per-language compiler-tier workers are in the next section.
 
 **Push-triggered refresh.** A CI job can call `POST /v1/code.refresh` (`WRITER`) right
 after a merge. It runs the same ingest pass immediately for that namespace on the replica
-that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`), so
-triggers landing on different replicas coalesce into one pass. It answers 404 for a
+that received it, under the namespace's lease (`code_refresh:<org>/<namespace>`, 180 s),
+so triggers landing on different replicas coalesce into one pass. In Postgres mode the
+`code_ingest` pass takes the same lease for each entry it runs, skips an entry another
+process holds and writes nothing more for one whose lease it lost; it gives up the lease
+of an entry with no work left after the commit phase, so a trigger during the pass waits
+only for an entry the pass is still indexing (`already_running`). It answers 404 for a
 namespace no entry configures, so the pusher never decides what gets indexed. It works
 with the poller disabled (`LOOM_CODE_INGEST_ENABLED=false`); a repository of such a
 deployment that no CI job has refreshed is the `code_repos_untriggered` health error
@@ -586,6 +590,17 @@ switched off is noted with the variable that turns it on, with or without a wate
 `code_scip_apply` runs, each upload it applies moves the watermark of the tier it names: a
 switched-off tier with a watermark gets no note, and one without is noted as having no
 applied upload, with `code.scip_status` named for a batch already sent.
+
+**Tier scheduling.** A tier's pass starts at the entry its last pass left as its cursor,
+and before each entry compares the entry's last run on this process with the time left
+before the pass's deadline. The first entry of a pass always runs. When a later one's last
+run would not fit, the pass ends there, behind: the next pass starts at that entry after
+`LOOM_CODE_TIER_BEHIND_INTERVAL_SECONDS` (5) instead of the tier's interval. So an entry
+waits at most one sweep of the others, however long they run. A run counts when it applied
+a delta or failed; an entry with no known run, as after a restart, runs. The gauge
+`loom.code.tier_sweep_seconds` sums the last runs per tier: `scope="all"` for every entry
+this process runs, and `scope="active"` for those that ran in the last 7 days. A sweep
+longer than the tier's interval means its entries wait longer than the interval.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every
@@ -748,12 +763,16 @@ memory the workers process has. The full index of such a tree takes about an hou
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
   side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
   of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
-  passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
+  passes on two hosts exclude each other too; a dead holder's key expires after 180 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
-  running on the host's file alone. A holder counts its key lost after 60 s without a
+  running on the host's file alone. A holder counts its key lost after 90 s without a
   renewal (a pause included), before another host can take it, and writes no further
   index row or watermark: every such write checks the key first, and the pass ends with
-  `EntryLockLost`. A manual harness run goes under
+  `EntryLockLost`. A write sent just before that has the other 90 s to land, against a
+  write's 60 s timeout. In Postgres mode the Python, TypeScript and Go passes take the
+  entry's `code_tier:<tier>:<org>/<namespace>` lease the same way, without a lock file,
+  and skip an entry another process holds ("entry lease held (another process runs
+  it)"); ClickHouse-only deployments take none. A manual harness run goes under
   `loom code entry-lock --org ORG --namespace NS -- <command>`, which takes both locks,
   exits 75 when another pass holds the entry, and kills the command (exit 3) if the key
   is lost. It hands the command the key's holder (`LOOM_ENTRY_LEASE_HOLDER`), which the

@@ -18,7 +18,9 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
+import math
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -74,6 +76,9 @@ class PassContext:
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
     # None outside a supervised pass.
     git_fetch_timeout_s: float | None = None
+    # When (monotonic) the supervisor cuts this pass at its deadline; None outside a
+    # supervised pass (`time_left`).
+    deadline_at: float | None = None
     # The outcome `status.record_pass(worker)` recorded when this pass's
     # block finished cleanly; None when it recorded none (it raised, it was
     # cancelled, or the worker does not use `record_pass`). The status row
@@ -180,6 +185,15 @@ def record_outcome(worker: str, outcome: dict[str, Any]) -> None:
             ctx.outcome = dict(outcome)
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
+
+
+def time_left() -> float:
+    """Seconds until the supervisor cuts the current pass at its deadline; infinite outside
+    a supervised pass."""
+    ctx = _current.get()
+    if ctx is None or ctx.deadline_at is None:
+        return math.inf
+    return ctx.deadline_at - time.monotonic()
 
 
 def resume_cursor() -> str:

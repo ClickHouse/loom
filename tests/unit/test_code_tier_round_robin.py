@@ -1,0 +1,401 @@
+"""A compiler tier resumes each pass at the entry the last one left as its cursor, and ends
+a pass before an entry whose last run would not fit the time the pass has left, so every
+entry runs once a sweep of the others; the sweep's seconds are a gauge. The code entry and
+ingest leases last 180 s, and in Postgres mode the leader's tier and ingest passes hold
+each entry's lease and fence their writes by it; ClickHouse-only takes none."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from server.code.app import ingest
+from server.code.app.index import compiler_tier, entry_lock
+from server.code.app.index import ingest_pass as ingest_worker
+from server.code.app.index import pass_budget as ingest_budget
+from server.code.store.index.base import CodeRepoBase
+from server.code.workers.scip_py_delta import CodeScipPyDeltaResult
+from server.core import leases
+from server.observability import metrics_gauges
+from server.workers import pass_context
+from tests.unit.claims_fake import HeldLease
+from tests.unit.clock_fake import ManualClock
+from tests.unit.code_fixtures import repo_config
+from tests.unit.test_code_ingest_pass_budget import _cfg, _Clock, _wire_run
+
+WORKER = "code_scip_py_delta"
+DEADLINE_S = 100.0
+
+
+class _Cut(BaseException):
+    """The supervisor cancelling the pass at its deadline."""
+
+
+class _StateRepo:
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        return ""
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        return None
+
+
+@pytest.fixture(autouse=True)
+def _fresh_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(compiler_tier, "_last_runs", {})
+    monkeypatch.setattr(metrics_gauges, "_code_tier_sweeps", {})
+
+
+def _entries(*names: str) -> list[Any]:
+    return [repo_config(org="o", namespace=n) for n in names]
+
+
+class _Tier:
+    """A tier over `costs` (seconds each entry's run takes) on a manual clock, its passes
+    run as the supervisor runs them: from the cursor the last one left, cut at the
+    deadline."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, costs: dict[str, float]) -> None:
+        self.costs = costs
+        self.clock = ManualClock(t=1000.0)
+        self.cursor = ""
+        self.deadline_at = 0.0
+        monkeypatch.setattr(compiler_tier, "time", self.clock)
+        monkeypatch.setattr(pass_context, "time", self.clock)
+
+    async def run_repo(self, repo: Any, cfg: Any, result: Any) -> None:
+        cost = self.costs[cfg.namespace]
+        if self.clock.t + cost > self.deadline_at:
+            self.clock.t = self.deadline_at
+            raise _Cut
+        self.clock.advance(cost)
+        result.deltas_applied += 1
+        self.ran.append(cfg.namespace)
+
+    async def run_pass(self) -> SimpleNamespace:
+        """One pass: the entries it ran to their end, whether the deadline cut it, and
+        whether it ended behind."""
+        self.ran: list[str] = []
+        ctx = pass_context.begin(WORKER, resume_cursor=self.cursor)
+        self.deadline_at = self.clock.t + DEADLINE_S
+        ctx.deadline_at = self.deadline_at
+        cut = False
+        try:
+            with (
+                patch("server.code.store.index.CodeRepo", return_value=_StateRepo()),
+                patch(
+                    "server.code.domain.index.repos.configured_repos",
+                    return_value=_entries(*self.costs),
+                ),
+                patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
+            ):
+                await compiler_tier.run_tier(
+                    WORKER, "python", "scip_commit_py", CodeScipPyDeltaResult(), self.run_repo
+                )
+        except _Cut:
+            cut = True
+        finally:
+            pass_context.clear()
+        if ctx.cursor:  # as the supervisor keeps the last cursor
+            self.cursor = ctx.cursor
+        self.clock.advance(5.0)  # the wait before the next pass
+        return SimpleNamespace(ran=self.ran, cut=cut, behind=ctx.behind)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_ends_before_an_entry_that_will_not_fit_and_the_next_starts_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first two entries always fit a pass and the third does not fit after them. A
+    pass that started at the top every time would cut the third at the deadline, pass
+    after pass, and never finish it."""
+    tier = _Tier(monkeypatch, {"code-a": 40.0, "code-b": 40.0, "code-c": 50.0})
+    passes = [await tier.run_pass() for _ in range(7)]
+    # Unknown, code-c starts and is cut; its run is unknown still, and it opens the next.
+    assert (passes[0].ran, passes[0].cut) == (["code-a", "code-b"], True)
+    assert [p.ran for p in passes[1:]] == [
+        ["code-c", "code-a"],
+        ["code-b", "code-c"],
+        ["code-a", "code-b"],
+        ["code-c", "code-a"],
+        ["code-b", "code-c"],
+        ["code-a", "code-b"],
+    ]
+    # No pass is cut again: each ends before the entry, behind, so the next comes soon.
+    assert not any(p.cut for p in passes[1:])
+    assert all(p.behind for p in passes[1:])
+    assert tier.cursor == "o/code-c"
+
+
+@pytest.mark.asyncio
+async def test_a_full_sweep_leaves_the_cursor_where_the_pass_began(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tier = _Tier(monkeypatch, {"code-a": 10.0, "code-b": 10.0, "code-c": 10.0})
+    tier.cursor = "o/code-b"  # where a cut pass left it
+    first = await tier.run_pass()
+    assert first.ran == ["code-b", "code-c", "code-a"] and not first.behind
+    assert tier.cursor == "o/code-b"
+    assert (await tier.run_pass()).ran == ["code-b", "code-c", "code-a"]
+
+
+@pytest.mark.asyncio
+async def test_the_first_entry_of_a_pass_runs_whatever_its_last_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry longer than the time a pass has left after another opens the next pass,
+    which gives it the whole deadline."""
+    tier = _Tier(monkeypatch, {"code-a": 30.0, "code-b": 90.0})
+    await tier.run_pass()  # a, then b is cut: its run stays unknown
+    second = await tier.run_pass()
+    assert second.ran == ["code-b"] and second.behind and tier.cursor == "o/code-a"
+    assert (await tier.run_pass()).ran == ["code-a"]
+    assert (await tier.run_pass()).ran == ["code-b"]
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_gauge_sums_the_last_runs_per_tier_and_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tier = _Tier(monkeypatch, {"code-a": 10.0, "code-b": 20.0, "code-c": 30.0})
+    await tier.run_pass()
+    assert metrics_gauges.code_tier_sweeps() == {
+        ("python", "all"): 60.0,
+        ("python", "active"): 60.0,
+    }
+    # Eight days on, only code-a runs again: the others still count, but not as active.
+    tier.clock.advance(8 * 86400.0)
+    compiler_tier._note_run("python", _entries("code-a")[0], 12.0)
+    assert metrics_gauges.code_tier_sweeps() == {
+        ("python", "all"): 62.0,
+        ("python", "active"): 12.0,
+    }
+    # An entry no longer configured leaves the sum.
+    tier.costs.pop("code-c")
+    await tier.run_pass()
+    sweeps = metrics_gauges.code_tier_sweeps()
+    assert sweeps[("python", "all")] == 30.0 and sweeps[("python", "active")] == 30.0
+
+
+def test_the_entry_and_ingest_leases_last_180_seconds() -> None:
+    assert entry_lock.ENTRY_LEASE_TTL_S == 180
+    assert ingest.LEASE_TTL_S == 180
+
+
+# ---------------------------------------------------------------------------
+# Postgres mode: the leader's passes hold each entry's lease
+# ---------------------------------------------------------------------------
+
+
+class _Leases:
+    """Every lease `leases.take` was asked for, in order; one whose name ends with an entry
+    in `held` another process holds."""
+
+    def __init__(self) -> None:
+        self.taken: list[HeldLease] = []
+        self.asked: list[dict[str, Any]] = []
+        self.held: list[str] = []
+
+    async def take(self, name: str, **kw: Any) -> HeldLease | None:
+        self.taken.append(HeldLease(name))
+        self.asked.append(kw)
+        return None if name.endswith(tuple(self.held)) else self.taken[-1]
+
+
+def _mode(monkeypatch: pytest.MonkeyPatch, module: Any, *, postgres: bool) -> _Leases:
+    """`module` in Postgres mode or not, its leases taken from a `_Leases`."""
+    monkeypatch.setattr(module, "pg", SimpleNamespace(enabled=lambda: postgres))
+    taken = _Leases()
+    monkeypatch.setattr(leases, "take", taken.take)
+    return taken
+
+
+async def _tier_pass(run_repo: Any, names: tuple[str, ...]) -> CodeScipPyDeltaResult:
+    pass_context.begin(WORKER)
+    try:
+        with (
+            patch("server.code.store.index.CodeRepo", return_value=_StateRepo()),
+            patch("server.code.domain.index.repos.configured_repos", return_value=_entries(*names)),
+            patch.object(compiler_tier, "worker_owns", AsyncMock(return_value=True)),
+        ):
+            return await compiler_tier.run_tier(
+                WORKER, "python", "scip_commit_py", CodeScipPyDeltaResult(), run_repo
+            )
+    finally:
+        pass_context.clear()
+
+
+@pytest.mark.asyncio
+async def test_the_leaders_tier_pass_holds_each_entrys_lease_and_skips_a_held_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mode = _mode(monkeypatch, compiler_tier, postgres=True)
+    mode.held.append("o/code-b")
+    seen: list[tuple[str, str]] = []
+
+    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
+        seen.append((cfg.namespace, entry_lock.current_holder()))
+
+    result = await _tier_pass(run_repo, ("code-a", "code-b"))
+    assert [t.name for t in mode.taken] == [
+        "code_tier:python:o/code-a",
+        "code_tier:python:o/code-b",
+    ]
+    assert mode.asked[0]["ttl_s"] == 180 and mode.asked[0]["wait_s"] == 0.0
+    assert seen == [("code-a", mode.taken[0].holder)], "code-b is another process's"
+    assert result.skipped == ["code-b: entry lease held (another process runs it)"]
+    assert mode.taken[0].released
+
+
+@pytest.mark.asyncio
+async def test_a_tier_pass_that_lost_its_lease_writes_nothing_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mode = _mode(monkeypatch, compiler_tier, postgres=True)
+    ch = _FakeCH()
+
+    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
+        await CodeRepoBase(ch).set_state(cfg.org, cfg.namespace, "a", "1")
+        mode.taken[-1].lost = True
+        await CodeRepoBase(ch).set_state(cfg.org, cfg.namespace, "b", "2")
+
+    result = await _tier_pass(run_repo, ("code-a",))
+    assert [r["state_key"] for r in ch.inserted] == ["a"]
+    assert result.errors and "EntryLockLost" in result.errors[0]
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_only_tier_pass_takes_no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    mode = _mode(monkeypatch, compiler_tier, postgres=False)
+    ran: list[str] = []
+
+    async def run_repo(repo: Any, cfg: Any, result: Any) -> None:
+        ran.append(entry_lock.current_holder())
+
+    await _tier_pass(run_repo, ("code-a", "code-b"))
+    assert mode.taken == [] and ran == ["", ""]
+
+
+def _ingest_plans(*cfgs: Any) -> dict[str, ingest_budget.RepoPass | None]:
+    return {
+        c.namespace: ingest_budget.RepoPass(c, object(), "h", "w", False, walk=True) for c in cfgs
+    }
+
+
+def _units_see_their_lease(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Each commit and walk unit with the holder of the lease it runs under."""
+    seen: list[tuple[str, str]] = []
+    run_repo, walk = ingest_worker._run_repo, ingest_worker._walk_leg
+
+    async def commits(cfg: Any, result: Any, budget: Any = None) -> Any:
+        seen.append((f"commits:{cfg.namespace}", entry_lock.current_holder()))
+        return await run_repo(cfg, result, budget)
+
+    async def walk_leg(plan: Any, result: Any, budget: Any) -> None:
+        seen.append((f"walk:{plan.cfg.namespace}", entry_lock.current_holder()))
+        await walk(plan, result, budget)
+
+    monkeypatch.setattr(ingest_worker, "_run_repo", commits)
+    monkeypatch.setattr(ingest_worker, "_walk_leg", walk_leg)
+    return seen
+
+
+def test_the_leaders_ingest_pass_holds_each_entrys_refresh_lease_and_skips_a_held_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b, c = _cfg("code-a"), _cfg("code-b"), _cfg("code-c")
+    plans = _ingest_plans(a, b)  # code-c has nothing new: no unit after its commits
+    _wire_run(monkeypatch, [a, b, c], {**plans, "code-c": None}, _Clock())
+    seen = _units_see_their_lease(monkeypatch)
+    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    mode.held.append("o/code-b")
+    released_when: list[list[str]] = []
+    walk = ingest_worker._walk_leg
+
+    async def walk_leg(plan: Any, result: Any, budget: Any) -> None:
+        released_when.append([t.name for t in mode.taken if t.released])
+        await walk(plan, result, budget)
+
+    monkeypatch.setattr(ingest_worker, "_walk_leg", walk_leg)
+    asyncio.run(ingest_worker.run_pass())
+    names = [t.name for t in mode.taken]
+    assert names == ["code_refresh:o/code-a", "code_refresh:o/code-b", "code_refresh:o/code-c"]
+    assert mode.asked == [{"ttl_s": 180, "renew": True}] * 3
+    lease_a, _, lease_c = mode.taken
+    assert seen == [
+        ("commits:code-a", lease_a.holder),
+        ("commits:code-c", lease_c.holder),
+        ("walk:code-a", lease_a.holder),
+    ], "code-b is another process's"
+    # code-c's lease goes once its commits are done: a refresh of it need not wait.
+    assert released_when == [["code_refresh:o/code-c"]]
+    assert lease_a.released and lease_c.released
+
+
+def test_an_ingest_pass_that_lost_an_entrys_lease_writes_nothing_more_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a, b = _cfg("code-a"), _cfg("code-b")
+    _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
+    mode = _mode(monkeypatch, ingest_worker, postgres=True)
+    ch = _FakeCH()
+
+    async def walk(plan: Any, result: Any, budget: Any) -> None:
+        if plan.cfg.namespace == "code-a":
+            mode.taken[0].lost = True
+        await CodeRepoBase(ch).set_state("o", plan.cfg.namespace, "walk", "done")
+
+    monkeypatch.setattr(ingest_worker, "_walk_leg", walk)
+    result = asyncio.run(ingest_worker.run_pass())
+    assert [r["namespace"] for r in ch.inserted] == ["code-b"]
+    assert any("EntryLockLost" in e for e in result.errors)
+
+
+def test_a_clickhouse_only_ingest_pass_takes_no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    a, b = _cfg("code-a"), _cfg("code-b")
+    order = _wire_run(monkeypatch, [a, b], _ingest_plans(a, b), _Clock())
+    seen = _units_see_their_lease(monkeypatch)
+    mode = _mode(monkeypatch, ingest_worker, postgres=False)
+    asyncio.run(ingest_worker.run_pass())
+    assert mode.taken == []
+    assert {holder for _, holder in seen} == {""} and "walk:code-b" in order
+
+
+# ---------------------------------------------------------------------------
+# the code store's writes inside a fenced block
+# ---------------------------------------------------------------------------
+
+
+class _FakeCH:
+    def __init__(self) -> None:
+        self.inserted: list[dict[str, Any]] = []
+        self.executed: list[str] = []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        return {"v": 1}
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.inserted.extend(rows)
+
+    async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.executed.append(sql)
+
+
+@pytest.mark.asyncio
+async def test_every_code_store_write_checks_the_fenced_lease_first() -> None:
+    ch = _FakeCH()
+    repo = CodeRepoBase(ch)
+    lease = HeldLease("code_tier:python:o/code-a")
+    with entry_lock.fenced(lease):
+        await repo.set_state("o", "code-a", "k", "v")
+        lease.lost = True
+        with pytest.raises(entry_lock.EntryLockLost):
+            await repo.set_state("o", "code-a", "k", "w")
+        with pytest.raises(entry_lock.EntryLockLost):
+            await repo.delete_state_keys("o", "code-a", ["k"])
+    assert [r["state_value"] for r in ch.inserted] == ["v"] and ch.executed == []
+    await repo.set_state("o", "code-a", "k", "x")  # outside the block nothing is checked
+    assert [r["state_value"] for r in ch.inserted] == ["v", "x"]

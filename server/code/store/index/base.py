@@ -5,6 +5,8 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any
 
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
@@ -18,6 +20,15 @@ from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
+
+# The check every write below makes first while a pass holds an entry's lease
+# (`entry_lock.fenced`): once the lease is lost, the pass writes no more rows or state.
+write_fence: ContextVar[Callable[[], None] | None] = ContextVar("code_write_fence", default=None)
+
+
+def _fence() -> None:
+    if (check := write_fence.get()) is not None:
+        check()
 
 
 class CodeRepoBase:
@@ -48,6 +59,7 @@ class CodeRepoBase:
                 label = str(r.get("embedding_model") or "")
                 by_table.setdefault(code_vector_table(label), []).append(r)
             for target, part in by_table.items():
+                _fence()
                 await self._ch.insert(target, part)
             # A served-label row is mirrored, cut to its prefix, into every
             # configured twin table — tombstones and
@@ -55,8 +67,10 @@ class CodeRepoBase:
             from server.code.domain.index.prefix_twin import twin_rows
 
             for target, part in twin_rows(rows).items():
+                _fence()
                 await self._ch.insert(target, part)
             return
+        _fence()
         await self._ch.insert(f"loom.{table}", rows)
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
@@ -197,6 +211,7 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
+        _fence()
         await self._ch.insert(
             "loom.code_index_state",
             [
@@ -233,6 +248,7 @@ class CodeRepoBase:
                 )
             assert row is not None  # an aggregate with no GROUP BY answers one row
             version, now = int(row["v"]), _now()
+            _fence()
             await self._ch.insert(
                 "loom.code_index_state",
                 [
@@ -308,6 +324,7 @@ class CodeRepoBase:
                 assert got is not None  # an aggregate with no GROUP BY answers one row
                 version = max(version, int(got["v"]))
         now = _now()
+        _fence()
         await self._ch.insert(
             "loom.code_index_state",
             [
@@ -341,6 +358,7 @@ class CodeRepoBase:
         """Every version of those state rows: a cursor that named an address leaves no
         older version behind."""
         for part in chunks(sorted(keys)):
+            _fence()
             await self._ch.execute(
                 "DELETE FROM loom.code_index_state WHERE org = {org:String}"
                 " AND namespace = {ns:String} AND state_key IN {keys:Array(String)}"
@@ -358,6 +376,7 @@ class CodeRepoBase:
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
+        _fence()
         await self._ch.insert(
             "loom.code_index_state",
             [

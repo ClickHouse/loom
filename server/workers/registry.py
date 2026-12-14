@@ -619,6 +619,8 @@ _WORKERS: tuple[_Worker, ...] = (
     # the four-interval default: a window over a large tree (and a fresh pod's
     # first configure or install) takes far longer than the interval, and an
     # entry's harness timeout must fire before the pass is cancelled mid-apply.
+    # A pass that ends before an entry whose last run would not fit its time left
+    # resumes there after the behind interval (`compiler_tier.run_tier`).
     _Worker(
         "code_scip_delta",
         "server.code.workers.scip_delta",
@@ -626,6 +628,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # The checkout move's whole sequence: the fetch, the forced checkout and the
         # two submodule sync-update pairs, each run once more after a timeout. The
         # count is that list's (`compiler_tier.checkout_move_attempts`, via the
@@ -639,6 +642,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_ts_delta_interval_seconds",
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -649,6 +653,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_py_delta_interval_seconds",
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -659,6 +664,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_go_delta_interval_seconds",
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        behind_interval="code_tier_behind_interval_seconds",
         # fetch and forced checkout
         max_pass_fetch_budgets=2,
     ),
@@ -673,6 +679,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # the checkout move (fetch, checkout, submodules) may take 4 h with its
         # retries, then the apply and the repack
         max_pass_headroom=6 * 3600.0,
+        behind_interval="code_tier_behind_interval_seconds",
     ),
     _Worker(
         "code_crossref",

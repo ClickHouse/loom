@@ -44,8 +44,11 @@ _REFRESH_LOCKS: TtlCache[tuple[str, str], asyncio.Lock] = TtlCache(
 )
 _REFRESH_TASKS = TaskSet()
 # A refresh holds the namespace's lease while it runs, so CI calls that land on
-# different replicas run one pass, not one each; a dead holder's lease expires.
-_LEASE_TTL_S = 120  # not a setting: the lease takeover protocol between replicas
+# different replicas run one pass, not one each; a dead holder's lease expires. In
+# Postgres mode the leader's ingest pass holds it for each entry it runs. 180 s, as the
+# entry lock's (`entry_lock.ENTRY_LEASE_TTL_S`): a write checked before the lease is
+# counted lost lands before a takeover.
+LEASE_TTL_S = 180  # not a setting: the lease takeover protocol between replicas
 
 
 def refresh_lease_name(org: str, ns: str) -> str:
@@ -57,7 +60,7 @@ async def _take_lease(org: str, ns: str) -> leases.Lease | None:
     asked (the process lock alone). LeaseBusy when another process holds it."""
     name = refresh_lease_name(org, ns)
     try:
-        lease = await leases.take(name, ttl_s=_LEASE_TTL_S)
+        lease = await leases.take(name, ttl_s=LEASE_TTL_S)
     except leases.LeaseUnavailable as e:
         logger.warning("code.refresh lease %s: %s", name, e.__cause__ or e)
         return None

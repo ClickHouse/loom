@@ -305,7 +305,7 @@ async def test_another_hosts_pass_holds_the_entry_through_clickhouse(keeper) -> 
 @pytest.mark.asyncio
 async def test_the_entry_key_is_held_for_the_block_and_deleted_after(keeper) -> None:
     async with entry_lock("acme", "code-web", wait=False):
-        assert keeper.keys[_NAME]["ttl"] == 120
+        assert keeper.keys[_NAME]["ttl"] == 180
     assert keeper.keys == {}
 
 
