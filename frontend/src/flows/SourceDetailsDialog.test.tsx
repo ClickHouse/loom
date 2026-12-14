@@ -776,7 +776,12 @@ describe("the files a required suite holds", () => {
       ...DETAIL,
       sync: { ...DETAIL.sync, status: "ok", error: "", ...sync },
     });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    // A case that fails halfway leaves no answer and no call for the next one.
+    vi.mocked(readSuiteResults).mockReset();
+    vi.mocked(getSuiteAt).mockReset();
+  });
 
   it("the details list each held file and copy its hash", async () => {
     const copied = vi.fn(async (_text: string) => {});
@@ -900,8 +905,6 @@ describe("the files a required suite holds", () => {
     await userEvent.click(button);
     expect(within(section).queryByRole("table")).toBeNull();
     expect(list.className).toContain("max-h-64");
-    vi.mocked(readSuiteResults).mockReset();
-    vi.mocked(getSuiteAt).mockReset();
   });
 
   // Fails if the cases are offered to a role the server refuses the read.
