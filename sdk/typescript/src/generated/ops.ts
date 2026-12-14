@@ -4127,6 +4127,7 @@ export interface DecisionRecordInput {
   decision_maker?: string;
   caused_by?: string[];
   influenced_by?: string[];
+  depends_on?: string[];
   tags?: string[];
   valid_at?: string | null;
   files?: string[] | null;
@@ -4134,11 +4135,36 @@ export interface DecisionRecordInput {
   source_resource_id?: string;
 }
 
+export interface NotLive {
+  key: string;
+  successor_key?: string | null;
+}
+
+export interface SettledNote {
+  upstream_key: string;
+  relation: "depends_on" | "derived_from";
+  change: "revised" | "superseded" | "retired" | "expired";
+  changed_at: string; // date-time
+  rows: SettledRow[];
+}
+
+export interface SettledRow {
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+}
+
 export interface DecisionRecordOutput {
   memory_key: string;
   record_id: string;
   superseded_prior?: boolean;
   edges_written?: number;
+  depends_on_linked?: string[];
+  depends_on_unknown?: string[];
+  upstream_not_live?: NotLive[];
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
   next?: string;
 }
 
@@ -9716,6 +9742,7 @@ export interface UpstreamChange {
   version_then_by?: string | null;
   version_now?: string | null;
   also_settles_other_writers?: number;
+  keep_call?: KeepCall | null;
 }
 
 export interface SuccessorRef {
@@ -9724,6 +9751,20 @@ export interface SuccessorRef {
   agent: string;
   user_id: string;
   session_id: string;
+}
+
+export interface KeepCall {
+  op?: "memory.link";
+  arguments: KeepCallArguments;
+}
+
+export interface KeepCallArguments {
+  namespace: string;
+  from_key: string;
+  to_key: string;
+  relation: "depends_on" | "derived_from";
+  reaffirm?: true;
+  successor_key?: string | null;
 }
 
 export interface RecallByAgent {
@@ -11336,6 +11377,13 @@ export interface MemoryLinkInput {
   run_id?: string;
   weight?: number;
   tombstone?: boolean;
+  reaffirm?: boolean;
+  successor_key?: string | null;
+}
+
+export interface KeptOldEdge {
+  reason: "live_rows_remain" | "other_successors";
+  other_successors?: string[];
 }
 
 export interface MemoryLinkOutput {
@@ -11346,6 +11394,12 @@ export interface MemoryLinkOutput {
   confidence?: number;
   conflict_opened?: boolean;
   relation_defaulted?: boolean;
+  watches_upstream?: boolean;
+  notes_settled?: SettledNote[];
+  upstream_not_live?: NotLive[];
+  upstream_unknown?: boolean;
+  repointed_to?: string | null;
+  kept_old_edge?: KeptOldEdge | null;
 }
 
 export interface MemoryListInput {
@@ -18327,7 +18381,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
-  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
+  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": ""} },
   { name: "erasure.export", group: "erasure", method: "export", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "erasure.list", group: "erasure", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "erasure.request", group: "erasure", method: "request", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
@@ -18511,7 +18565,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.instructions_sync", group: "memory", method: "instructionsSync", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
   { name: "memory.keys", group: "memory", method: "keys", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "memory.lineage", group: "memory", method: "lineage", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 110, audit: true, readOnly: false },
+  { name: "memory.link", group: "memory", method: "link", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 110, audit: true, readOnly: false, appliedFields: {"reaffirm": "", "successor_key": ""} },
   { name: "memory.list", group: "memory", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.lock", group: "memory", method: "lock", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.move", group: "memory", method: "move", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 400, audit: true, readOnly: false },
