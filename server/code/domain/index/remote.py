@@ -219,9 +219,9 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
     return f"https://github.com/{repo}/pull/{number}"
 
 
-def _identity_parts(remote: str) -> list[str]:
-    """The path parts of a remote, lower-cased, with the scheme, user, port and `.git`
-    dropped."""
+def remote_parts(remote: str) -> list[str]:
+    """The path parts of a remote or a `host/owner/name` reference, lower-cased, with the
+    scheme, user, port and `.git` dropped (the plugins' `repoIdentity`)."""
     u = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
@@ -230,9 +230,9 @@ def _identity_parts(remote: str) -> list[str]:
 
 
 def _host_owner_name(remote: str) -> str:
-    """`host/owner/name` of a remote (`_identity_parts`; the plugins' `repoIdentity`); ''
+    """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
     when it has no owner/name."""
-    parts = _identity_parts(remote)
+    parts = remote_parts(remote)
     return "/".join(parts[:3]) if len(parts) >= 3 else ""
 
 
@@ -250,7 +250,7 @@ def written_ref(ref: str) -> str:
     ref = ref.strip()
     if "://" not in ref and "@" not in ref:
         return ref
-    return "/".join(_identity_parts(ref)[:3])
+    return "/".join(remote_parts(ref)[:3])
 
 
 def repo_id_of(ref: str) -> str:

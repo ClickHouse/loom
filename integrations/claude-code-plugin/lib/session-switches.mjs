@@ -137,7 +137,7 @@ function offText(ctx) {
 const TEXTS = {
   "T-OFF": offText,
   "T-DOUBLE": () =>
-    "Loom could not record this durably or for this process; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable.",
+    "Loom could not record this durably or for this process, so this prompt was not run; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable, then send it again.",
   "T-ON": () =>
     "Loom: back on the record from this prompt. Nothing from the time this session was off is sent, now or later.",
   "T-ON-NOOP": () => "Loom: back on the record; nothing changed (it was not off).",
@@ -510,28 +510,32 @@ export function personRow(o) {
   return !o?.isSidechain && !o?.isMeta;
 }
 
-/** `keptTurns`' rules over raw transcript rows: whole rows dropped, none
- *  rewritten, every switch row dropped. */
+/** Raw row `o`, which `userText` reads, with its user text replaced by `text`. */
+function withUserText(o, text) {
+  if (o.type === "user" && o.message) return { ...o, message: { ...o.message, content: text } };
+  if (o.payload.type === "user_message") return { ...o, payload: { ...o.payload, message: text } };
+  return { ...o, payload: { ...o.payload, content: [{ type: "input_text", text }] } };
+}
+
+/** `keptTurns`' rules over raw transcript rows (either host's shape): a row
+ *  kept whole, or the person's switch row as a copy that holds only the text
+ *  after its switch. A row that is not the person's (`personRow`) and reads
+ *  as a switch is dropped, and starts or ends no span. */
 export function keptObjs(objs, view) {
-  const out = [];
-  let lineOff = false;
-  let lineEver = false;
+  const turns = [];
   for (const o of objs || []) {
     const text = userText(o);
-    const ms = turnMs(o);
-    if (text !== null) {
-      const kind = personRow(o) ? parseSwitch(text).kind : null;
-      if (kind === "off-record") {
-        lineEver = true;
-        if (!lineRecorded(view, ms)) lineOff = true;
-      } else if (kind === "on-record") lineOff = false;
-      if (kind || isSwitchRow(text)) continue;
-    }
-    if (lineOff || offAt(view, ms)) continue;
-    if (isSummary(o) && (lineEver || (view.spans.length && ms >= view.spans[0][0]))) continue;
-    out.push(o);
+    if (text !== null && !personRow(o) && isSwitchRow(text)) continue;
+    turns.push({
+      role: text === null ? "" : "user",
+      content: text ?? "",
+      timestamp: o?.timestamp,
+      compact: isSummary(o),
+      row: o,
+    });
   }
-  return out;
+  const whole = new Set(turns);
+  return keptTurns(turns, view).map((t) => (whole.has(t) ? t.row : withUserText(t.row, t.content)));
 }
 
 /** The person's prompts among raw transcript rows (either host's shape), as
@@ -559,11 +563,16 @@ export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}
     found.push([ms, Number.isFinite(end) ? end : null]);
   }
   if (!found.length || !sessionId) return view;
-  const open = found.some(([, e]) => e === null);
   const done = updateDurable(durablePath("sessions", sessionId, { env }), (rec) => {
     const base = rec ?? newRecord({ session_id: sessionId }, Date.now(), "");
-    // One span per start: Codex runs two Stop scripts that find the same line at once.
-    const spans = mergeSpans(base.spans, found);
+    // Only the lines the record does not account for either: a Stop script
+    // beside this one may have kept a line since `view` was read, closed at an
+    // `on-record` this one did not read, which is never reopened here.
+    const stored = { spans: base.spans, inheritedBeforeMs: base.inherited_before_ms };
+    const fresh = found.filter(([s]) => !lineRecorded(stored, s));
+    if (!fresh.length) return base;
+    const spans = mergeSpans(base.spans, fresh);
+    const open = fresh.some(([, e]) => e === null);
     return { ...base, spans, closes: keepCloses(base.closes ?? [], spans), ever_off: true, off: base.off || open };
   });
   return done.ok ? sessionView(sessionId, { env }) : view;
@@ -595,8 +604,9 @@ const CLEARED = { turn: "", at_ms: 0 };
  * Apply the switch on a UserPromptSubmit payload. `client` is the caller's
  * `hookClient()`; `context()` gives what T-OFF names (`confirmationText`) and
  * is called only for it. Returns {sw, view, person, agent, block, stripped}:
- * the person's and the agent's lines ("" for none), whether a Claude Code
- * hook blocks the prompt (a switch with nothing after it), the payload with
+ * the person's and the agent's lines ("" for none), whether the prompt is not
+ * run (a switch with nothing after it, and an `off-record` written nowhere,
+ * whose prompt's later events would read the session on), the payload with
  * the switch line removed, and the session as it now stands, read as
  * `offView` reads it: the prompt that carries an `off-record` is off
  * whatever could be written, as the hooks beside a Codex writer read it.
@@ -693,7 +703,7 @@ export function applyPromptSwitch(
     view: offView(payload, { env, now }),
     person: confirmationText(outcome, ctx),
     agent: agentLine(outcome),
-    block: !sw.rest,
+    block: !sw.rest || outcome === "T-DOUBLE",
     stripped: { ...payload, prompt: sw.rest },
   };
 }

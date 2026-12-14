@@ -5470,6 +5470,29 @@ full stop covers it.
      code's absence from `coverage` as not checked. A rollback leaves the columns, which
      N-1 ignores.
 
+280. **A run's live state is written by N only** (`loom.run_state`, migration
+     `233_run_state.sql`): N-1 drops `repo`, `branch`, `head_sha`, `base_commit`,
+     `task_id` and `presence` on `run.begin` and names them in `ignored_args`, answers 404
+     to `run.progress`, and never writes `loom.run_state`: a run N-1 begins has no
+     live-state row, and N-1's `run.complete` and idle close leave the row of a run N
+     began `active`. N reads a run's status from `agent_runs`, which both builds write,
+     so such a run reads closed. N's `run.progress` on a run with no live-state row writes
+     one from the run row, with `presence` `off` and the caller as the run's person:
+     `agent_runs` holds no actor, so for a run N-1 began the first writer of the namespace
+     that reports its state owns its turn and wait state. That writer already holds the
+     writer role on the namespace, and only the session's own client knows the run id; a
+     re-begin on N keeps the stored person. A client that sends the new `run.begin` fields
+     reads `ignored_args` to tell an answer of N-1. N-1's erasure has no step for
+     `loom.run_state`: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes the rows in its scope. A rollback leaves the rows, which N-1 neither reads nor
+     writes and which expire 30 days after their last write. N-1 also stores a
+     requirement's text, a close's summary and a brief's items as sent, where N masks
+     credentials and empties a blacklisted text: a run row N-1 wrote keeps those texts
+     until a `run.begin` with requirements or a `run.complete` with a summary on N
+     replaces them.
+     `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -33,7 +33,7 @@ async def fold_ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     if pg.enabled():
         pytest.skip("a ClickHouse-authority test: the Postgres fold has its own")
 
-    async def _no_acted(_ch: Any, result: Any) -> Any:
+    async def _no_acted(_ch: Any, result: Any, **_kw: Any) -> Any:
         return result
 
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
