@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use`:
+instructions | repo-group | docs | agent-use | tasks`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -82,6 +82,11 @@ pattern as `path:line:text` (`loom docs --help`).
 for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
 
+`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`
+prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,
+`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
+(`loom tasks --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -150,6 +155,7 @@ from loom import (
     cli_repo_groups,
     cli_reports,
     cli_skill,
+    cli_tasks,
     cli_worklist,
     credentials,
 )
@@ -194,6 +200,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("repo-group", cli_repo_groups),
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
+    ("tasks", cli_tasks),
 )
 
 COMMANDS = (
