@@ -29,7 +29,6 @@ import {
   NONE_EXCLUDED,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
-  showTheOther,
   SIGN_IN_TO_EXCLUDE,
   sourceConfigText,
   sourceItemText,
@@ -43,6 +42,7 @@ import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
 import { useStore } from "../lib/state";
+import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
@@ -58,11 +58,8 @@ const WORKER = "Not shown for worker sources";
 const UNVERIFIED = "Your access to this source could not be verified";
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
-/** How many entries a long list shows before its button shows the rest. */
-const CUT = 50;
-
-/** A list cut at its first entries, with one button that shows the others. The button
- *  leaves when pressed, so the first entry it added takes the focus. */
+/** A long list drawn a step at a time (`useShowMore`). The last press removes the button,
+ *  and the first row it added takes the focus. */
 function CutList<T>({
   items,
   keyOf,
@@ -70,31 +67,29 @@ function CutList<T>({
   rowClassName,
   children,
 }: {
-  items: readonly T[];
-  keyOf: (item: T, index: number) => string;
+  items: T[];
+  keyOf: (item: T) => string;
   className?: string;
   rowClassName?: string;
   children: (item: T) => ReactNode;
 }) {
-  const [all, setAll] = useState(false);
-  const list = useRef<HTMLUListElement>(null);
-  useEffect(() => {
-    const added = all ? list.current?.children[CUT] : null;
-    if (added instanceof HTMLElement) added.focus();
-  }, [all]);
-  const shown = all ? items : items.slice(0, CUT);
+  const more = useShowMore(items, MORE_SHOWN, {
+    key: keyOf,
+    rows: (ul) =>
+      [...(ul?.querySelectorAll<HTMLLIElement>(":scope > li") ?? [])].map((li) => [li.dataset.key ?? "", li]),
+  });
   return (
     <>
-      <ul ref={list} className={className}>
-        {shown.map((item, index) => (
-          <li key={keyOf(item, index)} tabIndex={-1} className={rowClassName}>
+      <ul ref={more.list} className={className}>
+        {more.shown.map((item) => (
+          <li key={keyOf(item)} data-key={keyOf(item)} tabIndex={-1} className={rowClassName}>
             {children(item)}
           </li>
         ))}
       </ul>
-      {items.length > shown.length && (
-        <Button type="secondary" htmlType="button" className="mt-1" onClick={() => setAll(true)}>
-          {showTheOther(items.length - shown.length)}
+      {more.moreLabel && (
+        <Button type="secondary" htmlType="button" className="mt-1" onClick={more.showMore}>
+          {more.moreLabel}
         </Button>
       )}
     </>
@@ -307,7 +302,7 @@ export function SourceDetailsDialog({
                 <MetaRow label={ASSIGNED_ROWS.reads} mono>
                   <CutList
                     items={(detail.items ?? []).map((item) => String(item.id ?? ""))}
-                    keyOf={(id, index) => `${index}:${id}`}
+                    keyOf={(id) => id}
                     rowClassName="break-all"
                   >
                     {(id) => id}

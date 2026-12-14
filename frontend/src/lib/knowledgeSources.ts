@@ -1332,7 +1332,8 @@ export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | 
   return isAssignedSource(s) ? "assigned" : "registered";
 }
 
-/** Who looks at a worker source's row. */
+/** Who looks at a source: what a worker source's row offers them, and whether the
+ *  exclusion buttons of a source's details carry a reason. */
 export interface SourceCaller {
   /** The signed-in subject. */
   subject: string | undefined;
@@ -1682,11 +1683,6 @@ export const ASSIGNED_ROWS = {
 } as const;
 /** The document limit of an assigned source that has none. */
 export const NO_DOCUMENT_LIMIT = "None";
-
-/** The button that shows the entries a cut list left out: "Show the other 10". */
-export function showTheOther(n: number): string {
-  return `Show the other ${n}`;
-}
 
 /** The accessible name of a listed document's Exclude button. */
 export function excludeLabel(title: string): string {

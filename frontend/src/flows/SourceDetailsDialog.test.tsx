@@ -1034,22 +1034,25 @@ describe("a source's exclusion list", () => {
     expect(within(excluded).queryByRole("listitem")).toBeNull();
   });
 
-  // Fails when a long list is drawn whole at first, when the button names another number
-  // than the entries it adds, or when an entry prints no id under its title.
+  // Fails when a long list is drawn whole at first, when a press adds more than a step,
+  // when the button names another number than the entries it adds, or when an entry
+  // prints no id under its title.
   it("the excluded documents are listed with their count, 50 at first", async () => {
-    const { user } = open({ ...SHARED, exclusions: Array.from({ length: 60 }, (_, n) => entry(n)) });
+    const { user } = open({ ...SHARED, exclusions: Array.from({ length: 110 }, (_, n) => entry(n)) });
     const excluded = await section("Excluded");
-    expect(excluded).toHaveTextContent("60 excluded");
+    expect(excluded).toHaveTextContent("110 excluded");
     expect(within(excluded).getAllByRole("listitem")).toHaveLength(50);
     const [first] = within(excluded).getAllByRole("listitem");
     expect(first).toHaveTextContent("Old 0");
     expect(first).toHaveTextContent("id-0");
-    await user.click(within(excluded).getByRole("button", { name: "Show the other 10" }));
+    await user.click(within(excluded).getByRole("button", { name: "Show 50 more" }));
+    expect(within(excluded).getAllByRole("listitem")).toHaveLength(100);
+    await user.click(within(excluded).getByRole("button", { name: "Show 10 more" }));
     const rows = within(excluded).getAllByRole("listitem");
-    expect(rows).toHaveLength(60);
-    expect(within(excluded).queryByRole("button", { name: /Show the other/ })).toBeNull();
+    expect(rows).toHaveLength(110);
+    expect(within(excluded).queryByRole("button", { name: /^Show \d+ more$/ })).toBeNull();
     // The button left: the first entry it added has the focus.
-    expect(rows[50]).toHaveFocus();
+    expect(rows[100]).toHaveFocus();
   });
 
   // Fails when the call names another address or a removal, when the excluded row stays
@@ -1337,7 +1340,7 @@ describe("a source's exclusion list", () => {
     expect(row("Document limit")).toHaveTextContent("None");
     expect(screen.queryByText("Address prefix")).toBeNull();
     expect(row("Reads").querySelectorAll("li")).toHaveLength(50);
-    expect(within(row("Reads")).getByRole("button", { name: "Show the other 3" })).toBeInTheDocument();
+    expect(within(row("Reads")).getByRole("button", { name: "Show 3 more" })).toBeInTheDocument();
   });
 
   // Fails when an assigned source's details list no way to its documents where the page
