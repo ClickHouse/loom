@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use`:
+instructions | repo-group | docs | agent-use | suites | definitions`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -82,6 +82,19 @@ pattern as `path:line:text` (`loom docs --help`).
 for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
 
+`loom suites list` prints a namespace's regression suites and `loom suites show` one
+with its cases and waiting drafts, or with `--out` the file `loom suites publish`
+takes; `publish` prints what a suite file would change and with `--apply` publishes it,
+`loom suites retire` publishes a suite's cases with nothing covered, `loom suites
+drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases
+went for one content and `loom suites submit` records a result set
+(`loom suites --help`).
+
+`loom definitions disputes` prints the names whose definitions in a namespace differ,
+`loom definitions allow` and `loom definitions confirm` record, under the hashes of the
+two texts read, that two definitions both apply or that they disagree, and
+`loom definitions withdraw` removes such a record (`loom definitions --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -139,6 +152,7 @@ from loom import (
     cli_copy_rule,
     cli_corrections,
     cli_curator,
+    cli_definitions,
     cli_docs,
     cli_fields,
     cli_history,
@@ -150,6 +164,7 @@ from loom import (
     cli_repo_groups,
     cli_reports,
     cli_skill,
+    cli_suites,
     cli_worklist,
     credentials,
 )
@@ -194,6 +209,8 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("repo-group", cli_repo_groups),
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
+    ("suites", cli_suites),
+    ("definitions", cli_definitions),
 )
 
 COMMANDS = (

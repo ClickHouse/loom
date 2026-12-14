@@ -726,6 +726,7 @@ held.
 | `knowledge.move`                           | Once, against the namespace the documents go to, before any claim  | 409 for the whole request; no document moves                                  |
 | `knowledge.ingest`                         | In the job, once the text is extracted and before it is chunked    | The job fails with `checks_required` and the refusal's sentence               |
 | A source's sync turn                       | In the write of each file                                          | The file is recorded as held ([below](#a-held-file-of-a-synced-source))       |
+| A source's repository retag                | In the rewrite of each document, on the hash of the row it stores  | The document is left as it is; the next turn reads it again                   |
 | `knowledge.source.worker.put`              | In the upload's write                                              | 409; counted `failed` and listed ([below](#a-held-put-of-an-assigned-source)) |
 | `loom instance import`                     | In each document's write                                           | Counted `documents_checks_required`; the import goes on                       |
 | A learning candidate promoted to knowledge | In the write                                                       | 409 from `learnings.review`; the candidate stays pending                      |

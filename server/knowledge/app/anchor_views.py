@@ -27,6 +27,7 @@ from server.knowledge.api.models_anchors import (
     AnchorWarningOut,
     AutomaticOut,
     CoverageOnly,
+    MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
 from server.knowledge.app.anchoring import decode_warnings, rules_now
@@ -254,12 +255,14 @@ async def outline(
     doc: DocumentRow,
     chunks: Sequence[Chunk],
     found: DocumentAnchors,
+    marks: Sequence[tuple[str, MarkOut]] = (),
 ) -> KnowledgeOutlineOutput:
-    """`output` with the anchors of `doc`: each entry's section and anchors, and the
-    document's other anchors, warnings and scope, as served to the caller. `automatic`
-    goes only to a reader of every scope repository; each anchor's `tracks` goes to
-    everyone with its state, though a file anchor tracks names only where automatic
-    anchors are on."""
+    """`output` with the anchors of `doc`: each entry's section, anchors and open code
+    mark, and the document's other anchors, marks, warnings and scope, as served to the
+    caller. `marks`: the document's open marks as served, each with its section key.
+    `automatic` goes only to a reader of every scope repository; each anchor's `tracks`
+    goes to everyone with its state, though a file anchor tracks names only where
+    automatic anchors are on."""
     rec = found.record
     if rec is None:
         return output
@@ -285,6 +288,11 @@ async def outline(
         by_section[a.section_key].append(a)
     placed = _entry_sections(output.sections, {c.idx: c for c in chunks}, where)
     placed_keys = {s.key for s in placed if s is not None}
+    # an entry carries its section's code mark; the document level's, a built-from mark
+    # and a mark of a section no entry lists go with the document
+    marked = {
+        k: m for k, m in marks if m.cause == "code" and k in placed_keys and k != DOCUMENT_KEY
+    }
     entries = [
         e
         if s is None
@@ -294,6 +302,7 @@ async def outline(
                 "address": where.address(s.key),
                 "section_sha256": s.text_hash,
                 "anchors": by_section.get(s.key, []),
+                "mark": marked.get(s.key),
             }
         )
         for e, s in zip(output.sections, placed, strict=True)
@@ -302,6 +311,7 @@ async def outline(
         update={
             "sections": entries,
             "document_anchors": [a for a in anchors if a.section_key not in placed_keys],
+            "document_marks": [m for k, m in marks if marked.get(k) is not m],
             "anchor_warnings": warnings_served(
                 decode_warnings(rec["anchor_warnings"]), reads_scope=reads_scope
             ),

@@ -78,6 +78,8 @@ _CALLERS = {
     "server/knowledge/app/ingest_run.py": "a job is projected from a durable read or its own "
     "save; a run's read under its token decides a save, which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
+    "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "

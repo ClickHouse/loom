@@ -118,7 +118,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                     "{anchor_dates:Array(String)})"
                 )
             where_sql = " AND ".join(where_parts) + " AND (" + " OR ".join(anchor_preds) + ")"
-            anchor_sql = anchor_pool_sql(where_sql)
+            anchor_sql = anchor_pool_sql(where_sql, _anchor_limit)
             params["qv"] = ctx.query_vec
             # A scan of the namespace's vectors, on the request's slot; a refusal drops the
             # namespace's rows, as any error does.

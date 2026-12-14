@@ -36,6 +36,7 @@ from server.cli._client import (
 from server.cli._ingest_http import ledger_reader
 from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
 from server.cli._ingest_sessions import BATCH_RE, NO_TOKEN, StatusLine, new_batch_id
+from server.cli._proposed import stored_as_proposal
 from server.cli._transcript_exports import redact_secrets
 from server.cli._transcripts import checkout_root
 from server.cli.client_state import SessionRecord, Unreadable, ever_off_records, turn_ms
@@ -477,9 +478,7 @@ def _written(p: Planned, status: int, out: dict[str, Any]) -> bool:
     if out.get("status") == "duplicate":
         p.status, p.detail = "in Loom", DUPLICATE
     else:
-        advice = [str(a) for a in out.get("advisories") or []]
-        review = any(a.startswith("review_required:") for a in advice)
-        p.proposed = out.get("status") == "proposed" or review
+        p.proposed = stored_as_proposal(out)
     return True
 
 

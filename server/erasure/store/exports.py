@@ -19,6 +19,7 @@ from server.erasure.store.rows import (
     ConversationThreadExportRow,
     MemoryExportRow,
 )
+from server.memory.domain.content_keys import key_sql, open_row
 from server.observability.store.event_reads import MASKED_EVENTS
 
 # Export-side reads (data subject access request).
@@ -124,13 +125,13 @@ async def export_memory_heads(
         where += " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
     rows = await pg.fetch(
         "SELECT org, namespace, agent, user_id, session_id, memory_id::text AS memory_id, "
-        "memory_key, version, row FROM loom.memory_current "
+        f"memory_key, version, row, {key_sql('c')} AS content_key FROM loom.memory_current c "
         f"WHERE {where} ORDER BY namespace, agent, memory_key LIMIT $3",
         *args,
     )
     out: list[MemoryExportRow] = []
     for r in rows:
-        head = r["row"]
+        head = open_row(r["row"], r["content_key"])
         times = {
             col: datetime.fromisoformat(head[col]) if head.get(col) else None for col in _PG_TIMES
         }

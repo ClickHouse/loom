@@ -22,7 +22,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from server.core import request_tail, request_work
+from server.core import request_tail, request_work, scan_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -525,7 +525,8 @@ async def search_sections(
         else await _prepare_knowledge(know_input, repo_namespace)
     )
 
-    with private_work() if plan.marked else nullcontext():
+    # Under the Postgres authority all the legs' reads count on one scan slot claim.
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(org):
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.

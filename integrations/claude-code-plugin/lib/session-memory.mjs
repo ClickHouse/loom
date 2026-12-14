@@ -208,12 +208,17 @@ export function changedFiles(cwd, since, edited = []) {
   return out;
 }
 
+/** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
+ *  passed to git: any other text could read as an option. */
+export const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
 /** One git call's stdout, asked without holding the process: the event's
  *  other scripts run in it, and one of them closes the run within a second.
- *  null when git fails or does not answer within `timeoutMs`. */
-export const gitBeside = (args, cwd, timeoutMs = 1000) =>
+ *  null when git fails, does not answer within `timeoutMs` or writes more
+ *  than `maxBuffer` bytes. */
+export const gitBeside = (args, cwd, { timeoutMs = 1000, maxBuffer = 1024 * 1024 } = {}) =>
   new Promise((done) => {
-    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer, windowsHide: true };
     execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));
   });
 

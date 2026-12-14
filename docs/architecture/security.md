@@ -619,6 +619,25 @@ middle entity of a path, through the body the suite sends as another tenant, so 
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
 
+### Confirming a marked section
+
+A confirm (`knowledge.update_metadata` `confirm`) closes a stale mark in the caller's
+name, so it needs more than writer on the document's namespace: the caller must read
+every repository of the mark's open parts (`authz.row_reach` with viewer on each trunk
+code namespace). A refusal answers 403 `cannot_read_change` and names no repository; a
+repository the registry does not know answers the same, so the refusal tells nothing of
+a repository the caller cannot see. A grant that could not be read answers 503 and writes
+nothing: an unverified refusal is never taken as a grant. An agent must say why in
+`note`.
+
+The close records the actor (`provenance.acting_actor`), its kind and the client
+channel. The channel is a label for people reading history, never an authority, and the
+transport decides it before the request does: `invocation.call_transport()` reads the
+binding `http_call` and `mcp_call` make around each call, so every MCP call records
+`mcp` whatever its `client_channel` states (the field is hidden from MCP tools), a call
+outside any request records `worker`, and only an HTTP call's stated `dashboard`, `cli`,
+`cli_unattended` or `http` is recorded as sent.
+
 ### Session reach
 
 Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`

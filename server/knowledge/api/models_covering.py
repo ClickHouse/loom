@@ -1,5 +1,6 @@
 """knowledge.covering's wire models: the document sections that describe a file or a
-symbol of a repository, nearest first."""
+symbol of a repository, nearest first, and the shapes the file hook serves them in
+(memory.for_file with `include_documents`)."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
+from server.knowledge.domain.mark_notes import WriteMode
 from server.knowledge.domain.text_owner import TextOwner
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -100,3 +102,127 @@ class KnowledgeCoveringOutput(BaseModel):
     total: int
     # The repository's check state: whether the marks follow its code.
     checked: CheckStateOut
+
+
+# ---- The file hook's shapes (memory.for_file with `include_documents`) ----
+
+
+class CheckoutLinesOut(BaseModel):
+    """What the hook may say of a marked repository section once it compares the
+    checkout's copy."""
+
+    # The mark's latest commit (40 hex): the checkout holds it when
+    # `git merge-base --is-ancestor <marking_commit> HEAD` succeeds.
+    marking_commit: str
+    # Names the section's text cites that no longer resolve on trunk.
+    gone_names: list[str] = Field(default_factory=list)
+    # The lines the hook chooses among, as it prints them: the checkout changes the
+    # section; it changes it but still names a gone name (by that name); it predates the
+    # commit that marked the section.
+    changes: str
+    still_names: dict[str, str] = Field(default_factory=dict)
+    predates: str
+
+
+class HookDocumentRow(CoveringRow):
+    """A covering row as the file hook prints it."""
+
+    # `  - <location> (<anchor>)`, naming the writer when an agent wrote the section.
+    line: str
+    # `  - <location>`: the line once the session's document budget is spent.
+    short_line: str
+    # The section's text whole, each line indented four spaces; '' unless it is the
+    # nearest row whose text holds no section with a demoting mark and it fits
+    # `document_token_budget`.
+    text: str = ""
+    # Printed above `text` when nearer sections are marked and this row's text is shown in
+    # their place: "(nearer sections are possibly stale; showing <location>)"; '' otherwise.
+    substituted: str = ""
+    # Who wrote the section's revision, and its source class.
+    author_kind: Literal["person", "agent", "worker"] = "person"
+    source_class: str = ""
+    # Where to read the section: the local file and heading for a repository document,
+    # else a knowledge.outline call.
+    pointer: str
+    # The mark's note for this reader, indented; '' when unmarked.
+    note: str = ""
+    # A repository document of the requested repository whose note words an open code
+    # mark: that mark's checkout lines (the section's own mark first).
+    checkout: CheckoutLinesOut | None = None
+    # A repository document of the requested repository (a file of the caller's
+    # checkout): its path from the repository root; '' otherwise.
+    local_path: str = ""
+
+
+class HookMarkRow(BaseModel):
+    """An open mark of the repository document read."""
+
+    location: str
+    section: str
+    section_path: list[str] = Field(default_factory=list)
+    section_ordinal: int = 1
+    # The section's current trunk hash (its parse record).
+    section_sha256: str
+    # `  - <location>: <note>`.
+    line: str
+    # `  - <location>`: the line once the session's document budget is spent.
+    short_line: str
+    mark: MarkOut
+    checkout: CheckoutLinesOut
+
+
+class AnchoredSection(BaseModel):
+    """A section that describes a symbol of the file read."""
+
+    namespace: str
+    source_uri: str
+    section: str
+    location: str
+    section_path: list[str] = Field(default_factory=list)
+    ordinal: int = 1
+    text_owner: TextOwner
+    mark: MarkOut | None = None
+    # How the reader changes the section's text.
+    write_mode: WriteMode
+    # The line before an edit of the symbol: `<location> describes <symbol> in this file`
+    # and what the change asks of the section.
+    edit_line: str
+    # `<location> describes <symbol> in this file.`
+    edit_line_short: str
+
+
+class AnchoredSymbol(BaseModel):
+    """A symbol of the file read that sections describe."""
+
+    # The name without its module part, as lines print it.
+    symbol: str
+    qualified_name: str
+    # The last component, which an edit's text is searched for.
+    name: str
+    # Its lines in the indexed blob.
+    start_line: int
+    end_line: int
+    # The indexed blob of the file and the commit it was parsed at.
+    blob_sha: str
+    indexed_commit: str
+    sections: list[AnchoredSection]
+
+
+class AnchoredMoreOut(BaseModel):
+    """The edit line's overflow: the call that lists every section."""
+
+    one: str  # for one more section
+    many: str  # for more, with the literal `{n}` for their number
+
+
+class RepositoryDocumentsOut(BaseModel):
+    """A repository whose own Markdown files are not documents."""
+
+    repo: str  # its trunk code namespace, as `--repo` takes it
+    repo_id: str  # 10 hex
+    state: Literal["off"]
+    can_enable: bool  # the caller administers the trunk code namespace
+    # What the person is told, the same for every client; holds no instruction to an agent.
+    notice: str
+    # For the agent alone, never relayed: only a person turns repository documents on.
+    agent_note: str

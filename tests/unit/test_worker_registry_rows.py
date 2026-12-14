@@ -10,12 +10,14 @@ boot fast and a disabled worker's optional dependencies optional.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -292,3 +294,90 @@ def test_a_spec_is_built_by_name_outside_its_mode(monkeypatch: pytest.MonkeyPatc
     spec = registry.worker_spec("pg_delivery")
     assert spec.name == "pg_delivery"
     assert registry.pass_deadline_seconds("pg_delivery") == spec.deadline_seconds()
+
+
+def _docstring(row: registry._Worker, shared: set[str]) -> str | None:
+    """The docstring a row's description is cut from: its module's, or its pass function's
+    for a row that shares its module and runs another function than `run_pass`."""
+    tree = ast.parse((ROOT / (row.module.replace(".", "/") + ".py")).read_text(encoding="utf-8"))
+    if row.module not in shared or row.pass_attr == "run_pass":
+        return ast.get_docstring(tree)
+    functions = (n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef))
+    return ast.get_docstring(next(n for n in functions if n.name == row.pass_attr))
+
+
+def test_every_worker_has_a_description_and_it_is_the_generators_sentence() -> None:
+    """Fails when a worker has no sentence, or when the registry cuts a docstring by
+    another rule than the documentation generator's: the status route and the workers
+    reference would then describe one worker in two ways."""
+    from scripts.codegen.page_summary import first_sentence
+
+    shared = {m for m, n in Counter(w.module for w in _ROWS).items() if n > 1}
+    described = registry.worker_descriptions()
+    assert list(described) == [w.name for w in _ROWS]
+    cut = 0
+    for row in _ROWS:
+        text = described[row.name]
+        assert text and "\n" not in text and len(text) <= 200, row.name
+        assert text == first_sentence(_docstring(row, shared)), row.name
+        cut += text.endswith("…")
+    # Both the sentence end and the cut at 200 characters are exercised.
+    assert 0 < cut < len(_ROWS)
+
+
+def test_two_rows_of_one_module_have_their_own_descriptions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the second row of a module answers the first row's sentence, or when a
+    pass function the file does not define raises instead of giving no description."""
+    from scripts.codegen.page_summary import first_sentence
+
+    described = registry.worker_descriptions()
+    follow, reconcile = _row("code_doc_anchors"), _row("code_doc_anchors_reconcile")
+    assert follow.module == reconcile.module
+    assert described[follow.name] != described[reconcile.name]
+    assert described[reconcile.name] == first_sentence(_docstring(reconcile, {reconcile.module}))
+    # A module one row runs is described by its docstring, whatever its pass is named.
+    sweep = _row("oauth_signin_state_sweep")
+    assert sweep.pass_attr != "run_pass"
+    assert described[sweep.name] == first_sentence(_docstring(sweep, set()))
+    rows = (
+        registry._Worker("first", follow.module, None, 60),
+        registry._Worker("second", follow.module, None, 60, pass_attr="no_such_pass"),
+    )
+    monkeypatch.setattr(registry, "_WORKERS", rows)
+    assert registry.worker_descriptions() == {"first": described[follow.name], "second": ""}
+
+
+def test_reading_descriptions_imports_no_worker() -> None:
+    """Fails when describing the workers imports one: the status read would then load a
+    switched-off worker's optional dependencies. A fresh interpreter, so a module another
+    test imported cannot mask the import."""
+    probe = """
+import json, sys
+from server.workers import registry
+before = set(sys.modules)
+described = registry.worker_descriptions()
+imported = set(sys.modules) - before
+print(json.dumps({
+    "described": len(described),
+    "imported": sorted(w.module for w in registry._WORKERS if w.module in imported),
+    "preloaded": sorted(w.module for w in registry._WORKERS if w.module in before),
+}))
+"""
+    env = {"PATH": os.environ.get("PATH", ""), "LOOM_ENV_FILE": "", "PYTHONPATH": str(ROOT)}
+    out = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, env=env, cwd=ROOT, timeout=60
+    )
+    assert out.returncode == 0, out.stderr[-2000:]
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got == {"described": len(_ROWS), "imported": [], "preloaded": []}
+
+
+def test_a_worker_without_a_readable_docstring_has_no_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row whose module has no source file raises, or answers text."""
+    rows = (registry._Worker("gone", "server.workers.no_such_module", None, 60),)
+    monkeypatch.setattr(registry, "_WORKERS", rows)
+    assert registry.worker_descriptions() == {"gone": ""}

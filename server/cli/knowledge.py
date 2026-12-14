@@ -6,7 +6,7 @@ migrate-originals`: the originals held in ClickHouse moved to the document bucke
 server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
 document vector search method over a running server
 (server/cli/knowledge_vector_search.py). `loom knowledge schema-checks`: a namespace's
-schema checks listed and run over a running server
+schema checks listed, run, read, attached and detached over a running server
 (server/cli/knowledge_schema_checks.py). `loom knowledge query-history`: a namespace's
 registered ClickHouse sources over a running server
 (server/cli/knowledge_query_history.py)."""

@@ -191,6 +191,7 @@ that moves it.
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none with rows is dropped                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: a writer's vectors for one version until a send publishes them; written by no build yet                                                                                                                                                                                                                                                                                       |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity; written by no build yet                                                                                                                                                                                                                                                                             |
+| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                          |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
 | `loom.namespace_write_stamps`           | `(org, namespace)`                                         | when the namespace last received ClickHouse rows, on the Postgres clock, only raised ([search](#search))                                                                                                                                                                                                                                                                                |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
@@ -433,6 +434,41 @@ not hold its namespace in use. A redaction scrubs the same versions in the journ
 payloads as in the revisions, and deletes the staged vectors of every version it scrubs,
 in its transaction ([redaction](#redaction)). An org's deletion walks each table, and a
 cell's org triggers guard the journal through its parent ([cells](cells.md)).
+
+### Content keys
+
+A stored memory row, a head's, a revision's or a journal payload's, holds its content
+either plain or sealed. A sealed row keeps its metadata plain and replaces the fields a
+redaction clears (`value`, `value_json`, `evidence`, `rejection_reason`, `entities`,
+`concepts`) with `enc`, their JSON as AES-256-GCM ciphertext, and `value_len`, the
+longer of `value` and `value_json` in characters, for the head filter on
+`max_value_chars`, which runs in SQL. The key is one random 32-byte row of
+`loom.content_keys` per memory in its namespace (`key_id` is the `memory_id`): a
+namespace restored from another's snapshot keeps the memory ids, and its rows are sealed
+under its own keys. The table is hash-partitioned by `org` into 64, so an org's keys
+share one partition.
+
+Every reader of a stored row selects the row's key beside it, in the same statement, and
+opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
+without its key fails the read. A row lock that waited on a commit returns the row that
+commit wrote, while the key subquery still reads the statement's snapshot, taken before
+the commit inserted the key: a read that locks heads selects again, under the lock, the
+key of each sealed head that came back without one (`pg_memory._with_keys`). A statement
+that reads content in SQL reads it from a plain row only and takes a sealed row whole to
+open it: the length filter reads `value_len`, a guidance read takes a sealed procedure's
+whole body, and a redaction removes the ciphertext as it clears the fields. The delivery
+claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
+
+An erasure page deletes, in its transaction and after its rows, the key of each of its
+memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
+the rows of a memory's other identities, and their key with them. The deleted key stays in
+its partition's dead row until the partition is rewritten, and in the base backups and WAL
+archived before then: the ciphertext left in freed pages, the WAL and base backups is
+unreadable once that rewrite has run and those backups and WAL have expired. An org's
+deletion deletes its keys after every table a sealed row lives in.
+
+No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
+the erasure come first. Knowledge payloads and replay answers are not sealed yet.
 
 ### Rejected layouts
 
@@ -1361,9 +1397,10 @@ from, so an admission that captured the old one checks the gap again, and a reda
 waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
 staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
-and reads the latest lease among the deliveries it removed. Only the last page marks the
-saga's step, so a restore to a point between pages runs the step again. Between pages, a
-head read can find part of the scope removed and part still served.
+then the [content key](#content-keys) of each of its memories that no head or revision
+holds any more, and reads the latest lease among the deliveries it removed. Only the last
+page marks the saga's step, so a restore to a point between pages runs the step again.
+Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on
 the server within a transit allowance of the lease's end (a later one is refused,

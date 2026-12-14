@@ -118,7 +118,7 @@ test("no team namespace: the body names only the caller's namespace; no answer i
     repoIds,
     post: async () => ({ total: 0, rendered: "" }),
   });
-  assert.deepEqual(empty, { rendered: "", rows: [] });
+  assert.deepEqual({ rendered: empty.rendered, rows: empty.rows }, { rendered: "", rows: [] });
 });
 
 test("resolveIndexedRepo caches the repository's primary namespace", async () => {
