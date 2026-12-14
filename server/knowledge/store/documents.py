@@ -76,6 +76,7 @@ class DocumentRow(BaseModel):
     # A mirrored document's permission list (`domain.access_list`); "" elsewhere. No read
     # op returns it.
     access_json: str = ""
+    auto_anchors_off: int = 0  # 1: automatic anchors are off for this document
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -110,6 +111,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         coverage=row.get("coverage") or "",
         ingestion_id=row.get("ingestion_id") or "",
         access_json=row.get("access_json") or "",
+        auto_anchors_off=int(row.get("auto_anchors_off") or 0),
     )
 
 
@@ -172,7 +174,12 @@ async def revision_by_ingestion(
 LIVE_ORIGINAL_SQL = "blob_path != '' AND superseded_at IS NULL AND blob_erased_at IS NULL"
 
 # The columns of a row whose original the sweep took: a restore or a move writes them.
-NO_ORIGINAL = {"blob_path": "", "blob_size": 0, "blob_content_type": "", "original_filename": ""}
+NO_ORIGINAL: dict[str, Any] = {
+    "blob_path": "",
+    "blob_size": 0,
+    "blob_content_type": "",
+    "original_filename": "",
+}
 
 
 def serves_original(row: DocumentRow | None) -> bool:
@@ -417,7 +424,7 @@ async def _read(
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
-               ingestion_id, access_json"""
+               ingestion_id, access_json, auto_anchors_off"""
     )
     return await ch.query_all(
         f"""
@@ -1129,12 +1136,16 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "coverage",
     "ingestion_id",
     "access_json",
+    "auto_anchors_off",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
 # What a rewrite takes from the row it read: not the hash, which is recomputed, nor the
 # permission list, which only the owning source's turn writes.
 _CARRIED = tuple(c for c in DOCUMENT_COLUMNS if c not in ("content_sha256", "access_json"))
+# Columns a person or an agent set on purpose, which no text write, mirror pass or sync
+# resets: every write takes them from the row it replaces.
+STICKY_COLUMNS: tuple[str, ...] = ("auto_anchors_off",)
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -1175,6 +1186,7 @@ class DocumentInsertRow(TypedDict):
     coverage: str
     ingestion_id: str
     access_json: str
+    auto_anchors_off: int
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1200,15 +1212,38 @@ def version_past(version: int = 0) -> int:
     return max(time.time_ns(), version + 1)
 
 
-def build_document_row(existing: DocumentRow | None = None, /, **fields: Any) -> DocumentInsertRow:
+class _Unset:
+    """`build_document_row`'s `prior` when the caller named none."""
+
+
+_UNSET = _Unset()
+
+
+def carry_sticky(prior: DocumentRow | None, row: dict[str, Any]) -> dict[str, Any]:
+    """`row` with every sticky column taken from `prior`, the row it replaces (the
+    defaults for a new address)."""
+    if prior is not None:
+        row.update({c: getattr(prior, c) for c in STICKY_COLUMNS})
+    return row
+
+
+def build_document_row(
+    existing: DocumentRow | None = None,
+    /,
+    *,
+    prior: DocumentRow | None | _Unset = _UNSET,
+    **fields: Any,
+) -> DocumentInsertRow:
     """The one way to build a loom.documents row for insert.
 
     loom.documents is ReplacingMergeTree(version): a version row that omits a
     column resets it for every FINAL reader. The row starts from the schema
     defaults, then takes the columns of `existing` in `_CARRIED` (carry-forward),
-    then `fields`. `content_sha256` is not settable: it is recomputed from the
-    row's final title + content, the hash knowledge.add / upsert dedup on. A tombstone
-    takes no permission list: one passed `access_json` is refused.
+    then `fields`. A row built without `existing` is a text write over `prior`, the
+    row it replaces (None for a new address), whose sticky columns it keeps.
+    `content_sha256` is not settable: it is recomputed from the row's final title +
+    content, the hash knowledge.add / upsert dedup on. A tombstone takes no permission
+    list: one passed `access_json` is refused.
     """
     unknown = set(fields) - (set(DOCUMENT_COLUMNS) - {"content_sha256"})
     if unknown:
@@ -1238,9 +1273,14 @@ def build_document_row(existing: DocumentRow | None = None, /, **fields: Any) ->
         "coverage": "",
         "ingestion_id": "",
         "access_json": "",
+        "auto_anchors_off": 0,
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})
+    elif isinstance(prior, _Unset):
+        raise TypeError("a text write names the row it replaces; prior=None for a new address")
+    else:
+        carry_sticky(prior, row)
     row.update(fields)
     if row["superseded_at"] is not None and row["access_json"]:
         raise ValueError("build_document_row: a tombstone carries no permission list")
@@ -1547,12 +1587,13 @@ class ReconcileRow(TypedDict):
     tags: list[str]
     actor: str
     superseded_at: datetime | None
+    auto_anchors_off: int
     content_bytes: int
 
 
 _RECONCILE_COLUMNS = (
     "namespace, source_uri, version, revision, content_sha256, tags, actor, superseded_at,"
-    " content.size AS content_bytes"
+    " auto_anchors_off, content.size AS content_bytes"
 )
 
 
@@ -1584,6 +1625,37 @@ async def reconcile_page(
         },
     )
     return [cast(ReconcileRow, r) for r in rows]
+
+
+async def retag_candidates(
+    org: str,
+    namespace: str,
+    *,
+    tag: str,
+    actor: str,
+    repo_tags: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """Up to `limit` addresses of the namespace's live documents tagged `tag` and written
+    by `actor` whose `repo:` tags are not `repo_tags`: candidates a caller re-reads under
+    each document's claim."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND superseded_at IS NULL AND has(tags, {tag:String})"
+        " AND actor = {actor:String}"
+        " AND arraySort(arrayFilter(t -> startsWith(t, 'repo:'), tags)) != {want:Array(String)}"
+        " ORDER BY source_uri LIMIT {n:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "tag": tag,
+            "actor": actor,
+            "want": sorted(repo_tags),
+            "n": int(limit),
+        },
+    )
+    return [str(r["source_uri"]) for r in rows]
 
 
 async def reconcile_rows(

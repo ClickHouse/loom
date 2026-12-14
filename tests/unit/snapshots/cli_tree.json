@@ -4184,6 +4184,322 @@
               }
              ]
             },
+            "inspect": {
+             "prog": "loom knowledge source inspect",
+             "usage": null,
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items, its documents and its exclusion list (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source_inspect:_cmd_inspect"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "name",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "check": {
+             "prog": "loom knowledge source check",
+             "usage": null,
+             "description": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_source_inspect:_cmd_check"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "name",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source's documents live in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--name"
+               ],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
             "add": {
              "prog": "loom knowledge source add",
              "usage": null,
@@ -5411,7 +5727,7 @@
             "exclude": {
              "prog": "loom knowledge source exclude",
              "usage": null,
-             "description": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "description": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -8348,6 +8664,8 @@
            },
            "aliases_of": {
             "list": "loom knowledge source list",
+            "inspect": "loom knowledge source inspect",
+            "check": "loom knowledge source check",
             "add": "loom knowledge source add",
             "update": "loom knowledge source update",
             "sync-now": "loom knowledge source sync-now",
@@ -8376,6 +8694,16 @@
              "metavar": "list"
             },
             {
+             "dest": "inspect",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items, its documents and its exclusion list (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "metavar": "inspect"
+            },
+            {
+             "dest": "check",
+             "help": "Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). Exit 0 only when the source was reached: 1 when it was not, or when the server refused or did not answer; 2 when the command line is wrong.",
+             "metavar": "check"
+            },
+            {
              "dest": "add",
              "help": "Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
              "metavar": "add"
@@ -8402,7 +8730,7 @@
             },
             {
              "dest": "exclude",
-             "help": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "help": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect` and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
              "metavar": "exclude"
             },
             {

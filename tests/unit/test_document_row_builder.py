@@ -55,7 +55,7 @@ def _doc(**over: Any) -> DocumentRow:
 
 def test_builder_keys_are_the_schema_columns_a_writer_carries() -> None:
     row = documents_repo.build_document_row(
-        org="o", namespace="n", source_uri="u", content="c", version=1
+        prior=None, org="o", namespace="n", source_uri="u", content="c", version=1
     )
     # `ch.insert` sets the retention stamps on every row (`server/core/retention_stamps.py`).
     carried = [c for c in column_names("documents", materialized=False) if c not in STAMP_COLUMNS]

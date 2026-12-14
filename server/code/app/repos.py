@@ -345,6 +345,9 @@ def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
         count=was.count,
         head=was.head,
         left_out=was.left_out,
+        auto_anchors=options.auto_anchors,
+        auto_anchor_exclude=list(options.auto_anchor_exclude),
+        body_marks=options.body_marks,
     )
 
 

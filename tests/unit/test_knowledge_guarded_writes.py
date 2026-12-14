@@ -428,6 +428,20 @@ def test_guarded_update_metadata(store: _Claimed) -> None:
     assert store.documents[URI].title == "New"
 
 
+def test_a_settled_update_metadata_echoes_the_documents_automatic_anchors(
+    store: _Claimed,
+) -> None:
+    """Fails when an answer that stored nothing says automatic anchors are on for a
+    document whose own switch turned them off."""
+    store.documents[URI] = store.documents[URI].model_copy(update={"auto_anchors_off": 1})
+    stale = _metadata(title="New", expected_revision=3)
+    same = _metadata(title="T", expected_revision=3)
+    assert [(a.outcome, a.auto_anchors) for a in (stale, same)] == [
+        ("conflict", False),
+        ("unchanged", False),
+    ]
+
+
 @pytest.mark.parametrize("ingested", [False, True])
 @pytest.mark.parametrize("guarded", [True, False])
 def test_guarded_update_metadata_postgres_head_moved(

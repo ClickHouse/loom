@@ -2,11 +2,12 @@
 `knowledge.upsert`, each `knowledge.bulk_add` entry and `knowledge.ingest` store the two
 fields in the document's metadata, a write that omits one stores a document with none,
 `knowledge.update_metadata` keeps both, and a source's own sync writes its item's link
-and change time through the same fields."""
+and change time through the same fields and tags its documents with its repository."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -317,6 +318,34 @@ def test_a_native_source_document_carries_its_link_and_date(
     # A copy whose turn names the link itself keeps the one it named.
     named = _synced(monkeypatch, opaque, extra_metadata={"source_link": ""})
     assert named["source_link"] == ""
+
+
+@pytest.mark.parametrize(
+    ("trunk", "repo", "tagged"),
+    [
+        ("repo:trunk00001", "abcdef0123", ["repo:trunk00001"]),  # its trunk's tag wins
+        ("", "abcdef0123", ["repo:abcdef0123"]),
+        ("", "", []),
+    ],
+)
+def test_a_source_document_carries_its_trunks_repository_tag_else_its_repo_settings(
+    monkeypatch: pytest.MonkeyPatch, trunk: str, repo: str, tagged: list[str]
+) -> None:
+    store = _Store(monkeypatch)
+
+    async def free(_src: KnowledgeSource, _uri: str) -> bool:
+        return True
+
+    monkeypatch.setattr(source_sync, "_may_write", free)
+    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: trunk)
+    src = dataclasses.replace(_source(), repo=repo)
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            source_sync.write_document(
+                src, {"id": "file-1", "name": "Plan"}, "doc-a", "body", ingested_format="markdown"
+            )
+        )
+    assert store.documents[-1]["tags"] == ["source-kind:design_doc", *tagged, "source:decks"]
 
 
 def test_an_erased_documents_write_requests_an_index_reset(

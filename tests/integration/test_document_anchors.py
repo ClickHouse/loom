@@ -113,11 +113,11 @@ async def test_a_write_records_its_sections_and_anchors(
         "content_sha256": doc["content_sha256"],
         "parse_version": PARSE_VERSION,
         "rules_digest": AnchorRules().digest(),
-        "inputs_sha256": row_inputs([f"repo:{REPO}"]),
+        "inputs_sha256": row_inputs([f"repo:{REPO}"], 0),
         "repo_ids": [REPO],
         "scope_via": "tag",
         "scope_ref": "",
-        "auto_anchors": 0,
+        "auto_anchors": 0,  # on, but no index of the scope was read: none found yet
         "sections": [c._asdict() for c in to_record(sections)],
         "properties": {"owner": "ada"},
         "properties_skipped": [],
@@ -193,7 +193,8 @@ async def test_a_write_records_its_sections_and_anchors(
     )
     assert (served["code_details"], served["path"], served["name"]) == (False, "", "")
     assert [a["declared"] for a in outline["document_anchors"]] == ["src/billing.py"]
-    assert outline["document_anchors"][0]["coverage_only"] == "file_no_names"
+    # no configured repository the caller reads: automatic anchors read as off
+    assert outline["document_anchors"][0]["coverage_only"] == "auto_off"
     assert outline["anchor_warnings"] == [NEGATION, UNKNOWN]
     assert (outline["scope_via"], outline["repositories"], outline["anchors_current"]) == (
         "tag",
@@ -622,6 +623,7 @@ async def test_frontmatter_keys_and_inline_markers_resolve_at_the_indexed_head(
     assert set(rows) == {"src/billing.py", "src/**/*.py", "#Invoice", "src/gone.py"} | {
         "src/billing.py#charge",
         "#nowhere",
+        "total",  # written as code in a section: an automatic anchor
     }
     for r in rows.values():
         assert (r["repo_id"], r["checked_commit"], r["resolvable"]) == (indexed.rid, head, 1)
@@ -668,7 +670,7 @@ async def test_frontmatter_keys_and_inline_markers_resolve_at_the_indexed_head(
         glob.re2,
         glob.rank,
     )
-    assert {r["channel"] for r in rows.values()} == {"frontmatter", "inline"}
+    assert {r["channel"] for r in rows.values()} == {"frontmatter", "inline", "automatic"}
     assert rows["src/**/*.py"]["declared_in"] == "globs"
 
 
