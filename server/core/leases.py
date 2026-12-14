@@ -12,7 +12,7 @@ arbitration without one.
 Expiry is judged on the ClickHouse server's clock. A holder renews every sixth of
 the TTL (a twelfth after a failed renewal), gives each attempt at most a twelfth of
 the TTL, and counts the lease lost half the TTL after the last renewal it saw land,
-before another process can take it over. There are no fencing tokens: a statement
+before another process can take it over. A key has no fencing token: a statement
 already sent still lands.
 
 `cluster_lease` holds a name for a block and cancels the block once the lease is
@@ -22,6 +22,12 @@ code's "not consumed yet") runs under it, so two replicas inside ClickHouse's
 visibility lag cannot both pass the check. The boot migrator and the
 supervisor's lease thread block, and use `server.core.schema.migrate_lease`, which
 runs the same statements on a synchronous client.
+
+In Postgres mode a caller that asks for a row (`take(row=True)`, and `cluster_lease`,
+`cluster_leases` and `holding` with it) holds a `RowLease`: one row of `loom.leases`
+with a fencing token from the `loom.lease_tokens` sequence, judged on the Postgres clock
+with the same renewal and loss timing. ClickHouse-only takes the KeeperMap key whatever
+the caller asks for.
 """
 
 from __future__ import annotations
@@ -39,6 +45,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import pg
 from server.core.background import TaskSet
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
@@ -227,6 +234,8 @@ class Lease:
         self.may_take_over = may_take_over
         self.expect_free = expect_free
         self.lost = False
+        # A row lease's fencing token (`RowLease`); a KeeperMap key has none.
+        self.token: int | None = None
         # Who held the key when the last attempt that failed read it.
         self.blocker: str | None = None
         # When the last attempt or renewal that landed was sent (monotonic).
@@ -404,6 +413,102 @@ class Lease:
         return await self._holder_row() == (self.holder, False)
 
 
+# -- Lease rows (Postgres mode) --------------------------------------------------------
+
+# A take is one upsert on the Postgres clock: the row is inserted, or replaces one past its
+# expiry, with a token drawn inside the statement, so tokens grow in the order takes land
+# and no two takes share one. The holder beside it is the statement snapshot's: the previous
+# holder of a row taken over, or who keeps a row the take found live (None when that row is
+# newer than the snapshot).
+ROW_TAKE = """
+WITH taken AS (
+    INSERT INTO loom.leases AS l (name, holder, token, acquired_at, renewed_at, ttl_s)
+    VALUES ($1, $2, nextval('loom.lease_tokens'), now(), now(), $3)
+    ON CONFLICT (name) DO UPDATE
+    SET holder = excluded.holder, token = excluded.token, acquired_at = excluded.acquired_at,
+        renewed_at = excluded.renewed_at, ttl_s = excluded.ttl_s
+    WHERE l.renewed_at + make_interval(secs => l.ttl_s) < now()
+    RETURNING token
+)
+SELECT (SELECT token FROM taken) AS token,
+       (SELECT holder FROM loom.leases WHERE name = $1) AS holder
+"""
+# A renewal keeps the token, and finds nothing once the row holds another holder or token,
+# or is gone: the lease is lost.
+ROW_RENEW = (
+    "UPDATE loom.leases SET renewed_at = now() "
+    "WHERE name = $1 AND holder = $2 AND token = $3 RETURNING token"
+)
+ROW_RELEASE = "DELETE FROM loom.leases WHERE name = $1 AND holder = $2 AND token = $3"
+# Rows an hour past their expiry, left by a holder that died before its release.
+ROW_SWEEP = (
+    "DELETE FROM loom.leases "
+    "WHERE renewed_at + make_interval(secs => ttl_s) < now() - interval '1 hour'"
+)
+# After a Postgres restore the sequence starts again at the microseconds since the epoch, or
+# where it is when that is higher: above every token drawn before the restore, which a
+# restored sequence may have gone back below, while takes draw fewer than one a microsecond.
+ROW_TOKENS_PAST_RESTORE = (
+    "SELECT setval('loom.lease_tokens', GREATEST(last_value, "
+    "(extract(epoch FROM clock_timestamp()) * 1000000)::bigint)) FROM loom.lease_tokens"
+)
+
+
+class RowLease(Lease):
+    """A lease as a row of `loom.leases`, in Postgres mode, with the fencing token its take
+    drew (`token`): a later holder of any name has a larger one. A renewal keeps the token;
+    a release deletes the row only while it holds this holder and token. A take whose
+    answer was lost does not know its token, so a row it may have written stays until its
+    TTL."""
+
+    async def attempt(self) -> bool:
+        sent = time.monotonic()
+        row = await pg.fetchrow(ROW_TAKE, self.name, self.holder, self.ttl_s)
+        if row["token"] is None:
+            self.blocker = row["holder"]
+            return False
+        if row["holder"] is not None:
+            log.info(
+                "lease %s: took over from %s (stopped renewing)",
+                log_value(self.name),
+                log_value(row["holder"]),
+            )
+        self.token = int(row["token"])
+        self._sent = True
+        self._renewed = sent
+        return True
+
+    async def renew(self) -> bool:
+        sent = time.monotonic()
+        ours = await pg.fetchrow(ROW_RENEW, self.name, self.holder, self.token) is not None
+        if ours:
+            self._renewed = sent
+        return ours
+
+    async def release(self) -> None:
+        if self._renewer is not None:
+            self._renewer.cancel()
+        if not self._sent:
+            return
+        try:
+            await pg.execute(ROW_RELEASE, self.name, self.holder, self.token)
+            self._sent = False
+        except Exception as e:  # noqa: BLE001 — the row expires by its TTL
+            log.warning(
+                "lease %s: release failed (%s); it expires by its TTL",
+                log_value(self.name),
+                log_value(e),
+            )
+
+
+async def forget_rows_after_restore() -> None:
+    """After a Postgres restore, with every process stopped: no lease row is held, and
+    every token drawn from now on is larger than any drawn before the restore."""
+    async with pg.transaction() as conn:
+        await conn.execute("DELETE FROM loom.leases")
+        await conn.execute(ROW_TOKENS_PAST_RESTORE)
+
+
 async def take(
     name: str,
     *,
@@ -419,25 +524,32 @@ async def take(
     raise_busy: bool = False,
     on_wait: Callable[[str], None] | None = None,
     jitter: bool = False,
+    row: bool = False,
 ) -> Lease | None:
     """The lease on `name`, or None while another holder keeps it past `wait_s`
     (`raise_busy`: LeaseBusy naming the holder the last attempt read). `renew` keeps it
     renewed until `release`. `on_wait` hears each new holder an attempt finds, once;
     it must not raise. Each pause between attempts grows from `poll_s` by half up to
-    `poll_max_s`; `jitter` draws it from its upper half. Raises LeaseUnavailable when
-    the store cannot answer."""
+    `poll_max_s`; `jitter` draws it from its upper half. `row`: in Postgres mode a
+    `RowLease`, whose take cannot ask `may_take_over`. Raises LeaseUnavailable when the
+    store cannot answer."""
+    if row and may_take_over is not None:
+        raise ValueError("a row lease takes an expired row over in one statement")
     until = time.monotonic() + wait_s
     lease: Lease | None = None
     announced: str | None = None
     try:
-        lease = Lease(
-            name,
-            ttl_s=ttl_s,
-            ch=ch,
-            holder=holder,
-            may_take_over=may_take_over,
-            expect_free=expect_free,
-        )
+        if row and pg.enabled():
+            lease = RowLease(name, ttl_s=ttl_s, holder=holder)
+        else:
+            lease = Lease(
+                name,
+                ttl_s=ttl_s,
+                ch=ch,
+                holder=holder,
+                may_take_over=may_take_over,
+                expect_free=expect_free,
+            )
         # No attempt starts after the wait, however late we woke; 0 is one attempt.
         won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
         while not won:
@@ -651,18 +763,19 @@ async def holding(
     wait_s: float = 0.0,
     ch: Any = None,
     settle_writes: bool = False,
+    row: bool = False,
 ) -> AsyncIterator[bool]:
     """Claim `name` for the block, waiting up to `wait_s`: yields True when this
     caller has it, False when another holder keeps it. LeaseUnavailable when the
     store cannot answer, ClaimExpired when a held block runs past `_WORK_SHARE` of
-    the TTL.
+    the TTL. `row` as for `take`.
 
     With `settle_writes`, every INSERT must end before the claim's server-side TTL, and
     an unanswered fenced write keeps the key until safe expiry: a client cancellation or
     lost reply cannot release it early, so the next holder cannot scrub raw history
     before an older send has ended.
     """
-    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch)
+    lease = await take(name, ttl_s=ttl_s, wait_s=wait_s, ch=ch, row=row)
     if lease is None:
         yield False
         return
@@ -1107,13 +1220,16 @@ DEAD_KEYS = {
 
 
 async def sweep_dead_keys(ch: Any = None) -> int:
-    """Delete the dead keys of every KeeperMap table in `DEAD_KEYS`; the number of
-    tables swept. A key written meanwhile fails the delete ("Bad version"): the next
-    sweep retries."""
+    """Delete the dead keys of every KeeperMap table in `DEAD_KEYS`, and in Postgres mode
+    the dead lease rows (`ROW_SWEEP`); the number of tables swept. A key written meanwhile
+    fails the delete ("Bad version"): the next sweep retries."""
     ch = _client(ch)
     for sql in DEAD_KEYS.values():
         await ch.execute(sql)
-    return len(DEAD_KEYS)
+    if not pg.enabled():
+        return len(DEAD_KEYS)
+    await pg.execute(ROW_SWEEP)
+    return len(DEAD_KEYS) + 1
 
 
 __all__ = [
@@ -1125,9 +1241,11 @@ __all__ = [
     "LeaseLeftToExpire",
     "LeaseLost",
     "LeaseUnavailable",
+    "RowLease",
     "SlotGroup",
     "cluster_lease",
     "default_holder",
+    "forget_rows_after_restore",
     "has_live_holder",
     "held_by",
     "holding",

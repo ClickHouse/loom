@@ -255,9 +255,21 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if apply and restored == "postgres":
+            await _forget_leases(steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
+
+
+async def _forget_leases(steps: list[StepTime]) -> None:
+    """A Postgres restore starts with no lease held, and no token drawn after it may equal
+    one drawn before it, which the restored sequence can have gone back below."""
+    from server.core import leases
+
+    with _timed(steps, "leases"):
+        await leases.forget_rows_after_restore()
+    print("lease rows: emptied; tokens continue above any drawn before the restore")
 
 
 async def _reconcile(

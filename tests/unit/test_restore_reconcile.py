@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.cli import restore as cli_restore
+from server.core import leases
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
@@ -516,6 +517,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "publish_held", taking(6, 2))
     monkeypatch.setattr(knowledge_reconcile, "publish_held", taking(0, 1))
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
+    monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -558,7 +560,15 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
         (
             "postgres",
             True,
-            ["list", "source_cleanup", "refusals", "erasures", "open_erasures", "redactions"],
+            [
+                "leases",
+                "list",
+                "source_cleanup",
+                "refusals",
+                "erasures",
+                "open_erasures",
+                "redactions",
+            ],
         ),
         ("clickhouse", False, ["list", "source_cleanup"]),
         ("postgres", False, ["list", "source_cleanup"]),
@@ -590,7 +600,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
     )
     assert rc == 1
-    assert [step.step for step in steps] == ["list", "source_cleanup"]
+    assert [step.step for step in steps] == ["leases", "list", "source_cleanup"]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
 
 
