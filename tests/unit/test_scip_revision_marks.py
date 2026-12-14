@@ -149,6 +149,27 @@ async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("unproven", [False, True], ids=["native", "uploaded-batch"])
+async def test_a_failed_read_of_a_mirror_that_holds_the_commit_marks_only_for_a_batch(
+    history: dict[str, Any], monkeypatch: pytest.MonkeyPatch, unproven: bool
+) -> None:
+    """The mirror holds the build's commit, but the read of the rows against it fails: a
+    native pass's check leaves the rows to their age, and an uploaded batch's marks each
+    one indexed at another commit, as where the mirror lacks the commit."""
+    c, blobs = history["commits"], history["blobs"]
+    cfg = repo_config(org="o", namespace="n", git_dir=history["git_dir"])
+    monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
+
+    async def failed(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(scip_delta, "_untied", failed)
+    repo = _Marks({}, {"a.go": (c["b"], blobs[("b", "a.go")])})
+    got = await scip_delta.uncovered_of(repo, "o", "n", c["a"], ["a.go"], unproven=unproven)  # type: ignore[arg-type]
+    assert got == ({"a.go"} if unproven else set())
+
+
+@pytest.mark.asyncio
 async def test_a_failed_mirror_read_ties_no_row(history: dict[str, Any]) -> None:
     c, blobs = history["commits"], history["blobs"]
     revisions = {"a.go": (c["b"], blobs[("b", "a.go")])}

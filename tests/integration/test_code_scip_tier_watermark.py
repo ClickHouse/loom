@@ -878,10 +878,11 @@ async def test_a_file_a_batch_lists_stays_stale_when_no_mirror_here_ties_its_lat
     """The entry is mirrored, but not on the host that applies the batches. The fast tier
     wrote `path` at `3`, from a host whose mirror is ahead, before or after a batch of `1`
     moved the watermark, and `same` at `2` after it; `old` still holds its row of `1`. A
-    batch of `2` lists all three. Nothing here can read `3` against `2`, so `path` keeps
-    reading stale: the move that first read its row marked it, and the later apply keeps
-    the mark. `same`, indexed at the batch's commit, reads current, and so does `old`,
-    which the move of `1` tied to its commit."""
+    batch of `2` lists all three. Nothing here can read `3` or `1` against `2`, so `path`
+    reads stale, marked at `2` by the batch's apply (a row older than the watermark) or
+    its move, and so does `old`, whose bytes `2` may have changed: a later move on a host
+    whose mirror holds `2` ends that mark. `same`, indexed at the batch's commit, reads
+    current."""
     path, same, old = (GO_A, GO_B, "c/z.go") if tier == "go" else (TS, "web/b.ts", "web/c.ts")
     org, ns = unique_org(f"scip-{tier}-no-mirror"), f"code-{tier}-no-mirror"
     _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
@@ -897,9 +898,33 @@ async def test_a_file_a_batch_lists_stays_stale_when_no_mirror_here_ties_its_lat
     await _upload(repo, org, ns, C2, path, same, old, producer=tier)
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await repo.get_state(org, ns, scip_apply.watermark_key_for(tier)) == C2
-    assert await repo.scip_stale_paths(org, ns, [path, same, old]) == {path}
-    first = C1 if written == 150 else C2  # the commit of the move that read the row
-    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{first}") == {path}
+    assert await repo.scip_stale_paths(org, ns, [path, same, old]) == {path, old}
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{C2}") == {path, old}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_late_batch_where_no_mirror_holds_its_commit_leaves_a_tied_row_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+) -> None:
+    """A batch of `2` tied `path`'s row, indexed at `2`, to its commit when it moved the
+    watermark. A delayed batch of `1` lists the file and applies on a host that cannot
+    read `1` in the entry's mirror: the row, older than the watermark, is its apply's to
+    check, and nothing there ties it to `1`, so the file reads stale, marked at `1`,
+    instead of current with the edges of `1`."""
+    path = GO_A if tier == "go" else TS
+    org, ns = unique_org(f"scip-{tier}-late-no-mirror"), f"code-{tier}-late-no-mirror"
+    _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180), C2)
+    await _upload(repo, org, ns, C2, path, producer=tier)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.scip_stale_paths(org, ns, [path]) == set()
+    await _upload(repo, org, ns, C1, path, producer=tier)  # the late batch
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, scip_apply.watermark_key_for(tier)) == C1
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{C1}") == {path}
 
 
 @pytest.mark.asyncio

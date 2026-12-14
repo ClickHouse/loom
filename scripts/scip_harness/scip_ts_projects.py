@@ -308,25 +308,28 @@ def _manifest(package: Path) -> dict[str, Any]:
 def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
     """The files the `exports` of the package in `package` maps `subpath` to, under every
     condition: TypeScript picks one by the conditions it resolves with, and any of them
-    can be the config the entry names. A `*` pattern stands for the rest of the subpath."""
+    can be the config the entry names. A key that names the subpath wins, then the `*`
+    pattern with the longest part before the star, which stands for the rest of it."""
     key = f"./{subpath}" if subpath else "."
     if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
         exports = {".": exports}  # a target, or the conditions of the package's root
     entry, star = exports.get(key), ""
-    if entry is None:
-        for pattern, target in exports.items():
-            head, wild, tail = str(pattern).partition("*")
-            if wild and key.startswith(head) and key.endswith(tail):
-                if len(key) >= len(head) + len(tail):
-                    entry, star = target, key[len(head) : len(key) - len(tail)]
-                    break
+    patterns = sorted(
+        (str(p) for p in exports if "*" in str(p)), key=lambda p: (-p.index("*"), -len(p))
+    )
+    for pattern in patterns if entry is None else []:
+        head, _, tail = pattern.partition("*")
+        if key.startswith(head) and key.endswith(tail) and len(key) >= len(head) + len(tail):
+            entry, star = exports[pattern], key[len(head) : len(key) - len(tail)]
+            break
     return [Path(os.path.normpath(package / t.replace("*", star))) for t in _targets(entry)]
 
 
 def _targets(entry: object) -> list[str]:
-    """The relative paths an `exports` entry holds, through its conditions and lists."""
+    """The relative paths of JSON files an `exports` entry holds, through its conditions
+    and lists: a config lookup takes no other kind of file, and goes on to the next."""
     if isinstance(entry, str):
-        return [entry] if entry.startswith("./") else []
+        return [entry] if entry.startswith("./") and entry.lower().endswith(".json") else []
     if isinstance(entry, list):
         return [t for e in entry for t in _targets(e)]
     if isinstance(entry, dict):

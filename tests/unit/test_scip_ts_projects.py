@@ -676,8 +676,13 @@ def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_nam
         ("@org/config/base", {"./base": "./tsconfig.base.json"}, "tsconfig.base.json"),
         ("@org/config", {"types": "./index.d.ts", "default": "./settings.json"}, "settings.json"),
         ("@org/config/strict", {"./*": "./configs/*.json"}, "configs/strict.json"),
+        (
+            "@org/config/tsconfig/base",
+            {"./*": "./dist/*", "./tsconfig/*": "./tsconfig/*.json"},
+            "tsconfig/base.json",
+        ),
     ],
-    ids=["subpath", "conditions", "pattern"],
+    ids=["subpath", "conditions", "pattern", "longest-pattern"],
 )
 def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
     tmp_path: Path, spec: str, exports: dict[str, str], config: str
@@ -690,6 +695,8 @@ def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
     manifest = {"name": "@org/config", "exports": exports, "tsconfig": "unread.json"}
     _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
     _write(tmp_path, "packages/config/unread.json", "{}")
+    _write(tmp_path, "packages/config/index.d.ts", "export {};\n")  # not a config
+    _write(tmp_path, "packages/config/dist/tsconfig/base", "{}")  # what `./*` maps it to
     aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
     _write(tmp_path, f"packages/config/{config}", json.dumps(aliases))
     (tmp_path / "node_modules/@org").mkdir(parents=True)

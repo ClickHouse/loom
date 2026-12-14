@@ -265,7 +265,7 @@ async def apply_delta(
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
     skipped files are marked stale under it (`_mark_stale`). `unproven` is an uploaded
     batch's apply, which can run on a host without the batch's commit: a file it applies
-    whose row nothing here can tie to the commit keeps the mark it holds (`_tie`)."""
+    whose row nothing here can tie to the commit is marked (`uncovered_of`)."""
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -435,33 +435,6 @@ async def _untied(
     return {p for p, (_, blob) in asked.items() if not blob or blob != blobs.get(p)}
 
 
-async def _tie(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    commit: str,
-    paths: list[str],
-    *,
-    held_by: str,
-    unproven: bool,
-) -> tuple[set[str], set[str]]:
-    """Of `paths`, with `held_by` of the rows no newer than the time that watermark holds
-    to (`file_revisions`): the files whose live fast-tier row holds bytes a build at
-    `commit` did not compile (`_untied`), and, with `unproven`, when the deployment
-    mirrors the entry but this host cannot read `commit` (`_mirror_for`, or a read of it
-    fails), the files whose row was indexed at another commit, which nothing here can tie
-    to it. Neither when no mirror of the entry exists: the rows read by their age
-    alone."""
-    git_dir = await _mirror_for(org, ns, commit) if paths else None
-    if git_dir is None or not (git_dir or unproven):
-        return set(), set()
-    with own_write_reads():
-        revisions = await repo.file_revisions(org, ns, paths, held_by=held_by)
-    if git_dir and (untied := await _untied(git_dir, commit, revisions)) is not None:
-        return untied, set()
-    return set(), {p for p, (at, _) in revisions.items() if at and at != commit}
-
-
 async def uncovered_of(
     repo: CodeRepo,
     org: str,
@@ -473,12 +446,21 @@ async def uncovered_of(
     unproven: bool = False,
 ) -> set[str]:
     """Of `paths`, the files whose live fast-tier row holds bytes a build at `commit` did
-    not compile (`_tie`); with `held_by`, a watermark key, of the rows no newer than the
-    time it holds to. With `unproven`, an uploaded batch's move, also those nothing here
-    can tie to `commit`: the batch may have applied on a host without the commit, and
-    the move would read them current (`mark_uncovered`, `scip_apply._mark_unlisted`)."""
-    untied, unknown = await _tie(repo, org, ns, commit, paths, held_by=held_by, unproven=unproven)
-    return untied | unknown
+    not compile (`_untied`); with `held_by`, a watermark key, of the rows no newer than the
+    time it holds to (`file_revisions`). When the deployment mirrors the entry but this
+    host cannot read `commit` in it (`_mirror_for`, or a read of it fails): with
+    `unproven`, an uploaded batch's apply or move, every row indexed at another commit,
+    which nothing here can tie to it (`_mark_stale`, `mark_uncovered`,
+    `scip_apply._mark_unlisted`); without it, none of them. None either when no mirror
+    of the entry exists: the rows read by their age alone."""
+    git_dir = await _mirror_for(org, ns, commit) if paths else None
+    if git_dir is None or not (git_dir or unproven):
+        return set()
+    with own_write_reads():
+        revisions = await repo.file_revisions(org, ns, paths, held_by=held_by)
+    if git_dir and (untied := await _untied(git_dir, commit, revisions)) is not None:
+        return untied
+    return {p for p, (at, _) in revisions.items() if at and at != commit} if unproven else set()
 
 
 async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
@@ -664,24 +646,21 @@ async def _mark_stale(
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
     file marked at `commit`, as is each file this delta applied whose fast-tier row holds
-    bytes the build did not compile (`_tie`), and the mark of each other file in
+    bytes the build did not compile, or, with `unproven`, an uploaded batch's apply, one
+    nothing here can tie to `commit` (`uncovered_of`), and the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
     it), as is the mark of a file the commit holds no file at (one the previous build
-    deleted, which no apply of this build names again). With `unproven`, an uploaded
-    batch's apply, a file whose row nothing here can tie to `commit` keeps the mark it
-    holds. `marked` is the tier's marks read once by the caller (`apply_delta`), before
-    the rounds ran. Another tier's marks are never read or written, so tiers applying
-    side by side keep both."""
+    deleted, which no apply of this build names again). `marked` is the tier's marks read
+    once by the caller (`apply_delta`), before the rounds ran. Another tier's marks are
+    never read or written, so tiers applying side by side keep both."""
     # the rows newer than the watermark this build moves are read when it moves
     # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age
     applied = applied - skipped
     held_by = _WATERMARKS.get(tier, "")
-    uncovered, unknown = await _tie(
+    uncovered = await uncovered_of(
         repo, org, ns, commit, sorted(applied), held_by=held_by, unproven=unproven
     )
-    # an uploaded batch's apply that nothing here can tie to such a row keeps its mark: a
-    # move checked the row earlier, and a mark it left still stands for it
-    refreshed -= skipped | uncovered | unknown
+    refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"
     gone = await _gone_at(org, ns, commit, marked - refreshed - skipped - uncovered)
     rows = {prefix + p: commit for p in sorted(skipped)}

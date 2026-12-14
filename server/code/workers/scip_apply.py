@@ -130,7 +130,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            # it can run on a host without the batch's commit (`_tie`)
+            # it can run on a host without the batch's commit (`uncovered_of`)
             stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
             if not await _publish(repo, batch, delta, tier=tier):
                 held.add(watermark)
