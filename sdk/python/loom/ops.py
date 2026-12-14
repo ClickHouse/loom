@@ -7216,6 +7216,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.upsert": {"expected_revision": "outcome"},
     "memory.for_file": {"include_documents": ""},
+    "memory.set_from_messages": {"source_class": ""},
 }
 
 
@@ -24430,6 +24431,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     run_id: NotRequired[str]
     messages: Required[list["Message"]]
     extra_tags: NotRequired[list[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
     count_user_corrections: NotRequired[bool]
@@ -24477,6 +24479,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     run_id: NotRequired[str]
     messages: Required[list["Message"]]
     extra_tags: NotRequired[list[str]]
+    source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     session_values: NotRequired[list[str]]
     changed_files: NotRequired[Optional[list["ChangedFile"]]]
     count_user_corrections: NotRequired[bool]

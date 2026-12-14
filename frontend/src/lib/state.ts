@@ -193,8 +193,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open.
-  "admin:suites": ["suite"],
+  // The regression suite whose page is open, and the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one).
+  "admin:suites": ["suite", "revision"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

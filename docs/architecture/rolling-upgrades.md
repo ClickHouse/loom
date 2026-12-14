@@ -5229,7 +5229,34 @@ full stop covers it.
      ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
      the projection, which N-1 ignores.
 
-268. **A recheck time on a memory** (migration `229_memory_recheck.sql`: `recheck_at` and
+268. **A declared class on extracted facts** (`source_class` on
+     `memory.set_from_messages`, setting `memory_extract_declared_source_class`, default
+     off; no migration): N stores every fact the request extracts with the declared
+     downgrade, and its queued payload carries the field. N-1 does not know it: a
+     request N-1 serves, and a payload an N-1 worker replays, store the facts
+     `extracted`, a promotion over the `imported` that `loom ingest-transcript`
+     declares. So N answers a request that declares one with 422 `VALIDATION_FAILED`
+     (`detail.reason` `declared_source_class_off`) while the setting is off, and
+     `loom ingest-transcript --extract` then holds back the turns it was to extract and
+     exits with code 4. N-1 refuses nothing: it drops the field it does not know and
+     queues the request, whose facts it stores `extracted`, and extracts the turns
+     removed from the session's thread that N leaves out. `APPLIED_FIELDS` names the
+     field, so the Python and TypeScript SDKs raise `NotAppliedError` on that answer;
+     the import, which posts without the SDK, reads `ignored_args` itself. The import
+     checks `ops.capabilities` before it starts, and holds back every session to extract
+     when N-1 answered it, so this reaches one call only when an N replica answered that
+     check and an N-1 replica took the call: the import names that call's queue id,
+     whose facts carry its `import-batch:` tag, writes that window's turns, holds back
+     the rest as on the refusal, and exits with code 4 even when no window was left to
+     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
+     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
+     and off before a rollback; a payload queued while it was on replays on N with its
+     class whatever the setting says. A rollback with such payloads still queued lets an
+     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
+     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
+     mixed-version gate does not check this rule.
+
+269. **A recheck time on a memory** (migration `229_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5304,7 +5331,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 268);
+  recheck columns (rule 269);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
