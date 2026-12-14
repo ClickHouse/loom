@@ -52,6 +52,8 @@ from server.code.domain.rename.modules import (
     binds_unseen,
     imported_only,
     indexed_modules,
+    may_hold,
+    module_attrs,
     names_module,
     names_rooted_module,
     receiver_specs,
@@ -90,12 +92,9 @@ _ATTR_LOOKUPS = frozenset(
 )
 # ... and what reads a module or a global by name.
 _NAME_LOOKUPS = _ATTR_LOOKUPS | {"import_module", "__import__", "globals", "locals"}
-# Callees, by their last segment, whose string argument names a fixture as a request
-# does: a lookup (`request.getfixturevalue("db")`) and a parametrize call, whose
-# argnames (`pytest.mark.parametrize`, `metafunc.parametrize`, pytest-cases'
-# `parametrize_with_cases`) override the fixture of the name or, with `indirect=`,
-# request it.
-_FIXTURE_LOOKUPS = frozenset({"getfixturevalue", "parametrize", "parametrize_with_cases"})
+# The callee, by its last segment, whose string argument requests a fixture by name
+# (`request.getfixturevalue("db")`).
+_FIXTURE_LOOKUP = "getfixturevalue"
 # Bases every class may have that define no member a rename could collide with.
 BASE_ALLOWLIST = frozenset(
     {"object", "ABC", "abc.ABC", "Generic", "typing.Generic", "Protocol", "typing.Protocol"}
@@ -476,13 +475,16 @@ def _imports_class(
     """Whether every binding of `v` in `ff` imports the class `c`, or for a base read
     through `head` (`models` of `models.Owner`), `c`'s module, from `c`'s file, which
     binds `c`'s name by its class statement alone and nothing it does not read may
-    rebind."""
+    rebind; `head` read as no attribute of a module that may hold another object under
+    its name (`may_hold`)."""
     specs = (
         receiver_specs(v, head)
         if head
         else [imp.module_spec for imp in v.imports if imp.imported == c.name]
     )
     if not specs or len(specs) != len(v.decls):
+        return False
+    if any(may_hold(a, facts) for a in module_attrs(ff.path, ff.grammar, v, head, resolve)):
         return False
     home = facts.get(c.path)
     if home is None or home.status != "ok" or home.star_specs or home.scopes[0].dynamic:
@@ -749,14 +751,21 @@ def _root_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
     scope, a star import, which may bind it after its own bindings, unless the module
     set proves every binding of it: a target variable, or the owner class under its own
     name. Any star import counts, since facts read what a module binds only under the
-    searched names (`star_import`). For a member target, the owner named by a binding
-    the module set did not prove (`_owner_doubt`)."""
+    searched names (`star_import`). A module the receiver reads as an attribute of a
+    repository module that may hold another object under its name (`from pkg import
+    models` beside `pkg/__init__.py`'s `from .db import models`) (`unbound_import`;
+    `may_hold`). For a member target, the owner named by a binding the module set did not
+    prove (`_owner_doubt`)."""
     p = f.plan
     if v.imports and not imported_only(v):
         return SITE, "dynamic_dispatch"
     proven = v.id in f.targets or (v.id in f.owner_vars and v.name == p.place.owner)
     if v.scope == 0 and f.ff.star_specs and not proven:
         return SITE, "star_import"
+    module = dotted if p.place.scope == "module" else dotted.rpartition(".")[0]
+    attrs = module_attrs(f.path, f.ff.grammar, v, module, p.resolve)
+    if any(may_hold(a, p.facts) for a in attrs):
+        return SITE, "unbound_import"
     return _owner_doubt(f, v, dotted) if p.place.scope == "member" else None
 
 
@@ -950,11 +959,13 @@ def _annotation(f: _File, i: int, o: Occ) -> Verdict:
 def _lookup(lookups: frozenset[str]) -> Callable[[_File, int, Occ], Verdict]:
     """A string that reads a name: one of `lookups` by its callee's last segment
     (`getattr`) or last two (`mock.patch.object`); for a fixture target, a request of it
-    by name (`_FIXTURE_LOOKUPS`)."""
+    by name (`_FIXTURE_LOOKUP`). A parametrize string is a mention: its argvalues and ids
+    name no fixture, and its argnames an argument the test requests by a parameter or a
+    `usefixtures` mark, which is the site."""
 
     def rule(f: _File, i: int, o: Occ) -> Verdict:
         parts = o.call_name.rsplit(".", 2)
-        if f.plan.place.fixture and parts[-1] in _FIXTURE_LOOKUPS:
+        if f.plan.place.fixture and parts[-1] == _FIXTURE_LOOKUP:
             return _REQUEST
         hit = parts[-1] in lookups or ".".join(parts[-2:]) in lookups
         return (SITE, "name_in_string") if hit else _MENTION
@@ -983,7 +994,7 @@ def _keyword(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _fixture_mark(f: _File, i: int, o: Occ) -> Verdict:
-    """`usefixtures("old")` requests a fixture target by name (`_fixture_request`)."""
+    """`usefixtures("old")` requests a fixture target by name (`fixture_request`)."""
     return _REQUEST if f.plan.place.fixture else _MENTION
 
 

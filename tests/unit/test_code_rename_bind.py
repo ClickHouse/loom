@@ -27,6 +27,8 @@ from server.code.domain.rename.modules import ModuleSet, module_set, resolver
 pytest.importorskip("tree_sitter_python")
 
 FOO = Def("pkg.models::Foo", "Foo", "class", "pkg/models.py", 1, 2, ("t",))
+# what a package's module is read for when a receiver reads `models` as its attribute
+ATTR_NAMES = ("models", "__getattr__")
 OTHER_FOO = Def("other::Foo", "Foo", "class", "other.py", 1, 1, ("o",))
 MODELS = "class Foo:\n    pass\n"
 USES_MODELS = {"app/use.py": frozenset({"pkg/models.py"})}
@@ -65,9 +67,10 @@ def _run(
     *,
     owner: str = "",
     states: Mapping[str, str] | None = None,
+    names: tuple[str, ...] = (),
 ) -> tuple[dict[tuple[str, int], str], Placement]:
     head = ix.target[0]
-    names: tuple[str, ...] = (head.name, "Bar")
+    names = (head.name, "Bar", *names)
     if owner:  # and a member target's family classes, whose bases `bind` reads
         subclasses = ix.family.subclasses if ix.family else ()
         names += (owner, *(d.name for d in subclasses))
@@ -115,7 +118,8 @@ def _use(source: str) -> dict[int, str]:
         ("from other import Foo as F\nF()\n", {}),  # another module's Foo
         ("import pkg.models as pm\npm.Foo()\n", {2: "edit"}),
         ("import pkg.models\npkg.models.Foo\n", {2: "edit"}),
-        ("from pkg import models\nmodels.Foo\n", {2: "edit"}),
+        # `pkg/__init__.py` is not read: it may bind `models`, which the read finds first
+        ("from pkg import models\nmodels.Foo\n", {2: "unbound_import"}),
         # a receiver bound other than by its import too may be any object
         ("from pkg import models\nmodels = load()\nmodels.Foo()\n", {3: "dynamic_dispatch"}),
         (
@@ -326,14 +330,16 @@ THROUGH_PACKAGE = "import pkg\npkg.models.Foo()\npkg.api.Foo()\n"
 
 
 def test_a_module_read_through_a_package_is_its_submodule() -> None:
-    # `import pkg` is the only include; `pkg.models` and `pkg.api` are files of the package
+    # `import pkg` is the only include; `pkg.models` and `pkg.api` are files of the package,
+    # whose module binds neither name
     files = {
+        "pkg/__init__.py": "",
         "pkg/models.py": MODELS,
         "pkg/api.py": "from .models import Foo\n",
         "app/use.py": THROUGH_PACKAGE,
     }
     includes = {"app/use.py": frozenset({"pkg/__init__.py"}), "pkg/api.py": frozenset({FOO.path})}
-    labels, _ = _run(files, _ix(FOO, includes=includes))
+    labels, _ = _run(files, _ix(FOO, includes=includes), names=(*ATTR_NAMES, "api"))
     assert labels == {
         ("pkg/models.py", 1): "edit",
         ("pkg/api.py", 1): "edit",
@@ -341,8 +347,9 @@ def test_a_module_read_through_a_package_is_its_submodule() -> None:
         ("app/use.py", 3): "edit",
     }
     # `pkg/api.py` is never read: past the follow cap
-    facts = _parse({"pkg/models.py": MODELS, "app/use.py": THROUGH_PACKAGE}, ("Foo", "Bar"))
-    indexed = frozenset({"pkg/__init__.py", "pkg/api.py", *facts})
+    names = ("Foo", "Bar", *ATTR_NAMES, "api")
+    facts = _parse({k: files[k] for k in ("pkg/__init__.py", FOO.path, "app/use.py")}, names)
+    indexed = frozenset({"pkg/api.py", *facts})
     ix = _ix(FOO, includes=includes, indexed=indexed)
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
     assert _labels(_bind(ix, facts, full)) == {
@@ -350,6 +357,34 @@ def test_a_module_read_through_a_package_is_its_submodule() -> None:
         ("app/use.py", 2): "edit",
         ("app/use.py", 3): "unbound_import",
     }
+
+
+@pytest.mark.parametrize("use", ["from pkg import models\nmodels.Foo()\n", THROUGH_PACKAGE])
+@pytest.mark.parametrize(
+    ("init", "names", "expected"),
+    [
+        ("", ATTR_NAMES, "edit"),
+        ("", (), "unbound_import"),  # read, but not for `models`
+        # `models` bound first, or bound by what facts do not read
+        ("from .db import models\n", ATTR_NAMES, "unbound_import"),
+        ("from .db import *\n", ATTR_NAMES, "unbound_import"),
+        # answers for `models` while nothing has imported the submodule
+        ("def __getattr__(name): ...\n", ATTR_NAMES, "unbound_import"),
+    ],
+)
+def test_a_module_receiver_read_as_a_package_attribute_needs_the_package_read(
+    use: str, init: str, names: tuple[str, ...], expected: str
+) -> None:
+    files = {
+        "pkg/models.py": MODELS,
+        "pkg/db/models.py": MODELS,
+        "pkg/__init__.py": init,
+        "app/use.py": use,
+    }
+    includes = {"app/use.py": frozenset({"pkg/__init__.py", "pkg/models.py"})}
+    labels, _ = _run(files, _ix(FOO, includes=includes), names=names)
+    assert labels.pop(("pkg/models.py", 1)) == "edit"
+    assert _lines(labels, "app/use.py") == {2: expected}
 
 
 @pytest.mark.parametrize("barrel", ["from .models import *\n", "from .models import Foo\n"])
@@ -798,7 +833,7 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
     found = place(ix, facts)
     assert found is not None
-    assert module_set("Foo", found.decls, facts, resolve).follow == ("pkg/__init__.py",)
+    assert module_set("Foo", found.decls, facts, resolve).follow == (("pkg/__init__.py", ()),)
     assert _labels(_bind(ix, facts)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 1): "unbound_import",
@@ -809,10 +844,12 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
 DB_FOO = Def("pkg.db.models::Foo", "Foo", "class", "pkg/db/models.py", 1, 2, ("t",))
 
 
+# with `pkg/models.py`, which holds another Foo, or without it
+@pytest.mark.parametrize("sibling", [{}, {"pkg/models.py": MODELS}])
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
-        # no pkg/models.py: `models` is what pkg's module binds, its `from .db import models`
+        # `models` is what pkg's module binds first, its `from .db import models`
         ("from pkg import models\nmodels.Foo()\n", {2: "unbound_import"}),
         ("from pkg import Order\nOrder.Foo\n", {}),  # no module of the set ends with Order
         ("from other import models\nmodels.Foo()\n", {}),  # no repository file
@@ -820,15 +857,16 @@ DB_FOO = Def("pkg.db.models::Foo", "Foo", "class", "pkg/db/models.py", 1, 2, ("t
     ],
 )
 def test_a_module_receiver_a_repository_module_may_hold_is_left_to_check(
-    source: str, expected: dict[int, str]
+    source: str, expected: dict[int, str], sibling: dict[str, str]
 ) -> None:
     files = {
         "pkg/db/models.py": MODELS,
         "pkg/__init__.py": "from .db import models\n",
         "app/use.py": source,
+        **sibling,
     }
     includes = {"app/use.py": frozenset({"pkg/__init__.py"})}
-    labels, _ = _run(files, _ix(DB_FOO, includes=includes))
+    labels, _ = _run(files, _ix(DB_FOO, includes=includes), names=ATTR_NAMES)
     assert labels.pop(("pkg/db/models.py", 1)) == "edit"
     assert {line: label for (_, line), label in labels.items()} == expected
 
@@ -853,13 +891,8 @@ def _lines(labels: Mapping[tuple[str, int], str], path: str) -> dict[int, str]:
         # another function's parameter, with a `fixture_use` edge from it or none
         ("def check(db):\n    return db\n", (1,), (1, 2)),
         ("def helper(db):\n    return db\nf = lambda db: db\n", (), ()),
-        # a fixture's request, which a parametrize mark on a test of the fixture overrides
-        (
-            "@pytest.fixture\ndef user(db):\n    return db.user()\n"
-            '@pytest.mark.parametrize("db", [fake()])\ndef test_x(user): pass\n',
-            (2,),
-            (2, 3, 4),
-        ),
+        # a fixture's request, which a parametrize mark on a test of the fixture may override
+        ("@pytest.fixture\ndef user(db):\n    return db.user()\n", (2,), (2, 3)),
         # a fixture's request of the fixture it overrides
         ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", (2,), (2, 3)),
         # `usefixtures` on a test, a class and a module
@@ -871,27 +904,8 @@ def _lines(labels: Mapping[tuple[str, int], str], path: str) -> dict[int, str]:
             (1, 2),
         ),
         ('def test_a(request):\n    assert request.getfixturevalue("db")\n', (1,), (2,)),
-        # parametrize argnames, which request the fixture of the name with `indirect=`
-        (
-            '@pytest.mark.parametrize("db", [1], indirect=True)\n'
-            '@pytest.mark.usefixtures("db")\ndef test_y(): pass\n',
-            (3,),
-            (1, 2),
-        ),
-        (
-            "def pytest_generate_tests(metafunc):\n"
-            '    metafunc.parametrize("db", [1], indirect=True)\n'
-            "def test_z(db):\n    assert db\n",
-            (3,),
-            (2, 3, 4),
-        ),
-        # decorators that supply the parameter by keyword or by argnames
+        # a decorator that supplies the parameter by keyword
         ("@given(db=st.builds(FakeDb))\ndef test_z(db):\n    assert db\n", (2,), (2, 3)),
-        (
-            '@parametrize_with_cases("db", cases=DbCases)\ndef test_w(db):\n    assert db\n',
-            (2,),
-            (1, 2, 3),
-        ),
     ],
 )
 def test_every_request_of_a_fixture_target_is_left_to_check(
@@ -903,6 +917,26 @@ def test_every_request_of_a_fixture_target_is_left_to_check(
     labels, _ = _run(files, _ix(FIXTURE, edges_at=edges_at))
     assert labels.pop(("tests/conftest.py", 2)) == "edit"
     assert labels == {("tests/test_a.py", n): REQUEST for n in lines}
+
+
+def test_a_parametrize_string_is_a_mention() -> None:
+    # argvalues and ids name no fixture, and argnames an argument the test requests by a
+    # parameter or a `usefixtures` mark, which is the site
+    source = (
+        '@pytest.mark.parametrize("backend", ["db", "file"], ids=["db", "f"])\n'
+        "def test_a(backend): pass\n"
+        '@pytest.mark.parametrize("db", [1], indirect=True)\n'
+        "def test_b(db): pass\n"
+        "def pytest_generate_tests(metafunc):\n"
+        '    metafunc.parametrize("db", [1])\n'
+        '@parametrize_with_cases("db", cases=DbCases)\n'
+        "def test_c(): pass\n"
+    )
+    files = {"tests/conftest.py": CONFTEST, "tests/test_a.py": source}
+    labels, _ = _run(files, _ix(FIXTURE))
+    assert labels.pop(("tests/conftest.py", 2)) == "edit"
+    expected = {1: "mention", 3: "mention", 4: REQUEST, 6: "mention", 7: "mention"}
+    assert _lines(labels, "tests/test_a.py") == expected
 
 
 def test_a_fixture_the_index_reads_as_a_function_is_requested_by_name() -> None:
@@ -982,6 +1016,7 @@ def _member(
     *,
     family: Family | None = None,
     files: Mapping[str, str] | None = None,
+    names: tuple[str, ...] = (),
     **kw: object,
 ) -> dict[tuple[str, int], str]:
     """A member target `Owner.save` used by app/use.py, beside `files`: every label."""
@@ -996,7 +1031,7 @@ def _member(
     )
     ix = _ix(SAVE, **{"family": family, "includes": USES_MODELS, **kw})
     sources = {"pkg/models.py": MEMBER_MODELS, "app/use.py": use, **(files or {})}
-    labels, found = _run(sources, ix, owner="Owner")
+    labels, found = _run(sources, ix, owner="Owner", names=names)
     assert found.scope == "member" and found.owner == "Owner"
     return labels
 
@@ -1071,6 +1106,20 @@ def test_a_member_targets_definition_file(generic: str) -> None:
 def test_a_member_targets_uses(use: str, expected: dict[int, str]) -> None:
     labels = _member(use)
     assert {k[1]: v for k, v in labels.items() if k[0] == "app/use.py"} == expected
+
+
+@pytest.mark.parametrize(
+    ("init", "expected"), [("", "edit"), ("from .db import models\n", "unbound_import")]
+)
+def test_a_member_read_through_a_package_attribute_needs_the_package_read(
+    init: str, expected: str
+) -> None:
+    # `models` is what `pkg/__init__.py` binds under the name first, then the submodule
+    use = "from pkg import models\nmodels.Owner.save(x)\nx = models.Owner()\nx.save()\n"
+    includes = {"app/use.py": frozenset({"pkg/__init__.py", "pkg/models.py"})}
+    files = {"pkg/__init__.py": init}
+    labels = _member(use, files=files, includes=includes, names=ATTR_NAMES)
+    assert _lines(labels, "app/use.py") == {2: expected, 4: expected}
 
 
 def test_a_receiver_a_nested_scope_or_the_method_rebinds_is_not_the_methods() -> None:
@@ -1322,6 +1371,8 @@ def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> Non
         ("import pkg.models\n", "pkg.models.Owner", "", ()),
         # another module's class of the name, a free name, and one a star import may bind
         ("from ext.orm import models\n", "models.Owner", "", ("Owner",)),
+        # read as an attribute of `pkg`, whose module is not read for `models`
+        ("from pkg import models\n", "models.Owner", "", ("Owner",)),
         ("", "Owner", "", ("Owner",)),
         ("from pkg.models import *\n", "Owner", "", ("Owner",)),
         ("from pkg.models import Owner\nfrom pkg.helpers import *\n", "Owner", "", ("Owner",)),
@@ -1337,7 +1388,11 @@ def test_a_base_is_a_family_class_only_through_a_binding_of_it(
     line = source.count("\n") - 1
     user = replace(OWNER, qualified_name="pkg.user::User", name="User", path="pkg/user.py")
     family = Family(OWNER, (replace(user, start_line=line),), (), (), (), (), True)
-    files = {"pkg/models.py": f"class Owner:\n    pass\n{rebind}", "pkg/user.py": source}
+    files = {
+        "pkg/__init__.py": "",
+        "pkg/models.py": f"class Owner:\n    pass\n{rebind}",
+        "pkg/user.py": source,
+    }
     facts = _parse(files, ("save", "Bar", "Owner", "User"))
     resolve = resolver({"pkg/user.py": frozenset({"pkg/models.py"})}, {}, frozenset(files))
     expected = {("pkg/user.py", line): foreign} if foreign else {}

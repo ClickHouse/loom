@@ -2,7 +2,8 @@
 a repository file with the index's own import ladder, the importer's manifest and
 conftest roots included, run against the file's include edges and the indexed package
 markers of the directories above it, as the ingest ran it; a dotted name read through a
-package (`pkg.models` after `import pkg`) is its indexed submodule. An include whose
+package (`pkg.models` after `import pkg`) is its indexed submodule, but the read takes
+what the package's module binds under the name first (`module_attrs`). An include whose
 module only ends with an absolute specifier, under no root the ladder knows, leaves it
 unbound, since another module of the name may be meant. A binding is the target's when
 that file defines or re-exports the name: the module set, grown to a fixpoint through
@@ -45,8 +46,7 @@ EXTERNAL = Resolved("external")  # a package, the standard library
 UNBOUND = Resolved("unbound")
 # (path, module specifier written there, the file's grammar) -> what it names
 Resolver = Callable[[str, str, str], Resolved]
-# (path, file facts, module specifiers written there) -> what each names
-_Resolve = Callable[[str, FileFacts, Iterable[str]], list[Resolved]]
+GETATTR = "__getattr__"  # a module's: answers for an attribute it lacks (PEP 562)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,16 +69,19 @@ class ModuleSet:
     unbound_vars: frozenset[tuple[str, int]]
     # (path, occ index): an aliased import or a module's member of the name whose module
     # is not read yet, was not read or parsed, or is lost; or a member through a receiver
-    # that may be a module of the set another repository module holds (`_held_module`)
+    # outside the set that a repository module may hold a module of the set under the
+    # name of (`may_hold`)
     unbound_sites: frozenset[tuple[str, int]]
     # the files outside `paths` that may export the target under its name in a way the
     # set cannot trace, so a dotted string naming one is left to the agent: a definition
     # file the set cannot trace or its stub twin with no declaration (`_traced`), and the
     # files `_pending` loses
     lost: frozenset[str]
-    # indexed files to parse for the name and call again with: until they are read, the
-    # imports through them are unbound
-    follow: tuple[str, ...]
+    # (path, names) of the indexed files to read and call again with: each for the name,
+    # the names its facts hold when it was read already, and `names`, which a module
+    # read for the attributes of it a receiver reads holds (`module_attrs`). Until then,
+    # the imports and receivers through them are unbound.
+    follow: tuple[tuple[str, tuple[str, ...]], ...]
 
 
 def module_name(path: str) -> str:
@@ -214,21 +217,76 @@ def resolver(
     return resolve
 
 
+def _through(v: Variable, receiver: str) -> list[tuple[str, list[str]]]:
+    """For each import of `v`, the root variable of a dotted receiver: the module the
+    import statement imports, and the receiver's names past it, each read as an
+    attribute of the module before it; none when the receiver is no module path."""
+    root, _, rest = receiver.partition(".")
+    if root != v.name or not DOTTED_NAME.fullmatch(receiver):
+        return []
+    tail = rest.split(".") if rest else []
+    out = []
+    for imp in v.imports:
+        if imp.kind == "import":  # `import a.b` binds `a`, imports `a.b`, and reaches `a.c`
+            parts, written = receiver.split("."), imp.module_spec.split(".")
+            k = 1  # both start with the name the import binds
+            while k < min(len(parts), len(written)) and parts[k] == written[k]:
+                k += 1
+            out.append((".".join(parts[:k]), parts[k:]))
+        else:
+            out.append((imp.module_spec, [imp.imported, *tail] if imp.imported else tail))
+    return out
+
+
 def receiver_specs(v: Variable, receiver: str) -> list[str]:
     """The module a dotted receiver names through each import of its root variable `v`:
     `pm.sub` with `import pkg.models as pm` is `pkg.models.sub`; none when it is no
     module path."""
-    root, _, rest = receiver.partition(".")
-    if root != v.name or not DOTTED_NAME.fullmatch(receiver):
-        return []
+    return [join_spec(m, ".".join(names)) if names else m for m, names in _through(v, receiver)]
+
+
+class ModuleAttr(NamedTuple):
+    """A name of a module receiver read as an attribute of a repository module."""
+
+    path: str  # the module's file
+    name: str
+    rest: str  # the receiver's names from this one on
+
+
+def module_attrs(
+    path: str, grammar: str, v: Variable, receiver: str, resolve: Resolver
+) -> list[ModuleAttr]:
+    """Each name of a dotted receiver in `path` that an import of its root variable `v`
+    reads as an attribute of a repository module rather than imports: `models` of
+    `from pkg import models`, and of `pkg.models` after `import pkg`, from
+    `pkg/__init__.py`. The read takes what that module binds under the name before its
+    submodule (`from .db import models` beside `pkg/models.py`), so the submodule is
+    the receiver only where nothing may hold the name (`may_hold`); `import pkg.models`
+    imports the submodule and binds it as the attribute after the package's module
+    ran."""
     out = []
-    for imp in v.imports:
-        if imp.kind == "import":  # `import a.b` binds `a`, and `a.b` is reachable through it
-            out.append(receiver)
-        else:
-            head = join_spec(imp.module_spec, imp.imported) if imp.imported else imp.module_spec
-            out.append(f"{head}.{rest}" if rest else head)
+    for module, names in _through(v, receiver):
+        for j, name in enumerate(names):
+            r = resolve(path, module, grammar)
+            if r.kind == "path":
+                out.append(ModuleAttr(r.path, name, ".".join(names[j:])))
+            module = join_spec(module, name)
     return out
+
+
+def may_hold(a: ModuleAttr, facts: Mapping[str, FileFacts]) -> bool:
+    """Whether the module of `a.path` may hold an object of the attribute's name other
+    than its submodule: it was not read cleanly for that name and `__getattr__`, it
+    binds either at module scope, or something facts do not read may bind any name
+    there (a star import, `exec`, a write to the dict of its globals)."""
+    ff = facts.get(a.path)
+    if ff is None or ff.status != "ok" or ff.has_error or not {a.name, GETATTR} <= {*ff.names}:
+        return True
+    return (
+        bool(ff.star_specs)
+        or ff.scopes[0].dynamic
+        or any(v.scope == 0 and v.name in (a.name, GETATTR) for v in ff.variables)
+    )
 
 
 def _imports_name(v: Variable, name: str) -> bool:
@@ -302,10 +360,6 @@ def module_set(
     defs, untraced = _traced(name, decls, facts, resolve)
     g = _Growth(set(defs))
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
-
-    def resolved(path: str, ff: FileFacts, specs: Iterable[str]) -> list[Resolved]:
-        return [resolve(path, s, ff.grammar) for s in specs]
-
     grown = True
     while grown:
         size = len(g.paths)
@@ -313,7 +367,7 @@ def module_set(
             _grow(name, path, ff, resolve, g)
         grown = len(g.paths) > size
     reads = _Follow(facts, followed)
-    unbound, sites, lost = _pending(name, parsed, resolved, g, reads, untraced)
+    unbound, sites, lost = _pending(name, parsed, resolve, g, reads, untraced)
     return ModuleSet(
         paths=frozenset(g.paths),
         defs=frozenset(defs),
@@ -324,7 +378,7 @@ def module_set(
         unbound_vars=frozenset(unbound),
         unbound_sites=frozenset(sites),
         lost=frozenset(lost),
-        follow=tuple(sorted(reads.follow)),
+        follow=tuple((p, tuple(sorted(names))) for p, names in sorted(reads.follow.items())),
     )
 
 
@@ -415,16 +469,32 @@ class _Follow:
 
     facts: Mapping[str, FileFacts]
     followed: Set[str]  # the files followed so far, read or not
-    follow: dict[str, None] = field(default_factory=dict)  # the files asked for
+    # the files asked for, with the names besides the set's to read them for
+    follow: dict[str, set[str]] = field(default_factory=dict)
 
-    def ask(self, found: list[Resolved]) -> None:
-        """Ask for each file `found` names that is not read, up to MAX_FOLLOW a plan."""
+    def ask(self, found: Iterable[Resolved]) -> None:
+        """Ask for each file `found` names that is not read."""
         for r in found:
-            p = r.path
-            if r.kind != "path" or p in self.facts or p in self.followed or p in self.follow:
-                continue
-            if len(self.followed) + len(self.follow) < MAX_FOLLOW:
-                self.follow[p] = None
+            if r.kind == "path":
+                self._want(r.path, ())
+
+    def ask_attrs(self, attrs: Iterable[ModuleAttr]) -> None:
+        """Ask for each module `attrs` reads through that was not read for the
+        attribute's name and `__getattr__` (`may_hold`)."""
+        for a in attrs:
+            self._want(a.path, (a.name, GETATTR))
+
+    def _want(self, path: str, names: tuple[str, ...]) -> None:
+        """Ask for `path` unless it was read for `names`, or followed and not read, up to
+        MAX_FOLLOW files a plan."""
+        ff = self.facts.get(path)
+        if ff is not None and (ff.status != "ok" or {*names} <= {*ff.names}):
+            return
+        if ff is None and path in self.followed:
+            return
+        asked = path in self.follow or path in self.followed
+        if asked or len({*self.followed, *self.follow}) < MAX_FOLLOW:
+            self.follow.setdefault(path, set()).update(names)
 
     def all_read(self, found: list[Resolved]) -> bool:
         """Whether every file `found` names was read and parsed."""
@@ -434,10 +504,14 @@ class _Follow:
         )
 
 
+def _resolved(resolve: Resolver, path: str, ff: FileFacts, specs: Iterable[str]) -> list[Resolved]:
+    return [resolve(path, s, ff.grammar) for s in specs]
+
+
 def _pending(
     name: str,
     parsed: list[tuple[str, FileFacts]],
-    resolved: _Resolve,
+    resolve: Resolver,
     g: _Growth,
     reads: _Follow,
     untraced: set[str],
@@ -467,13 +541,13 @@ def _pending(
             mine = [imp.module_spec for imp in v.imports if imp.imported == name]
             if v.name != name or not mine or (path, v.id) in g.marked:
                 continue
-            found = resolved(path, ff, mine)
+            found = _resolved(resolve, path, ff, mine)
             reads.ask(found)
             exporter = path if path not in g.paths and _reexports(ff, v) else ""
             if (
                 not reads.all_read(found)
                 or any(r.kind == "unbound" or r.path in g.paths for r in found)
-                or _getattr_only(name, path, ff, mine, found, resolved, reads.facts)
+                or _getattr_only(name, path, ff, mine, found, resolve, reads.facts)
             ):
                 unbound.add((path, v.id))
                 if exporter:
@@ -485,14 +559,14 @@ def _pending(
     for path, ff in parsed:
         if path in g.paths or path in lost or not ff.star_specs:
             continue
-        found = resolved(path, ff, ff.star_specs)
+        found = _resolved(resolve, path, ff, ff.star_specs)
         reads.ask(found)
         if not reads.all_read(found) or any(r.kind == "unbound" for r in found):
             lost.add(path)
         else:
             stars.append((path, found))
     _spread(lost, unbound, read, stars)
-    return unbound, _unbound_sites(name, parsed, resolved, g, lost, reads), lost
+    return unbound, _unbound_sites(name, parsed, resolve, g, lost, reads), lost
 
 
 def _getattr_only(
@@ -501,7 +575,7 @@ def _getattr_only(
     ff: FileFacts,
     specs: list[str],
     found: list[Resolved],
-    resolved: _Resolve,
+    resolve: Resolver,
     facts: Mapping[str, FileFacts],
 ) -> bool:
     """Whether the name, read from one of the modules `specs` names in `path` (`found`),
@@ -511,7 +585,7 @@ def _getattr_only(
     return any(
         r.kind == "path"
         and not _may_export(name, r, facts)
-        and resolved(path, ff, [join_spec(spec, name)])[0].kind != "path"
+        and resolve(path, join_spec(spec, name), ff.grammar).kind != "path"
         for spec, r in zip(specs, found, strict=True)
     )
 
@@ -519,7 +593,7 @@ def _getattr_only(
 def _unbound_sites(
     name: str,
     parsed: list[tuple[str, FileFacts]],
-    resolved: _Resolve,
+    resolve: Resolver,
     g: _Growth,
     lost: set[str],
     reads: _Follow,
@@ -527,8 +601,13 @@ def _unbound_sites(
     """(path, occ index) of each aliased import of the name and each module receiver of
     it whose module is outside the set and unbound, not read, did not parse, lost, or
     may hand out the name only from its `__getattr__` (`_getattr_only`), and of each
-    module receiver that may be a module of the set a repository module holds under
-    another name (`_held_module`). Their modules are asked for as an import's are."""
+    module receiver outside the set that a repository module may hold a module of the
+    set under the name of: `models` of `from pkg import models`, or `pkg.models` of
+    `import pkg`, is what `pkg/__init__.py` binds under that name first, with
+    `pkg/models.py` or without it, and `from .db import models` binds a module of the
+    set there; the receiver's names from the attribute on then end that module's name
+    (`may_hold`). Their modules are asked for as an import's are; for a receiver into
+    the set, each module it reads an attribute of, which `certain` proves."""
     sites: set[tuple[str, int]] = set()
     for path, ff in parsed:
         for i, o in enumerate(ff.occs):
@@ -536,51 +615,29 @@ def _unbound_sites(
                 continue
             member = o.role == "member" and o.receiver_var >= 0
             root = ff.variables[o.receiver_var] if member else None
+            attrs: list[ModuleAttr] = []
             if o.role == "import_spec" and o.spec:
                 specs = [o.spec]
             elif root is not None:
                 specs = receiver_specs(root, o.receiver)
+                attrs = module_attrs(path, ff.grammar, root, o.receiver, resolve)
             else:
                 continue
-            got = resolved(path, ff, specs)
+            got = _resolved(resolve, path, ff, specs)
             if any(r.path in g.paths for r in got):
+                reads.ask_attrs(attrs)
                 continue
+            held = [a for a in attrs if any(names_module(m, a.rest) for m in g.paths)]
             reads.ask(got)
+            reads.ask_attrs(held)
             if (
                 not reads.all_read(got)
                 or any(r.kind == "unbound" or r.path in lost for r in got)
-                or _getattr_only(name, path, ff, specs, got, resolved, reads.facts)
-                or (root is not None and _held_module(path, ff, specs, got, resolved, g))
+                or _getattr_only(name, path, ff, specs, got, resolve, reads.facts)
+                or any(may_hold(a, reads.facts) for a in held)
             ):
                 sites.add((path, i))
     return sites
-
-
-def _held_module(
-    path: str,
-    ff: FileFacts,
-    specs: list[str],
-    got: list[Resolved],
-    resolved: _Resolve,
-    g: _Growth,
-) -> bool:
-    """Whether a module receiver that names no repository file (`got`, the files its
-    `specs` name) may still be a module of the set: `models` of `from pkg import models`,
-    or `pkg.models` of `import pkg`, beside no `pkg/models.py`, is what `pkg`'s module
-    binds under that name, which may be a module of the set it imports
-    (`from .db import models`): the segments after the longest prefix of the spec that
-    names a repository file end the dotted name of a module of the set."""
-    if not got or any(r.kind == "path" for r in got):
-        return False
-    for spec in specs:
-        dots = len(spec) - len(spec.lstrip("."))  # a relative spec's own prefix
-        parts = spec[dots:].split(".")
-        for k in range(len(parts) - 1, -1 if dots else 0, -1):
-            if resolved(path, ff, [spec[:dots] + ".".join(parts[:k])])[0].kind == "path":
-                if any(names_module(m, ".".join(parts[k:])) for m in g.paths):
-                    return True
-                break
-    return False
 
 
 class _Read(NamedTuple):

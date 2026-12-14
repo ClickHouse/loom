@@ -190,11 +190,11 @@ def test_a_re_exporter_without_the_name_is_followed_then_joins_the_set() -> None
     facts = _facts(files, "Foo")
     # until a barrel is read, an import through it is unbound
     first = _set("Foo", {"pkg/models.py"}, facts, includes)
-    assert first.follow == ("pkg/__init__.py",) and not first.import_vars
+    assert first.follow == (("pkg/__init__.py", ()),) and not first.import_vars
     assert first.unbound_vars == {_var(facts, "app/a.py", 1)}
     facts |= _facts({"pkg/__init__.py": "from .sub import *\n"}, "Foo")
     second = _set("Foo", {"pkg/models.py"}, facts, includes, {"pkg/__init__.py"})
-    assert second.follow == ("pkg/sub/__init__.py",)  # a barrel chain is followed on
+    assert second.follow == (("pkg/sub/__init__.py", ()),)  # a barrel chain is followed on
     assert second.unbound_vars == {_var(facts, "app/a.py", 1)}
     facts |= _facts({"pkg/sub/__init__.py": "from ..models import *\n"}, "Foo")
     followed = {"pkg/__init__.py", "pkg/sub/__init__.py"}
@@ -376,13 +376,31 @@ def test_an_aliased_import_and_a_module_receiver_follow_a_star_barrel() -> None:
     first = _set("Foo", {"pkg/models.py"}, facts, includes)
     full = {f"x{i}.py" for i in range(MAX_FOLLOW)}
     capped = _set("Foo", {"pkg/models.py"}, facts, includes, full)
-    assert first.follow == ("pkg/__init__.py",) and capped.follow == ()
+    assert first.follow == (("pkg/__init__.py", ()),) and capped.follow == ()
     for got in (first, capped):
         assert got.unbound_sites == {_site(facts, "app/a.py", 2), _site(facts, "app/b.py", 1)}
     facts |= _facts({"pkg/__init__.py": "from .models import *\n"}, "Foo")
     second = _set("Foo", {"pkg/models.py"}, facts, includes, {"pkg/__init__.py"})
     assert "pkg/__init__.py" in second.paths
     assert second.follow == () and not second.unbound_sites
+
+
+def test_a_module_receiver_asks_for_the_package_it_reads_an_attribute_of() -> None:
+    # `models` of `from pkg import models` is what `pkg/__init__.py` binds under the name
+    # first: the package is read for it and `__getattr__`, again when read without them
+    files = {
+        "pkg/models.py": "class Foo: pass\n",
+        "app/a.py": "from pkg import models\nmodels.Foo()\n",
+    }
+    includes = {"app/a.py": frozenset({"pkg/__init__.py", "pkg/models.py"})}
+    facts = _facts(files, "Foo")
+    asked = (("pkg/__init__.py", ("__getattr__", "models")),)
+    assert _set("Foo", {"pkg/models.py"}, facts, includes).follow == asked
+    followed = {"pkg/__init__.py"}
+    facts |= _facts({"pkg/__init__.py": ""}, "Foo")
+    assert _set("Foo", {"pkg/models.py"}, facts, includes, followed).follow == asked
+    facts |= _facts({"pkg/__init__.py": ""}, "Foo", "models", "__getattr__")
+    assert _set("Foo", {"pkg/models.py"}, facts, includes, followed).follow == ()
 
 
 def test_an_import_past_the_follow_cap_or_unread_is_unbound() -> None:

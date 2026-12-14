@@ -106,7 +106,7 @@ _OTHER_TYPES = frozenset(
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
     " keyword_pattern future_import_statement pair conditional_expression"
-    " comparison_operator expression_statement".split()
+    " comparison_operator".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,

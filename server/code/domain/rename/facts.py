@@ -263,7 +263,8 @@ def file_facts(
     base that names a family class has its root's bindings. A file followed for a module
     target's re-exports holds the old and new names too, since shadowing reads a barrel's
     binding of the new name; one followed for a member target's owner holds the owner
-    alone.
+    alone. A module a receiver reads an attribute of holds that name and `__getattr__`
+    too (`ModuleSet.follow`).
 
     Three kinds of root are looked up for their bindings only: a receiver word a
     member's receiver starts from (`self`), whose bindings tell a method's receiver from
