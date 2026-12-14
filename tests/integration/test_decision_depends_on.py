@@ -141,6 +141,24 @@ async def test_a_depends_on_key_with_no_live_row_names_its_replacement(ns: str) 
     assert out.depends_on_unknown == []
 
 
+async def test_a_depends_on_key_replaced_at_another_key_names_its_successor(ns: str) -> None:
+    import server.memory.store as memory_repo
+
+    successor = "assumption/pg-advisory-locks"
+    up = await _set(ns, ASSUMPTION, "Billing uses Postgres row locks for ledger writes.")
+    new = await _set(ns, successor, "Billing uses advisory locks.")
+    replaced = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": ASSUMPTION}
+    await memory_repo.supersede_duplicates(
+        ORG,
+        [{**replaced, "memory_id": str(up.memory_id), "superseded_by": str(new.memory_id)}],
+        namespace=ns,
+        strong=True,
+    )
+    out = await _record(ns, depends_on=[ASSUMPTION])
+    assert [(n.key, n.successor_key) for n in out.upstream_not_live] == [(ASSUMPTION, successor)]
+    assert out.depends_on_unknown == []
+
+
 @pytest.mark.parametrize(
     ("error", "status"),
     [("unavailable", 503), ("bug", 500)],
@@ -148,6 +166,7 @@ async def test_a_depends_on_key_with_no_live_row_names_its_replacement(ns: str) 
 async def test_a_failed_edge_fails_the_call_after_the_decision_is_recorded(
     ns: str, monkeypatch: pytest.MonkeyPatch, error: str, status: int
 ) -> None:
+    from server.core.ch import get_client
     from server.core.errors import BackendUnavailableError, DependsOnNotLinkedError
     from server.memory.app import ops
     from server.memory.store import operator_edges
@@ -165,8 +184,18 @@ async def test_a_failed_edge_fails_the_call_after_the_decision_is_recorded(
     assert e.value.status_code == status
     assert e.value.extra["depends_on_failed"] == [ASSUMPTION]
     key = e.value.extra["memory_key"]
-    # the decision and its causal edge are written; the dependency is not
+    # the decision and its causal edge are written (the record: `superseded_prior` below);
+    # the dependency is not
     assert await operator_edges.watched_edge_rows(ORG, ns, key) == []
+    caused = await get_client().query_all(
+        """
+        SELECT from_key FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND to_key = {key:String}
+          AND relation = 'caused' AND tombstoned_at IS NULL
+        """,
+        params={"org": ORG, "ns": ns, "key": key},
+    )
+    assert [r["from_key"] for r in caused] == ["incident/ledger-deadlock"]
     monkeypatch.setattr(ops, "link_edge", real)
     again = await _record(ns, depends_on=[ASSUMPTION])
     assert again.memory_key == key and again.superseded_prior

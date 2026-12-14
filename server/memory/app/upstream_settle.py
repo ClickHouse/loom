@@ -31,7 +31,7 @@ from server.core.errors import NotFoundError, PreconditionFailedError, Validatio
 from server.core.hashing import sha256_value
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
-from server.memory.api.models_graph import KeptOldEdge
+from server.memory.api.models_graph import KeptOldEdge, MemoryLinkOutput
 from server.memory.api.models_upstream import (
     ChangeKind,
     NotLive,
@@ -110,6 +110,10 @@ class KeyRows:
 
 
 def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
+    """`key`'s rows in `read`. Under the Postgres authority a row whose head the
+    ClickHouse history does not hold yet (a first write answers at its commit, before
+    its flush) counts as written and live: such a key is never called unknown, and an
+    edge to it is never removed."""
     versions = read.versions.get(key, [])
     heads: dict[str, Version] = {}
     for v in versions:
@@ -119,9 +123,10 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
         (v for v in heads.values() if not alive(v, now)), key=lambda v: v.version, reverse=True
     )
     named = (v.superseded_by or v.duplicate_of for v in departed)
+    behind = any(key_id[3] == key for key_id in upstream.lagging_ids(read.versions, read.heads))
     return KeyRows(
-        written=bool(versions),
-        live=any(alive(v, now) for v in heads.values()),
+        written=bool(versions) or behind,
+        live=behind or any(alive(v, now) for v in heads.values()),
         replaced=tuple(dict.fromkeys(i for i in named if i)),
     )
 
@@ -194,11 +199,31 @@ async def _open_notes(
 
 @dataclass
 class LinkPlan:
-    """The edge rows a watched `memory.link` writes, in order, and the fields it answers
-    beside the edge it echoes."""
+    """The edge rows a watched `memory.link` writes, in order, and the fields of the
+    same names it answers beside the edge it echoes (`MemoryLinkOutput`)."""
 
     writes: list[dict[str, Any]]
-    answer: dict[str, Any] = field(default_factory=dict)
+    watches_upstream: bool = True
+    # A re-affirm answers the stored edge's confidence; None keeps the call's.
+    confidence: float | None = None
+    repointed_to: str | None = None
+    kept_old_edge: KeptOldEdge | None = None
+    notes_settled: list[SettledNote] = field(default_factory=list)
+    upstream_not_live: list[NotLive] = field(default_factory=list)
+    upstream_unknown: bool = False
+
+    def answer(self, out: MemoryLinkOutput) -> MemoryLinkOutput:
+        """`out`, the echo of the call's edge, with what the plan answers."""
+        answer = out.model_copy()
+        answer.watches_upstream = self.watches_upstream
+        if self.confidence is not None:
+            answer.confidence = self.confidence
+        answer.repointed_to = self.repointed_to
+        answer.kept_old_edge = self.kept_old_edge
+        answer.notes_settled = self.notes_settled
+        answer.upstream_not_live = self.upstream_not_live
+        answer.upstream_unknown = self.upstream_unknown
+        return answer
 
 
 def _copied(
@@ -247,7 +272,7 @@ async def plan_link(row: dict[str, Any], *, reaffirm: bool, successor_key: str |
     now = datetime.now(UTC)
     to_rows = key_rows(read, to_key, now)
     plan = await _writes(row, current if reaffirm else None, stored, successor_key, to_rows, now)
-    plan.answer["notes_settled"] = settled_notes(n for rn in notes.values() for n in rn.notes)
+    plan.notes_settled = settled_notes(n for rn in notes.values() for n in rn.notes)
     if plan.writes[-1]["tombstoned_at"] is None:
         await _upstream_state(plan, org, namespace, to_key, to_rows, scope, now)
     return plan
@@ -264,9 +289,11 @@ async def _writes(
     """The rows written: the caller's edge, or, re-affirming `stored_edge`, that edge again
     or moved to `successor_key`."""
     if stored_edge is None:
-        return LinkPlan([row], {"watches_upstream": row["tombstoned_at"] is None})
+        return LinkPlan([row], watches_upstream=row["tombstoned_at"] is None)
     if successor_key is None:
-        return LinkPlan([_copied(stored_edge, row, row["to_key"])], _reaffirmed(stored_edge))
+        return LinkPlan(
+            [_copied(stored_edge, row, row["to_key"])], confidence=_confidence(stored_edge)
+        )
     return await _repoint(row, stored_edge, stored, successor_key, to_rows, now)
 
 
@@ -279,9 +306,10 @@ def _live_relations(stored: Mapping[EdgeKey, dict[str, Any]], to_key: str) -> li
     return sorted(r for (t, r), e in stored.items() if t == to_key and e["tombstoned_at"] is None)
 
 
-def _reaffirmed(stored: dict[str, Any]) -> dict[str, Any]:
-    # The column is a Float32: rounded as the edge reads round it (`evidence_reads`).
-    return {"watches_upstream": True, "confidence": round(float(stored["confidence"]), 4)}
+def _confidence(stored: dict[str, Any]) -> float:
+    """A stored edge's confidence. The column is a Float32: rounded as the edge reads
+    round it (`evidence_reads`)."""
+    return round(float(stored["confidence"]), 4)
 
 
 def _missing_edge(
@@ -294,9 +322,7 @@ def _missing_edge(
     old = stored.get((to_key, relation))
     new = stored.get((successor_key, relation)) if successor_key else None
     if old is not None and new is not None and new["tombstoned_at"] is None:
-        return LinkPlan(
-            [], {**_reaffirmed(new), "repointed_to": successor_key, "notes_settled": []}
-        )
+        return LinkPlan([], confidence=_confidence(new), repointed_to=successor_key)
     others = [r for r in _live_relations(stored, to_key) if r != relation]
     message = (
         f"no live {relation} edge from {row['from_key']!r} to {to_key!r}; reaffirm writes a "
@@ -328,14 +354,16 @@ async def _repoint(
     resting = {t for (t, r), e in stored.items() if r == relation and e["tombstoned_at"] is None}
     writes = [] if successor_key in resting else [_copied(current, row, successor_key)]
     others = sorted(keys - resting - {successor_key, to_key})
-    answer = {**_reaffirmed(current), "repointed_to": successor_key}
+    plan = LinkPlan(writes, confidence=_confidence(current), repointed_to=successor_key)
     if not to_rows.live and not others:
-        return LinkPlan([*writes, _copied(current, row, to_key, tombstone=True)], answer)
-    answer["kept_old_edge"] = KeptOldEdge(
+        plan.writes.append(_copied(current, row, to_key, tombstone=True))
+        return plan
+    plan.kept_old_edge = KeptOldEdge(
         reason="live_rows_remain" if to_rows.live else "other_successors",
         other_successors=others,
     )
-    return LinkPlan([*writes, _copied(current, row, to_key)], answer)
+    plan.writes.append(_copied(current, row, to_key))
+    return plan
 
 
 def _successor_refusal(successors: Sequence[Successor]) -> PreconditionFailedError:
@@ -374,12 +402,13 @@ async def _upstream_state(
 ) -> None:
     """`upstream_unknown` and `upstream_not_live` for the live edge to `to_key`."""
     if not rows.written:
-        plan.answer["upstream_unknown"] = True
+        plan.upstream_unknown = True
         return
     if rows.live:
         return
     successors = await live_successors(org, namespace, rows.replaced, scope=scope, now=now)
-    plan.answer["upstream_not_live"] = [not_live(to_key, rows, successors)]
+    if gone := not_live(to_key, rows, successors):
+        plan.upstream_not_live = [gone]
 
 
 # --- decision.record -------------------------------------------------------------------

@@ -2969,17 +2969,27 @@ class MemoryClient:
         `evidence` behind it, and `confidence` in the relationship itself.
         `contradicts` between two live memories also opens a conflict
         (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link.
+        rescind a prior link. `from` is its own verb, not a synonym of
+        `derived_from`.
 
         A `depends_on` or `derived_from` edge raises a note on reads of the
         `from_key` memory when the memory at `to_key` changes. Writing such an
         edge again settles its note for every row at `from_key`, and the
-        response lists what it settled in `notes_settled`. `reaffirm=True`
-        writes the live edge again with its stored fields and author (only the
-        keys, `relation`, `reaffirm` and `successor_key` are sent);
-        `successor_key`, from an `upstream_changes` entry's `successor.key`,
-        moves the edge to the memory that replaced the upstream.
+        response lists what it settled in `notes_settled`. The response's
+        `upstream_not_live` names a `to_key` with memory history and no live
+        row, with the `successor_key` that replaced it where there is one: rest
+        on that instead. `upstream_unknown` is true when no memory was ever
+        written at `to_key`: check it for a typo. `reaffirm=True` writes the
+        live edge again with its stored fields and author (only the keys,
+        `relation`, `reaffirm` and `successor_key` are sent; it does not take
+        `tombstone`); `successor_key`, from an `upstream_changes` entry's
+        `successor.key`, moves the edge to the memory that replaced the
+        upstream.
         """
+        if reaffirm and tombstone:
+            raise ValueError(
+                "reaffirm writes a live edge again; pass tombstone without reaffirm to remove it"
+            )
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,

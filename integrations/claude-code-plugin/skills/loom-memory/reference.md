@@ -203,10 +203,10 @@ when the entry has a `successor`, the memory that replaced it (`loom_op memory.g
 with the successor's `memory_id`). If the reply's legend says a line with `by=` is a
 teammate's and this line names a writer (`by=`, or `by <name>` in the head of a pre-edit
 block line), or an entry's `also_settles_other_writers` is above 0, tell the user and change
-nothing; say that its writer, or a writer of the namespace in the dashboard's Review queue →
-Upstream changes, can settle it. Otherwise ask the user once per session, for all of them
-together, whether to update, delete or keep each: before you would rely on one, or else in
-the same end-of-task message as this review, never as a separate question. Act only on the
+nothing; say that its writer can settle it. Otherwise ask the user once per session, for all
+of them together, whether to update, delete or keep each: before you would rely on one, or
+else in the same end-of-task message as this review, never as a separate question. Act only
+on the
 answer. On a keep, send each entry's `keep_call` that is not null as `loom_op`'s `op` and
 `arguments`, unchanged: it re-affirms the edge and, when the upstream was replaced at another
 key, moves it to what replaced it, so the next change there flags this memory again; if a
@@ -223,9 +223,7 @@ decision again with new text also settles its note, so do none of them without t
 answer. The reply's `notes_settled` lists what a write cleared; if it is not empty and the
 user did not ask you to settle, tell the user which upstream changes it cleared, so they can
 re-check them. `notes_settled` is the confirmation: a read in the next few seconds may still
-show the note, so do not send the call again. To list every such memory in the namespace,
-call `loom_op namespace.worklist` with `kinds: ["upstream_changed"]` (`agent`, `user_id` and
-`ref` name each row).
+show the note, so do not send the call again.
 
 ## Review: memories waiting for review
 

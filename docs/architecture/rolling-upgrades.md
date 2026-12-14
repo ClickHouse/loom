@@ -5302,6 +5302,28 @@ full stop covers it.
      `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
      gate does not check this rule.
 
+271. **Settling an edge's upstream note, and a decision's dependencies** (`reaffirm` and
+     `successor_key` of `memory.link`, `depends_on` of `decision.record`, the dependency
+     edges `decision.chain` walks): nothing is gated, nothing new is stored and no
+     migration runs. N-1 names `reaffirm` and `successor_key` in `ignored_args` and stores
+     the call as a plain link at `to_key`: the edge's explanation, evidence and confidence
+     become the call's, which a re-affirm leaves empty, and its author becomes the caller.
+     The new write time still settles the note. N-1 names `depends_on` in `ignored_args`
+     and records the decision without those edges. `APPLIED_FIELDS` names the three
+     fields, so the Python and TypeScript SDKs raise `NotAppliedError` when the call set
+     one. A `keep_call` sent through MCP `loom_op` passes no SDK: the caller reads
+     `ignored_args` in the answer, and sends a re-point again, which N moves to the
+     successor with the fields N-1 stored. A `decision.record` sent again restates the
+     decision and writes the edges. N-1 answers none of the new answer fields
+     (`watches_upstream`, `notes_settled`, `upstream_not_live`, `upstream_unknown`,
+     `repointed_to`, `kept_old_edge`, `depends_on_linked`, `depends_on_unknown`), and a
+     client reads an absent field as not served. N-1's `decision.chain` walks a
+     `derived_from` edge with its `from_key` upstream and skips `depends_on` edges; N walks
+     both from the key that rests on them to its upstream. N-1 still folds the relation
+     `from` onto `derived_from`, an edge N watches; N stores `from` as its own verb. A
+     rollback leaves the edges, which N-1 reads as before; the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

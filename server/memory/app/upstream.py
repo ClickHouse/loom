@@ -202,7 +202,8 @@ async def _namespace_notes(
     read = await read_keys(
         org, namespace, [*progress.edge_keys, *(e.to_key for e in edges)], scope=scope
     )
-    return await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    return await _fill_successors(org, namespace, found, scope)
 
 
 async def _judge(
@@ -215,10 +216,10 @@ async def _judge(
     with_others: bool,
     progress: _Progress,
 ) -> dict[RowRef, RowNotes]:
-    """The notes of each of `refs` that rests on one of `edges`, judged on `read`; a row
-    whose history or an upstream's cannot be read whole answers unknown, and `progress`
-    says why."""
-    lagging = _lagging(read.versions, read.heads)
+    """The notes of each of `refs` that rests on one of `edges`, judged on `read`, without
+    the successors of departed rows (`_fill_successors`); a row whose history or an
+    upstream's cannot be read whole answers unknown, and `progress` says why."""
+    lagging = lagging_ids(read.versions, read.heads)
     states, corrections = _states(read.versions)
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
@@ -246,18 +247,9 @@ async def _judge(
         progress.unknown_reason = "projection_lag"
     elif any(found[r] is _UNKNOWN for r in asked):
         progress.unknown_reason = "history_cut"
-    successors = await _successors(org, namespace, [found[r] for r in asked], scope, now)
-    out: dict[RowRef, RowNotes] = {}
-    for ref in asked:
-        notes = found[ref]
-        if successors:
-            notes = replace(
-                notes, notes=tuple(_with_successors(n, successors) for n in notes.notes)
-            )
-        if with_others:
-            notes = replace(notes, others=_others(ref, dependents, found, now))
-        out[ref] = notes
-    return out
+    if not with_others:
+        return {ref: found[ref] for ref in asked}
+    return {ref: replace(found[ref], others=_others(ref, dependents, found, now)) for ref in asked}
 
 
 async def rows_notes(
@@ -271,7 +263,8 @@ async def rows_notes(
     op: str,
 ) -> dict[RowRef, RowNotes]:
     """Each live row at `key`, every writer's, with its notes on `edges` (edges out of
-    `key`), judged on `read`, which holds `key` and the edges' upstream keys. A row whose
+    `key`), judged on `read`, which holds `key` and the edges' upstream keys. The changes
+    name no successor: what a write settles lists only their kinds and times. A row whose
     notes cannot be judged answers unknown, and `op`'s answer says its notes are partial."""
     heads: dict[KeyId, Version] = {}
     for v in read.versions.get(key, []):
@@ -309,7 +302,7 @@ async def _read_sources(
         cut |= more_cut
 
 
-def _lagging(
+def lagging_ids(
     versions: Mapping[str, list[Version]], heads: Mapping[KeyId, tuple[str, int]]
 ) -> set[KeyId]:
     """The identities and keys whose Postgres head the ClickHouse history does not hold
@@ -427,12 +420,25 @@ def _as_version(row: MemoryRow) -> Version:
     )
 
 
-async def _successors(
-    org: str, namespace: str, found: Sequence[RowNotes], scope: ReadFilters, now: datetime
-) -> dict[str, tuple[Successor | None, str | None]]:
-    """`successor_chains` of the rows the changes in `found` name as successors."""
-    ids = {c.successor_id for rn in found for n in rn.notes for c in n.changes if c.successor_id}
-    return await successor_chains(org, namespace, ids, scope=scope, now=now)
+async def _fill_successors(
+    org: str, namespace: str, found: dict[RowRef, RowNotes], scope: ReadFilters
+) -> dict[RowRef, RowNotes]:
+    """`found` with each departed upstream row's successor and who superseded it, read
+    through `successor_chains`."""
+    ids = {
+        c.successor_id
+        for rn in found.values()
+        for n in rn.notes
+        for c in n.changes
+        if c.successor_id
+    }
+    successors = await successor_chains(org, namespace, ids, scope=scope, now=datetime.now(UTC))
+    if not successors:
+        return found
+    return {
+        ref: replace(rn, notes=tuple(_with_successors(n, successors) for n in rn.notes))
+        for ref, rn in found.items()
+    }
 
 
 async def successor_chains(

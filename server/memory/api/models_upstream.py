@@ -39,8 +39,9 @@ class KeepCallArguments(BaseModel):
 
 
 class KeepCall(BaseModel):
-    """A ready call that keeps the served row resting on its upstream: send `op` and
-    `arguments` as `loom_op` takes them, unchanged."""
+    """A ready memory.link call that keeps the served row resting on its upstream.
+
+    Send `op` and `arguments` as `loom_op` takes them, unchanged."""
 
     op: Literal["memory.link"] = "memory.link"
     arguments: KeepCallArguments

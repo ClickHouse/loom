@@ -20481,7 +20481,7 @@ class SuccessorRef(TypedDict, total=False):
 
 
 class KeepCall(TypedDict, total=False):
-    "A ready call that keeps the served row resting on its upstream: send `op` and"
+    "A ready memory.link call that keeps the served row resting on its upstream."
 
     op: NotRequired[Literal["memory.link"]]
     arguments: Required["KeepCallArguments"]

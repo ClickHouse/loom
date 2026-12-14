@@ -724,7 +724,7 @@ async def handle_memory_link(input: MemoryLinkInput) -> MemoryLinkOutput:
         )
         for written in plan.writes:
             await link_edge(written)
-        return out.model_copy(update=plan.answer)
+        return plan.answer(out)
     await link_edge(row)
     if relation == "contradicts" and not input.tombstone and from_key != to_key:
         out.conflict_opened = await _open_conflict_for_edge(

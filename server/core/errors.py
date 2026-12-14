@@ -313,6 +313,11 @@ class PreconditionFailedError(LoomServerError):
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
     connection with an issuer the org has or a second enabled one: the message says which.
+    `memory.link` answers it to a `reaffirm` with a `successor_key` that is not what
+    replaced the rows at `to_key` now, with `reason: "successor_changed"` and the live
+    replacements in `successors`: send one of their keys; and with `reason:
+    "no_successor"` and empty `successors` when no live row replaced them: send
+    `reaffirm` without `successor_key`.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

@@ -4,7 +4,8 @@ answer names the notes the write settled; a re-affirm that has nothing to re-wri
 edge that raises no note, refuses with what to send instead; a new watched edge says when
 its upstream has no live row or no history.
 
-Handlers run in-process; skips without LOOM_CH_HOST (house rule).
+Handlers run in-process and skip without LOOM_CH_HOST (house rule); the `loom_op` case
+runs against LOOM_BASE_URL.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import os
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 
 from tests.integration._resources import unique_org
@@ -217,6 +219,23 @@ async def test_a_repoint_moves_the_edge_and_removes_the_old_one(ns: str) -> None
     retry = await _link(ns, **args)
     assert retry.repointed_to == SUCCESSOR and retry.notes_settled == []
     assert await _edges(ns) == edges
+    # the decision now rests on the successor: its next revision flags it
+    await asyncio.sleep(1.1)
+    await _set(ns, SUCCESSOR, "Billing moved to serializable transactions.")
+    assert [(c["key"], c["change"]) for c in await _changes(ns)] == [(SUCCESSOR, "revised")]
+
+
+async def test_a_repoint_onto_an_edge_the_row_has_only_removes_the_old_one(ns: str) -> None:
+    up = await _rested(ns)
+    await _supersede(ns, up)
+    await _link(ns, to_key=SUCCESSOR, explanation="the lock order rests on advisory locks")
+    before = (await _edges(ns))[SUCCESSOR]
+    out = await _link(ns, reaffirm=True, successor_key=SUCCESSOR)
+    assert out.repointed_to == SUCCESSOR and out.kept_old_edge is None
+    edges = await _edges(ns)
+    assert edges[ASSUMPTION]["tombstoned_at"] is not None
+    # the edge to the successor is not written again over the one the row has
+    assert edges[SUCCESSOR] == before
 
 
 async def test_a_repoint_keeps_the_old_edge_while_a_live_row_remains(ns: str) -> None:
@@ -316,3 +335,65 @@ async def test_a_new_edge_says_when_its_upstream_is_unknown_or_not_live(ns: str)
     assert [(n.key, n.successor_key) for n in replaced.upstream_not_live] == [
         (ASSUMPTION, SUCCESSOR)
     ]
+
+
+async def _mcp(c: httpx.AsyncClient, token: str, tool: str, arguments: dict[str, Any]) -> Any:
+    """The result of one MCP `tools/call` of `tool`."""
+    r = await c.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments},
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Mcp-Session-Id": uuid.uuid4().hex,
+            "Accept": "application/json, text/event-stream",
+        },
+    )
+    assert r.status_code == 200, r.text[:400]
+    return r.json()["result"]
+
+
+async def test_the_keep_call_runs_through_loom_op_unchanged(control_plane_url: str) -> None:
+    """The `keep_call` a `memory.get` answer carries, sent as `loom_op`'s `op` and
+    `arguments` on a connection whose default namespace is another one: not refused,
+    nothing ignored, and the note settles in the namespace the row lives in."""
+    from server.auth.jwt import mint_token
+
+    org, home, there = unique_org("keep-call"), "home", "ledger"
+    token = mint_token(
+        subject="ana",
+        org=org,
+        namespaces=[home, there],
+        roles=["writer"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    auth = {"Authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60, headers=auth) as c:
+
+        async def op(name: str, **body: Any) -> dict[str, Any]:
+            r = await c.post(f"/v1/{name}", json={"org": org, "namespace": there, **body})
+            assert r.status_code == 200, r.text[:400]
+            return dict(r.json())
+
+        async def get() -> dict[str, Any]:
+            return await op("memory.get", agent=AGENT, memory_key=DECISION)
+
+        await op("memory.set", agent=AGENT, memory_key=ASSUMPTION, value="Billing uses row locks.")
+        await op("memory.set", agent=AGENT, memory_key=DECISION, value="Writers lock the row.")
+        await op("memory.link", from_key=DECISION, to_key=ASSUMPTION, relation="depends_on")
+        await asyncio.sleep(1.1)
+        await op("memory.set", agent=AGENT, memory_key=ASSUMPTION, value="Billing moved on.")
+        (change,) = (await get())["upstream_changes"]
+        call = change["keep_call"]
+        assert call["arguments"]["namespace"] == there
+        result = await _mcp(c, token, "loom_op", call)
+        assert result.get("isError") is not True, result
+        answer = result["structuredContent"]
+        assert not answer.get("ignored_args"), answer
+        assert [n["upstream_key"] for n in answer["notes_settled"]] == [ASSUMPTION]
+        assert "upstream_changes" not in await get()

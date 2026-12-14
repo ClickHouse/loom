@@ -577,17 +577,24 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
 
     async def fetch(frontier: list[str], direction: str) -> list[tuple[str, str, str]]:
         # The frontier's column: a causal edge's downstream end is its to_key, a dependency
-        # edge's its from_key (`svc.chain_ends`).
+        # edge's its from_key (`svc.chain_ends`). One SELECT per column, so each reads
+        # through its own index (the sort key for from_key, the bloom filter for to_key);
+        # an OR of the two would read the namespace's every edge.
         upward = direction == "upstream"
         causal, rests = ("to_key", "from_key") if upward else ("from_key", "to_key")
         rows = await ch.query_all(
             f"""
-            SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND (({causal} IN {{keys:Array(String)}} AND relation IN {{causal:Array(String)}})
-                OR ({rests} IN {{keys:Array(String)}} AND relation IN {{rests:Array(String)}}))
-              AND tombstoned_at IS NULL
-            LIMIT 1000
+            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+             WHERE org = {{org:String}} AND namespace = {{ns:String}}
+               AND {causal} IN {{keys:Array(String)}} AND relation IN {{causal:Array(String)}}
+               AND tombstoned_at IS NULL
+             LIMIT 1000)
+            UNION ALL
+            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+             WHERE org = {{org:String}} AND namespace = {{ns:String}}
+               AND {rests} IN {{keys:Array(String)}} AND relation IN {{rests:Array(String)}}
+               AND tombstoned_at IS NULL
+             LIMIT 1000)
             """,
             params={
                 "org": input.org,

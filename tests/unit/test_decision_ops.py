@@ -160,9 +160,10 @@ class _CH:
             ]
         if "FROM loom.operator_edges" in sql and "keys" in (params or {}):
             # The chain fetch: walking upstream, a causal edge is matched on its to_key and
-            # a dependency edge on its from_key; downstream the other way round.
+            # a dependency edge on its from_key; downstream the other way round. The causal
+            # side's SELECT comes first.
             p = params or {}
-            upward = "((to_key IN" in sql
+            upward = sql.index("to_key IN") < sql.index("from_key IN")
             keys, rests = set(p["keys"]), set(p["rests"])
             return [
                 {"from_key": a, "to_key": b, "relation": r}
