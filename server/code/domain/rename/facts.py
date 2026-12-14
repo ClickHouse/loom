@@ -75,6 +75,10 @@ class Scope:
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
     fixture_name: str = ""  # its decorator's `name=`, '' without one
+    # Python: the names the pytest `parametrize` marks of a def, of a class, or of a class
+    # or module body's `pytestmark` give values; '' for any name (`indirect=`, argnames
+    # the parse cannot read)
+    parametrized: frozenset[str] = frozenset()
 
 
 class Import(NamedTuple):
@@ -100,7 +104,6 @@ class Variable:
     dynamic_module: bool  # bound from importlib.import_module / __import__
     type_only: bool  # TS: an interface or type alias
     value_only: bool  # TS: let/const/var/function/param
-    fixture_name: str  # a pytest fixture declared with `name=`: the name requests use
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +166,6 @@ class Binding(NamedTuple):
     imported: str = ""  # 'from m import X as Y' -> 'X'
     value_type: str = ""  # the callee of `x = C(...)`, or the annotation `x: C`
     dynamic_module: bool = False  # bound from importlib.import_module / __import__
-    fixture_name: str = ""  # a pytest fixture's `name=`
 
 
 class ScopeInfo(NamedTuple):
@@ -177,6 +179,7 @@ class ScopeInfo(NamedTuple):
     bases: tuple[str, ...] = ()  # a class's bases as written
     fixture: bool = False  # Python: a function a pytest fixture decorator marks
     fixture_name: str = ""  # its decorator's `name=`
+    parametrized: frozenset[str] = frozenset()  # as `Scope.parametrized`
 
 
 class TextMatch(NamedTuple):
@@ -203,7 +206,7 @@ class Language(Protocol):
     def is_call(self, node: Any, role: Role) -> bool: ...
     def receiver(self, node: Any, role: Role, source: bytes) -> tuple[str, str, str]: ...
     def in_annotation(self, node: Any) -> bool: ...
-    def class_head(self, node: Any) -> Any: ...
+    def scope_head(self, node: Any) -> Any: ...
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
     def bound_at(self, node: Any, kind: VarKind) -> int: ...
@@ -265,11 +268,12 @@ def file_facts(
     """Every occurrence of `names` in `source`, which `tree` is the parse of. `names`
     holds the old and new names, a member target's owner, whose bindings type receivers,
     and in the file of a subclass in the owner's family, the names of the family's
-    classes. A class whose name or bases read one of them has its scope, so the family's
-    subclasses show their bases, and a base that names a family class has its root's
-    bindings. A file followed for a module target's re-exports holds the old and new
-    names too, since shadowing reads a barrel's binding of the new name; one followed for
-    a member target's owner holds the owner alone.
+    classes. A class or def whose name, or a class whose bases, read one of them has its
+    scope, so the family's subclasses show their bases and a fixture its `name=`, and a
+    base that names a family class has its root's bindings. A file followed for a module
+    target's re-exports holds the old and new names too, since shadowing reads a barrel's
+    binding of the new name; one followed for a member target's owner holds the owner
+    alone.
 
     Three kinds of root are looked up for their bindings only: a receiver word a
     member's receiver starts from (`self`), whose bindings tell a method's receiver from
@@ -351,8 +355,10 @@ class _Walk:
             self.redirects[(self._scope_of(node), name)] = how
         if bindings_only and kind is None:
             return
-        if (cls := lang.class_head(node)) is not None:
-            self._scope(cls)  # a member target's family reads a subclass's bases
+        if (head := lang.scope_head(node)) is not None:
+            # a member target's family reads a subclass's bases, and `place` a fixture's
+            # `name=`
+            self._scope(head)
         raw = _Raw(node.start_byte, node.end_byte, name, role, self._scope_of(node), kind)
         raw.call = lang.is_call(node, role)
         if kind is not None:
@@ -461,6 +467,7 @@ class _Walk:
             bases=info.bases,
             fixture=info.fixture,
             fixture_name=info.fixture_name,
+            parametrized=info.parametrized,
         )
 
     def _bindings(
@@ -516,7 +523,6 @@ def _variable(
         dynamic_module=any(b.dynamic_module for *_, b in found),
         type_only=False,
         value_only=False,
-        fixture_name=next((b.fixture_name for *_, b in found if b.fixture_name), ""),
     )
 
 

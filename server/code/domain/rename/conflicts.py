@@ -40,9 +40,9 @@ def shadowing(
     capture: a rename to `len` would take over `len(...)`); in a file a star import puts
     in the module set, a binding or a free read of the new name, which the star import
     would then supply; for a member target, a member of that name in the owner's class
-    family or in another base of one of its subclasses; and for a fixture target, a
-    fixture of that name pytest may find instead (`_fixtures`). `modules` is the module
-    set `bind` read."""
+    family or in another base of one of its subclasses; and for a fixture target, each
+    fixture of that name in the repository (`_fixtures`). `modules` is the module set
+    `bind` read."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]
@@ -58,7 +58,7 @@ def shadowing(
     if place.scope == "member":
         out.update(_members(facts, ix, place, new, sites.mixins))
     if place.kind == "fixture" and not place.fixture_name:
-        out.update(_fixtures(sites, ix))
+        out.update(_fixtures(ix))
     return sorted(out)[:MAX_CONFLICTS]
 
 
@@ -156,28 +156,8 @@ def _members(
     return out
 
 
-def _fixtures(sites: Sites, ix: IndexFacts) -> set[tuple[str, int]]:
-    """pytest finds a fixture by name in the requesting module, then in the conftest.py
-    files on the way up from it. A fixture of the new name there may answer an edited
-    request, or be answered by the renamed fixture in place of what it answers today:
-    for a file that keeps edits, each such fixture is a conflict. So is the target's
-    definition when a conftest.py above its file holds a fixture of the new name: the
-    tests below the target that request that fixture today, which hold no old name for
-    a plan to read, would get the target instead."""
-    found = [d for d in ix.new_name_defs if d.kind == "fixture"]
-    out = {
-        (d.path, d.start_line)
-        for path in sites.edits
-        for d in found
-        if d.path == path or _conftest_over(d.path, path)
-    }
-    head = ix.target[0]
-    if any(d.path != head.path and _conftest_over(d.path, head.path) for d in found):
-        out.add((head.path, head.start_line))
-    return out
-
-
-def _conftest_over(conftest: str, path: str) -> bool:
-    """Whether `conftest` is a conftest.py in the directory of `path` or one above it."""
-    folder, _, name = conftest.rpartition("/")
-    return name == "conftest.py" and (not folder or path.startswith(f"{folder}/"))
+def _fixtures(ix: IndexFacts) -> set[tuple[str, int]]:
+    """Each fixture of the new name in the repository: one may answer an edited request
+    in place of the target, or a request of it may get the renamed target. pytest's
+    conftest and class visibility is not modelled, so any of them is a conflict."""
+    return {(d.path, d.start_line) for d in ix.new_name_defs if d.kind == "fixture"}

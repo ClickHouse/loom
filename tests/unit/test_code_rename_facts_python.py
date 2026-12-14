@@ -594,6 +594,33 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
     assert marked == {"a": True, "b": True, "c": False, "d": False, "e": False}
 
 
+def test_a_scope_holds_the_names_its_parametrize_marks_give_values() -> None:
+    ff = _facts(
+        'pytestmark = [pytest.mark.slow, pytest.mark.parametrize("m", [1])]\n'
+        '@pytest.mark.parametrize(("a", "db"), [(1, 2)])\n'
+        '@pytest.mark.parametrize("b, c", [(1, 2)])\n'
+        "def t1(a, b, c, db): pass\n"
+        '@pytest.mark.parametrize("x", [1], indirect=True)\n'
+        "def t2(x, db): pass\n"
+        "@pytest.mark.parametrize(NAMES, VALUES)\n"
+        "def t3(db): pass\n"
+        '@pytest.mark.parametrize(["k"], [1])\n'
+        "class TestA:\n"
+        '    pytestmark = pytest.mark.parametrize(argnames="j", argvalues=[1])\n'
+        "    def t4(self, db): pass\n",
+        "db",
+    )
+    # '' is any name: `indirect=` hands values to a fixture, and NAMES is unread
+    assert {s.owner or s.kind: s.parametrized for s in ff.scopes} == {
+        "module": {"m"},
+        "t1": {"a", "db", "b", "c"},
+        "t2": {""},
+        "t3": {""},
+        "TestA": {"k", "j"},
+        "t4": set(),
+    }
+
+
 @pytest.mark.parametrize(
     ("source", "dynamic"),
     [
@@ -634,7 +661,7 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         "Foo",
     )
     assert ff.star_specs == (".models", "typing")
-    assert ff.variables[0].fixture_name == "client"
+    assert next(s for s in ff.scopes if s.owner == "Foo").fixture_name == "client"
     assert ff.line_text[0] == (5, "def Foo(): pass")
     assert ff.line_text[1][1].endswith("…") and len(ff.line_text[1][1].encode()) <= 163
     assert not ff.has_error and ff.status == "ok"

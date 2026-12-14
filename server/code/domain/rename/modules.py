@@ -68,7 +68,8 @@ class ModuleSet:
     # whose reads go through `self` or the class
     unbound_vars: frozenset[tuple[str, int]]
     # (path, occ index): an aliased import or a module's member of the name whose module
-    # is not read yet, was not read or parsed, or is lost
+    # is not read yet, was not read or parsed, or is lost; or a member through a receiver
+    # that may be a module of the set another repository module holds (`_held_module`)
     unbound_sites: frozenset[tuple[str, int]]
     # the files outside `paths` that may export the target under its name in a way the
     # set cannot trace, so a dotted string naming one is left to the agent: a definition
@@ -525,17 +526,20 @@ def _unbound_sites(
 ) -> set[tuple[str, int]]:
     """(path, occ index) of each aliased import of the name and each module receiver of
     it whose module is outside the set and unbound, not read, did not parse, lost, or
-    may hand out the name only from its `__getattr__` (`_getattr_only`). Their modules
-    are asked for as an import's are."""
+    may hand out the name only from its `__getattr__` (`_getattr_only`), and of each
+    module receiver that may be a module of the set a repository module holds under
+    another name (`_held_module`). Their modules are asked for as an import's are."""
     sites: set[tuple[str, int]] = set()
     for path, ff in parsed:
         for i, o in enumerate(ff.occs):
             if o.name != name:
                 continue
+            member = o.role == "member" and o.receiver_var >= 0
+            root = ff.variables[o.receiver_var] if member else None
             if o.role == "import_spec" and o.spec:
                 specs = [o.spec]
-            elif o.role == "member" and o.receiver_var >= 0:
-                specs = receiver_specs(ff.variables[o.receiver_var], o.receiver)
+            elif root is not None:
+                specs = receiver_specs(root, o.receiver)
             else:
                 continue
             got = resolved(path, ff, specs)
@@ -546,9 +550,37 @@ def _unbound_sites(
                 not reads.all_read(got)
                 or any(r.kind == "unbound" or r.path in lost for r in got)
                 or _getattr_only(name, path, ff, specs, got, resolved, reads.facts)
+                or (root is not None and _held_module(path, ff, root, o.receiver, got, resolved, g))
             ):
                 sites.add((path, i))
     return sites
+
+
+def _held_module(
+    path: str,
+    ff: FileFacts,
+    root: Variable,
+    receiver: str,
+    got: list[Resolved],
+    resolved: _Resolve,
+    g: _Growth,
+) -> bool:
+    """Whether a module receiver that names no repository file (`got`) may still be a
+    module of the set: `models` of `from pkg import models`, beside no `pkg/models.py`,
+    is what `pkg`'s module binds under that name, which may be a module of the set it
+    imports (`from .db import models`), when `pkg` is a repository file and the imported
+    name and the rest of the receiver end the dotted name of a module of the set."""
+    if not got or any(r.kind == "path" for r in got):
+        return False
+    rest = receiver.partition(".")[2]
+    return any(
+        resolved(path, ff, [imp.module_spec])[0].kind == "path"
+        and any(
+            names_module(m, f"{imp.imported}.{rest}" if rest else imp.imported) for m in g.paths
+        )
+        for imp in root.imports
+        if imp.imported
+    )
 
 
 class _Read(NamedTuple):

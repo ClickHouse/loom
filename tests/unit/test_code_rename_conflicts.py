@@ -141,25 +141,23 @@ CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2,
 
 
 @pytest.mark.parametrize(
-    ("database", "expected"),
+    "database",
     [
-        # the edited request in tests/sub/test_a.py would get the sub fixture
-        ("tests/sub/conftest.py", [("tests/sub/conftest.py", 2)]),
-        # the tests below tests/ that request the root fixture would get the target, and
-        # so would the edited request
-        ("conftest.py", [("conftest.py", 2), ("tests/conftest.py", 2)]),
-        # a fixture pytest never finds from either file
-        ("tests/other/conftest.py", []),
+        # pytest gives the tests below tests/sub/ that request `user` this `database`
+        # once `user(db)` is renamed: the conftest's request follows the test's location
+        "tests/sub/conftest.py",
+        "conftest.py",
+        "tests/other/conftest.py",
+        "tests/test_b.py",
+        "app/plugin.py",
     ],
 )
-def test_a_fixture_of_the_new_name_pytest_may_find_instead_is_a_conflict(
-    database: str, expected: list[tuple[str, int]]
-) -> None:
-    fixture = "@pytest.fixture\ndef db():\n    return 1\n"
+def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
     hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)
     others = {
-        "tests/conftest.py": fixture,
-        "tests/sub/test_a.py": "def test_a(db):\n    assert db\n",
+        "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
+        "@pytest.fixture\ndef user(db):\n    return db.user()\n",
+        "tests/sub/test_x.py": "def test_x(user):\n    assert user\n",
     }
     defs = (Def("x::database", "database", "fixture", database, 2, 3, ("d",)),)
     found = _conflicts(
@@ -167,10 +165,10 @@ def test_a_fixture_of_the_new_name_pytest_may_find_instead_is_a_conflict(
         "database",
         CONFTEST_DB,
         others=others,
-        edges_at={("tests/sub/test_a.py", 1): (hit,)},
+        edges_at={("tests/conftest.py", 5): (hit,)},
         new_name_defs=defs,
     )
-    assert found == expected
+    assert found == [(database, 2)]
 
 
 def test_conflicts_are_capped() -> None:

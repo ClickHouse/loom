@@ -106,7 +106,7 @@ _OTHER_TYPES = frozenset(
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment list_splat dictionary_splat case_pattern"
     " keyword_pattern future_import_statement pair conditional_expression"
-    " comparison_operator".split()
+    " comparison_operator expression_statement".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
@@ -222,10 +222,15 @@ def _runs_in(
 
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
     """What a scope node says about its scope: its kind, a class's name and bases (a
-    `*bases` splat as written), a function's name, method receiver and fixture mark, and
-    whether the module's code binds names no token shows (`_rebinds_globals`)."""
+    `*bases` splat as written), a function's name, method receiver and fixture mark, the
+    names its `parametrize` marks give values (`_parametrized`), and whether the module's
+    code binds names no token shows (`_rebinds_globals`)."""
     if node.type == "module":
-        return ScopeInfo("module", dynamic=_rebinds_globals(node, source))
+        return ScopeInfo(
+            "module",
+            dynamic=_rebinds_globals(node, source),
+            parametrized=_parametrized(node, source),
+        )
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -233,7 +238,12 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             for b in (supers.named_children if supers is not None else ())
             if b.type not in ("keyword_argument", "dictionary_splat", "comment")
         )
-        return ScopeInfo("class", owner=node.child_by_field_name("name"), bases=bases)
+        return ScopeInfo(
+            "class",
+            owner=node.child_by_field_name("name"),
+            bases=bases,
+            parametrized=_parametrized(node, source),
+        )
     if node.type == "function_definition":
         return ScopeInfo(
             "function",
@@ -241,6 +251,7 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             receiver=_method_receiver(node, source),
             fixture=_fixture(node, source) is not None,
             fixture_name=_fixture_name(node, source),
+            parametrized=_parametrized(node, source),
         )
     # a def's or class's `type_parameters`, the one scope node SCOPE_KINDS does not hold
     return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
@@ -491,11 +502,11 @@ def in_annotation(node: Any) -> bool:
     return False
 
 
-def class_head(node: Any) -> Any:
-    """The class definition whose name or bases hold `node` (`Sub`, or `Owner` of
-    `class Sub(Mixin, Owner)`); None otherwise."""
+def scope_head(node: Any) -> Any:
+    """The class or def whose name holds `node`, or the class whose bases hold it (`Sub`,
+    `db` of `def db()`, or `Owner` of `class Sub(Mixin, Owner)`); None otherwise."""
     parent = node.parent
-    if parent is not None and parent.type == "class_definition" and _is(parent, "name", node):
+    if parent is not None and parent.type in _GENERIC and _is(parent, "name", node):
         return parent
     child = node
     while (parent := child.parent) is not None and parent.type not in SCOPE_KINDS:
@@ -531,8 +542,6 @@ def binding(node: Any, kind: VarKind, source: bytes) -> Binding:
         )
     if kind == "param" and node.parent.type in ("typed_parameter", "typed_default_parameter"):
         return Binding(value_type=_annotation(node.parent.child_by_field_name("type"), source))
-    if kind == "def":
-        return Binding(fixture_name=_fixture_name(node.parent, source))
     return Binding()
 
 
@@ -669,6 +678,51 @@ def _fixture_name(fn: Any, source: bytes) -> str:
             if node_text(arg.child_by_field_name("name"), source) == "name":
                 return _string_content(value, source)
     return ""
+
+
+def _parametrized(node: Any, source: bytes) -> frozenset[str]:
+    """The names the pytest `parametrize` marks of a def or class give values: its
+    decorators', and for a class or a module, those of the `pytestmark = ...` of its body,
+    a mark or a list or tuple of them. '' stands for any name: a mark that passes
+    `indirect=`, which hands its values to the fixture of the name, or whose argnames the
+    parse cannot read."""
+    module = node.type == "module"
+    marks = [] if module else [d.named_children[0] for d in _decorators(node) if d.named_children]
+    body = node if module else node.child_by_field_name("body")
+    if node.type != "function_definition" and body is not None:
+        for stmt in body.named_children:
+            parts = stmt.named_children if stmt.type == "expression_statement" else []
+            first = parts[0] if parts else None
+            if first is None or first.type != "assignment":
+                continue
+            left, right = first.child_by_field_name("left"), first.child_by_field_name("right")
+            if right is not None and node_text(left, source) == "pytestmark":
+                marks += right.named_children if right.type in ("list", "tuple") else [right]
+    names: set[str] = set()
+    for mark in marks:
+        if _callee(mark, source).endswith("parametrize"):
+            names |= _argnames(mark, source)
+    return frozenset(names)
+
+
+def _argnames(call: Any, source: bytes) -> set[str]:
+    """The names a `parametrize(argnames, ...)` call gives values: a comma-separated
+    string, or a tuple or list of strings, positional or `argnames=`; {''} for any name."""
+    args = call.child_by_field_name("arguments")
+    given = [a for a in args.named_children if a.type != "comment"] if args is not None else []
+    keywords = {
+        node_text(a.child_by_field_name("name"), source): a.child_by_field_name("value")
+        for a in given
+        if a.type == "keyword_argument"
+    }
+    first = given[0] if given and given[0].type != "keyword_argument" else None
+    names = keywords.get("argnames", first)
+    items = (
+        names.named_children if names is not None and names.type in ("list", "tuple") else [names]
+    )
+    if "indirect" in keywords or any(n is None or n.type != "string" for n in items):
+        return {""}
+    return {part.strip() for n in items for part in _string_content(n, source).split(",")}
 
 
 # ---------------------------------------------------------------------------- literals

@@ -21,7 +21,7 @@ from server.code.domain.rename.facts import (
     file_facts,
 )
 from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
-from server.code.domain.rename.limits import MAX_FOLLOW, MAX_RECEIVER_ROOTS
+from server.code.domain.rename.limits import MAX_FOLLOW, MAX_RECEIVER_ROOTS, MAX_SAME_NAME_DEFS
 from server.code.domain.rename.modules import ModuleSet, module_set, resolver
 
 pytest.importorskip("tree_sitter_python")
@@ -806,107 +806,99 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
     }
 
 
-FIXTURE = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("fx",))
-CONFTEST = "@pytest.fixture\ndef db():\n    return 1\n"
-
-
-OTHER_DB = Def("other.conftest::db", "db", "fixture", "other/conftest.py", 2, 3, ("odb",))
+DB_FOO = Def("pkg.db.models::Foo", "Foo", "class", "pkg/db/models.py", 1, 2, ("t",))
 
 
 @pytest.mark.parametrize(
-    ("to", "confidence", "expected"),
+    ("source", "expected"),
     [
-        ("fx", 1.0, dict.fromkeys((1, 2, 3), "edit")),
-        ("fx", 0.8, dict.fromkeys((1, 2, 3), "edit")),
-        ("fx", 0.6, dict.fromkeys((1, 2, 3), "weak_binding")),
-        ("", None, dict.fromkeys((1, 2, 3), "weak_binding")),  # a test's request, no edge
-        ("odb", 0.9, {}),  # the index binds the requests to another `db`
+        # no pkg/models.py: `models` is what pkg's module binds, its `from .db import models`
+        ("from pkg import models\nmodels.Foo()\n", {2: "unbound_import"}),
+        ("from pkg import Order\nOrder.Foo\n", {}),  # no module of the set ends with Order
+        ("from other import models\nmodels.Foo()\n", {}),  # no repository file
     ],
 )
-def test_a_fixtures_requests_follow_its_edges(
-    to: str, confidence: float | None, expected: dict[int, str]
+def test_a_module_receiver_a_repository_module_may_hold_is_left_to_check(
+    source: str, expected: dict[int, str]
+) -> None:
+    files = {
+        "pkg/db/models.py": MODELS,
+        "pkg/__init__.py": "from .db import models\n",
+        "app/use.py": source,
+    }
+    includes = {"app/use.py": frozenset({"pkg/__init__.py"})}
+    labels, _ = _run(files, _ix(DB_FOO, includes=includes))
+    assert labels.pop(("pkg/db/models.py", 1)) == "edit"
+    assert {line: label for (_, line), label in labels.items()} == expected
+
+
+FIXTURE = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("fx",))
+CONFTEST = "@pytest.fixture\ndef db():\n    return 1\n"
+FX_EDGE = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
+
+
+def _lines(labels: Mapping[tuple[str, int], str], path: str) -> dict[int, str]:
+    return {line: label for (p, line), label in labels.items() if p == path}
+
+
+@pytest.mark.parametrize(
+    ("confidence", "expected"),
+    [
+        (1.0, "edit"),
+        (0.8, "edit"),
+        (0.6, "weak_binding"),  # a fixture of the name found only repo-wide
+        (None, "weak_binding"),  # a test's request, no edge
+    ],
+)
+def test_a_request_of_the_only_fixture_of_its_name_follows_its_edges(
+    confidence: float | None, expected: str
 ) -> None:
     files = {
         "tests/conftest.py": CONFTEST,
         "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
     }
-    hit = EdgeHit(to, "t", "fixture_use", "treesitter", confidence or 0.0)
+    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", confidence or 0.0)
     edges = {("tests/test_a.py", 2): (hit,)} if confidence is not None else {}
-    labels, _ = _run(files, _ix(FIXTURE, edges_at=edges, same_name=(FIXTURE, OTHER_DB)))
-    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == expected
+    labels, _ = _run(files, _ix(FIXTURE, edges_at=edges))
+    assert _lines(labels, "tests/test_a.py") == dict.fromkeys((1, 2, 3), expected)
 
 
 SUB_DB = Def("tests.sub.conftest::db", "db", "fixture", "tests/sub/conftest.py", 2, 3, ("sdb",))
+# every definition of `db` the census holds, the target's included, and none a fixture
+CAPPED = tuple(
+    Def(f"m{n}::db", "db", "function", f"m{n}.py", 1, 1, (f"f{n}",))
+    for n in range(MAX_SAME_NAME_DEFS - 1)
+)
 
 
 @pytest.mark.parametrize(
-    ("override", "target"),
+    ("target", "same_name", "own"),
     [
-        ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", SUB_DB),
-        ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", FIXTURE),
-        ('@pytest.fixture(name="db")\ndef wrapped(db):\n    return wrap(db)\n', FIXTURE),
+        (FIXTURE, (FIXTURE, SUB_DB), "tests/conftest.py"),
+        # the sub `db` overrides the root one for the tests below it, which `user` serves
+        (SUB_DB, (FIXTURE, SUB_DB), "tests/sub/conftest.py"),
+        (FIXTURE, (FIXTURE, *CAPPED), "tests/conftest.py"),  # a fixture past the cap
     ],
 )
-def test_a_fixture_that_requests_the_fixture_it_overrides_is_left_to_check(
-    override: str, target: Def
+def test_a_request_is_left_to_check_beside_another_fixture_of_its_name(
+    target: Def, same_name: tuple[Def, ...], own: str
 ) -> None:
-    # pytest gives the parameter the `db` above the override, never the override itself,
-    # which the index's nearest-first edge names
-    files = {"tests/conftest.py": CONFTEST, "tests/sub/conftest.py": override}
-    hit = EdgeHit("sdb", "t", "fixture_use", "treesitter", 1.0)
-    edges = {("tests/sub/conftest.py", 2): (hit,)}
-    labels, _ = _run(files, _ix(target, edges_at=edges, same_name=(FIXTURE, SUB_DB)))
-    # the override's own name is renamed when it is the target, never its parameter
-    own = "edit+" if target is SUB_DB else ""
-    sub = {k[1]: v for k, v in labels.items() if k[0] == "tests/sub/conftest.py"}
-    assert sub.pop(1, "mention") == "mention"  # the decorator's `name="db"`
-    assert sub == {2: f"{own}weak_binding", 3: "weak_binding"}
-
-
-def test_a_parameter_with_no_edge_is_left_to_check_in_a_test_or_a_test_paths_fixture() -> None:
+    # pytest gives `user` its `db` from where the test that requests `user` stands:
+    # tests/sub/test_x.py gets the sub `db`, while the index's edge names the root one
     files = {
-        "tests/conftest.py": f"{CONFTEST}@pytest.fixture\ndef user(db):\n    return db\n",
-        "tests/helpers.py": "def helper(db):\n    return db\nf = lambda db: db\n",
-        "app/fixtures.py": "@pytest.fixture\ndef user(db):\n    return db\n",
+        "tests/conftest.py": f"{CONFTEST}@pytest.fixture\ndef user(db):\n    return db.user()\n",
+        "tests/sub/conftest.py": "@pytest.fixture\ndef db():\n    return 2\n",
+        "tests/sub/test_x.py": "def test_x(user):\n    assert user\n",
     }
-    labels, _ = _run(files, _ix(FIXTURE))
-    assert labels == {
-        ("tests/conftest.py", 2): "edit",
-        ("tests/conftest.py", 5): "weak_binding",
-        ("tests/conftest.py", 6): "weak_binding",
-    }
+    edges = {("tests/conftest.py", 5): (FX_EDGE,)}
+    labels, _ = _run(files, _ix(target, edges_at=edges, same_name=same_name))
+    assert labels.pop((own, 2)) == "edit"
+    assert labels == {("tests/conftest.py", n): "weak_binding" for n in (5, 6)}
 
 
-def test_a_usefixtures_mark_on_a_class_or_a_module_is_left_to_check() -> None:
-    files = {
-        "tests/conftest.py": CONFTEST,
-        "tests/test_a.py": "pytestmark = pytest.mark.usefixtures('db')\n"
-        "@pytest.mark.usefixtures('db')\nclass TestA:\n    def test_a(self): pass\n",
-    }
-    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
-    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 4): (hit,)}))
-    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == {
-        1: "weak_binding",
-        2: "weak_binding",
-    }
-
-
-def test_a_fixture_named_by_its_decorator_renames_only_its_function() -> None:
-    files = {
-        "tests/conftest.py": '@pytest.fixture(name="db")\ndef db():\n    return 1\n',
-        "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
-    }
-    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
-    labels, found = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 2): (hit,)}))
-    assert found.fixture_name == "db"
-    assert labels == {
-        ("tests/conftest.py", 1): "mention",
-        ("tests/conftest.py", 2): "edit",
-        ("tests/test_a.py", 1): "mention",
-    }
-
-
-def test_a_fixture_method_follows_its_edges_from_a_mark_and_a_parameter() -> None:
+def test_a_fixture_methods_requests_are_left_to_check() -> None:
+    # pytest gives a fixture method to the tests of its class alone: `test_y` gets the
+    # conftest's `db`, while the index's edge from it names the method in its own module
     method = Def("tests.test_a::TestA::db", "db", "fixture", "tests/test_a.py", 3, 4, ("fx",))
     source = (
         "class TestA:\n"
@@ -917,12 +909,114 @@ def test_a_fixture_method_follows_its_edges_from_a_mark_and_a_parameter() -> Non
         "    def test_a(self): pass\n"
         "    def test_b(self, db):\n"
         "        assert db\n"
+        "def test_y(db):\n"
+        "    assert db\n"
     )
-    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
-    edges = {("tests/test_a.py", 6): (hit,), ("tests/test_a.py", 7): (hit,)}
-    labels, found = _run({"tests/test_a.py": source}, _ix(method, edges_at=edges), owner="TestA")
+    files = {"tests/conftest.py": CONFTEST, "tests/test_a.py": source}
+    edges = {("tests/test_a.py", n): (FX_EDGE,) for n in (6, 7, 9)}
+    ix = _ix(method, edges_at=edges, same_name=(method, FIXTURE))
+    labels, found = _run(files, ix, owner="TestA")
     assert found.scope == "member"
-    assert labels == {("tests/test_a.py", n): "edit" for n in (3, 5, 7, 8)}
+    assert _lines(labels, "tests/test_a.py") == {
+        3: "edit",
+        **dict.fromkeys((5, 7, 8, 9, 10), "weak_binding"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("override", "target", "files"),
+    [
+        # the `db` it overrides is a plugin's, outside the index
+        ("@pytest.fixture\ndef db(db):\n    return wrap(db)\n", SUB_DB, {}),
+        (
+            '@pytest.fixture(name="db")\ndef wrapped(db):\n    return wrap(db)\n',
+            FIXTURE,
+            {"tests/conftest.py": CONFTEST},
+        ),
+    ],
+)
+def test_a_fixture_that_requests_the_fixture_it_overrides_is_left_to_check(
+    override: str, target: Def, files: dict[str, str]
+) -> None:
+    # pytest gives the parameter the `db` above the override, never the override itself,
+    # which the index's nearest-first edge names
+    files = {**files, "tests/sub/conftest.py": override}
+    edges = {("tests/sub/conftest.py", 2): (EdgeHit("sdb", "t", "fixture_use", "treesitter", 1.0),)}
+    labels, _ = _run(files, _ix(target, edges_at=edges, same_name=(target,)))
+    # the override's own name is renamed when it is the target, never its parameter
+    own = "edit+" if target is SUB_DB else ""
+    sub = _lines(labels, "tests/sub/conftest.py")
+    assert sub.pop(1, "mention") == "mention"  # the decorator's `name="db"`
+    assert sub == {2: f"{own}weak_binding", 3: "weak_binding"}
+
+
+@pytest.mark.parametrize(
+    ("marks", "expected"),
+    [
+        ('@pytest.mark.parametrize(("value", "db"), [(1, None)])\n', "weak_binding"),
+        ('@pytest.mark.parametrize(["value", "db"], [(1, None)])\n', "weak_binding"),
+        ('@pytest.mark.parametrize("value, db", [(1, None)])\n', "weak_binding"),
+        ('@pytest.mark.parametrize(argnames="db", argvalues=[None])\n', "weak_binding"),
+        # `indirect=` hands the values to the fixture of the name, which may be any
+        ('@pytest.mark.parametrize("value", [1], indirect=True)\n', "weak_binding"),
+        ("@pytest.mark.parametrize(NAMES, VALUES)\n", "weak_binding"),
+        ('@pytest.mark.parametrize("db", [None])\nclass TestA:\n', "weak_binding"),
+        ('pytestmark = [pytest.mark.parametrize("db", [None])]\n', "weak_binding"),
+        ('@pytest.mark.parametrize("value", [1])\n', "edit"),
+        ('pytestmark = pytest.mark.parametrize("value", [1])\n', "edit"),
+    ],
+)
+def test_a_parameter_a_parametrize_mark_may_name_is_left_to_check(
+    marks: str, expected: str
+) -> None:
+    # parametrize gives `db` its values in place of the fixture: renaming the parameter
+    # alone fails at collection
+    body = "    " if "class" in marks else ""
+    test = f"{marks}{body}def test_a(value, db):\n{body}    assert db is None\n"
+    line = test.count("\n", 0, test.index("def test_a")) + 1
+    files = {"tests/conftest.py": CONFTEST, "tests/test_a.py": test}
+    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", line): (FX_EDGE,)}))
+    found = _lines(labels, "tests/test_a.py")
+    assert {n: found.pop(n) for n in (line, line + 1)} == dict.fromkeys((line, line + 1), expected)
+    assert set(found.values()) <= {"mention"}  # the mark's own string
+
+
+def test_a_parameter_with_no_edge_is_left_to_check_in_a_test_or_a_fixture() -> None:
+    files = {
+        "tests/conftest.py": f"{CONFTEST}@pytest.fixture\ndef user(db):\n    return db\n",
+        "tests/helpers.py": "def helper(db):\n    return db\nf = lambda db: db\n",
+        "app/fixtures.py": "@pytest.fixture\ndef user(db):\n    return db\n",
+    }
+    labels, _ = _run(files, _ix(FIXTURE))
+    assert labels == {
+        ("tests/conftest.py", 2): "edit",
+        **{("tests/conftest.py", n): "weak_binding" for n in (5, 6)},
+        **{("app/fixtures.py", n): "weak_binding" for n in (2, 3)},
+    }
+
+
+def test_a_usefixtures_mark_on_a_class_or_a_module_is_left_to_check() -> None:
+    files = {
+        "tests/conftest.py": CONFTEST,
+        "tests/test_a.py": "pytestmark = pytest.mark.usefixtures('db')\n"
+        "@pytest.mark.usefixtures('db')\nclass TestA:\n    def test_a(self): pass\n",
+    }
+    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 4): (FX_EDGE,)}))
+    assert _lines(labels, "tests/test_a.py") == {1: "weak_binding", 2: "weak_binding"}
+
+
+def test_a_fixture_named_by_its_decorator_renames_only_its_function() -> None:
+    files = {
+        "tests/conftest.py": '@pytest.fixture(name="db")\ndef db():\n    return 1\n',
+        "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
+    }
+    labels, found = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 2): (FX_EDGE,)}))
+    assert found.fixture_name == "db"
+    assert labels == {
+        ("tests/conftest.py", 1): "mention",
+        ("tests/conftest.py", 2): "edit",
+        ("tests/test_a.py", 1): "mention",
+    }
 
 
 OWNER = Def("pkg.models::Owner", "Owner", "class", "pkg/models.py", 1, 9, ("own",))
@@ -1548,11 +1642,8 @@ def test_a_fixture_request_its_function_binds_again_is_left_to_check() -> None:
         "tests/conftest.py": CONFTEST,
         "tests/test_a.py": "def test_a(db):\n    db = db.clone()\n    assert db\n",
     }
-    hit = EdgeHit("fx", "t", "fixture_use", "treesitter", 1.0)
-    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 1): (hit,)}))
-    assert {k[1]: v for k, v in labels.items() if k[0] == "tests/test_a.py"} == dict.fromkeys(
-        (1, 2, 3), "rebound_name"
-    )
+    labels, _ = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 1): (FX_EDGE,)}))
+    assert _lines(labels, "tests/test_a.py") == dict.fromkeys((1, 2, 3), "rebound_name")
 
 
 @pytest.mark.parametrize("helpers", ["globals().update(PLUGINS)\n", "def helper(): pass\n"])
@@ -1879,7 +1970,7 @@ def test_an_instance_receiver_in_a_family_with_another_base_is_left_to_check() -
 # Hand-built facts for the roles only the JavaScript walker writes.
 
 _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
-_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, "")
+_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False)
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "", 0)
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
 NO_MODULES = ModuleSet(*(frozenset(),) * 9, ())
