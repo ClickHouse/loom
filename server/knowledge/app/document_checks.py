@@ -120,8 +120,9 @@ CHECKS: dict[str, Check] = {
         RuleContract(
             "contract_violation",
             1,
-            exceptions="External links, images, links in fenced code and the relative links "
-            "of synced pages and ingested files are not followed.",
+            exceptions="External links, images, links in fenced code or in a passage the "
+            "original hid, and the relative links of synced pages and ingested files are not "
+            "followed.",
             uncertainty="A link to a copy of an assigned source in the same namespace that is "
             "withheld for its age reads as existing.",
         ),

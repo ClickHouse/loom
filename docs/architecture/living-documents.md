@@ -1318,8 +1318,8 @@ text says, and no model reads it.
   the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
   anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
   blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
-  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
-  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  are a parse input (`row_inputs`, only when it holds some), and the reconcile leg parses again every record from
+  before parse version 3, which was parsed with the passages in. Until it does, such a record is trusted
   ([one section, not the document](#the-file-hooks-documents)).
 
 ### Exclusion
