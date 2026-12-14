@@ -1427,26 +1427,38 @@ def run_undo(args: argparse.Namespace) -> int:
                 f"{batch} emptied in {ns}; the batch holds no live turns you wrote"
             )
             return 0
+        # `threads` also counts the emptied threads whose titles a stopped --apply left.
         print(
-            f"would remove {n} turns in {threads} threads of batch {batch} from {ns}; turns "
-            "removed this way are not imported again by a later run"
+            f"would remove {n} turns of batch {batch} from {ns} and change {threads} threads "
+            "(turns or titles); turns removed this way are not imported again by a later run"
         )
         return 0
-    total = 0
+    total = blanked = 0
     try:
         for _ in range(_MAX_UNDO_CALLS):
             r = _undo_call(target, body)
             if (failed := _undo_failed(r, total)) is not None:
                 return failed
             n, more = int(r.body.get("turns_removed") or 0), r.body.get("more") is True
+            threads = int(r.body.get("threads") or 0)
             total += n
             if n:
                 print(f"removed {total} turns…")
+            else:
+                blanked += threads
             if not more:
-                print(f"✓ removed {total} turns of batch {batch} from {ns}" if total else nothing)
+                if total:
+                    print(f"✓ removed {total} turns of batch {batch} from {ns}")
+                elif blanked:
+                    print(
+                        f"✓ blanked the titles of {blanked} threads a stopped --apply of batch "
+                        f"{batch} emptied in {ns}"
+                    )
+                else:
+                    print(nothing)
                 return 0
             # A call that blanks titles an earlier call left removes no turn.
-            if not n and not r.body.get("threads"):
+            if not n and not threads:
                 return _undo_error(total, "the server removed nothing this call", 6)
         return _undo_error(total, f"turns remain after {_MAX_UNDO_CALLS} calls", 6)
     except KeyboardInterrupt:

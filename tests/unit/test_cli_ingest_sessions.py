@@ -2482,8 +2482,8 @@ def test_undo_dry_run_counts_and_apply_loops_until_done(
     args = _args("--undo", UNDO, "--namespace", "n", "--token", TOKEN)
     assert args.func(args) == 0 and dry_run_hint(args, 0) == APPLY_HINT
     assert _out(capsys) == [
-        f"would remove 5 turns in 2 threads of batch {UNDO} from n; turns removed this way "
-        "are not imported again by a later run"
+        f"would remove 5 turns of batch {UNDO} from n and change 2 threads (turns or titles); "
+        "turns removed this way are not imported again by a later run"
     ]
     assert srv.posted("conversation.undo_import") == [
         {"org": "o", "namespace": "n", "batch_id": UNDO, "dry_run": True}
@@ -2526,13 +2526,16 @@ def test_undo_follows_a_call_that_only_blanks_titles(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A call that blanks the titles an earlier call left removes no turn and may ask for
-    more; a call that changed nothing and asks for more is an error."""
+    more, and an apply that only blanks titles says so rather than that the batch holds
+    nothing; a call that changed nothing and asks for more is an error."""
     srv.undo_answers = [
         (200, {}, {"turns_removed": 0, "threads": 10, "more": True}),
         (200, {}, {"turns_removed": 0, "threads": 2, "more": False}),
     ]
     assert _undo("--apply") == 0
-    assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
+    assert _out(capsys) == [
+        f"✓ blanked the titles of 12 threads a stopped --apply of batch {UNDO} emptied in n"
+    ]
     assert len(srv.posted("conversation.undo_import")) == 2
     srv.undo_answers = [
         (200, {}, {"turns_removed": 4, "threads": 1, "more": True}),

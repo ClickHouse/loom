@@ -179,10 +179,13 @@ bytes of text is not sent. When the last window of a long session would be one o
 (its 201st turn alone, or the turns after its last prompt), the window before it gives up
 as few turns as make it one the plugins send. Turns a session gained since an earlier run
 that make no such window alone, such as a prompt or a reply alone, are still sent as one
-when they hold 40 bytes of text and would make one with the stored turns before them;
-those ride as its context and are not extracted again. Left out, the gained turns would
-never be extracted, since a later run finds them stored. The other clients' sessions
-import their turns only.
+when they hold 40 bytes of text and would make one with the stored turns before them,
+which ride as its context only. Left out, the gained turns would never be extracted,
+since a later run finds them stored. A gain under 40 bytes, such as a short instruction
+(`use pnpm, not npm`), and the prompt of a session imported before its reply existed are
+written without extraction, and a later window carries them only as context, so they
+are never extracted; the plugins hold such a turn and send it with the turns after it.
+The other clients' sessions import their turns only.
 
 ```console
 $ loom ingest-transcript --namespace local --extract --apply
@@ -262,12 +265,12 @@ turn the server may have stored (no answer, an error, or an answer that ignored 
 import wrote to, the `--profile` it was given and, when it is not the token's, the
 `--org`, so the command reaches the batch from any shell. It carries no token: run it
 signed in as you were for the import. `--undo` with the batch id removes the turns that
-run wrote. Alone it counts them, and the sessions a stopped `--apply` emptied but left
-titled; `--apply` removes them and blanks those titles:
+run wrote. Alone it counts them and the sessions it changes, which include those a
+stopped `--apply` emptied but left titled; `--apply` removes them and blanks those titles:
 
 ```console
 $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
-would remove 20 turns in 2 threads of batch imp_3c0d9a71e25b4f86 from local; turns removed this way are not imported again by a later run
+would remove 20 turns of batch imp_3c0d9a71e25b4f86 from local and change 2 threads (turns or titles); turns removed this way are not imported again by a later run
 $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777 --apply
 removed 20 turns…
 ✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local

@@ -118,8 +118,9 @@ def _gained(
     MIN_TEXT_BYTES, and with the stored turns right before it, which ride as its context,
     it makes a window the plugins send. Left out, those turns would be written and never
     extracted, since a later run finds them stored, where the plugins hold such turns for
-    their next window. The stored turns stay context: a run extracts no turn it finds
-    stored."""
+    their next window. The stored turns stay context, as the import cannot tell which of
+    them an earlier window extracted, so a gain this leaves out (under MIN_TEXT_BYTES, or
+    a session's first prompt alone) is never extracted."""
     lead: list[ExportTurn] = []
     for t in reversed(turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]):
         if t.msg_id not in stored or _past(t, cutoff):
