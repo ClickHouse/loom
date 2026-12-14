@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import usage_counters
+from server.core import scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -404,9 +404,12 @@ async def _stack_knowledge(
     from server.memory.app import stack_knowledge
 
     try:
-        return await stack_knowledge.collect(
-            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
-        )
+        # A search: under the Postgres authority its reads count on the org's scan slots,
+        # in a pack on the pack's claim.
+        with scan_slots.counting(input.org):
+            return await stack_knowledge.collect(
+                input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+            )
     except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
         degradations.partial("memory.stack", "knowledge_dropped", e)
         log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)

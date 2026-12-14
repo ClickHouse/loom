@@ -1848,8 +1848,8 @@ async def _pack_runs(st: _PackState) -> None:
 
 # The sections that search. Under the Postgres authority their reads share the pack's one
 # claim on the org's scan slots (`run_checked_pack`). The others are listings, whose own
-# reads take no slot, as outside a pack; a search one runs (the stack's procedure match)
-# counts on the pack's claim.
+# reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
+# knowledge layer) counts on the pack's claim.
 _SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
 
 

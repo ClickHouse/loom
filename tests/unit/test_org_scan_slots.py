@@ -660,18 +660,18 @@ async def test_a_context_pack_counts_its_search_sections_on_one_account(
     assert seen == {**dict.fromkeys(searches, account), **dict.fromkeys(listings, None)}
 
 
-async def test_the_stacks_procedure_match_counts_on_the_packs_claim(
+async def test_the_stacks_searches_count_on_the_packs_claim(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.app import context_pack, stack
+    from server.memory.app import context_pack, stack, stack_knowledge
     from server.memory.app.search import handler
 
     table.seed("acme", 2, 0)
     table.hold("acme", 0)  # one row left for the whole pack
     client, driver = _client()
-    # Each statement waits until both run at once: a procedure match refused for a claim of
-    # its own would leave the memories' statement waiting.
-    driver.gate, driver.want = driver.reached, 2
+    # Each statement waits until all three run at once: a stack search refused for a claim
+    # of its own would leave the others waiting.
+    driver.gate, driver.want = driver.reached, 3
     seen: dict[str, Any] = {}
 
     async def _memories(_st: Any) -> None:
@@ -684,29 +684,80 @@ async def test_the_stacks_procedure_match_counts_on_the_packs_claim(
     async def _no_rows(*_args: Any) -> str:
         return ""
 
-    async def _procedure_search(_input: Any) -> Any:
-        seen["procedure match"] = scan_slots.current_account()
-        await client.query_all("SELECT 'procedures'")
-        raise LookupError  # the stack leaves its procedures out and serves the rest
+    def _stack_search(name: str) -> Callable[..., Awaitable[Any]]:
+        async def _search(*_args: Any) -> Any:
+            seen[name] = scan_slots.current_account()
+            await client.query_all(f"SELECT '{name}'")
+            raise LookupError  # the stack leaves the layer out and serves the rest
+
+        return _search
 
     monkeypatch.setattr(context_pack, "_pack_memories", _memories)
     monkeypatch.setattr(stack, "_stack_profile", _profile)
     monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
     monkeypatch.setattr(stack, "_stack_recent", _no_rows)
-    monkeypatch.setattr(handler, "_memory_search", _procedure_search)
+    monkeypatch.setattr(handler, "_memory_search", _stack_search("procedure match"))
+    monkeypatch.setattr(stack_knowledge, "collect", _stack_search("knowledge"))
     with tenant_slots.hold("acme"):
         async with asyncio.timeout(10):
             await context_pack.handle_context_pack(
-                _pack_input(only_sections=["memories", "memory_stack"])
+                _pack_input(only_sections=["memories", "memory_stack"], include_knowledge=True)
             )
     account = seen["memories"]
     assert account is not None
-    # The stack is a listing, but the search it runs joins the pack's claim.
-    assert seen == {"memories": account, "profile": None, "procedure match": account}
-    assert [s.get("readonly") for s in driver.settings] == [2, 2]
+    # The stack is a listing, but the searches it runs join the pack's claim.
+    assert seen == {
+        "memories": account,
+        "profile": None,
+        "procedure match": account,
+        "knowledge": account,
+    }
+    assert [s.get("readonly") for s in driver.settings] == [2, 2, 2]
     await asyncio.sleep(0.06)
     await _released()
     assert table.sent == ["claim", "release"]
+
+
+async def test_a_memory_stack_on_a_full_org_drops_its_knowledge_and_serves_the_rest(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_lifecycle import MemoryStackInput, _StackEntry
+    from server.memory.app import stack, stack_knowledge
+    from server.observability import degradations
+
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)
+    table.hold("acme", 1)
+    client, driver = _client()
+    seen: dict[str, Any] = {}
+
+    async def _profile(_input: Any, fill: Any) -> None:
+        fill.add(_StackEntry(section="profile", value="prefers short answers", tokens=5))
+
+    async def _no_rows(*_args: Any) -> str:
+        return ""
+
+    async def _knowledge(*_args: Any) -> Any:
+        seen["knowledge"] = scan_slots.current_account()
+        await client.query_all("SELECT 'knowledge'")
+
+    monkeypatch.setattr(stack, "_stack_profile", _profile)
+    monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
+    monkeypatch.setattr(stack, "_stack_recent", _no_rows)
+    monkeypatch.setattr(stack, "_stack_procedures", _no_rows)
+    monkeypatch.setattr(stack_knowledge, "collect", _knowledge)
+    with tenant_slots.hold("acme"):
+        out = await stack.handle_memory_stack(
+            MemoryStackInput(
+                org="acme", namespace="ns", agent="a", include_knowledge=True, seed_query="why"
+            )
+        )
+    # The knowledge layer's own claim finds no slot and is refused; the rest is served.
+    assert seen["knowledge"] is not None and seen["knowledge"].org == "acme"
+    assert table.sent == ["claim", "seed", "claim"]
+    assert driver.settings == []
+    assert [entry.value for entry in out.entries] == ["prefers short answers"]
+    assert any(n.startswith("memory.stack: knowledge_dropped") for n in degradations.current())
 
 
 async def test_a_context_pack_on_a_full_org_still_serves_its_listings(

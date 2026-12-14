@@ -1,8 +1,9 @@
 """An org's ClickHouse search statements under the Postgres authority, counted across the
 cell in loom.org_scan_slots: the org's own rows, then the cell's pool under org ''. A search
 (`counting`) keeps one claim for every read statement `server.core.ch` sends inside it
-(`start`), except a listing's it runs (`listing`). How the claim, its hold, the permits and
-the pin bound an org is in docs/architecture/failure-and-recovery.md#search-cost-per-tenant.
+(`start`), except the reads of a listing it runs (`listing`). How the claim, its hold, the
+permits and the pin bound an org is in
+docs/architecture/failure-and-recovery.md#search-cost-per-tenant.
 The ClickHouse authority keeps the per-process share of `server.core.tenant_slots`."""
 
 from __future__ import annotations

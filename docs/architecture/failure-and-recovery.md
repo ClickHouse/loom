@@ -747,11 +747,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of them, and under org `''` the cell's pool of
   `LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS` (default 0), which an org claims only once its own
   are all held. Every ClickHouse read of a memory search (`memory.search`, `memory.ask`, an
-  assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search` and a
-  `context.pack`'s search sections (memories, procedures, knowledge, conversations) counts,
-  its side legs', nested passes' and spawned tasks' included; a `loom_search` or a
-  `context.pack` counts on one claim, which the procedure match of the pack's stack shares,
-  a `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
+  assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search`, a
+  `memory.stack`'s procedure match and knowledge layer and a `context.pack`'s search
+  sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
+  passes' and spawned tasks' included; a `loom_search` or a `context.pack` counts on one
+  claim, which the procedure match and the knowledge layer of the pack's stack share, a
+  `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
   request counts too. A request keeps one claim, which its first statement sends and its
   concurrent statements await; once its last statement ends the claim lingers
   `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it sends no
