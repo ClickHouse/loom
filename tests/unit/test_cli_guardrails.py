@@ -120,7 +120,7 @@ class _Server:
         self.rows: list[dict[str, Any]] = [_row()]
         self.removed = True
         self.swept: dict[str, Any] = {"matched": 0, "tombstoned": 0, "truncated": False}
-        self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
+        self.refusals: dict[str, tuple[int, dict[str, Any] | str]] = {}
         self.extra: dict[str, dict[str, Any]] = {}
         self.without: dict[str, tuple[str, ...]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -683,6 +683,11 @@ def test_a_403_names_the_role_needed(
         server.refusals = {op: (status, {"code": coded, "message": "refused"})}
         code, out, err = _run(capsys, *argv)
         assert (code, out, err) == (1, "", f"loom guardrails: [{coded}] refused\n")
+    # Nor is a 403 that carries no code, which a proxy in front of the server answers:
+    # the SDK names it by its status, and the server said nothing of a role.
+    server.refusals = {ADD: (403, "Forbidden")}
+    code, out, err = _run(capsys, *add)
+    assert (code, out, err) == (1, "", "loom guardrails: [AUTH_INSUFFICIENT] Forbidden\n")
 
 
 def test_notes_go_to_standard_error_and_json_is_the_answer_unchanged(

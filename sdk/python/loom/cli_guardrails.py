@@ -678,8 +678,10 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     try:
         return _RUNNERS[args.group, args.action](args, base_url)
     except LoomError as e:
-        # By the code, not the class: the SDK raises one class for every 403, and an
-        # access policy or a suspended org is no question of role.
-        if e.code == AuthInsufficient.code:
+        # By the code the server sent, not the class or `e.code`: the SDK raises one
+        # class for every 403 and gives one that carries no code, such as a proxy's
+        # page, that class's code. An access policy, a suspended org or a proxy's
+        # refusal is no question of role.
+        if e.detail.get("code") == AuthInsufficient.code:
             print(f"{_name(args)}: {NEEDS[args.group, args.action]}", file=sys.stderr)
         raise
