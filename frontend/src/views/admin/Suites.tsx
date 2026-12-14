@@ -1,6 +1,8 @@
 // The Regression suites page: a namespace's suites with New suite and Retire, and one
 // suite at its address (`?suite=<name>`), where the keys and documents it covers and its
-// cases are edited and the draft cases agents filed are opened, added or dismissed. Edits
+// cases are edited and the draft cases agents filed are opened, added or dismissed. A case
+// added here names the runs and the reports it came from, and a report handed over in the
+// address (`?from_report=<id>`, read once and dropped) opens the Add case form on it. Edits
 // are unpublished changes until Publish sends them as one revision, on the revision the
 // page read. The Revision select opens a past revision at its own address
 // (`?suite=<name>&revision=<n>`), where it is read and nothing is edited. The page reads
@@ -46,12 +48,13 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading, keyedTarget, readBackLabel } from "../../lib/place";
-import { setViewParam, useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 import {
   applyChanges,
   bothChanged,
   changeCount,
   documentProblem,
+  isReportId,
   NO_CHANGES,
   rebase,
   setRequired,
@@ -84,6 +87,8 @@ import { SuiteDrafts } from "./SuiteDrafts";
 import { SELECTION, SelectionField } from "./SuiteSelection";
 
 const PAGE = "Regression suites";
+/** The key of the address that hands a report over to the Add case form. */
+const FROM_REPORT = "from_report";
 /** The names of one selection a list row shows before it counts the rest. */
 const ROW_NAMES = 3;
 
@@ -662,6 +667,17 @@ function SuitePage({ name }: { name: string }) {
   const [drafting, setDrafting] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
+  // The report an opened report's action handed over (`?from_report=`), read as the page
+  // is first drawn. Only a report's id counts, so a link cannot put other text in the
+  // form; the key leaves the address whatever it held.
+  const [fromReport, setFromReport] = useState(() => {
+    const id = urlParam(FROM_REPORT);
+    return id !== null && isReportId(id) ? id : null;
+  });
+  useEffect(() => {
+    if (urlParam(FROM_REPORT) !== null) setViewParam(FROM_REPORT, null);
+  }, []);
+  const forgetReport = useCallback(() => setFromReport(null), []);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -850,6 +866,8 @@ function SuitePage({ name }: { name: string }) {
           changes={changes}
           onChange={edit}
           onDrafting={setDrafting}
+          fromReport={fromReport}
+          onReportTaken={forgetReport}
           // The drafts leave this read alone: a second read here would move the
           // unpublished changes to a newer revision unseen.
           onDismissed={(caseIds) =>
@@ -974,6 +992,8 @@ function SuiteBody({
   changes,
   onChange,
   onDrafting,
+  fromReport,
+  onReportTaken,
   onDismissed,
 }: {
   name: string;
@@ -985,12 +1005,25 @@ function SuiteBody({
   onChange: (next: SuiteChanges) => void;
   /** Whether the case form holds typed text that is not saved. */
   onDrafting: (drafting: boolean) => void;
+  /** The report a new case starts from, handed over in the address, or null. */
+  fromReport: string | null;
+  /** The form took the report: the page forgets it. */
+  onReportTaken: () => void;
   /** Draft cases were dismissed. */
   onDismissed: (caseIds: string[]) => void;
 }) {
   const panels = useId();
-  // The case the dialog holds: an id, or null for a case being added.
-  const [editing, setEditing] = useState<{ caseId: string | null } | null>(null);
+  const { namespace } = useSuitesScope();
+  // The case the dialog holds: an id, or null for a case being added, with the entries a
+  // new case starts from. A report handed over opens the form on a new case that names it.
+  const [editing, setEditing] = useState<{ caseId: string | null; origin?: SuiteCase["origin"] } | null>(() =>
+    fromReport === null ? null : { caseId: null, origin: [{ namespace, run_id: "", report_id: fromReport }] },
+  );
+  // From here on the entry is the form's. The page forgets the report, so a suite drawn
+  // again (Retry after a failed read) opens no second form.
+  useEffect(() => {
+    if (fromReport !== null) onReportTaken();
+  }, [fromReport, onReportTaken]);
   const change = new Map(changes.cases.map((c) => [c.case_id, c.change]));
   const published = (caseId: string) => detail.cases.some((c) => c.case_id === caseId);
   // A draft added to the suite is one of its cases until Publish, or until it is removed.
@@ -1160,6 +1193,7 @@ function SuiteBody({
       {editing && (
         <SuiteCaseForm
           suiteCase={edited}
+          origin={editing.origin}
           published={edited !== null && published(edited.case_id)}
           drafted={edited !== null && drafted(edited.case_id)}
           others={next.cases.map((c) => c.case_id).filter((caseId) => caseId !== edited?.case_id)}

@@ -1,8 +1,9 @@
 // A regression suite's unpublished changes: a list, applied to whichever revision is
 // current when it is sent. A publish refused as stale applies the list to the newer
 // revision, so neither side's work is lost and nothing is overwritten. Pure.
-import type { SuiteCase, SuiteDocument } from "../api/suites";
+import type { SuiteCase, SuiteDocument, SuiteOrigin } from "../api/suites";
 import { fmtInt } from "./format";
+import { REPORT_ID_SHAPE, RUN_ID_NAMES_REPORT } from "./suiteWords";
 
 /** One case's change: the case as it will be sent, or its removal. */
 export type CaseChange =
@@ -68,6 +69,14 @@ const cased = (doc: SuiteDocument) => new Map(doc.cases.map((c) => [c.case_id, c
 export function sameCase(a: SuiteCase | undefined, b: SuiteCase | undefined): boolean {
   if (!a || !b) return a === b;
   return a.kind === b.kind && a.prompt === b.prompt && a.expectation === b.expectation && a.withdrawn === b.withdrawn;
+}
+
+/** Whether two origins hold the same entries, whatever their order. */
+export function sameOrigin(a: readonly SuiteOrigin[], b: readonly SuiteOrigin[]): boolean {
+  const entries = (origin: readonly SuiteOrigin[]) =>
+    origin.map((o) => JSON.stringify([o.namespace, o.run_id, o.report_id ?? ""])).sort();
+  const [mine, theirs] = [entries(a), entries(b)];
+  return mine.length === theirs.length && mine.every((entry, i) => entry === theirs[i]);
 }
 
 const applyNames = (head: string[], c: NameChanges): string[] =>
@@ -189,8 +198,9 @@ export const SUITE_NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 const CASE_ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
 
 /** The server's bounds on a suite (`server/knowledge/api/models_suites.py`): the characters
- *  of a text, and how many keys, prefixes, document addresses, address prefixes and cases
- *  one revision holds. An address takes a key's length and an address prefix a prefix's. */
+ *  of a text, how many keys, prefixes, document addresses, address prefixes and cases one
+ *  revision holds, how many runs and reports one case names and the characters of a run
+ *  id. An address takes a key's length and an address prefix a prefix's. */
 export const LIMITS = {
   prompt: 4000,
   expectation: 4000,
@@ -202,6 +212,8 @@ export const LIMITS = {
   documents: 200,
   documentPrefixes: 50,
   cases: 200,
+  origins: 8,
+  runId: 128,
 } as const;
 
 /** A text's length as the server counts it, in characters: a string's own length counts
@@ -214,11 +226,23 @@ function tooLong(text: string, max: number): string | undefined {
   return length > max ? `At most ${fmtInt(max)} characters; this has ${fmtInt(length)}.` : undefined;
 }
 
-export type CaseErrors = Partial<Record<"case_id" | "prompt" | "expectation" | "withdrawn", string>>;
+/** Whether `id` has the shape of a report's id: 32 characters of 0-9 and a-f. */
+export const isReportId = (id: string): boolean => /^[0-9a-f]{32}$/.test(id);
+
+/** What an origin entry's id is told, or undefined: a run id over its length or one that
+ *  starts as a stored report does, and a report id of another shape. */
+export function originIdError(kind: "run" | "report", id: string): string | undefined {
+  if (kind === "report") return isReportId(id) ? undefined : REPORT_ID_SHAPE;
+  return id.startsWith("report:") ? RUN_ID_NAMES_REPORT : tooLong(id, LIMITS.runId);
+}
+
+export type CaseErrors = Partial<Record<"case_id" | "prompt" | "expectation" | "withdrawn" | "origin", string>>;
 
 /** What the page refuses in a case before it sends it: the id's pattern, an id one of
- *  `others` (the suite's other cases) has, the field its kind needs and a text over its
- *  length. Each is a check the server makes too; every other refusal is the server's. */
+ *  `others` (the suite's other cases) has, the field its kind needs, a text over its
+ *  length and an origin entry whose id the server would not take (`origin` is the first
+ *  such entry's sentence). Each is a check the server makes too; every other refusal is
+ *  the server's. */
 export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors {
   const errors: CaseErrors = {};
   if (!CASE_ID.test(c.case_id)) errors.case_id = "Use letters, digits, _ . : and -, at most 128 characters.";
@@ -236,6 +260,10 @@ export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors 
   if (prompt) errors.prompt = prompt;
   if (expectation) errors.expectation = expectation;
   if (withdrawn) errors.withdrawn = withdrawn;
+  const origin = c.origin
+    .map((o) => (o.report_id ? originIdError("report", o.report_id) : originIdError("run", o.run_id)))
+    .find((error) => error !== undefined);
+  if (origin) errors.origin = origin;
   return errors;
 }
 

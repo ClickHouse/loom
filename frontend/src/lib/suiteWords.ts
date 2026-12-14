@@ -1,6 +1,7 @@
 // The words of the Regression suites page for a past revision, the draft details, the
-// dismissal of drafts and the shared collection it reads. The kinds' words are apart, in
-// `suiteCaseWords.ts`, which a review loads without this page.
+// dismissal of drafts, the shared collection it reads and the group of the case form that
+// names where a new case came from. The kinds' words are apart, in `suiteCaseWords.ts`,
+// which a review loads without this page.
 import { fmtInt } from "./format";
 
 const drafts = (n: number) => `${fmtInt(n)} ${n === 1 ? "draft" : "drafts"}`;
@@ -38,3 +39,19 @@ export const draftsDismissed = (n: number) => `${drafts(n)} dismissed.`;
 export const draftsPartlyDismissed = (dismissed: number, sent: number) =>
   `${fmtInt(dismissed)} of ${drafts(sent)} dismissed. ${fmtInt(sent - dismissed)} had already been added or dismissed.`;
 export const NOTHING_DISMISSED = "Nothing was dismissed.";
+
+// Where a new case came from: the group of the case form, one row a run or a report.
+export const CAME_FROM = "Came from (optional)";
+export const CAME_FROM_HINT = "Recorded when the case is first published. It cannot be added later.";
+export const ORIGIN_KINDS = [
+  { value: "run", label: "Run" },
+  { value: "report", label: "Report" },
+] as const;
+export const ORIGIN_ID_LABEL = { run: "Run id", report: "Report id" } as const;
+export const entryLabel = (n: number) => `Entry ${fmtInt(n)}`;
+export const removeEntry = (n: number) => `Remove entry ${fmtInt(n)}`;
+export const ADD_ANOTHER = "Add another";
+export const tooManyOrigins = (max: number) => `A case names at most ${fmtInt(max)} runs and reports.`;
+/** What a row says of an id the server would refuse. */
+export const RUN_ID_NAMES_REPORT = "A run id cannot start with report:. Choose Report for a report.";
+export const REPORT_ID_SHAPE = "Enter the report's id: 32 characters, 0 to 9 and a to f.";

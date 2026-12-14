@@ -9,6 +9,7 @@ import {
   NO_CHANGES,
   rebase,
   removeCase,
+  sameOrigin,
   saveCase,
   setName,
   type SuiteChanges,
@@ -163,6 +164,44 @@ describe("suiteChanges", () => {
     );
     expect(documentProblem({ memory_keys: [], memory_key_prefixes: [], cases: [] })).toBeNull();
     expect(documentProblem(BASE)).toBeNull();
+  });
+
+  const REPORT = "0123456789abcdef0123456789abcdef";
+  const run = (run_id: string) => ({ namespace: "team", run_id, report_id: "" });
+  const report = (report_id: string) => ({ namespace: "team", run_id: "", report_id });
+
+  // Fails if the page sends an origin entry the server refuses, whose refusal names no
+  // row, or refuses an id at the server's bound.
+  it("refuses an origin the server would", () => {
+    const origin = (...entries: SuiteCase["origin"]) => caseErrors(make("x", { origin: entries }), []);
+    expect(origin(run("r".repeat(129)))).toEqual({ origin: "At most 128 characters; this has 129." });
+    expect(origin(run("report:x"))).toEqual({
+      origin: "A run id cannot start with report:. Choose Report for a report.",
+    });
+    const shape = { origin: "Enter the report's id: 32 characters, 0 to 9 and a to f." };
+    expect(origin(report(REPORT.slice(1)))).toEqual(shape);
+    expect(origin(report(REPORT.toUpperCase()))).toEqual(shape);
+    // One refused entry among entries the server takes is enough.
+    expect(origin(run("run-1"), report(REPORT.slice(1)))).toEqual(shape);
+    expect(origin(run("r".repeat(128)), report(REPORT))).toEqual({});
+    // An entry a server a release behind served holds no report id: it is a run.
+    expect(origin({ namespace: "team", run_id: "run-1" })).toEqual({});
+    expect(origin()).toEqual({});
+  });
+
+  // Fails if a form is said to hold typed text because its entries are listed in another
+  // order than it opened with, or to hold none when an entry was added, removed or changed.
+  it("two origins are the same whatever their order", () => {
+    expect(sameOrigin([], [])).toBe(true);
+    expect(sameOrigin([run("a"), report(REPORT)], [report(REPORT), run("a")])).toBe(true);
+    // A served entry with no report id is the run it names.
+    expect(sameOrigin([{ namespace: "team", run_id: "a" }], [run("a")])).toBe(true);
+    expect(sameOrigin([run("a")], [])).toBe(false);
+    expect(sameOrigin([run("a")], [run("b")])).toBe(false);
+    expect(sameOrigin([run("a")], [{ ...run("a"), namespace: "desk" }])).toBe(false);
+    // A run and a report of one id are two entries.
+    expect(sameOrigin([run(REPORT)], [report(REPORT)])).toBe(false);
+    expect(sameOrigin([run("a"), run("a")], [run("a")])).toBe(false);
   });
 
   // Fails if the page sends a text or a suite over a bound of the server, whose refusal
