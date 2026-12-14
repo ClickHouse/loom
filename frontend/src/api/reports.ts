@@ -133,6 +133,7 @@ export interface ReportFilters {
   /** One revision of `targetKey`, as the decimal text the server served. */
   targetVersion?: string;
   assignedToMe?: boolean;
+  filedByMe?: boolean;
   limit: number;
 }
 
@@ -150,13 +151,14 @@ function queueBody(id: Scope, opts: ReportFilters) {
     // The text as served: a number would round a memory version.
     ...(opts.targetVersion ? { target_version: opts.targetVersion } : {}),
     ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
+    ...(opts.filedByMe ? { filed_by_me: true } : {}),
   };
 }
 
 /** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
  *  the reports the caller filed for anyone else, the latest change first. Every filter runs
  *  on the server, which also decides whose reports the caller reads: no person is named
- *  here, and `assignedToMe` is the token's own person. */
+ *  here, and `assignedToMe` and `filedByMe` are the token's own person. */
 export async function listReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportList> {
   return post<ReportList>("/v1/knowledge.reports.list", queueBody(id, opts), opts.signal);
 }
@@ -306,6 +308,11 @@ export const CLOSED_STATES: readonly string[] = ["resolved", "dismissed"];
 export const PROBLEM_MAX = 2000;
 export const CORRECTION_MAX = 4000;
 
+/** The most characters the server takes as the reason of a change to a report, and as a
+ *  report's id. */
+export const REASON_MAX = 2000;
+export const REPORT_ID_MAX = 64;
+
 /** A maintainer's action on a report that names no revision and no item. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
 
@@ -318,10 +325,11 @@ export type ReportResolution =
   | { resolution_kind: "shared" | "document"; resolution_key: string }
   | { resolution_kind: "memory"; resolution_key: string; resolution_agent: string };
 
-/** One change to a report: an action with its reason, report ids to link, or a resolve. */
+/** One change to a report: an action with its reason, report ids to link, or a resolve,
+ *  with the maintainer's note as its reason when one is given. */
 export type ReportChange =
   | { action?: ReportAction; reason?: string; related?: string[] }
-  | ({ action: "resolve" } & ReportResolution);
+  | ({ action: "resolve"; reason?: string } & ReportResolution);
 
 /** What a write to a report answers: its state and version after the write. */
 export interface ReportWritten {
@@ -344,7 +352,8 @@ export async function updateReport(
 }
 
 /** POST /v1/knowledge.reports.evidence (writer): the reporter adds evidence references
- *  (`run:<id>`, `gap:<id>`) to their own report. Any other caller is answered 404. */
+ *  (`run:<id>`, `gap:<id>`, `reflection:<id>`) to their own report. Any other caller is
+ *  answered 404. */
 export async function addEvidence(id: Scope, reportId: string, evidence: string[]): Promise<ReportWritten> {
   return post("/v1/knowledge.reports.evidence", {
     org: id.org,

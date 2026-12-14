@@ -4,6 +4,8 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
+ * An admin also assigns a source to a worker subject from Add a source; its row takes the
+ * focus when the list read after the save holds it.
  * A worker source is paused, resumed, refreshed and retired from its row; the owner of a
  * registered one edits its selection there and opens what the server behind its account
  * supports, and the subject that assigned one edits its assignment there. An assigned
@@ -210,7 +212,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
   // How many documents its exclusion list keeps out; its details list them.
   const excluded = excludedWords(s.excluded);
   return (
-    <li className="flex items-start gap-2 text-sm min-w-0">
+    <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {/* The name opens the source's details: its settings and the documents it wrote. */}
@@ -436,6 +438,9 @@ function ScopedSourcesList({
   // The account of a registered worker source whose server's capabilities are open.
   const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
+  // The name of an assignment Add a source saved here, until the next list read lands.
+  const assignedName = useRef<string | null>(null);
+  const rows = useRef<HTMLUListElement>(null);
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
     setConnection(null);
@@ -470,6 +475,8 @@ function ScopedSourcesList({
         });
       } catch (e) {
         if (!live()) return;
+        // No row to move the focus to: a later read is not the one an assignment waited for.
+        assignedName.current = null;
         if (isOpAbsent(e)) setState({ kind: "absent" });
         else if (e instanceof ApiError && e.status === 403) setState({ kind: "refused" });
         // An ended session keeps the list it showed; the read after sign-in replaces it.
@@ -619,6 +626,30 @@ function ScopedSourcesList({
     reload();
   };
 
+  // A source assigned to a worker subject from Add a source. One saved to another place
+  // leaves this list alone. Here the list is read again, also when the save's answer was
+  // lost, and an answered save's row takes the focus once that read lists it.
+  const assigned = (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => {
+    if (to && to.namespace !== namespace) return;
+    reload();
+    if (answered) assignedName.current = name;
+  };
+  // `state` is set anew by each read that lands. The dialog's close returns the focus to
+  // Add a source in a timeout as it unmounts: queued the same way, the row's focus lands
+  // after it. A row the read does not list leaves the focus where it is.
+  useEffect(() => {
+    const name = assignedName.current;
+    if (name === null) return;
+    assignedName.current = null;
+    const timer = setTimeout(() => {
+      const row = [...(rows.current?.querySelectorAll<HTMLElement>("li[data-source]") ?? [])].find(
+        (li) => li.dataset.source === name,
+      );
+      row?.querySelector("button")?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [state]);
+
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
   // An empty place stays shown once the caller's worker accounts answered: an account is
@@ -690,7 +721,12 @@ function ScopedSourcesList({
       )}
       {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
       {state.kind === "ready" && state.sources.length > 0 && (
-        <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || reloadingItems || undefined}>
+        <ul
+          ref={rows}
+          className="space-y-1.5"
+          aria-label="Document sources"
+          aria-busy={reading || reloadingItems || undefined}
+        >
           {state.sources.map((s) => (
             <SourceRow key={s.name} s={s} items={menu(s)} onOpen={() => setDetails(s.name)} />
           ))}
@@ -767,6 +803,7 @@ function ScopedSourcesList({
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
+            onAssigned={assigned}
           />
         </Suspense>
       )}
@@ -783,6 +820,7 @@ function ScopedSourcesList({
               if (!v) setAdding(false);
             }}
             onAdded={(name, _to, shared) => added(name, shared)}
+            onAssigned={assigned}
           />
         </Suspense>
       )}

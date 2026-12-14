@@ -275,6 +275,7 @@ def test_the_journal_files() -> None:
         "223_oauth_state_connection.sql",
         "224_document_rules.sql",
         "225_documents_auto_anchors_off.sql",
+        "226_agent_runs_summary.sql",
     ]
 
 

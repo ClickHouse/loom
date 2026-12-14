@@ -981,11 +981,13 @@ export const INCLUDE_OPTIONS = [
 export const DEFAULT_INCLUDE = ["docs", "slides", "pdf", "pptx"] as const;
 
 /** Each kind's id fields live side by side, so switching the kind keeps them; only the
- *  chosen kind's are sent, and the credential is cleared. */
+ *  chosen kind's are sent, and the credential is cleared. `credentialMode` is the account:
+ *  `worker` is a worker subject's connection, whose fields are an `AssignmentDraft` and
+ *  which is never sent through `sourceAddBody`. */
 export interface SourceForm {
   name: string;
   kind: SourceKind;
-  credentialMode: "shared" | "connected";
+  credentialMode: "shared" | "connected" | "worker";
   inputMode: "ids" | "links";
   links: string;
   /** gdrive: folder ids or folder links, one per line or comma-separated. */
@@ -1714,4 +1716,96 @@ export const EXCLUSION_REFUSALS = {
   listFull: "The exclusion list is full. Let a document back in first.",
   registrant: (source: string) =>
     `Only the subject that assigned ${source}, or a platform administrator, can change what it excludes.`,
+} as const;
+
+/** What Add a source holds for a source assigned to a worker subject, as typed: numbers
+ *  stay text until they are sent, and the documents and the container are held apart so
+ *  a change of selection loses neither. The name is the form's own. */
+export interface AssignmentDraft {
+  workerSubject: string;
+  reader: string;
+  ref: string;
+  generation: string;
+  profileDigest: string;
+  selection: "selected" | "listed";
+  documents: string;
+  container: string;
+  changedSince: boolean;
+  maxDocuments: string;
+  paused: boolean;
+}
+
+/** An untyped assignment: documents named one by one, the server's default document
+ *  limit, not paused. */
+export function emptyAssignmentDraft(): AssignmentDraft {
+  return {
+    workerSubject: "",
+    reader: "",
+    ref: "",
+    generation: "",
+    profileDigest: "",
+    selection: "selected",
+    documents: "",
+    container: "",
+    changedSince: false,
+    maxDocuments: "2000",
+    paused: false,
+  };
+}
+
+/** The tail of a refusal that stored nothing. */
+export const NOTHING_SAVED = "Nothing was saved.";
+
+/** Add a source's third account: a source a worker subject reads through its host's
+ *  connection. Its form, its review and what each answer says. */
+export const ASSIGN_WORDS = {
+  choice: "A worker subject's connection",
+  hint: "A worker subject reads the documents through a connection its host holds and uploads copies. Loom holds no credential.",
+  about:
+    "Name the worker subject, its reader and what it reads. A review says who will read the copies before anything is saved.",
+  beforeReviewing: "Before reviewing",
+  withdrawn: (title: string) =>
+    `Only an admin of ${title} assigns a source to a worker subject there: the account is now My connected account.`,
+  workerSubject: "Worker subject",
+  workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
+  reader: "Reader",
+  readerNote: "The reader the host uses for this connection, as the host names it.",
+  host: "From the host",
+  hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
+  ref: "Connection reference",
+  generation: "Generation",
+  generationWrong: "The generation is a whole number from 1.",
+  digest: "Profile digest",
+  digestNote: "Enter 64 hexadecimal characters.",
+  selection: "Selection",
+  selected: "Documents named one by one",
+  listed: "One container, listed on every pass",
+  items: "Items",
+  containerNote: "The id of the one container. Every reader of the namespace sees it.",
+  changedSince: "Changed since",
+  changedSinceNote: "Each pass asks the container only for what changed since the last pass.",
+  paused: "Start paused",
+  pausedNote: "Nothing is imported until the source is resumed from its row.",
+  ofThePeople: (title: string) => `Of the people who can see ${title}:`,
+  named: (count: number, listed: boolean) =>
+    listed
+      ? "1 container named."
+      : count === 1
+        ? "1 document named."
+        : `${count.toLocaleString("en-US")} documents named.`,
+  alreadyAssigned: (name: string) =>
+    `A source named ${name} is already assigned here. Choose another name, or edit its assignment from its row.`,
+  ruleUnstated:
+    "This server did not say who can read the copies, so the source cannot be assigned yet. Review again in a moment.",
+  audienceChanged: (title: string) => `Who can see ${title} changed since the review. ${NOTHING_SAVED} Review again.`,
+  audienceUnread: (title: string) => `Who can see ${title} could not be read again. ${NOTHING_SAVED} Review again.`,
+  assigned: (name: string, worker: string, paused: boolean) =>
+    paused
+      ? `Assigned ${name} to ${worker}. It is paused: resume it from its row to start importing.`
+      : `Assigned ${name} to ${worker}. It imports at the worker's next turn.`,
+  assignedMeanwhile: (name: string) => `${name} was assigned while you reviewed. This save changed that assignment.`,
+  selfAssigned: `Assign the source to a subject other than your own. ${NOTHING_SAVED}`,
+  replaced: `A source of this name was replaced while you edited. Review again. ${NOTHING_SAVED}`,
+  retiring: `A source of this name is being retired. Try again when it is gone. ${NOTHING_SAVED}`,
+  upgrading: `The server is upgrading and cannot take an assignment yet. Try again in a few minutes. ${NOTHING_SAVED}`,
 } as const;

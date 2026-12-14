@@ -29,7 +29,6 @@ from typing import Any, NamedTuple
 
 from server.core.errors import LoomServerError
 from server.core.ttl_cache import TtlCache
-from server.memory.domain import fact_scope, memory_stage
 from server.memory.store import embeddings, pg_memory
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
@@ -307,7 +306,7 @@ async def absorb(
     change, a long gap, or a peer dropped from a full list (a farther row may take its
     place). A gap revision of a key to measure still unpublished at the write's
     admission `deadline` raises ProjectionBehindError (`_measure`)."""
-    from server.memory.app.conflicts import _own_keys, could_be_peer, trim_peers
+    from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
     own = set(_own_keys(memory_key).values())
@@ -345,7 +344,7 @@ async def absorb(
             if d is None:
                 return None  # published, yet no vector: read the peers anew
             if d <= max_distance:
-                kept.append(_peer_row(r, d))
+                kept.append({**peer_row(r), "dist": d})
     return {**captured, (org, namespace): through}, trim_peers(kept, user_id, write_scope)
 
 
@@ -434,24 +433,3 @@ def _unit(m: Any) -> Any:
 
     norms = np.linalg.norm(m, axis=1, keepdims=True)
     return m / np.where(norms > 0, norms, 1.0)
-
-
-def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
-    """A committed row in the shape `check_on_commit` reads its peers in, its stage and
-    scope tags read from the row as the peer statement computes them; no `scope_tags`
-    when its tags were not read (`fact_scope.peers_for` then keeps it out)."""
-    tags = r.get("tags")
-    return {
-        "memory_id": str(r["memory_id"]),
-        "memory_key": r["memory_key"],
-        "value": r["value"],
-        "pinned": int(bool(r.get("pinned"))),
-        "agent": r["agent"],
-        "user_id": r["user_id"],
-        "session_id": r["session_id"],
-        "run_id": r.get("run_id") or "-",
-        "valid_at": r.get("valid_at"),
-        "undecided": memory_stage.row_stage(r) == "undecided",
-        "dist": dist,
-        **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
-    }

@@ -151,14 +151,14 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_key/"],
         _KEY_LEASES,
     ),
-    *_allowed(_DELETE, ["keeper:memory_refusal/"], _PUBLICATION_FENCES),
+    # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
+    # the gates before the stripes.
+    *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
     *_allowed(
         ("memory.promote", "memory.demote", _USER_ERASURE),
-        ["keeper:memory_refusal/"],
+        ["keeper:memory_refusal/", "keeper:memory_gate/"],
         _FENCED_SENDS,
     ),
-    # A user erasure's drain takes its scopes' gates before their stripes.
-    *_allowed((_USER_ERASURE,), ["keeper:memory_gate/"], _FENCED_SENDS),
     *_allowed(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         ["keeper:knowledge-source:"],
@@ -290,7 +290,7 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         (*_SET, _PROPOSED),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
-        _CH_ROWS,
+        _VECTORS,
     ),
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE),
@@ -299,19 +299,23 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A set of a stored key and one whose text is near another row's: the setups of other
-    # cases send them, the new keys of `memory.set`'s own never.
+    # A set of a stored key: the setups of other cases send it, the new keys of
+    # `memory.set`'s own never.
     *_kept(
         ("memory.set",),
-        [
-            *_seq("memory.app.set_commit._pg_peer_rows", "memory"),
-            *_seq(
-                "memory.app.triple_projections.linked_triples",
-                "entity_triple_rows",
-                "entity_triples",
-            ),
-        ],
+        _seq(
+            "memory.app.triple_projections.linked_triples", "entity_triple_rows", "entity_triples"
+        ),
         _CH_ROWS,
+        sent_by="some_request",
+    ),
+    # The pinned peers outside the rows of a set that names its user, ranked by their
+    # vectors: a user erasure's setups send it. The peers in its scope are read from
+    # their heads.
+    *_kept(
+        ("memory.set",),
+        _seq("memory.app.set_commit._pg_peer_rows", "memory"),
+        "the pinned rows ranked by their vectors: memory_embeddings has no pinned column",
         sent_by="some_request",
     ),
     # A set whose edges land after a later write of its key moved the key on.

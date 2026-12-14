@@ -5,7 +5,8 @@ code.agent_use reports, its session list, timeline pages, timeline window and se
 ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
 kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
 windows are days namespace.findings_history answers, its bulk label takes as many tags as
-memory.apply, a hit it names in a report's search reference has a key
+memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
+and knowledge.corrections.list take, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, and its passage search's folder is one `uri_prefix` entry
 knowledge.search takes. Each constant in frontend/src/api, the session id pattern in
 frontend/src/lib/sessionId.ts and the folder's length in
@@ -30,8 +31,12 @@ from server.identity.api.models_findings_history import NamespaceFindingsHistory
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
+from server.knowledge.api.models_corrections import KnowledgeCorrectionsListInput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
-from server.knowledge.api.models_reports import KnowledgeReportSearchHit
+from server.knowledge.api.models_reports import (
+    KnowledgeReportSearchHit,
+    KnowledgeReportsUpdateInput,
+)
 from server.memory.api.models_apply import ApplyLabel
 from server.tasks.api.models_run import RunListInput
 
@@ -129,6 +134,16 @@ def test_the_over_time_windows_are_days_bounds() -> None:
 
 def test_a_bulk_label_takes_as_many_tags_as_memory_apply() -> None:
     assert _constant("memory.ts", "APPLY_MAX_TAGS") == _bound(ApplyLabel, "tags", "max_length")
+
+
+def test_a_report_reason_and_id_are_within_the_wire_bounds() -> None:
+    assert _constant("reports.ts", "REASON_MAX") == _bound(
+        KnowledgeReportsUpdateInput, "reason", "max_length"
+    )
+    # The link form's field and the Corrections tab's report filter are both cut to it.
+    report_id_max = _constant("reports.ts", "REPORT_ID_MAX")
+    assert report_id_max == _bound(KnowledgeReportsUpdateInput, "report_id", "max_length")
+    assert report_id_max == _bound(KnowledgeCorrectionsListInput, "report_id", "max_length")
 
 
 def test_a_reported_hit_key_is_within_the_wire_bound() -> None:

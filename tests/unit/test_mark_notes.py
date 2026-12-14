@@ -462,6 +462,9 @@ _CATALOGUE = frozenset(
     {
         "BRANCH_FIX_ONCE",
         "LEAVE_DRAFT",
+        "mine_none",
+        "repo_needs_stale",
+        "stale_since_needs_stale",
         "actor.agent",
         "actor.person",
         "actor.worker",

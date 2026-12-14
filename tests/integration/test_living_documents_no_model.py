@@ -69,11 +69,12 @@ def repository() -> Iterator[tuple[str, str]]:
     _in_process.run(unregister)
 
 
-def test_browse_grep_covering_and_the_file_hook_call_no_model(
+def test_document_reads_and_the_file_hook_call_no_model(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, repository: tuple[str, str]
 ) -> None:
-    """A folder listing, a line range, a grep, a coverage lookup and a file read with its
-    documents each record a request row with no model, no completion and no embedded or
+    """A folder listing, a line range, a grep, a coverage lookup, a file read with its
+    documents, the stale list (by time and by `stale_since`), a `mine` list and an
+    inspection each record a request row with no model, no completion and no embedded or
     generated token. Fails when one of them reaches an LLM or an embedder."""
     org, rid = repository
     ns = f"kb-{uuid.uuid4().hex[:8]}"
@@ -93,40 +94,48 @@ def test_browse_grep_covering_and_the_file_hook_call_no_model(
         return r
 
     post("knowledge.add", source_uri="docs/adr/0001.md", content="# ADR\nKeep the token.\n")
-    reads = {
-        "knowledge.list": post("knowledge.list", uri_prefix=["docs/"], delimiter="/"),
-        "knowledge.get": post(
-            "knowledge.get", source_uri="docs/adr/0001.md", lines={"start": 1, "end": 2}
+    calls: dict[str, tuple[str, dict[str, Any]]] = {
+        "folder": ("knowledge.list", {"uri_prefix": ["docs/"], "delimiter": "/"}),
+        "lines": (
+            "knowledge.get",
+            {"source_uri": "docs/adr/0001.md", "lines": {"start": 1, "end": 2}},
         ),
-        "knowledge.grep": post("knowledge.grep", pattern="token", mode="regex", ignore_case=True),
-        "knowledge.covering": post("knowledge.covering", repo=rid, path="src/a.py"),
-        "memory.for_file": post(
-            "memory.for_file", path="src/a.py", include_documents=True, tags=[f"repo:{rid}"]
+        "grep": ("knowledge.grep", {"pattern": "token", "mode": "regex", "ignore_case": True}),
+        "covering": ("knowledge.covering", {"repo": rid, "path": "src/a.py"}),
+        "file": (
+            "memory.for_file",
+            {"path": "src/a.py", "include_documents": True, "tags": [f"repo:{rid}"]},
         ),
+        "stale": ("knowledge.list", {"stale": True}),
+        "stale_since": ("knowledge.list", {"stale": True, "order": "stale_since"}),
+        "mine": ("knowledge.list", {"mine": True}),
+        "inspect": ("knowledge.inspect", {}),
     }
-    assert reads["knowledge.grep"].json()["lines"], reads["knowledge.grep"].text
-    assert reads["knowledge.covering"].json()["code_namespace"], reads["knowledge.covering"].text
+    reads = {name: post(op, **body) for name, (op, body) in calls.items()}
+    assert reads["grep"].json()["lines"], reads["grep"].text
+    assert reads["covering"].json()["code_namespace"], reads["covering"].text
     # the documents leg ran: it answered the repository's documents notice, or its deadline
     # cut it (a leg that failed is noted with its error instead)
-    hook = reads["memory.for_file"].json()
+    hook = reads["file"].json()
     cut = "memory.for_file: documents_dropped (TimeoutError)" in hook.get("degraded", [])
     assert "repository_documents" in hook or cut, hook
+    by_request = {r.headers["X-Request-Id"]: name for name, r in reads.items()}
 
     def recorded() -> dict[str, tuple] | None:
         rows = ch_client.query(
-            "SELECT operation, model, llm_calls, input_tokens, output_tokens, embedding_tokens"
-            " FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND request_id IN {rids:Array(String)}",
-            parameters={
-                "org": org,
-                "ns": ns,
-                "rids": [r.headers["X-Request-Id"] for r in reads.values()],
-            },
+            "SELECT request_id, operation, model, llm_calls, input_tokens, output_tokens,"
+            " embedding_tokens FROM loom.agent_events WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND request_id IN {rids:Array(String)}",
+            parameters={"org": org, "ns": ns, "rids": list(by_request)},
         ).result_rows
-        return {row[0]: tuple(row[1:]) for row in rows} if len(rows) == len(reads) else None
+        return (
+            {by_request[row[0]]: tuple(row[1:]) for row in rows}
+            if len(rows) == len(reads)
+            else None
+        )
 
-    spent = wait_until(recorded, description="the event rows of the five reads")
-    assert spent == dict.fromkeys(reads, ("", 0, 0, 0, 0)), spent
+    spent = wait_until(recorded, description="the event rows of the reads")
+    assert spent == {name: (op, "", 0, 0, 0, 0) for name, (op, _) in calls.items()}, spent
 
 
 @pytest.fixture

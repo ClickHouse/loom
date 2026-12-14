@@ -4218,7 +4218,7 @@ async def test_a_commits_gap_with_erased_seqs_is_checked_on_the_rows_left() -> N
 
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-            return [{"row": {"memory_id": "m12"}}]
+            return [{"row": {"memory_id": "m12"}, "content_key": None}]
 
     def _check(rows: list[dict[str, Any]]) -> bool:
         seen.append(rows)

@@ -382,7 +382,7 @@ async def list_repo_docs(
                 hit = _LIST_CACHE.get((org, ns, limit))
                 if hit is not None:
                     return RepoListing(ns, list(hit))
-            checked = await run_checked_list(request, plan)
+            checked = await run_checked_list(request, plan, living=False)
             await settle([checked])
         # Check retained deadlines after the timeout context has finished its cleanup.
         if checked.proofs is not None and not checked.proofs.fresh():

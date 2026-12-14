@@ -7,6 +7,7 @@ import {
   type ReportFilters,
   searchReference,
   submitReport,
+  updateReport,
 } from "./reports";
 
 // The server serves a field it does not know and names it in `ignored_args`, so a misspelt
@@ -31,8 +32,9 @@ afterEach(() => {
 });
 
 describe("the report clients", () => {
-  // Fails when `assigned_to_me` is sent as false, when an item filter is sent empty, or when
-  // the list names a person or a target kind: the server folds the token onto the person.
+  // Fails when `assigned_to_me` or `filed_by_me` is sent as false or not sent when asked
+  // for, when an item filter is sent empty, or when the list names a person or a target
+  // kind: the server folds the token onto the person.
   it("lists with the filters asked for and names no person", async () => {
     expect(
       await sent(async () => {
@@ -44,7 +46,15 @@ describe("the report clients", () => {
           assignedToMe: true,
           limit: 200,
         });
-        await listReports(SCOPE, { states: [], kinds: [], targetKey: "", assignedToMe: false, limit: 50 });
+        await listReports(SCOPE, {
+          states: [],
+          kinds: [],
+          targetKey: "",
+          assignedToMe: false,
+          filedByMe: false,
+          limit: 50,
+        });
+        await listReports(SCOPE, { states: [], kinds: [], filedByMe: true, limit: 200 });
       }),
     ).toEqual([
       ["knowledge.reports.list", { ...SCOPE, states: ["open", "taken"], kinds: [], limit: 200 }],
@@ -60,6 +70,7 @@ describe("the report clients", () => {
         },
       ],
       ["knowledge.reports.list", { ...SCOPE, states: [], kinds: [], limit: 50 }],
+      ["knowledge.reports.list", { ...SCOPE, states: [], kinds: [], limit: 200, filed_by_me: true }],
     ]);
   });
 
@@ -75,8 +86,10 @@ describe("the report clients", () => {
         targetKey: "refund-window",
         targetVersion: "1765432109876543211",
         assignedToMe: true,
+        filedByMe: true,
         limit: 200,
       },
+      { states: [], kinds: [], filedByMe: false, limit: 200 },
     ];
     const lists = await sent(async () => {
       for (const filters of asked) await listReports(SCOPE, filters);
@@ -97,7 +110,9 @@ describe("the report clients", () => {
         // The text as served: a number would round it.
         target_version: "1765432109876543211",
         assigned_to_me: true,
+        filed_by_me: true,
       },
+      { ...SCOPE, states: [], kinds: [], limit: 200 },
     ]);
   });
 
@@ -134,6 +149,50 @@ describe("the report clients", () => {
   it("reads one report by its id", async () => {
     expect(await sent(() => getReport(SCOPE, "rep-1"))).toEqual([
       ["knowledge.reports.get", { ...SCOPE, report_id: "rep-1" }],
+    ]);
+  });
+
+  // Fails when a resolve's note is dropped or sent under another name than `reason`, or a
+  // resolve with no note sends the key.
+  it("a resolve carries its note as the reason, and no key without one", async () => {
+    expect(
+      await sent(async () => {
+        await updateReport(SCOPE, "rep-1", {
+          action: "resolve",
+          resolution_revision: "1765000600000000457",
+          reason: "Fixed by the new policy page.",
+          expected_version: 4,
+        });
+        await updateReport(SCOPE, "rep-1", {
+          action: "resolve",
+          resolution_kind: "shared",
+          resolution_key: "policy/refunds",
+          expected_version: 4,
+        });
+      }),
+    ).toEqual([
+      [
+        "knowledge.reports.update",
+        {
+          ...SCOPE,
+          report_id: "rep-1",
+          action: "resolve",
+          resolution_revision: "1765000600000000457",
+          reason: "Fixed by the new policy page.",
+          expected_version: 4,
+        },
+      ],
+      [
+        "knowledge.reports.update",
+        {
+          ...SCOPE,
+          report_id: "rep-1",
+          action: "resolve",
+          resolution_kind: "shared",
+          resolution_key: "policy/refunds",
+          expected_version: 4,
+        },
+      ],
     ]);
   });
 

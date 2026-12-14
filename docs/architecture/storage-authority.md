@@ -119,6 +119,9 @@ and releases it with one delete. A wave with a key another holder keeps live is 
 after that read, as that key alone would be, and admission retries it; a wave whose held
 key is stale is taken key by key, which takes that key over. The names are the same
 either way, so an eraser or an older build taking one key sees the wave.
+A write's refusal stripes are not taken in waves: it reads its first wave of key fences and
+the gate and all 32 stripes of each of its scopes in one statement, and inserts the free key
+fences and one free stripe of each scope in one; its further key fences follow in waves.
 A deletion takes the gates of its scopes, then their stripes in waves in sorted order,
 keeping the free run of each wave and waiting for a held key alone while it holds the rest.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
@@ -191,6 +194,7 @@ that moves it.
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none with rows is dropped                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: a writer's vectors for one version until a send publishes them; written by no build yet                                                                                                                                                                                                                                                                                       |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity; written by no build yet                                                                                                                                                                                                                                                                             |
+| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, hash-partitioned by `org` into 64 ([content keys](#content-keys)); written by no build yet                                                                                                                                                                                                          |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
 | `loom.namespace_write_stamps`           | `(org, namespace)`                                         | when the namespace last received ClickHouse rows, on the Postgres clock, only raised ([search](#search))                                                                                                                                                                                                                                                                                |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
@@ -434,6 +438,41 @@ payloads as in the revisions, and deletes the staged vectors of every version it
 in its transaction ([redaction](#redaction)). An org's deletion walks each table, and a
 cell's org triggers guard the journal through its parent ([cells](cells.md)).
 
+### Content keys
+
+A stored memory row, a head's, a revision's or a journal payload's, holds its content
+either plain or sealed. A sealed row keeps its metadata plain and replaces the fields a
+redaction clears (`value`, `value_json`, `evidence`, `rejection_reason`, `entities`,
+`concepts`) with `enc`, their JSON as AES-256-GCM ciphertext, and `value_len`, the
+longer of `value` and `value_json` in characters, for the head filter on
+`max_value_chars`, which runs in SQL. The key is one random 32-byte row of
+`loom.content_keys` per memory in its namespace (`key_id` is the `memory_id`): a
+namespace restored from another's snapshot keeps the memory ids, and its rows are sealed
+under its own keys. The table is hash-partitioned by `org` into 64, so an org's keys
+share one partition.
+
+Every reader of a stored row selects the row's key beside it, in the same statement, and
+opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
+without its key fails the read. A row lock that waited on a commit returns the row that
+commit wrote, while the key subquery still reads the statement's snapshot, taken before
+the commit inserted the key: a read that locks heads selects again, under the lock, the
+key of each sealed head that came back without one (`pg_memory._with_keys`). A statement
+that reads content in SQL reads it from a plain row only and takes a sealed row whole to
+open it: the length filter reads `value_len`, a guidance read takes a sealed procedure's
+whole body, and a redaction removes the ciphertext as it clears the fields. The delivery
+claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
+
+An erasure page deletes, in its transaction and after its rows, the key of each of its
+memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
+the rows of a memory's other identities, and their key with them. The deleted key stays in
+its partition's dead row until the partition is rewritten, and in the base backups and WAL
+archived before then: the ciphertext left in freed pages, the WAL and base backups is
+unreadable once that rewrite has run and those backups and WAL have expired. An org's
+deletion deletes its keys after every table a sealed row lives in.
+
+No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
+the erasure come first. Knowledge payloads and replay answers are not sealed yet.
+
 ### Rejected layouts
 
 - **A typed table of every `loom.memory` column.** Each new column would be written
@@ -493,7 +532,8 @@ sequenceDiagram
     W->>P: read the head (memory_current)
     W->>P: capture generations (published watermark)
     W->>W: embed
-    W->>C: peer rows and verdict
+    W->>C: peer scan (nearest vectors)
+    W->>P: the peers' heads, then the verdict
     W->>P: commit: refusal locks, erasure and refusal checks, generation lock, gap check, head recheck, head + revision + delivery + idempotency
     P-->>W: committed (seq, lease token 1)
     W->>B: rows, audit rows, search document (the write answers)
@@ -514,7 +554,13 @@ sequenceDiagram
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
-   and passes them to `check_on_commit`, so a later round can add to them.
+   and passes them to `check_on_commit`, so a later round can add to them. ClickHouse
+   ranks the namespace's vectors; the rows of the peers in the writer's scope are then
+   read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
+   trails them. The pinned peers outside that scope are ranked by a statement that
+   joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
+   without enough live peers takes the one-statement join, as under ClickHouse. A head
+   that moved after the capture is a revision of the gap the commit examines (below).
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),
@@ -731,28 +777,31 @@ its lease. A flush with no document refused makes neither that read nor that sen
 
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
-the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
-on those stripes meets them busy. A deletion of those scopes that meets one waits for it
-as for a write in flight until the stripe has gone unrenewed past its holder's block
-deadline, about a minute at the defaults. From then the deletion releases what it holds,
-so writes are not held back meanwhile; when the stripe expires within its wait it waits
-for that and takes everything again, and otherwise a forget answers 503 with
-`retry_after_s` and an erasure step fails without spending one of the saga's attempts. A
-flush that meets one waits at it up to the 60 s write limit, and its process, which sends
-one flush at a time, holds every later commit in its queue meanwhile; a commit whose lease
-runs out there is left to the delivery worker. Under load this is how flushes leave
-writes to the worker. The wait is not cut to the flush's
-lease: a group's lease is its oldest commit's, often under a second away, and a stripe held
-by a live sender would then fail the whole group. Each commit a flush leaves to the worker
-is logged with the stage and the cause that left it, and each send that leaves its fences to
-expire with the error that left it uncertain. The runs are in
+the insert, so it leaves its fences to expire, about 142 s at the defaults. A write that
+meets a stripe left to expire takes another stripe of that scope. A deletion of that scope
+that meets one waits for it as for a write in flight until the stripe has gone unrenewed
+past its holder's block deadline, about a minute at the defaults. From then the deletion
+releases what it holds, so writes are not held back meanwhile; when the stripe expires
+within its wait it waits for that and takes everything again, and otherwise a forget
+answers 503 with `retry_after_s` and an erasure step fails without spending one of the
+saga's attempts. A flush waits only on a live gate, while a deletion of its scope waits for
+the writes in flight there, or on a scope with every stripe held. It waits with growing
+pauses up to the 60 s write limit, and its process, which sends one flush at a time, holds
+every later commit in its queue meanwhile; a commit whose lease runs out there is left to
+the delivery worker, and the `pg_batch: left to the delivery worker` line names a
+deletion's gate as `ahead_fence=<8 hex>/gate`. The wait is not cut to the flush's lease: a
+group's lease is its oldest commit's, often under a second away, and a deletion that holds
+the gate for one write in flight would then fail the whole group. Each commit a flush
+leaves to the worker is logged with the stage and the cause that left it, and each send
+that leaves its fences to expire with the error that left it uncertain. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
 
-The server logs one warning for each memory deletion that these fences refused,
-`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=delete
-passes=<n> slept_s=<s> restarts=<cause>:<id>,…`, and one for each deletion that released
-what it held and took it again, `lease_writes: deletion waited again: passes=<n>
-slept_s=<s> waited_s=<s> restarts=<cause>:<id>,…`. An erasure whose drain failed logs
+The server logs one warning for each memory write or deletion that these fences refused,
+`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=publish` for a
+write and the same with `side=delete passes=<n> slept_s=<s> restarts=<cause>:<id>,…` for a
+deletion, and one for each deletion that released what it held and took it again,
+`lease_writes: deletion waited again: passes=<n> slept_s=<s> waited_s=<s>
+restarts=<cause>:<id>,…`. An erasure whose drain failed logs
 `erasure <id> failed at step memory.refusals (transient, will retry, attempt not
 counted)`, or `attempt counted`, followed by the fence's kind and id and, for a fence left
 to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
@@ -760,8 +809,11 @@ to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
 compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
 `["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
 `printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
-organization `acme`'s user `'-'` scope. `kind=left_to_expire` names the fence that an
-earlier send's `lease_writes: fences left to expire: … ids=` line left.
+organization `acme`'s user `'-'` scope. On `side=publish`, `kind=admission_deadline` with a
+`/gate` id is a write that waited out a deletion, and with a stripe of the organization's
+or user `'-'` scope it is a scope whose 32 stripes were all held. `kind=left_to_expire`
+names the fence that an earlier send's `lease_writes: fences left to expire: … ids=` line
+left.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
@@ -1361,9 +1413,10 @@ from, so an admission that captured the old one checks the gap again, and a reda
 waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
 staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
-and reads the latest lease among the deliveries it removed. Only the last page marks the
-saga's step, so a restore to a point between pages runs the step again. Between pages, a
-head read can find part of the scope removed and part still served.
+then the [content key](#content-keys) of each of its memories that no head or revision
+holds any more, and reads the latest lease among the deliveries it removed. Only the last
+page marks the saga's step, so a restore to a point between pages runs the step again.
+Between pages, a head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on
 the server within a transit allowance of the lease's end (a later one is refused,
@@ -2398,8 +2451,8 @@ could miss, and the refusal binds only the writes of its own namespace and user 
 of which takes one stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
 authority a forget therefore takes every stripe of one of the two (`refusals.forget_fence`):
 its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
-Writers take what they took before, so a forget of build N-1 or N still waits for the writes
-of either. This helps an organization whose `'-'` writes spread over several namespaces, as
+Every write of either build holds a stripe of each of its scopes, so a forget of build N-1 or N
+waits for the writes of either. This helps an organization whose `'-'` writes spread over several namespaces, as
 the `'-'` runs' `memory.delete` p99 shows; it does not change a fleet that writes to one
 namespace at `'-'`, where the refusal binds every write in that namespace and a forget waits
 for all of them in flight. It costs a namespace that mixes named user ids with `'-'`: a
