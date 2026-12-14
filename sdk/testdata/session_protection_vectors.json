@@ -25,6 +25,11 @@
       "envelope": { "result": { "structuredContent": { "mirrored": true } } },
       "expect": "mirrored"
     },
+    {
+      "name": "error-data-true",
+      "envelope": { "error": { "code": -32000, "data": { "mirrored": true } } },
+      "expect": "mirrored"
+    },
     { "name": "items-row", "envelope": { "items": [{ "found": true, "mirrored": true }] }, "expect": "mirrored" },
     {
       "name": "items-skip-non-objects",
@@ -71,6 +76,11 @@
     { "name": "mirrored-number", "envelope": { "mirrored": 1 }, "expect": "refused" },
     { "name": "nested-mirrored-not-boolean", "envelope": { "result": { "mirrored": "yes" } }, "expect": "refused" },
     {
+      "name": "error-data-mirrored-not-boolean",
+      "envelope": { "error": { "data": { "mirrored": "true" } } },
+      "expect": "refused"
+    },
+    {
       "name": "content-text-truncated-json",
       "envelope": { "content": [{ "type": "text", "text": "{\"mirrored\":true" }] },
       "expect": "refused"
@@ -85,6 +95,18 @@
       "name": "items-10000",
       "envelope": { "items": [] },
       "fill": [{ "key": "items", "count": 10000, "value": {} }],
+      "expect": "refused"
+    },
+    {
+      "name": "error-data-true-items-9998",
+      "envelope": { "error": { "data": { "mirrored": true } }, "items": [] },
+      "fill": [{ "key": "items", "count": 9998, "value": {} }],
+      "expect": "mirrored"
+    },
+    {
+      "name": "error-data-true-items-9999",
+      "envelope": { "error": { "data": { "mirrored": true } }, "items": [] },
+      "fill": [{ "key": "items", "count": 9999, "value": {} }],
       "expect": "refused"
     },
     {

@@ -275,6 +275,9 @@ def observe_response(value: Any, root: SessionProtection | None) -> Any:
 
 
 def _marked(value: Any) -> bool:
+    """Whether a decoded answer carries ``"mirrored": true``: at the top level, under
+    ``result``, ``structuredContent`` or ``error.data``, in a row of ``items``, or in the
+    JSON object a text block of ``content`` holds."""
     pending = [value]
     visited: dict[int, dict[str, Any]] = {}
     remaining = 10000
@@ -296,6 +299,9 @@ def _marked(value: Any) -> bool:
         for key in ("result", "structuredContent"):
             if isinstance(item.get(key), dict):
                 pending.append(item[key])
+        failure = item.get("error")
+        if isinstance(failure, dict) and isinstance(failure.get("data"), dict):
+            pending.append(failure["data"])
         if isinstance(item.get("items"), list):
             if len(pending) + len(item["items"]) > remaining:
                 raise SessionProtectionUnavailable()
