@@ -122,7 +122,7 @@ def plan_from_facts(r: Reads) -> Plan:
     ix = _with_external_bases(r.ix, r.facts, r.place)
     sites = bind(r.place, ix, r.facts, r.candidates, r.states, r.modules, r.resolve, t.new_name)
     lines = _Lines(r)
-    found = sorted({*sites.unresolved, *r.files, *_unparsed_sites(r, t.old_name)})
+    found = sorted({*sites.unresolved, *_whole_file_sites(r, t.old_name)})
     unresolved = [(lines.site(u.path, u.line), u.cause) for u in found]
     mentions = _mentions(r, sites.mentions, lines, t.old_name)
     listed = _prefix(mentions[:MAX_MENTIONS], MENTIONS_MAX_CHARS, _string_chars)
@@ -238,12 +238,17 @@ def _scan(data: bytes, old: str, grammar: str) -> list[int]:
     return sorted({line for line, _ in identifier_columns(text, old, grammar)})
 
 
-def _unparsed_sites(r: Reads, old: str) -> list[Unresolved]:
-    """One site per family file the plan does not read as code, at its first occurrence."""
-    out = []
+def _whole_file_sites(r: Reads, old: str) -> list[Unresolved]:
+    """The sites of the files the build could not parse: each late one, and one per family
+    file the plan does not read as code, at its first occurrence. A nested target is named
+    in its definition files alone, so, as in `bind`, no other file adds a site."""
+    out = list(r.files)
     for path, (cause, data) in r.unparsed.items():
         lines = _scan(data, old, r.grammar)
         out.append(Unresolved(path, lines[0] if lines else 0, cause))
+    if r.place.scope == "nested":
+        defs = {path for path, _ in r.place.decls}
+        return [u for u in out if u.path in defs]
     return out
 
 

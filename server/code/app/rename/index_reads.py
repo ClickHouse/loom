@@ -84,13 +84,20 @@ async def use_edges(
     too_common: bool,
 ) -> tuple[dict[tuple[str, int], tuple[EdgeHit, ...]], tuple[str, ...]]:
     """((path, line) -> the edges into a definition of the old name there, the plan causes
-    of the read). The target's ids go first: the read takes at most 500. Past
-    MAX_SAME_NAME_DEFS definitions only the target's own edges are read."""
-    ids = [i for d in target for i in d.ids]
-    if not too_common:
-        ids += [i for d in same_name for i in d.ids]
+    of the read). One read takes the target's ids, then every other definition's; when the
+    census was cut at MAX_SAME_NAME_DEFS or holds more ids than the read takes, only the
+    target's own edges are read and the plan gets `name_too_common`."""
+    own = [i for d in target for i in d.ids]
+    ids = list(dict.fromkeys([*own, *(i for d in same_name for i in d.ids)]))
+    too_common = too_common or len(ids) > _IDS_PER_READ
     rows = await _edge_rows(
-        repo, org, ns, ids, direction="callers", kinds=_USE_EDGES, limit=MAX_EDGE_ROWS
+        repo,
+        org,
+        ns,
+        own if too_common else ids,
+        direction="callers",
+        kinds=_USE_EDGES,
+        limit=MAX_EDGE_ROWS,
     )
     at: dict[tuple[str, int], list[EdgeHit]] = {}
     for r in rows:

@@ -975,7 +975,8 @@ other files that name the definition; without it, `mentions_count` still counts 
 
 The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, `as_of`,
 `target`, the counts, `unresolved`, `mentions`, `candidates`, the page's `files` and
-`diff`, `next_offset`, `plan_id`, `patch_command`, `apply` and `local_check`.
+`diff`, `next_offset`, `plan_id`, `trace_run_id`, `patch_command`, `apply` and
+`local_check`.
 
 | `verdict`            | Meaning                                                                                                      |
 | -------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -1000,14 +1001,17 @@ partly renamed file neither parses nor resolves.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan
-with `patch_command`, which runs the CLI and pipes every page to `git apply`, rather than
-retyping `diff`: a typed diff loses the carriage returns of a CRLF file. Over HTTP,
-`format: "patch"` answers every page's diff in one reply. After applying, run
-`local_check`: it lists the old name in the files your checkout changed since `as_of`.
+with `patch_command`, which runs the `loom` CLI and pipes every page to `git apply`,
+rather than retyping `diff`: a typed diff loses the carriage returns of a CRLF file. When
+`patch_command` fails because the CLI is missing or not signed in, pipe each page's
+`diff` to the `apply` line instead. Over HTTP, `format: "patch"` answers every page's
+diff in one reply. After applying, run `local_check`: it lists the old name in the files
+your checkout changed since `as_of`.
 
 A plan is cached per indexed commit, so a second call for the same rename, and each later
-page, reads no file again. A call that runs out of parse time answers `review_unresolved`
-with `parse_deadline` sites and caches what it parsed; the next call completes.
+page, runs no search and no parse: it reads only the blobs of its page's files. A call
+that runs out of parse time answers `review_unresolved` with `parse_deadline` sites and
+caches what it parsed; the next call completes.
 
 ### Find the tests a change obliges
 

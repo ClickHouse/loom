@@ -11,13 +11,15 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app.index import gitrepo
 from server.code.app.index.bootstrap import holds
 from server.code.app.index.denylist import load_denylist
+from server.code.app.index.ingest_resolve import layout_manifests
 from server.code.app.index.mirrors import history_dir
 from server.code.app.index.untrusted_files import PACKAGE_JSON_MAX_BYTES
 from server.code.app.rename import index_reads, parse_pool
@@ -390,9 +392,7 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
     is not kept."""
     req = b.req
     live = frozenset(await req.repo.live_path_set(req.org, req.ns))
-    manifests = sorted(
-        (p for p in live if py_layouts.is_manifest_path(p)), key=lambda p: (p.count("/"), p)
-    )[: py_layouts.MAX_MANIFESTS]
+    manifests = layout_manifests(live)
     with code_span("rename.layout"):
         try:
             meta = await gitrepo.blob_meta_at(b.git_dir, b.head, manifests)
@@ -492,8 +492,8 @@ async def _file_states(
     req = b.req
     with code_span("rename.meta"):
         meta, rows, stale, includes = await asyncio.gather(
-            gitrepo.blob_meta_at(b.git_dir, b.head, [*code, *unsupported, *text]),
-            req.repo.file_rows_for_paths(req.org, req.ns, [*code, *unsupported]),
+            _meta(b, [*code, *unsupported, *text]),
+            req.repo.file_rows_for_paths(req.org, req.ns, code),
             req.repo.scip_stale_paths(req.org, req.ns, code),
             index_reads.includes(req.repo, req.org, req.ns, code),
         )
@@ -545,22 +545,31 @@ def _take_code(b: _Build, path: str, oid: str, data: bytes) -> None:
     b.sources[path] = (oid, data)
 
 
+@contextmanager
+def mirror_in_time() -> Iterator[None]:
+    """A mirror read a plan cannot do without: one that fails or runs out of time answers
+    503, noted as a partial read."""
+    try:
+        yield
+    except gitrepo.GitError as e:  # GitTimedOut included
+        degradations.partial("git_mirror", "rename_read_timed_out", e)
+        raise OverloadedError("this host's mirror did not answer in time; retry shortly") from None
+
+
+async def _meta(b: _Build, paths: Collection[str]) -> dict[str, tuple[str, int]]:
+    """path -> (blob id, size) at as_of of each of `paths` that holds a blob there."""
+    with mirror_in_time():
+        return await gitrepo.blob_meta_at(b.git_dir, b.head, paths)
+
+
 async def _read(b: _Build, oids: Mapping[str, str]) -> dict[str, bytes]:
     """path -> content of each blob of `oids` (path -> blob id), within MAX_READ_BYTES of
-    the build. A mirror that does not answer in time answers 503."""
-    with code_span("rename.read"):
-        try:  # each caller keeps its reads within MAX_READ_BYTES
-            got = await gitrepo.read_blobs(
-                b.git_dir,
-                list(oids.values()),
-                max_bytes_each=MAX_READ_BYTES,
-                max_total=MAX_READ_BYTES,
-            )
-        except gitrepo.GitError as e:
-            degradations.partial("git_mirror", "rename_read_timed_out", e)
-            raise OverloadedError(
-                "this host's mirror did not answer in time; retry shortly"
-            ) from None
+    the build."""
+    with code_span("rename.read"), mirror_in_time():
+        # each caller keeps its reads within MAX_READ_BYTES
+        got = await gitrepo.read_blobs(
+            b.git_dir, list(oids.values()), max_bytes_each=MAX_READ_BYTES, max_total=MAX_READ_BYTES
+        )
     b.read_bytes += sum(len(v) for v in got.values() if v is not None)
     return {path: data for path, oid in oids.items() if (data := got.get(oid)) is not None}
 
@@ -637,8 +646,7 @@ async def _follow(b: _Build, follow: Iterable[tuple[str, tuple[str, ...]]]) -> N
     if unread := [p for p in asks if p not in b.sources and p not in b.facts]:
         req = b.req
         meta, includes = await asyncio.gather(
-            gitrepo.blob_meta_at(b.git_dir, b.head, unread),
-            index_reads.includes(req.repo, req.org, req.ns, unread),
+            _meta(b, unread), index_reads.includes(req.repo, req.org, req.ns, unread)
         )
         b.includes.update(includes)
         wanted: dict[str, str] = {}

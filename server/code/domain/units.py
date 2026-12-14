@@ -117,7 +117,7 @@ RESULT_SIZE_HINT_CHARS = 100_000
 # names): tools/list hints the listed ones, and every Codex setup gives each an output token
 # limit. A config.toml written before a tool joins gets its table only from a re-run of
 # `loom install --client codex` or a hand edit, which the tool's changelog entry asks for.
-LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_op")
+LARGE_REPLY_TOOLS: tuple[str, ...] = ("loom_code_read", "loom_code_rename_plan", "loom_op")
 
 
 def reply_chars(payload: Any) -> int:

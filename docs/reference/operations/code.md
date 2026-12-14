@@ -1421,11 +1421,11 @@ Rename a symbol: a git-apply diff of every reference the index binds, plus what 
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `name` | `str` | `''` | Definition name, or path:line of its own line. |
 | `symbol_id` | `str` | `''` | an index symbol id; wins over name |
-| `new_name` | `str` | required |  |
+| `new_name` | `str` | required | The definition's new name; a name its language or scope does not allow is refused. |
 | `changed_paths` | `list[str]` | *(computed)* | Paths you changed since as_of; never edited. |
-| `include_mentions` | `bool` | `False` | Not listed over MCP, where every listed field is paid for on every turn: the reply's `mentions_unlisted` step names it, and MCP accepts it by name. |
+| `include_mentions` | `bool` | `False` | List the comments, strings and other files that name the definition. |
 | `offset` | `int` | `0` | next_offset of the previous page. |
-| `format` | `Literal['json', 'patch']` | `'json'` | Every page's diff joined in `diff`, no paging: HTTP and the CLI. |
+| `format` | `Literal['json', 'patch']` | `'json'` | `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

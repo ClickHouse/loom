@@ -24,6 +24,7 @@ from server.code.api.models_rename import (
 from server.code.app.index import gitrepo
 from server.code.app.index.mirrors import history_dir
 from server.code.app.rename import parse_pool
+from server.code.app.rename.build import mirror_in_time
 from server.code.app.spans import code_span, span_attrs
 from server.code.domain import declaration
 from server.code.domain.index.repos import repo_for_namespace
@@ -32,12 +33,10 @@ from server.code.domain.rename.limits import MAX_READ_BYTES
 from server.code.domain.rename.plan import FilePlan, Plan
 from server.code.domain.units import MCP_REPLY_MAX_CHARS, estimate_json_tokens, reply_chars
 from server.core.errors import OverloadedError, ValidationError
-from server.observability import degradations
 
 logger = logging.getLogger(__name__)
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
-_DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 # The reply causes a page may add once its files are known, counted in its skeleton
 _PAGE_CAUSES = ("crlf_file", "diff_over_reply_size")
 
@@ -130,14 +129,11 @@ async def _read(shown: Sequence[FilePlan], have: dict[str, bytes], ask: Ask) -> 
     git_dir, _why = await history_dir(repo_for_namespace(ask.org, ask.ns), clone=False)
     if not git_dir:
         raise OverloadedError("this host's mirror is not ready; retry shortly")
-    try:
+    with mirror_in_time():
         # a plan's files were read within MAX_READ_BYTES when it was built
         got = await gitrepo.read_blobs(
             git_dir, want, max_bytes_each=MAX_READ_BYTES, max_total=MAX_READ_BYTES
         )
-    except gitrepo.GitError as e:
-        degradations.partial("git_mirror", "rename_read_timed_out", e)
-        raise OverloadedError("this host's mirror did not answer in time; retry shortly") from None
     return {**have, **{oid: data for oid, data in got.items() if data is not None}}
 
 
@@ -187,7 +183,7 @@ def _out(
         plan_id=plan.plan_id,
         trace_run_id=ask.trace_run_id,
         patch_command=patch.patch_command(ask.org, ask.ns, t)
-        if t and plan.verdict in _DIFF_VERDICTS
+        if t and plan.verdict in causes.DIFF_VERDICTS
         else "",
         local_check=patch.local_check(plan.as_of, t.old_name)
         if t and _COMMIT.fullmatch(plan.as_of)

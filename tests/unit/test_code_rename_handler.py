@@ -169,7 +169,18 @@ class FakeRepo:
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     w = World(tmp_path)
     FakeRepo.world = w
-    cfg = SimpleNamespace(git_dir=w.git_dir, path_prefixes=(), ignore_file="")
+    # the repository entry: its denylist refuses `vendor/`
+    cfg = SimpleNamespace(
+        git_dir=w.git_dir,
+        path_prefixes=(),
+        ignore_file="",
+        label="fixture",
+        exclude=("vendor/",),
+        include_contrib=False,
+        include_contrib_paths=(),
+        exclude_generated=False,
+        embed_exclude=(),
+    )
 
     async def history_dir(cfg: Any, **_: Any) -> tuple[str, str]:
         return w.git_dir, ""
@@ -252,6 +263,13 @@ def _apply(w: World, diff: str) -> None:
     assert done.returncode == 0, done.stderr.decode()
 
 
+def _add(w: World, files: dict[str, bytes], *, indexed: bool = True) -> None:
+    """Commit `files` as the new indexed head; the index holds them unless not `indexed`."""
+    w.state_value = w.commit(files)
+    if indexed:
+        w.indexed.update({p: blob_sha(d) for p, d in files.items()})
+
+
 def test_a_module_rename_is_complete_and_applies(world: World) -> None:
     out = _call(name="Foo")
     assert out.verdict == "complete" and out.epistemic == "exact", out.causes
@@ -300,6 +318,16 @@ def test_the_symbol_id_and_the_name_share_one_cached_plan(world: World) -> None:
     assert [t["route"] for t in world.traces] == ["rename_plan", "rename_plan_cached"]
 
 
+def test_a_call_that_waits_on_another_calls_build_is_traced_as_a_build(world: World) -> None:
+    async def both() -> None:
+        body = CodeRenamePlanInput(org="o", namespace="n", name="Foo", new_name="Account")
+        await asyncio.gather(*(handler_mod.handle_code_rename_plan(body) for _ in range(2)))
+
+    asyncio.run(both())
+    assert world.greps == 1, "the second call joined the first call's build"
+    assert [t["route"] for t in world.traces] == ["rename_plan", "rename_plan"]
+
+
 def test_a_moved_graph_stamp_stores_nothing(world: World) -> None:
     world.moved_during_build = True
     out = _call(name="Foo")
@@ -308,9 +336,13 @@ def test_a_moved_graph_stamp_stores_nothing(world: World) -> None:
 
 
 def test_a_built_plan_is_stored_in_both_levels(world: World) -> None:
-    _call(name="Foo")
-    asyncio.run(asyncio.sleep(0))
-    assert len(handler_mod._PLAN_L1) == 1
+    async def call_and_store() -> None:
+        body = CodeRenamePlanInput(org="o", namespace="n", name="Foo", new_name="Account")
+        await handler_mod.handle_code_rename_plan(body)
+        await asyncio.gather(*commit_cache._TASKS)  # the table write runs in the background
+
+    asyncio.run(call_and_store())
+    assert len(handler_mod._PLAN_L1) == 1 and len(world.l2) == 1
 
 
 def test_a_member_rename_edits_self_calls(world: World) -> None:
@@ -324,13 +356,10 @@ def test_a_member_rename_edits_self_calls(world: World) -> None:
 SUB = b"from .models import Foo\n\n\nclass Sub(Foo):\n    pass\n\n\nclass Leaf(Sub):\n    pass\n"
 
 
-def test_a_member_rename_reads_the_bases_of_subclasses_that_do_not_name_it(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.commit({"pkg/sub.py": SUB})
-    world.indexed["pkg/sub.py"] = blob_sha(SUB)
+def _with_subclasses(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pkg/sub.py, which holds no `size`, defines Foo's subclasses Sub and Leaf."""
+    _add(world, {"pkg/sub.py": SUB})
     world.includes["pkg/sub.py"] = frozenset({"pkg/models.py"})
-    world.state_value = world.head
     owner = index_reads.def_of(ROWS["Foo"][0])
     sub = index_reads.def_of(_row("pkg.sub::Sub", "class", "pkg/sub.py", 4, 5))
     leaf = index_reads.def_of(_row("pkg.sub::Leaf", "class", "pkg/sub.py", 8, 9))
@@ -347,6 +376,12 @@ def test_a_member_rename_reads_the_bases_of_subclasses_that_do_not_name_it(
         )
 
     monkeypatch.setattr(index_reads, "family", family)
+
+
+def test_a_member_rename_reads_the_bases_of_subclasses_that_do_not_name_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _with_subclasses(world, monkeypatch)
     out = _call(name="pkg/models.py:5", new_name="length")
     # pkg/sub.py holds no `size`; read for the family's classes, its bases are Foo and Sub,
     # so `self.size()` reaches no base outside the family
@@ -596,6 +631,142 @@ def test_an_index_stale_file_lists_its_sites(world: World) -> None:
     assert out.verdict == "review_unresolved"
     assert {u.cause for u in out.unresolved} == {"index_stale_file"}
     assert "app/use.py" not in [f.path for f in out.files]
+
+
+def test_a_failed_search_lets_the_index_choose_the_files_and_keeps_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def timed_out(*args: Any, **kwargs: Any) -> list[str]:
+        raise build_mod.gitrepo.GrepTimedOut("git grep timed out")
+
+    async def chunks(self: FakeRepo, *args: Any, **kwargs: Any) -> tuple[list[Any], int]:
+        return [{"path": "app/use.py"}, {"path": "pkg/__init__.py"}], 2
+
+    monkeypatch.setattr(build_mod.gitrepo, "grep_paths", timed_out)
+    monkeypatch.setattr(FakeRepo, "grep_files", chunks)
+    out = _call(name="Foo")
+    # the chunks' files and the definition's are planned, and the plan is never complete
+    assert out.verdict == "review_unresolved" and out.epistemic == "lower_bound"
+    assert out.causes[0] == "candidates_from_index" and "candidates_from_index" in out.next_steps
+    assert out.unresolved == []
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+    _apply(world, out.diff)
+    assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+
+
+@pytest.mark.parametrize(
+    ("limit", "cause"),
+    [("MAX_READ_BYTES", "bytes_capped"), ("MAX_CANDIDATE_FILES", "candidates_capped")],
+)
+def test_candidates_over_a_cap_answer_capped(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: str, cause: str
+) -> None:
+    monkeypatch.setattr(build_mod, limit, 1)
+    out = _call(name="Foo")
+    assert out.verdict == "capped" and out.causes == [cause] and set(out.next_steps) == {cause}
+    assert out.files == [] and out.diff == "" and out.patch_command == ""
+
+
+BIG = b"from pkg.models import Foo\n\nx = Foo()\n" + b"#" * 200 + b"\n"
+LATIN = b"from pkg.models import Foo\n\n# caf\xe9\nx = Foo()\n"
+
+
+def test_a_file_over_the_size_limit_or_not_utf8_keeps_none_of_its_edits(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(build_mod.settings, "code_ingest_max_file_bytes", 200)
+    _add(world, {"app/big.py": BIG, "app/latin.py": LATIN})
+    for path in ("app/big.py", "app/latin.py"):
+        world.includes[path] = frozenset({"pkg/models.py"})
+    out = _call(name="Foo")
+    assert out.verdict == "review_unresolved"
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/big.py:0:", "file_too_large"),
+        ("app/latin.py:0:", "not_utf8"),
+    ]
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+    _apply(world, out.diff)
+
+
+def test_a_file_the_index_does_not_hold_is_a_site_and_one_it_refuses_a_mention(
+    world: World,
+) -> None:
+    use = b"from pkg.models import Foo\n\nx = Foo()\n"
+    _add(world, {"app/extra.py": use, "vendor/lib.py": use}, indexed=False)
+    out = _call(name="Foo", include_mentions=True)
+    assert out.verdict == "review_unresolved"
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/extra.py:1:from pkg.models import Foo", "outside_index")
+    ]
+    why = " (not indexed: excluded: pattern vendor/)"
+    assert [m for m in out.mentions if m.startswith("vendor/")] == [
+        "vendor/lib.py:1:from pkg.models import Foo" + why,
+        "vendor/lib.py:3:x = Foo()" + why,
+    ]
+    assert {"app/extra.py", "vendor/lib.py"}.isdisjoint(f.path for f in out.files)
+
+
+NEST = b"def outer():\n    def helper():\n        return 1\n\n    return helper()\n"
+
+
+def test_a_nested_target_takes_no_site_from_a_file_that_cannot_name_it(world: World) -> None:
+    _add(world, {"pkg/nest.py": NEST, "notes/demo.ipynb": b'{"cells": ["helper()"]}\n'})
+    _add(world, {"app/loose.py": b"helper = 3\n"}, indexed=False)
+    world.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
+    out = _call(name="helper", new_name="assist")
+    # only pkg/nest.py can name it: the notebook and the file outside the index cannot
+    assert out.target is not None and out.target.scope == "nested"
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+    assert [f.path for f in out.files] == ["pkg/nest.py"]
+    assert "+    def assist():" in out.diff and "+    return assist()" in out.diff
+    _apply(world, out.diff)
+
+
+@pytest.mark.parametrize("slow", ["pkg/models.py", "pkg/sub.py"])  # a candidate, a followed file
+def test_a_batch_check_past_its_time_answers_503(
+    world: World, monkeypatch: pytest.MonkeyPatch, slow: str
+) -> None:
+    _with_subclasses(world, monkeypatch)
+    meta = build_mod.gitrepo.blob_meta_at
+
+    async def timed_out(git_dir: str, rev: str, paths: Any) -> Any:
+        if slow in paths:
+            raise build_mod.gitrepo.GitTimedOut("git cat-file timed out")
+        return await meta(git_dir, rev, paths)
+
+    monkeypatch.setattr(build_mod.gitrepo, "blob_meta_at", timed_out)
+    with pytest.raises(OverloadedError, match="did not answer in time"):
+        _call(name="pkg/models.py:5", new_name="length")
+    assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+
+
+class _EdgeReads:
+    """edges_for_symbols that records the ids of each read."""
+
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    async def edges_for_symbols(self, org: str, ns: str, ids: list[str], **_: Any) -> list[Any]:
+        self.asked.append(list(ids))
+        return []
+
+
+@pytest.mark.parametrize(("defs", "too_common"), [(250, False), (251, True)])
+def test_the_edge_read_takes_every_census_id_or_the_targets_alone(
+    defs: int, too_common: bool
+) -> None:
+    # each definition has a parser and a compiler row: 251 definitions are 502 ids
+    same = tuple(
+        index_reads.def_of(
+            {**_row(f"m{i}::run", "function", f"m{i}.py", 1, 2), "tier_ids": [f"scip:m{i}"]}
+        )
+        for i in range(defs)
+    )
+    repo = _EdgeReads()
+    got = index_reads.use_edges(repo, "o", "n", same[:1], same, too_common=False)  # type: ignore[arg-type]
+    _, causes = asyncio.run(got)
+    assert repo.asked == [list(same[0].ids) if too_common else [i for d in same for i in d.ids]]
+    assert causes == (("name_too_common",) if too_common else ())
 
 
 def test_page_two_renders_from_the_mirror_only(

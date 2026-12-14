@@ -2001,11 +2001,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "code.rename_plan": (
         "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
         "could not bind.\n\n"
-        "Pass `name` or `symbol_id`, `new_name`, and `changed_paths` (local edits since "
-        "`as_of`, never edited). `verdict` `complete`: the diff holds every code reference; "
-        "`review_unresolved`: apply, then fix each `unresolved` site as `next_steps` says; "
-        "else `capped` or a refusal. Apply with `patch_command`, never by retyping `diff`. "
-        "Pages by file (`next_offset`). Run `local_check` after."
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; only if the loom CLI is missing or not signed in, pipe "
+        "each page's `diff` to `apply`, paging by `next_offset`. Run `local_check` after."
     ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "

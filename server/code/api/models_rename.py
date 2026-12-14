@@ -25,6 +25,7 @@ RenameVerdict = Literal[
 class CodeRenamePlanInput(_CodeIdentity):
     name: str = Field(default="", description="Definition name, or path:line of its own line.")
     symbol_id: str = ""  # an index symbol id; wins over name
+    # The definition's new name; a name its language or scope does not allow is refused.
     new_name: str = Field(min_length=1, max_length=200)
     changed_paths: list[str] = Field(
         default_factory=list,
@@ -33,11 +34,18 @@ class CodeRenamePlanInput(_CodeIdentity):
     )
     # Not listed over MCP, where every listed field is paid for on every turn: the reply's
     # `mentions_unlisted` step names it, and MCP accepts it by name.
-    include_mentions: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    include_mentions: bool = Field(
+        default=False,
+        description="List the comments, strings and other files that name the definition.",
+        json_schema_extra=MCP_HIDDEN,
+    )
     offset: int = Field(default=0, ge=0, description="next_offset of the previous page.")
-    # Every page's diff joined in `diff`, no paging: HTTP and the CLI. Not listed over MCP,
-    # which refuses it: a whole plan can pass the reply size.
-    format: Literal["json", "patch"] = Field(default="json", json_schema_extra=MCP_HIDDEN)
+    # Not listed over MCP, which refuses `patch`: a whole plan can pass the reply size.
+    format: Literal["json", "patch"] = Field(
+        default="json",
+        description="`patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI).",
+        json_schema_extra=MCP_HIDDEN,
+    )
 
 
 class RenameTarget(BaseModel):

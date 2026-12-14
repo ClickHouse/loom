@@ -1167,8 +1167,10 @@ nothing but its cache rows; the agent applies the diff.
   cannot type, also takes a site from a strong edge (a compiler-tier edge, or a parser
   edge at high confidence); a weak edge alone leaves the site unresolved.
 - **Pass B** classifies each occurrence as an edit, an unresolved site with a cause, or a
-  mention (a comment, a string, another file). Shadowing is checked on the edited files:
-  a new name that would capture another binding, or be captured, refuses the plan.
+  mention (a comment, a string, another file). A target nested in a function is named in
+  its definition file alone, so no other file adds a site, parsed or not. Shadowing is
+  checked on the edited files: a new name that would capture another binding, or be
+  captured, refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
   unresolved, and no plan cause says evidence was cut short. A repository without a

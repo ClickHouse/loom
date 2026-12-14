@@ -31,6 +31,7 @@ from server.code.app.spans import current_stage_ms, start_stage_wall
 from server.code.app.stable_head import at_stable_head
 from server.code.domain.index.graph_stamp import graph_stamp
 from server.code.domain.rename import assemble
+from server.code.domain.rename.causes import DIFF_VERDICTS
 from server.code.domain.rename.plan import Plan
 from server.code.store.index import CodeRepo
 from server.core.errors import LoomServerError, ValidationError
@@ -44,7 +45,6 @@ _PLAN_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
 )
 PLAN_CACHE = CommitCache("rename_plan", version=1, l1=_PLAN_L1)
 _DRIVE = re.compile(r"[A-Za-z]:")
-_DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 
 type _Planned = tuple[Plan, str, dict[str, bytes]]  # (plan, route, old contents by blob id)
 
@@ -117,23 +117,26 @@ async def _plan_at(req: Request, input: CodeRenamePlanInput, head: str) -> _Plan
         "changed": hashlib.sha256("\n".join(sorted(req.changed)).encode()).hexdigest()[:32],
         "stamp": stamp,
     }
-    built: dict[str, dict[str, bytes]] = {}
+    # The old contents a build in this call read, by blob id: its pages render from them.
+    # A call that joined another's build has none and reads its page from the mirror.
+    read: dict[str, bytes] = {}
 
     async def fill() -> dict[str, Any]:
         plan, sources = await _build(req, found, head)
-        built["sources"] = sources
+        read.update(sources)
         if graph_stamp(await req.repo.all_state(req.org, req.ns)) != stamp:
             degradations.unkeepable()  # served, not kept: the graph moved under the build
         return plan.to_payload()
 
-    payload, _ = await PLAN_CACHE.get_or_build(req.org, req.ns, parts, commit=head, build=fill)
+    payload, built = await PLAN_CACHE.get_or_build(req.org, req.ns, parts, commit=head, build=fill)
     try:
         plan = Plan.from_payload(payload)
     except ValueError:  # a stored plan this build cannot read: build it here, keep nothing
         degradations.unkeepable()
-        plan, built["sources"] = await _build(req, found, head)
-    route = "rename_plan" if "sources" in built else "rename_plan_cached"
-    return plan, route, built.get("sources", {})
+        plan, sources = await _build(req, found, head)
+        read.update(sources)
+        built = True
+    return plan, "rename_plan" if built else "rename_plan_cached", read
 
 
 async def _build(req: Request, t: Target, head: str) -> tuple[Plan, dict[str, bytes]]:
@@ -148,7 +151,7 @@ def _trace(
     input: CodeRenamePlanInput, req: Request, plan: Plan, route: str, page: replies.Page
 ) -> None:
     t = plan.target
-    abstain = plan.verdict not in _DIFF_VERDICTS
+    abstain = plan.verdict not in DIFF_VERDICTS
     old = t.old_name if t else (input.symbol_id.strip() or input.name.strip())
     schedule_code_trace(
         org=req.org,

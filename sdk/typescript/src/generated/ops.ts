@@ -1956,9 +1956,11 @@ export interface CodeRenamePlanInput {
   new_name: string;
   /** Paths you changed since as_of; never edited. */
   changed_paths?: string[];
+  /** List the comments, strings and other files that name the definition. */
   include_mentions?: boolean;
   /** next_offset of the previous page. */
   offset?: number;
+  /** `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). */
   format?: "json" | "patch";
 }
 

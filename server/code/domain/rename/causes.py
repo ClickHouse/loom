@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
-
 # The reply's `RenameVerdict` and `RenameTarget.scope` values. Another build's cached plan
 # may hold one this build lacks.
 VERDICTS = frozenset(
@@ -25,6 +23,8 @@ VERDICTS = frozenset(
     }
 )
 SCOPES = frozenset({"module", "member", "nested"})
+# The verdicts whose reply carries a diff and a patch_command; any other abstains.
+DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(
     {
@@ -149,7 +149,7 @@ NEXT_STEP: dict[str, str] = {
     " which can miss some; call again, or grep for the old name after applying.",
     "edges_capped": "The index holds more call edges than one plan reads;"
     " review the diff before applying it.",
-    "name_too_common": f"More than {MAX_SAME_NAME_DEFS} definitions share this name, so only"
+    "name_too_common": "Too many definitions share this name for one edge read, so only"
     " the target's own edges were read; review the diff before applying it.",
     "mentions_capped": "More mentions exist than the reply lists; after applying,"
     " run local_check or grep for the old name.",
