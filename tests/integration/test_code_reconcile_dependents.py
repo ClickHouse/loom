@@ -178,6 +178,54 @@ async def test_a_definition_the_heal_removes_retires_the_untouched_callers_edge(
     assert result.dependents_reingested == 1 and result.dependents_queued == 0
 
 
+async def test_a_symbol_rechunk_binds_a_caller_that_sorts_before_the_new_definition(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-chunk re-derives the files in path order, so `a_caller.cpp` resolves before
+    `lib.cpp` gains `helper` (here, an older extractor's rows for lib.cpp lack it); the
+    edge walk after the symbol walk binds the site before the stamp completes."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp as es
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    head = _commit(work, {"src/a_caller.cpp": _caller(0), "src/lib.cpp": _LIB_HELPER})
+    await _index(repo, cfg, embedder, head, ["src/a_caller.cpp"])
+    await ingest_file(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        path="src/lib.cpp",
+        source=_LIB,
+        commit_sha=head,
+        embedding_model=embedder.model_name,
+        embedder=embedder,
+    )
+    for key in ("extractor_stamp", *(f"extractor_stamp_{s}" for s in es.STAGES)):
+        await repo.set_state(cfg.org, cfg.namespace, key, "old")
+    monkeypatch.setattr(es, "extractor_stamp", lambda: "new")
+    monkeypatch.setattr(es, "stage_stamps", lambda: dict.fromkeys(es.STAGES, "new"))
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 10)
+
+    async def rechunk() -> None:
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert result.errors == []
+
+    await rechunk()
+    assert await _declined(repo, cfg, "src/a_caller.cpp") == [("helper", "unresolved", 2, head)]
+    await rechunk()
+    (edge,) = await _edges_to(repo, cfg, "src/a_caller.cpp", await _helper_id(repo, cfg))
+    assert _text(edge["indexed_commit"]) == head
+    assert await _declined(repo, cfg, "src/a_caller.cpp") == []
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert state["extractor_stamp"]["value"] == "new"
+
+
 async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(
     env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

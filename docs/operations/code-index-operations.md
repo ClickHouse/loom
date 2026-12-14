@@ -1529,8 +1529,10 @@ index's version stamp. The stamp hashes code tokens only; comment and docstring 
 not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
 every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. `code.index_status` shows progress in its
-`extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
+over the same files for the edge and guard stages, which re-resolves calls without
+re-chunking or embedding, before the stamp completes. `code.index_status` shows progress
+in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the

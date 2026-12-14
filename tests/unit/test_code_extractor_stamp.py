@@ -662,8 +662,11 @@ def test_a_namespace_at_the_combined_stamp_without_stage_keys_heals_every_stage(
     """No stage key can say which stage is current, so every stage heals and
     completion records the keys; the next pass is silent."""
     repo = _Repo(["src/a.cpp", "src/b.cpp"], _state("s1"))
-    batches, _ = _run(repo, stamp="s1")
-    assert batches == [(["src/a.cpp", "src/b.cpp"], frozenset(STAGES))]
+    batches, _ = _run(repo, stamp="s1", passes=2)
+    assert batches == [
+        (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
+        (["src/a.cpp", "src/b.cpp"], frozenset({"edge", "guard"})),
+    ]
     assert repo.stage_values() == CUR
     repo.writes.clear()
     batches, _ = _run(repo, stamp="s1")
@@ -677,10 +680,12 @@ def test_a_migration_without_stage_keys_heals_every_stage() -> None:
         ["src/a.cpp", "src/b.cpp", "src/c.cpp", "src/d.cpp"],
         _state("s0", {"target": "s1", "cursor": 2, "total": 4}),
     )
-    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=2)
+    batches, _ = _run(repo, stamp="s1", per_pass=2, passes=4)
     assert batches == [
         (["src/a.cpp", "src/b.cpp"], frozenset(STAGES)),
         (["src/c.cpp", "src/d.cpp"], frozenset(STAGES)),
+        (["src/a.cpp", "src/b.cpp"], frozenset({"edge", "guard"})),
+        (["src/c.cpp", "src/d.cpp"], frozenset({"edge", "guard"})),
     ]
     assert repo.state["extractor_stamp"]["value"] == "s1"
     assert repo.stage_values() == CUR, "completion records the stage keys"
@@ -784,6 +789,51 @@ def test_an_edge_move_heals_chunk_edge_and_guard_and_a_parse_move_heals_everythi
     )
     batches, _ = _run(repo, stamp="s2")
     assert batches[0][1] == frozenset(STAGES)
+
+
+def test_a_symbol_move_walks_the_edges_again_before_the_stamp_completes() -> None:
+    """A caller that sorts before its definer resolved while the symbol walk had not yet
+    reached the definition: once every path's symbols are re-derived, the edge and guard
+    stages walk the paths again from the first, and only then does the stamp complete."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    paths = ["a/caller.cpp", "b/lib.cpp"]
+    repo = _Repo(paths, _state("s1", stages=old))
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(paths, frozenset(STAGES))]
+    assert repo.state["extractor_stamp"]["value"] == "s1", "not complete yet"
+    walk = repo.stamp_writes()[-1][2]
+    assert (walk["target"], walk["stages"], walk["through"], walk["cursor"]) == (
+        "s2",
+        ["edge", "guard"],
+        "",
+        0,
+    )
+    assert repo.stage_values() == {**CUR, "edge": "e0", "guard": "g0"}, (
+        "the symbols are current, the edges are not"
+    )
+    from server.code.app.symbol import impact
+
+    with patch.object(impact, "stage_stamps", return_value=dict(CUR)):
+        assert impact._stage_of(repo.state).converged, "code.impact places every file's lines"
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(paths, frozenset({"edge", "guard"}))]
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stamp_writes()[-1][2]["completed"] is True
+    assert repo.stage_values() == CUR
+    repo.writes.clear()
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [] and repo.writes == []
+
+
+def test_a_move_that_leaves_the_symbols_completes_in_one_walk() -> None:
+    repo = _Repo(
+        ["src/a.cpp"],
+        _state("s1", stages={"chunk": "c0", "symbol": "s1", "edge": "e0", "guard": "g0"}),
+    )
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == [(["src/a.cpp"], frozenset({"chunk", "edge", "guard"}))]
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stage_values() == CUR
 
 
 def test_a_namespace_recorded_before_the_guard_stage_heals_the_guard_stage_only() -> None:
