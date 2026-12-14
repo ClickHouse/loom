@@ -1295,6 +1295,39 @@ async def test_a_claims_hash_is_the_one_promotion_checks(
         ) == {"active user"}
 
 
+async def test_a_dotted_key_or_omitted_member_definition_promotes_under_its_claim_hash(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the read→promote sequence does not close for a definition whose
+    projection renders differently from its written object: the hash the claims read
+    serves (the canonical one under the mode, as `row_content_hash` checks it) promotes
+    the unchanged dotted-key and omitted-member definitions, while the hash of the
+    written object is refused as a change."""
+    from server.core.errors import PreconditionFailedError
+    from server.memory.app import promote
+    from server.memory.domain.definitions import fold_name
+    from server.memory.domain.trust import content_sha256_of
+
+    dotted = {"term": "Example", "meta.flag": True}
+    omitted = {"term": "Example", "note": None}
+    _put(namespace, ("definition/a", dotted), ("definition/b", omitted))
+    monkeypatch.setattr(promote, "naive_utc_now", lambda: NOW)
+    (dispute,) = (await _read()).disputes
+    for served in dispute.claims:
+        head = namespace["heads"][served.memory_key]
+        # The claim serves the canonical token of the head row: the rendering under
+        # `projection`, not the hash of the written object with its literal dot or null.
+        assert served.content_sha256 == content_sha256_of(head.value)
+        assert await promote._approved_definition_names(
+            head, head.memory_key, served.content_sha256
+        ) == {fold_name(served.term)}
+        # The written object's own hash is not the served token: the row reads as changed.
+        with pytest.raises(PreconditionFailedError):
+            await promote._approved_definition_names(
+                head, head.memory_key, served_content_sha256(head.value)
+            )
+
+
 # ---- what the read touches
 
 
