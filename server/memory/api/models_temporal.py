@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import IdentityName, MemoryType, _Identity
+from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.memory.domain.past_time import ChangeKind, StartBasis
 from server.operations.base import MCP_HIDDEN
 
@@ -374,7 +375,8 @@ class MemoryTimelineInput(_Identity):
     """
 
     # Only memories tagged with this entity, in any spelling a stored node can have for it
-    # (`repo` for `repos`); empty = no filter.
+    # (`repo` for `repos`), or with another name of its cluster in the namespace's
+    # identity; empty = no filter.
     entity: str = ""
     # Only memories carrying at least one of these tags; empty = no filter.
     tags: list[str] = Field(default_factory=list)
@@ -400,11 +402,14 @@ class _MemoryTimelineEntry(BaseModel):
     namespace: str = ""
 
 
-class MemoryTimelineOutput(BaseModel):
+class MemoryTimelineOutput(OmitsEmptyIdentity):
     # Matching private memories in time order, each with a content excerpt.
     events: list[_MemoryTimelineEntry]
     # Total matches before top_k truncation, so callers can detect "there's more".
     total_matching: int = 0
+    # The `entity` asked, when the namespace's identity widened it to more stored names
+    # or a person hides it (then no event matches it); omitted otherwise.
+    identity: list[IdentityEntry] | None = None
 
 
 # ============================================================

@@ -4041,6 +4041,14 @@ class RunOps:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
 
+    async def progress(
+        self, body: _ops.RunProgressBody | None = None, /, **options: Any
+    ) -> _ops.RunProgressOutput:
+        """`run.progress`."""
+        return cast(
+            "_ops.RunProgressOutput", await self._agent.call("run.progress", body, **options)
+        )
+
     async def reliance(
         self, body: _ops.RunRelianceBody | None = None, /, **options: Any
     ) -> _ops.RunRelianceOutput:

@@ -139,7 +139,7 @@ async function main() {
     writeCursor(cp, next);
     return scheduleExit(0);
   }
-  // Switch rows are left out (`keptObjs`, `keptTurns`), as from every send.
+  // Switch lines are left out (`keptObjs`, `keptTurns`), as from every send.
   const events = objs ? transcriptEvents(keptObjs(objs, noted)) : journalEvents(keptTurns(rows, noted));
   if (!events.length) return scheduleExit(0);
   // Below the bar the cursor stays put: the window keeps growing until it is

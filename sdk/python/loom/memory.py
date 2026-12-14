@@ -513,6 +513,10 @@ class MemorySearchHit:
     # When this hit is a canonical seated in the slot of a
     # hidden `duplicate` row, that row's memory_key; None otherwise.
     resolved_from: str | None = None
+    # The stored entity name the hit was matched through when it is none of the asked
+    # name's own spellings (another name of its cluster in the namespace's identity);
+    # None otherwise.
+    entity_via: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -638,6 +642,10 @@ class MemorySearchResult(list[MemorySearchHit]):
         read; address one by name to search it.
       • ``next_page`` — the handle to send back as ``page`` for the next slice;
         "" when the search asked for no paging or nothing more remained.
+      • ``identity`` — one entry for each asked entity name that the namespace's
+        identity widened to more stored names or hides (``asked``,
+        ``display_name``, ``members_used``, ``members_total``, ``hidden``,
+        ``decision``, and ``namespace`` over several namespaces); empty otherwise.
     """
 
     def __init__(
@@ -658,6 +666,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         namespaces_searched: tuple[str, ...] = (),
         namespaces_skipped: tuple[str, ...] = (),
         next_page: str = "",
+        identity: tuple[dict[str, Any], ...] = (),
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -674,6 +683,7 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.namespaces_searched = namespaces_searched
         self.namespaces_skipped = namespaces_skipped
         self.next_page = next_page
+        self.identity = identity
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -789,6 +799,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_by=_opt_str(r.get("superseded_by")),
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
+        entity_via=_opt_str(r.get("entity_via")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -851,6 +862,7 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         namespaces_searched=tuple(str(x) for x in (result.get("namespaces_searched") or ())),
         namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
         next_page=str(result.get("next_page") or ""),
+        identity=tuple(dict(e) for e in (result.get("identity") or ())),
     )
 
 

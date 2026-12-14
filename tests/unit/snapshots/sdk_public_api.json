@@ -2163,6 +2163,10 @@
               "body",
               "options"
             ],
+            "progress": [
+              "body",
+              "options"
+            ],
             "reliance": [
               "body",
               "options"
@@ -4286,7 +4290,13 @@
           "metadata",
           "budget_usd",
           "budget_seconds",
-          "requirements"
+          "requirements",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id",
+          "presence"
         ],
         "compare_revisions": [
           "key",
@@ -4338,6 +4348,19 @@
           "q",
           "served_key",
           "served_kind"
+        ],
+        "progress": [
+          "run_id",
+          "doing",
+          "turn_open",
+          "waiting",
+          "signal_seq",
+          "last_action",
+          "repo",
+          "branch",
+          "head_sha",
+          "base_commit",
+          "task_id"
         ],
         "reliance": [
           "run_id",

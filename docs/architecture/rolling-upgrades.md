@@ -5448,7 +5448,52 @@ full stop covers it.
      leaves the copied edges, which N-1 reads as plain edges, the markers, and the
      tombstones' `duplicate_of`; the mixed-version gate does not check this rule.
 
-279. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+279. **Content checks and the switch that keeps a document out**
+     (`loom.documents.check_off`, `loom.document_parses.content_bytes` and
+     `section_bytes`, migration `232_document_check_columns.sql`): nothing is gated. N
+     parses at `PARSE_VERSION` 6 and stores the UTF-8 size of each document and section;
+     its reconcile re-parses every record N-1 wrote at 5, quietly, and N-1 never re-parses
+     a record down. A record N-1 writes holds no sizes: N's `document_over_budget` and
+     `section_over_budget` read sizes only from a record at 6 or later and count every
+     other document in `skipped` as not checked, never as clean, as for links (rule 272).
+     N-1 does not know `knowledge.inspect`'s `document_budget_bytes` and
+     `section_budget_bytes` or `knowledge.update_metadata`'s `check`: it names them in
+     `ignored_args` and stores nothing of them, and `APPLIED_FIELDS` names all three, so
+     the SDKs raise `NotAppliedError`. On ClickHouse, N-1's version writes keep
+     `check_off` (rule 2). Under the Postgres memory authority, the head row of a write
+     N-1 commits holds no `check_off`, so N serves the document with the content checks
+     on again: its near-duplicate and budget findings return, nothing is refused or
+     exposed, and `check: false` set again after the rollout holds
+     ([upgrades](../operations/upgrades.md)). `loom-check: false` frontmatter is read from
+     the text and holds once N parses it. N's findings carry the three new codes and each
+     section's `group` and `boilerplate`; N-1 serves none of them, and a client reads a
+     code's absence from `coverage` as not checked. A rollback leaves the columns, which
+     N-1 ignores.
+
+280. **A run's live state is written by N only** (`loom.run_state`, migration
+     `233_run_state.sql`): N-1 drops `repo`, `branch`, `head_sha`, `base_commit`,
+     `task_id` and `presence` on `run.begin` and names them in `ignored_args`, answers 404
+     to `run.progress`, and never writes `loom.run_state`: a run N-1 begins has no
+     live-state row, and N-1's `run.complete` and idle close leave the row of a run N
+     began `active`. N reads a run's status from `agent_runs`, which both builds write,
+     so such a run reads closed. N's `run.progress` on a run with no live-state row writes
+     one from the run row, with `presence` `off` and the caller as the run's person:
+     `agent_runs` holds no actor, so for a run N-1 began the first writer of the namespace
+     that reports its state owns its turn and wait state. That writer already holds the
+     writer role on the namespace, and only the session's own client knows the run id; a
+     re-begin on N keeps the stored person. A client that sends the new `run.begin` fields
+     reads `ignored_args` to tell an answer of N-1. N-1's erasure has no step for
+     `loom.run_state`: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes the rows in its scope. A rollback leaves the rows, which N-1 neither reads nor
+     writes and which expire 30 days after their last write. N-1 also stores a
+     requirement's text, a close's summary and a brief's items as sent, where N masks
+     credentials and empties a blacklisted text: a run row N-1 wrote keeps those texts
+     until a `run.begin` with requirements or a `run.complete` with a summary on N
+     replaces them.
+     `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
+     the mixed-version gate does not check this rule.
+
+281. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
      entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
      entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs

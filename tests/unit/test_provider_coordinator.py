@@ -1,6 +1,7 @@
 """Coordinator ownership, immutable recipes and bounded durable steps."""
 
 import json
+import logging
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -157,3 +158,18 @@ async def test_only_the_workers_leader_sweeps_participants(setup, monkeypatch):
     monkeypatch.setattr(coordinator, "_is_leader", lambda: True)
     await _step()
     coordinator.sweep_stopped.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["retire_dead_here", "sweep_stopped"])
+@pytest.mark.parametrize("error", [TimeoutError(), KeyError(), ValueError("")])
+async def test_a_participant_check_failure_with_no_text_still_names_its_error(
+    setup, monkeypatch, caplog, failing, error
+):
+    monkeypatch.setattr(coordinator, "retire_dead_here", AsyncMock())
+    monkeypatch.setattr(coordinator, failing, AsyncMock(side_effect=error))
+    with caplog.at_level(logging.WARNING, logger=coordinator.log.name):
+        await _step()
+    lines = [r.getMessage() for r in caplog.records if "participant" in r.getMessage()]
+    assert len(lines) == 1
+    assert type(error).__name__ in lines[0]

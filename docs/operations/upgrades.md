@@ -746,6 +746,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     step for the three mark tables: step 7's re-verify deletes their rows in each
     erasure's scope with the parse records and anchors
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
+25. Moving to a build with the content checks (`near_duplicate_sections`,
+    `document_over_budget`, `section_over_budget`; migration
+    `232_document_check_columns.sql`): its reconcile parses every document again to store
+    its sizes, as in step 24, and until then the budget findings count it as not checked.
+    Under the Postgres memory authority, a write the previous build commits during the
+    rollout drops a document's `check: false`: once every process runs the new build, set
+    it again with `knowledge.update_metadata` on the documents that need it
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

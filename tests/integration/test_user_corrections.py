@@ -178,6 +178,30 @@ async def test_capture_records_event_and_reads_back(client, me) -> None:
     assert again["events"][0]["event_id"] == event["event_id"]
 
 
+async def test_reextract_that_no_longer_reports_a_turn_counts_no_correction(client, me) -> None:
+    """The latest examination of a turn stands: a re-extracted window whose corrections
+    call no longer reports the turn leaves no correction of it listed or counted, and one
+    that reports it again brings it back."""
+    user, sid = "u-reextract", f"sess-{uuid.uuid4().hex[:12]}"
+    await _capture(client, me, user, sid, served_keys=[])
+    (event,) = (await _listed(client, me, events=1))["events"]
+
+    # The same turns by msg_id; the fake model reports none of them now.
+    await _capture(client, me, user, sid, served_keys=[], correction=RESTATED.removeprefix("no, "))
+    gone = await _listed(client, me, events=0)
+    assert (gone["corrections"], gone["turns"]) == (0, 2)
+    scope = {"org": me["org"], "namespace": me["namespace"]}
+    dismissed = await _ok(
+        client, "memory.user_corrections.list", scope | {"include_dismissed": True}
+    )
+    assert dismissed["events"] == []
+
+    await _capture(client, me, user, sid, served_keys=[])
+    back = await _listed(client, me, events=1)
+    assert back["events"][0]["event_id"] == event["event_id"]
+    assert (back["corrections"], back["turns"]) == (1, 2)
+
+
 async def test_prompt_recall_served_key_is_contradicted(client, me, ch_client) -> None:
     user, sid, run = "u-recall", f"sess-{uuid.uuid4().hex[:12]}", f"run-{uuid.uuid4().hex[:12]}"
     await _seed(client, me, user)

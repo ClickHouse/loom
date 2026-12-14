@@ -56,8 +56,16 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- /* The Secret the pods read: secrets.existingSecret, else the release's own. `--set
+secrets.existingSecret=0` arrives as an int, and `not` on that reads 0 as absent, so
+read the string form, as `loom.claimName` does for a claim. Quote the name where it is
+emitted: an unquoted 12345 is a YAML integer, and Kubernetes wants a string. */}}
+{{- define "loom.existingSecret" -}}
+{{- include "loom.claimName" .Values.secrets.existingSecret -}}
+{{- end }}
+
 {{- define "loom.secretName" -}}
-{{- default (include "loom.fullname" .) .Values.secrets.existingSecret }}
+{{- default (include "loom.fullname" .) (include "loom.existingSecret" .) }}
 {{- end }}
 
 {{- define "loom.image" -}}
@@ -134,7 +142,7 @@ settings-file name> "root" $). */}}
 {{- $values := dict "JWT_SECRET" "secrets.jwtSecret" "JWT_SECRET_PREVIOUS" "secrets.jwtSecretPrevious" -}}
 {{- if eq $key "CELL_PROBE_PORT" -}}cellProbe.port
 {{- else if not (hasKey $values $key) -}}embedding.*, which the chart guards
-{{- else if .root.Values.secrets.existingSecret -}}the Secret {{ .root.Values.secrets.existingSecret }} (secrets.existingSecret)
+{{- else if include "loom.existingSecret" .root -}}the Secret {{ include "loom.existingSecret" .root }} (secrets.existingSecret)
 {{- else -}}{{ get $values $key }}, which the chart guards
 {{- end -}}
 {{- end -}}
@@ -275,7 +283,7 @@ LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- if .Values.workers.cache }}
 {{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. --reuse-values keeps it: upgrade with --reset-then-reuse-values --set workers.cache=null" }}
 {{- end }}
-{{- if and .Values.ingress.enabled (eq .Values.trustedProxies "127.0.0.1") }}
+{{- if and .Values.ingress.enabled (eq (toString .Values.trustedProxies) "127.0.0.1") }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
@@ -762,7 +770,11 @@ from `workers.claim` unless `workers.claim.existingClaim` names a claim they mou
 {{- dict "volume" "claimTemplate" | toYaml -}}
 {{- end -}}
 {{- else -}}
-{{- .root.Values.cache | toYaml -}}
+{{- /* `--set cache.volume=1` arrives as a number. Its string form reaches every comparison
+       with a volume name, so the refusal at the end of `loom.volumes` names the setting. */ -}}
+{{- $cache := deepCopy .root.Values.cache -}}
+{{- $_ := set $cache "volume" (toString $cache.volume) -}}
+{{- $cache | toYaml -}}
 {{- end -}}
 {{- end }}
 
@@ -841,7 +853,7 @@ its own (`workers.claim.existingClaim`). */}}
 {{- if $workers }}
 {{- $workersClaim = include "loom.claimName" .Values.workers.claim.existingClaim }}
 {{- end }}
-{{- if and (eq .Values.cache.volume "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
+{{- if and (eq (toString .Values.cache.volume) "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
 {{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" $serverClaim) }}
 {{- end }}
 - name: cache
@@ -901,7 +913,7 @@ so the scheduler places the pod where they fit. Sizes in Gi only. */}}
 {{- $lim := $r.limits | default dict -}}
 {{- if not (or (hasKey $req "ephemeral-storage") (hasKey $lim "ephemeral-storage")) -}}
 {{- $sizes := list (toString $v.tmpSizeLimit) -}}
-{{- if and (not .workers) (eq $cache.volume "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
+{{- if and (not .workers) (eq (toString $cache.volume) "emptyDir") }}{{ $sizes = append $sizes (toString $cache.sizeLimit) }}{{ end -}}
 {{- $gi := 0 -}}
 {{- range $sizes }}
 {{- if not (regexMatch "^[0-9]+Gi$" .) }}{{ fail (printf "tmpSizeLimit and cache.sizeLimit are whole Gi (e.g. 20Gi), not %q: or set %s.requests.ephemeral-storage" . $.path) }}{{ end }}
@@ -932,7 +944,7 @@ for the workers. */}}
     {{- end }}
   envFrom:
     - secretRef:
-        name: {{ include "loom.secretName" $ }}
+        name: {{ include "loom.secretName" $ | quote }}
     {{- with $.Values.envFrom }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

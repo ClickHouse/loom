@@ -41,6 +41,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
     UID,
     USER_CHUNKS,
@@ -574,6 +575,15 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.tasks", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"),
     Substrate("loom.task_events", UID, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
+    # A run's live state: in the user scope the rows of the user's runs, by user id or by
+    # the run's person, up to the second the erasure was recorded in.
+    Substrate(
+        "loom.run_state",
+        RUN_STATE_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),

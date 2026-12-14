@@ -17,6 +17,7 @@ from server.knowledge.api.models_anchors import (
     DerivedIntoOut,
     MarkOut,
 )
+from server.knowledge.domain.check_rules import DOCUMENT_BUDGET_BYTES, SECTION_BUDGET_BYTES
 
 InspectSeverity = Literal["info", "warning"]
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
@@ -51,15 +52,15 @@ FailureClass = Literal[
 class KnowledgeInspectInput(BaseModel):
     """Report a namespace's documents, read-only.
 
-    Counts by format, source and revision; the newest live documents with their live
-    chunks, the decisions recorded from them, what the extractor kept and their
-    knowledge.ingest jobs; the namespace's jobs, among them sources with a job and no live
-    document (a first ingest, or one after a delete, queued or failed); findings on the
-    chunks, the jobs and the extractions; the document check's findings on anchors, links
-    and built-from sources, each naming its documents and sections; and the namespace
-    audit's findings on memories shaped like documents. It reads what is stored and never
-    parses a document. A section that cannot be read is named in `skipped` and its fields
-    are null or empty.
+    Counts by format, source and revision; the newest live documents with their live chunks,
+    the decisions recorded from them, what the extractor kept and their knowledge.ingest
+    jobs; the namespace's jobs, among them sources with a job and no live document (a first
+    ingest, or one after a delete, queued or failed); findings on the chunks, the jobs and
+    the extractions; the document check's findings on anchors, links, built-from sources,
+    near-duplicate sections and size budgets, each naming its documents and sections; and
+    the namespace audit's findings on memories shaped like documents. It reads what is
+    stored and never parses a document. A section that cannot be read is named in `skipped`
+    and its fields are null or empty.
     """
 
     org: str
@@ -75,12 +76,21 @@ class KnowledgeInspectInput(BaseModel):
     # Document check
 
     # Report this one document-check code alone (anchor_broken, anchor_invalid,
-    # document_link_broken, derived_from_gone, anchor_precision_low), its places paged from
-    # `sample_cursor`; with `source_uri`, over that one document.
+    # document_link_broken, derived_from_gone, anchor_precision_low,
+    # near_duplicate_sections, document_over_budget, section_over_budget), its places
+    # paged from `sample_cursor`; with `source_uri`, over that one document.
+    # near_duplicate_sections alone or with source_uri compares up to 20,000 sections, the
+    # full report 5,000.
     finding: str = Field(default="", max_length=64)
     # Where the places of `finding` resume: a finding's `next_sample_cursor`. The finding's
     # count then covers the places from there on.
     sample_cursor: str | None = Field(default=None, max_length=4096)
+    # document_over_budget: a document written as text or a repository's document larger
+    # than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768).
+    document_budget_bytes: int = Field(default=DOCUMENT_BUDGET_BYTES, ge=1024, le=16_777_216)
+    # section_over_budget: a section of such a document larger than this, in UTF-8 bytes,
+    # is reported; 256 to 4,194,304 (default 8,192).
+    section_budget_bytes: int = Field(default=SECTION_BUDGET_BYTES, ge=256, le=4_194_304)
 
 
 class DocumentCount(BaseModel):
@@ -419,6 +429,12 @@ class FindingSection(BaseModel):
     detail: str = ""
     # The link's 1-based line in the stored text; 0 when the finding has none.
     line: int = 0
+    # near_duplicate_sections: the group of near-identical sections the place is in,
+    # numbered from 1 in the report; 0 for other findings.
+    group: int = 0
+    # near_duplicate_sections: true when the group's text is in 5 or more documents,
+    # shared boilerplate the finding lists once and does not count.
+    boilerplate: bool = False
 
 
 class LowPrecision(BaseModel):
