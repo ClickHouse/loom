@@ -878,9 +878,10 @@ async def test_a_verdict_lands_on_its_rows_result_after_a_skipped_entry(monkeypa
     from server.memory.app import bulk_set
     from server.memory.app.bulk_rows import _BulkWriteState, _keep_row
     from server.memory.app.search.clock import StageClock
+    from server.memory.domain.conflicts import ConflictResult
 
     async def verdicts(*args, **kwargs):
-        return {0: SimpleNamespace(verdict="clear", peers=[])}
+        return {0: ConflictResult(verdict="clear", peers=[])}
 
     monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", verdicts)
     state = _BulkWriteState()

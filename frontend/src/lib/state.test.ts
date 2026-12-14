@@ -272,6 +272,17 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
   });
 
+  // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
+  // a copied link names, and the page would open on seven days of every actor.
+  it("the Audit log owns ?period=, ?actor= and ?event=: boot keeps them, and no other view carries them", () => {
+    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&run=r");
+    useStore.getState().bootView("admin:activity");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set",
+    );
+    expect(navigationHref("runs")).toBe("/runs?namespace=team");
+  });
+
   // Fails when Repositories does not own the key: boot would drop the tab or the session a
   // link or a reload names, and the repository would open on Health, the timeline not at all.
   it("Repositories owns ?repo=, ?tab= and a session's keys: boot keeps them, and no other view carries them", () => {

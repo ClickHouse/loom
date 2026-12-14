@@ -175,6 +175,9 @@ class KnowledgeSource:
     # Whether the sync worker mines the source's documents for decisions (`mines`);
     # stored only when off, so a row without the key reads on.
     mine_decisions: bool = True
+    # The repository id its documents are tagged `repo:<id>` with, so their names written
+    # as code anchor there; '' none. Stored only when set.
+    repo: str = ""
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.

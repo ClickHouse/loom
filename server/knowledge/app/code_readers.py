@@ -12,8 +12,20 @@ from collections import defaultdict
 from collections.abc import Collection
 
 from server.auth.authz import row_reach
+from server.code.app.repo_scope import Repository, resolve_repository
 from server.observability import degradations
 from server.operations.base import Role
+
+
+async def readable_repo(org: str, ref: str) -> Repository | None:
+    """The configured repository `ref` names when the caller reads its trunk code
+    namespace; None for an unknown one and for one the caller cannot read, alike. A
+    grant that could not be read refuses. RegistryUnread propagates (a 503 to retry),
+    so an unread registry never reads as an unknown name."""
+    repo = resolve_repository(org, ref)
+    if repo is None:
+        return None
+    return repo if await CodeReaders(org).reads(repo.code_namespace) else None
 
 
 class CodeReaders:

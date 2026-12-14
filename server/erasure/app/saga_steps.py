@@ -193,9 +193,11 @@ async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
     """The parse records, anchors and marks of the documents the user wrote, by whole key,
-    under any spelling the directory ties to the user; the anchor reconcile then parses
-    those still live again, so another writer's anchors and marks come back from the
-    text."""
+    under any spelling the directory ties to the user, with the user's name blanked where
+    a namespace's anchor rules or a repository's documents options record them as a
+    setter; the anchor reconcile then parses the documents still live again, so another
+    writer's anchors and marks come back from the text. The rows deleted, not those
+    rewritten."""
     from server.knowledge.app import anchor_reconcile
 
     deleted, documents = await living_steps.delete_by_user(
@@ -206,7 +208,7 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
-    """The namespace's parse records, anchors and marks."""
+    """The namespace's parse records, anchors, marks and anchor rules."""
     return await living_steps.delete_by_namespace(org, namespace)
 
 

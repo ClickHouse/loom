@@ -42,7 +42,7 @@ OLD, NEW = "a" * 40, "b" * 40
 
 
 def _work(**details: PassDetail) -> _Work:
-    return _Work({(ORG, k): d for k, d in details.items()}, {}, {}, now_ns=10**18)
+    return _Work({(ORG, k): d for k, d in details.items()}, {}, {}, {}, now_ns=10**18)
 
 
 @pytest.fixture
@@ -148,7 +148,7 @@ async def test_repositories_go_oldest_lag_first(
         (ORG, "r2"): StateEntry(value=NEW, version=10),
         (ORG, "r3"): StateEntry(value=NEW, version=20),
     }
-    follow["work"] = _Work({}, {}, heads, now_ns=10**18)
+    follow["work"] = _Work({}, {}, heads, {}, now_ns=10**18)
     await anchor_pass.follow_all(AnchorPassResult(), until=float("inf"))
     assert follow["order"] == ["r2", "r3", "r1"]
 

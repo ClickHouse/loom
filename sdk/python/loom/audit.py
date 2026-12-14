@@ -31,6 +31,7 @@ class AuditClient:
         since: datetime | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -46,4 +47,7 @@ class AuditClient:
             payload["since"] = since.isoformat()
         if cursor is not None:
             payload["cursor"] = cursor
+        if fields:
+            # The row fields to return; unset, every field.
+            payload["fields"] = list(fields)
         return await self._agent.transport.post("/v1/audit.list", payload)

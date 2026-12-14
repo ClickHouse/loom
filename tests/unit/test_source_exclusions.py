@@ -114,6 +114,7 @@ def _shared(world: ops._World, name: str = "decks") -> KnowledgeSource:
 def _shared_copy(library: ops._Library, src: KnowledgeSource, uri: str, title: str) -> str:
     library.docs[uri] = dict(
         documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=HOME,
             source_uri=uri,
