@@ -253,19 +253,24 @@ def _runs_cell(item: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
     return cell
 
 
+def _writer(row: Mapping[str, Any]) -> str:
+    """A row's writer: its agent, then its user and its session where it has one."""
+    writer = _line(row.get("agent") or "-")
+    for name, label in (("user_id", "user"), ("session_id", "session")):
+        if row.get(name) not in (None, "", "-"):
+            writer += f", {label} {_line(row[name])}"
+    return writer
+
+
 def _item_line(item: Mapping[str, Any], answer: Mapping[str, Any]) -> str:
     """One memory row: its key, the state its kind gives it, its writer, its key's
     served reads and its age; then who verified it, its key's runs and its steward, each
     when there is one."""
-    writer = _line(item.get("agent") or "-")
-    for name, label in (("user_id", "user"), ("session_id", "session")):
-        if item.get(name) not in (None, "", "-"):
-            writer += f", {label} {_line(item[name])}"
     cells = [_line(item.get("memory_key"))]
     # Only a row of changed evidence carries one: what happened to the document it cites.
     if item.get("state"):
         cells.append(_line(item["state"]))
-    cells.append(f"by {writer}")
+    cells.append(f"by {_writer(item)}")
     # With no served read recorded in the window, a count of 0 is not the row's own.
     if answer.get("served_recorded") is not False:
         cells.append(
@@ -350,10 +355,11 @@ def _link_command(
     """A `call memory.link` in `namespace` that sends `fields`, printed as the kind's
     command is; a field that is None is left out. The fields follow the session flags,
     out of the reach of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so
-    is a text that starts with `@`, which `loom call` would read as a file to send."""
+    is a text that starts with `@`, which `loom call` would read as a file to send, and
+    one that holds a control character, which a terminal line shows escaped (`_line`)."""
     words = [
         f"{name}:={json.dumps(value)}"
-        if value is True or str(value).startswith("@")
+        if value is True or str(value).startswith("@") or not str(value).isprintable()
         else f"{name}={value}"
         for name, value in fields.items()
         if value is not None
@@ -372,11 +378,8 @@ def _member_lines(
     expired, a `remove:` command."""
     change = entry["upstream"]
     line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
-    line += f"  by {_line(entry.get('agent') or '-')}"
     # Two copies at one key are two entries, told apart by the user and the session.
-    for name, label in (("user_id", "user"), ("session_id", "session")):
-        if entry.get(name) not in (None, "", "-"):
-            line += f" {label} {_line(entry[name])}"
+    line += f"  by {_writer(entry)}"
     if others := change.get("also_settles_other_writers"):
         line += f"  (+{_line(others)} rows of other writers at this key)"
     lines = [line]

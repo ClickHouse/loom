@@ -7,8 +7,8 @@ entry names the upstream in place of the row that rests on it or carries no call
 keeps the row resting on it, when a walk that stopped early is not capped, when a walk
 outruns what is left of its op's budget, when a namespace with no counted edge is walked,
 when the health count reads past its slice or answers 0 for a count it could not make,
-when the count of other writers' rows is not the caller's, and when `upstream_key` is
-taken beside another kind.
+when the count of other writers' rows is not the caller's, walks the rows at other keys
+or runs for a count, and when `upstream_key` is taken beside another kind.
 """
 
 from __future__ import annotations
@@ -322,6 +322,32 @@ async def test_other_writers_rows_are_counted_for_the_caller(
     assert await settles() == {"a": 2, "b": 1, "c": 1}
     reader[0] = "human:b"
     assert await settles() == {"a": 1, "b": 2, "c": 1}
+
+
+async def test_a_batch_counts_each_rows_other_writers_at_its_own_key_alone(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for n in range(600):
+        store.rests(f"dep/{n}", f"up/{n % 60}", 1)
+    store.versions.append(ver("dep/0", "id-b", -10, "d", agent="b"))
+    walked: list[int] = []
+    others = upstream._others
+
+    def counting(ref: Any, at_key: Any, found: Any, now: Any) -> Any:
+        walked.append(len(at_key))
+        return others(ref, at_key, found, now)
+
+    monkeypatch.setattr(upstream, "_others", counting)
+    answer = await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    assert (answer[0], answer.groups) == (601, 60)
+    # One batch of 60 upstream keys: each row walks the rows at its own key, so the
+    # batch's work grows with its rows, not with their square. The two writers at dep/0
+    # walk each other.
+    assert sorted(walked) == [1] * 599 + [2, 2]
+    # A count lists no entry, so it walks no other writer's row.
+    walked.clear()
+    assert (await upstream_worklist.list_upstream_changed("o", "n", 0, CALLER))[0] == 601
+    assert walked == []
 
 
 async def test_dependents_total_counts_the_edges_whose_source_holds_a_live_row(

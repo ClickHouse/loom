@@ -9,9 +9,12 @@ that left. Every statement reads plainly, inside a caller's sequential scope too
 can show for the replica lag after a settle, where sequential statements would make every
 read that serves a row wait. The reader's read scope bounds every row counted or named.
 
-It never raises: a read that fails or outruns its slice, a history cut below the
-reference time, or a Postgres head the history does not hold yet answers `unknown`,
-never `changed`, and names `upstream_unavailable` in `degraded`.
+`notes_for_rows` never raises: a read that fails or outruns its slice, a history cut
+below the reference time, or a Postgres head the history does not hold yet answers
+`unknown`, never `changed`, and names `upstream_unavailable` in `degraded`.
+
+`edge_notes`, the worklist's read of many rows at once, reads as its caller reads and
+raises a failed read.
 """
 
 from __future__ import annotations
@@ -249,22 +252,36 @@ async def _judge(
         progress.unknown_reason = "history_cut"
     if not with_others:
         return {ref: found[ref] for ref in asked}
-    return {ref: replace(found[ref], others=_others(ref, dependents, found, now)) for ref in asked}
+    # Each row is counted against the rows at its own key only, so a batch of many keys
+    # costs in proportion to its rows, not to their square.
+    at_key: dict[str, list[RowRef]] = {}
+    for r in dependents:
+        at_key.setdefault(r.memory_key, []).append(r)
+    return {
+        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, now))
+        for ref in asked
+    }
 
 
 async def edge_notes(
-    org: str, namespace: str, edges: Sequence[Edge], scope: ReadFilters, progress: Progress
+    org: str,
+    namespace: str,
+    edges: Sequence[Edge],
+    scope: ReadFilters,
+    progress: Progress,
+    *,
+    with_others: bool,
 ) -> dict[RowRef, RowNotes]:
     """The notes of every live row inside `scope` at the `from_key` of `edges`, on those
-    counted edges, with the other writers' rows at each key (`RowNotes.others`) and the
-    successors of departed upstream rows. The rows' keys and the upstream keys are read
-    together (`read_keys`)."""
+    counted edges, with the successors of departed upstream rows and, `with_others`, the
+    other writers' rows at each key (`RowNotes.others`). The rows' keys and the upstream
+    keys are read together (`read_keys`)."""
     read = await read_keys(
         org, namespace, [*(e.from_key for e in edges), *(e.to_key for e in edges)], scope=scope
     )
     states, _ = _states(read.versions)
     refs = _live_rows(namespace, {e.from_key for e in edges}, states, datetime.now(UTC))
-    found = await _judge(org, namespace, refs, edges, read, scope, True, progress)
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
     return await _fill_successors(org, namespace, found, scope)
 
 
@@ -419,14 +436,14 @@ def _row_notes(
 
 
 def _others(
-    ref: RowRef, dependents: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
+    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
 ) -> dict[tuple[str, str], int]:
-    """Per edge, the live rows at `ref`'s key that someone other than the caller wrote and
-    whose note on that edge is open."""
+    """Per edge, the live rows of `at_key`, the rows at `ref`'s key, that someone other
+    than the caller wrote and whose note on that edge is open."""
     counts: Counter[tuple[str, str]] = Counter()
-    for other in dependents:
+    for other in at_key:
         notes = found[other].notes
-        if other == ref or other.memory_key != ref.memory_key or not notes:
+        if other == ref or not notes:
             continue
         head = notes[0].dependent
         if alive(head, now) and others_writer(head.actor):

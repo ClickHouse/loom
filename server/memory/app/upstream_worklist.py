@@ -65,8 +65,8 @@ Mode = Literal["list", "count"]
 
 
 class Flagged(NamedTuple):
-    """One note: the dependent row, its note on one edge, and per edge the other writers'
-    live rows at its key with an open note (`RowNotes.others`)."""
+    """One note: the dependent row, its note on one edge, and, when listed, per edge the
+    other writers' live rows at its key with an open note (`RowNotes.others`)."""
 
     row: upstream.RowRef
     note: Note
@@ -180,7 +180,10 @@ async def _walk(
         for start in range(0, len(keys), BATCH):
             batch = [e for key in keys[start : start + BATCH] for e in into[key]]
             with statement_timeout(left()):
-                found = await upstream.edge_notes(org, namespace, batch, scope, progress)
+                # A count prints no entry, so it does not count other writers' rows.
+                found = await upstream.edge_notes(
+                    org, namespace, batch, scope, progress, with_others=mode == "list"
+                )
             flagged += [
                 Flagged(ref, note, dict(notes.others))
                 for ref, notes in found.items()

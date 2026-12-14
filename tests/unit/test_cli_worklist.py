@@ -903,7 +903,7 @@ UPSTREAM_ENTRIES = [
     _upstream_entry("decisions/db", "runbooks/deploy", flagged=2),
     _upstream_entry("decisions/cache", "runbooks/deploy", flagged=2, user_id="ada", others=1),
     _upstream_entry(
-        "ops/{ns} $env",
+        "ops/{ns}\t$env",
         "policy/old",
         "retired",
         relation="derived_from",
@@ -944,7 +944,8 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
     def link(*fields: str) -> str:
         return f"python -m loom call memory.link --namespace team {session} {' '.join(fields)}"
 
-    ops, inbox = "'from_key=ops/{ns} $env'", "'from_key:=\"@inbox/triage\"'"
+    # A key that holds a control character is sent as JSON, which `loom call` decodes.
+    ops, inbox = "'from_key:=\"ops/{ns}\\t$env\"'", "'from_key:=\"@inbox/triage\"'"
     keep, old = "reaffirm:=true", "to_key=policy/old"
     assert lines[-14:] == [
         "upstream_changed: 2 of at least 2 changed upstreams",
@@ -953,14 +954,14 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         "    decisions/db  depends_on  by sre-agent",
         "      settle: "
         + link("from_key=decisions/db", "to_key=runbooks/deploy", "relation=depends_on", keep),
-        "    decisions/cache  depends_on  by sre-agent user ada"
+        "    decisions/cache  depends_on  by sre-agent, user ada"
         "  (+1 rows of other writers at this key)",
         "      settle: "
         + link("from_key=decisions/cache", "to_key=runbooks/deploy", "relation=depends_on", keep),
         # A retired upstream names no writer, and names what replaced it, where its
         # settle moves the link.
         "  policy/old retired 2027-01-12: at least 2 memories rest on it; replaced by policy/new",
-        "    ops/{ns} $env  derived_from  by sre-agent",
+        "    ops/{ns}\\t$env  derived_from  by sre-agent",
         "      settle: "
         + link(ops, old, "relation=derived_from", keep, "successor_key=policy/new"),
         "      remove: " + link(ops, old, "relation=derived_from", "tombstone:=true"),
@@ -989,7 +990,7 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
     removed = {"to_key": "policy/old", "tombstone": True}
     assert sent == [
         *kept[:3],
-        {"from_key": "ops/{ns} $env", **removed, "relation": "derived_from"},
+        {"from_key": "ops/{ns}\t$env", **removed, "relation": "derived_from"},
         kept[3],
         {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
     ]
@@ -1013,8 +1014,9 @@ def test_session_copies_at_one_key_print_as_different_lines(
     assert (code, err) == (0, "")
     rows = [line for line in out.split("\n") if line.startswith("    decisions/db")]
     assert rows == [
-        "    decisions/db  depends_on  by sre-agent user ada session s1",
-        "    decisions/db  depends_on  by sre-agent user ada session s2",
+        # The writer reads as every other memory row's: agent, user, session.
+        "    decisions/db  depends_on  by sre-agent, user ada, session s1",
+        "    decisions/db  depends_on  by sre-agent, user ada, session s2",
     ]
 
 
@@ -1038,7 +1040,7 @@ def test_an_upstream_key_lists_its_kind_alone(
         "upstream_changed: 1 of 1 changed upstream",
         "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
         "    decisions/db  depends_on  by sre-agent",
-        "    decisions/cache  depends_on  by sre-agent user ada"
+        "    decisions/cache  depends_on  by sre-agent, user ada"
         "  (+1 rows of other writers at this key)",
         "",
     ]
