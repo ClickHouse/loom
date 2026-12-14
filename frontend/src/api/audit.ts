@@ -156,9 +156,10 @@ export async function listAutoResolved(
 }
 
 /** Whether the Auto-resolved tab has a row to show, from the 50 newest retirement records
- *  in one call. A token narrowed to one user sees only that user's rows of them, so older
- *  rows in its scope do not show the entry. The sidebar shows the Review queue for it when
- *  there is no open conflict. */
+ *  in one call. A token narrowed to a session, or to its own user without a pin, is
+ *  refused; any other token pinned to one user (`read_user_id`) sees only that user's rows
+ *  of them, so older rows in its scope do not show the entry. The sidebar shows the Review
+ *  queue for it when there is no open conflict. */
 export async function hasAutoResolved(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},
