@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import types
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +19,32 @@ from server.code.store.index import edges as edge_store
 from server.core.ch import sequential_reads_active
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
-# file -> (class, base) it declares; each class's super() call reaches `Func`, the root
-CLASSES = {
-    "lookups.py": ("Transform", "Func"),
-    "functions/math.py": ("Round", "Transform"),
-    "functions/sub.py": ("Floor", "Round"),
-    "functions/stub.pyi": ("Trunc", "Floor"),  # a stub parses as Python; three levels down
-    "unrelated.py": ("Other", "Base"),
-    "outside.py": ("Ceil", "Transform"),  # indexed, and left out of this pass
-}
+# (file, class, base) a file declares; a class whose ancestors reach `Func` calls into it
+CLASSES = [
+    ("lookups.py", "Transform", "Func"),
+    ("lookups.py", "Lower", "Transform"),  # a subclass in the rewritten class's own file
+    ("functions/math.py", "Round", "Transform"),
+    ("functions/sub.py", "Floor", "Round"),
+    ("functions/sub.py", "Window", "Frame"),
+    ("functions/stub.pyi", "Trunc", "Floor"),  # a stub parses as Python; three levels down
+    ("functions/window.py", "RowNumber", "Window"),
+    ("aggregates.py", "Aggregate", "Func"),
+    ("functions/stats.py", "StdDev", "Aggregate"),
+    ("unrelated.py", "Other", "Base"),
+    ("outside.py", "Ceil", "Transform"),  # indexed, and left out of this pass
+]
+# the pass's files, each subclass's before its base's
+PATHS = [
+    "expressions.py",
+    "functions/math.py",
+    "functions/stats.py",
+    "functions/stub.pyi",
+    "functions/sub.py",
+    "functions/window.py",
+    "aggregates.py",
+    "lookups.py",
+    "unrelated.py",
+]
 
 
 class _Store:
@@ -53,6 +71,9 @@ class _Store:
             for r in self.rows
         )
 
+    def calls_func(self, cls: str) -> bool:
+        return self.has("calls", f"{cls}.as_sqlite", "Func.get_source_expressions")
+
     async def inherits_written_since(
         self, org: str, ns: str, since: int, *, after: str = ""
     ) -> list[tuple[str, str]]:
@@ -65,7 +86,7 @@ class _Store:
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
         assert lang == "python"
-        return [*CLASSES, "expressions.py"]
+        return sorted({path for path, _c, _b in CLASSES} | {"expressions.py"})
 
     async def edges_for_symbols(
         self,
@@ -97,24 +118,41 @@ def _ancestors(store: _Store, cls: str) -> list[str]:
     return out
 
 
-def _indexed() -> _Store:
-    """The index phase bound every hierarchy but Transform's: expressions.py's `Func`
-    was not in the name table yet when lookups.py was indexed."""
+def _indexed(*unbound: str) -> _Store:
+    """The index phase's rows: every hierarchy bound but the `unbound` classes', whose
+    base's file was indexed after theirs."""
     store = _Store()
-    for path, (cls, base) in CLASSES.items():
-        if cls != "Transform":
+    for path, cls, base in CLASSES:
+        if cls not in unbound:
             store.write("inherits", cls, base, path)
     return store
 
 
-PATHS = [
-    "expressions.py",
-    "functions/math.py",
-    "functions/stub.pyi",
-    "functions/sub.py",
-    "lookups.py",
-    "unrelated.py",
-]
+def _resolver(
+    store: _Store, run: Any, resolved: list[tuple[str, bool]], fails: str = ""
+) -> Callable[[list[str]], Awaitable[str]]:
+    """An edges-only resolution of each file against the store as it stands; `fails`
+    fails in the pass, not when resolved again."""
+
+    async def edge_batch(paths: list[str]) -> str:
+        for path in paths:
+            again = sequential_reads_active()
+            resolved.append((path, again))
+            if path == fails and not again:
+                run.edges["errors"] += 1
+                continue
+            for cls, base in [(c, b) for p, c, b in CLASSES if p == path]:
+                store.write("inherits", cls, base, path)
+                if "Func" in _ancestors(store, cls)[1:]:
+                    store.write("calls", f"{cls}.as_sqlite", "Func.get_source_expressions", path)
+            run.edges["files"] += 1
+        return ""
+
+    return edge_batch
+
+
+def _run(store: _Store) -> Any:
+    return types.SimpleNamespace(repo=store, org="o", ns="n", edges=code_backfill.edge_counters())
 
 
 @pytest.mark.asyncio
@@ -122,39 +160,50 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(edge_store, "INHERITS_WRITTEN_PAGE", 1)  # one class a page
-    store = _indexed()
+    store = _indexed("Transform", "Aggregate")  # expressions.py's `Func` came last
+    run = _run(store)
     resolved: list[tuple[str, bool]] = []
+    run.edge_batch = _resolver(store, run, resolved)
 
-    async def edge_batch(paths: list[str]) -> str:
-        """An edges-only resolution of each file against the store as it stands."""
-        for path in paths:
-            resolved.append((path, sequential_reads_active()))
-            if path in CLASSES:
-                cls, base = CLASSES[path]
-                store.write("inherits", cls, base, path)
-                if "Func" in _ancestors(store, cls)[1:]:
-                    store.write("calls", f"{cls}.as_sqlite", "Func.get_source_expressions", path)
-            run.edges["files"] += 1
-        return ""
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    run = types.SimpleNamespace(
-        repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
-    )
-
-    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)  # type: ignore[arg-type]
-
-    assert store.has("calls", "Round.as_sqlite", "Func.get_source_expressions")
-    assert store.has("calls", "Floor.as_sqlite", "Func.get_source_expressions")
-    assert store.has("calls", "Trunc.as_sqlite", "Func.get_source_expressions")
-    # one more round over the pass's three files below Transform, and none after it
+    for cls in ("Round", "Floor", "Trunc", "Lower", "StdDev"):
+        assert store.calls_func(cls), cls
+    # one more round over the pass's files below Transform and Aggregate, each read
+    # sequentially after other connections' writes, and none after it
     assert resolved == [
         *((p, False) for p in PATHS),
-        ("functions/math.py", True),  # read sequentially, after other connections' writes
+        ("functions/math.py", True),
+        ("functions/stats.py", True),
         ("functions/stub.pyi", True),
         ("functions/sub.py", True),
+        ("lookups.py", True),
     ]
-    assert not store.has("calls", "Ceil.as_sqlite", "Func.get_source_expressions")
+    assert not store.calls_func("Ceil")
     assert second["files"] == len(PATHS)  # a file resolved again counts once in the pass
+
+
+@pytest.mark.asyncio
+async def test_a_file_the_pass_failed_writes_its_bases_and_its_subclasses_follow() -> None:
+    """A file below Transform failed in the pass. Its round-1 resolution writes Window's
+    bases for the first time, so round 2 resolves Window's subclass's file."""
+    store = _indexed("Transform", "Window")
+    run = _run(store)
+    resolved: list[tuple[str, bool]] = []
+    run.edge_batch = _resolver(store, run, resolved, fails="functions/sub.py")
+
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
+
+    again = [p for p, sequential in resolved if sequential]
+    assert again == [
+        "functions/math.py",
+        "functions/stub.pyi",
+        "functions/sub.py",
+        "lookups.py",
+        "functions/window.py",  # round 2: below Window, written in round 1
+    ]
+    assert store.has("inherits", "Window", "Frame")
+    assert second["errors"] == 1  # the pass's failure
 
 
 @pytest.mark.asyncio
@@ -164,30 +213,28 @@ async def test_a_file_that_fails_when_resolved_again_is_counted_with_the_pass(
     """The second resolution's errors and the rows its failed writes left out join the
     pass's, so the run reports them and the pass stays owed; its line is printed even
     when every file it resolved again failed."""
-    store = _indexed()
+    store = _indexed("Transform")
+    run = _run(store)
+    resolve = _resolver(store, run, [])
 
     async def edge_batch(paths: list[str]) -> str:
-        for path in paths:
-            if sequential_reads_active():  # the second resolution: every file fails
-                run.edges["errors"] += 1
-                code_backfill.count_unwritten(run.edges, {"code_edges": 2})
-                continue
-            if path in CLASSES:
-                store.write("inherits", *CLASSES[path], path)
-            run.edges["files"] += 1
+        if not sequential_reads_active():
+            return await resolve(paths)
+        for _path in paths:  # the second resolution: every file fails
+            run.edges["errors"] += 1
+            code_backfill.count_unwritten(run.edges, {"code_edges": 2})
         return code_backfill.write_failed(run.edges)
 
-    run = types.SimpleNamespace(
-        repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
-    )
+    run.edge_batch = edge_batch
 
-    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)  # type: ignore[arg-type]
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    assert (second["files"], second["errors"]) == (len(PATHS), 3)
-    assert code_backfill.unwritten(second) == {"code_edges": 6}
+    # math.py, stub.pyi, sub.py and lookups.py are below Transform
+    assert (second["files"], second["errors"]) == (len(PATHS), 4)
+    assert code_backfill.unwritten(second) == {"code_edges": 8}
     assert code_backfill.write_failed(second)
     out = capsys.readouterr().out
-    assert "files resolved again: files=0 edges=+0 errors=3" in out
+    assert "files resolved again: files=0 edges=+0 errors=4" in out
 
 
 @pytest.mark.asyncio
@@ -206,12 +253,11 @@ async def test_the_second_resolution_stops_after_its_rounds_while_another_writer
         store.rows.append({**row, "path": "functions/math.py", "version": version_now()})
         return ""
 
-    run = types.SimpleNamespace(
-        repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
-    )
+    run = _run(store)
+    run.edge_batch = edge_batch
     monkeypatch.setattr(code_backfill, "_REBIND_ROUNDS", 2)
 
-    await code_backfill._rebind_subclasses(run, None, set(PATHS), 0, size=10)  # type: ignore[arg-type]
+    await code_backfill._rebind_subclasses(run, None, set(PATHS), 0, size=10)
 
     assert len(rounds) == 2
 
@@ -224,9 +270,9 @@ async def test_a_pass_with_no_python_file_reads_no_edges() -> None:
         async def inherits_written_since(self, *a: Any, **k: Any) -> list[tuple[str, str]]:
             raise AssertionError("read the edges")
 
-    run = types.SimpleNamespace(repo=_NoEdges(), org="o", ns="n")
+    run = _run(_NoEdges())
 
-    again = await code_backfill._rebind_subclasses(run, None, {"docs/a.md"}, 0, size=10)  # type: ignore[arg-type]
+    again = await code_backfill._rebind_subclasses(run, None, {"docs/a.md"}, 0, size=10)
 
     assert again == code_backfill.edge_counters()
 

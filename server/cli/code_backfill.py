@@ -906,7 +906,8 @@ async def _second_edge_pass(
     return counters
 
 
-# not a setting: rounds of the second resolution; one binds, another writer can add more
+# not a setting: rounds of the second resolution; a file the pass failed can write its
+# bases in one, whose subclasses the next takes, and another writer can add more
 _REBIND_ROUNDS = 3
 
 
@@ -923,9 +924,10 @@ async def _rebind_subclasses(
 
     A subclass resolved before its base's edge landed left the calls it makes through that
     base (`super().m()`, an inherited `self.m()`) unbound. An `inherits` edge binds against
-    the finished name table alone, so after the pass the hierarchy is final and one round
-    binds them; the next finds nothing to redo. Its reads are sequential: the pass's rows
-    came from other connections. A file outside the pass stays as the revision that
+    the finished name table alone, so after the pass the hierarchy is final but for the
+    files that failed in it. One round binds the subclasses; a file the pass failed that
+    it resolves writes its own classes' bases, and the next round takes the files below
+    those. Its reads are sequential: the pass's rows came from other connections. A file outside the pass stays as the revision that
     indexed it left it. Counted apart from the pass, where each file counts once."""
     from server.code.store.index import version_now
 

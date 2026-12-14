@@ -436,7 +436,7 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   edge pass stopped this way stays owed, so the re-run resumes there, keeps the rows
   already in the index and writes the rest. One failed write can drop rows of several
   files, so it is not a file error: with no row left out, a run of 100 files or more
-  exits 0 with up to 1% of its files failing, a smaller run with none. The record of a
+  exits 0 with `errors` at most 1% of its file count, a smaller run with none. The record of a
   file over `LOOM_CODE_INGEST_MAX_FILE_BYTES` is written on its own, and a failure there
   is that file's error. Any other failed write ends the command with the error itself
   and no such lines: the closing write of a round that a held model call or a signal
