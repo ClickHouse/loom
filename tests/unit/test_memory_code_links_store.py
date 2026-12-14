@@ -5,12 +5,12 @@ drop counts as holding no links is real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
 import pytest
 
-from server.code.domain.extract.lang_sql_split import strip_comments
 from server.memory.store import code_links as store
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -249,14 +249,14 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "org": "o",
         "namespace": "n",
         "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
+        "user_id": "u",
+        "session_id": "s",
         "memory_key": "k",
     }
     ch = _CH({"loom.memory": [[key], [key]]})
-    cursor = ("o", "n", "a", "-", "-", "j")
+    cursor = ("o", "n", "a", "u", "s", "j")
     idents, heads = await store.backfill_page(cursor, 50, ["code-a"], ch=ch)
-    assert idents == [("o", "n", "a", "-", "-", "k")] and heads == [key]
+    assert idents == [("o", "n", "a", "u", "s", "k")] and heads == [key]
     sql, params = ch.sql[0]
     assert (params["cns"], params["lim"]) == (["code-a"], 50)
     # Each leg must apply the sort-key bound before it takes its page.
@@ -269,8 +269,10 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "memory_key > {a5:String}))))))))))"
     )
     page = "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {lim:UInt32}"
-    statement = "".join(strip_comments(sql).split())
-    outer_page = ")" + "".join(page.split())
+    # Keep string values while removing whitespace and comments around SQL tokens.
+    trivia = re.compile(r"('(?:[^'\\]|\\.|'')*')|--[^\n]*|/\*.*?\*/|\s+", re.DOTALL)
+    statement = trivia.sub(r"\1", sql)
+    outer_page = trivia.sub(r"\1", ")" + page)
     assert statement.endswith(outer_page)
     memory_leg, link_leg = statement.removesuffix(outer_page).split("UNIONDISTINCT")
     memory_filter = (
@@ -278,7 +280,9 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         " OR namespace IN {cns:Array(String)})"
     )
     for leg, filter_sql in ((memory_leg, memory_filter), (link_leg, "tombstoned_at IS NULL")):
-        assert leg.partition("WHERE")[2] == "".join(f"{filter_sql} AND {predicate} {page}".split())
+        assert leg.partition("WHERE")[2] == trivia.sub(
+            r"\1", f"{filter_sql} AND {predicate} {page}"
+        )
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
