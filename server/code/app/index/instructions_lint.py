@@ -112,8 +112,9 @@ class FileReport:
     skipped: str = ""  # why the file was not linted (over the byte cap)
     # How a copy `loom instructions sync` generated differs from its source.
     drift: list[sync.Drift] = field(default_factory=list)
-    # A file outside the run's instruction files: the config or a configured target missing
-    # from the tree, reported for its drift alone, or a source over the byte cap.
+    # A file outside the run's instruction files, such as the config, the source or a
+    # configured target missing from the tree, reported for its drift alone; or a source
+    # over the byte cap, reported as not linted.
     drift_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -432,16 +433,16 @@ async def _sync_drift(
     texts: dict[str, str],
     copies: dict[str, sync.SyncBlock],
 ) -> tuple[dict[str, list[sync.Drift]], str]:
-    """The drift of every copy `loom instructions sync` generated, by path, at `head`:
-    each client `.loom/instructions.toml` names, and any other instruction file the lint
-    read that holds a generated block (`copies`); and the source when it is past the byte
-    cap, "" otherwise. `regular` holds the paths at `head` that are no symbolic link and
-    `links` the ones that are; `texts` the files the lint read already, those in `copies`
-    among them. Only a regular file is read, but a file that decides a double load is read
-    through a link, as the command reads it. A file the command refuses, the config, the
-    source or a configured target that is a link or lies under one, is the only drift, on
-    that file and with the command's line. A configured copy of a source past the byte cap
-    has no drift other than a malformed block."""
+    """(drift, source): the drift of every copy `loom instructions sync` generated, by path, at
+    `head` (each client `.loom/instructions.toml` names, and any other instruction file the lint
+    read that holds a generated block, `copies`), and the source when the lint could not read it
+    for the byte cap, else "". `regular` holds the paths at `head` that are no symbolic link and
+    `links` the ones that are; `texts` the files the lint read already, those in `copies` among
+    them. Only a regular file is read, but a file that decides a double load is read through a
+    link, as the command reads it. A file the command refuses, the config, the source or a
+    configured target that is a link or lies under one, is the only drift, on that file and with
+    the command's line. A configured copy of a source past the byte cap has no drift other than
+    a malformed block."""
     from server.code.app.index import gitrepo
 
     def refused(*paths: str) -> dict[str, list[sync.Drift]]:
@@ -501,8 +502,8 @@ async def _sync_drift(
     files = {p: text for p in sync.CLIENTS.values() if (text := await read(p)) is not None}
     files |= {p: text for p in sync.DECIDING if (text := await deciding(p)) is not None}
     drift = {t.path: list(t.drift) for t in sync.targets(files, source, body, clients) if t.drift}
-    skipped = source if source in unread else ""
-    if skipped:
+    unread_source = source if source in unread else ""
+    if unread_source:
         # How a configured copy differs from a source the lint cannot read is unknown, as
         # for a target it cannot read: only a malformed or orphaned block is drift.
         drift = {p: d for p, d in drift.items() if d[0].kind != "source_missing"}
@@ -511,7 +512,7 @@ async def _sync_drift(
             drift[path] = sync.target_drift(
                 "", texts[path], block, source=source, body=body, skip_reason="", clients=clients
             )
-    return drift, skipped
+    return drift, unread_source
 
 
 def render_report(report: LintReport, *, stale_only: bool = False) -> str:
