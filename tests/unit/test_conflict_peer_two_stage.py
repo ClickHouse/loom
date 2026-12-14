@@ -253,9 +253,9 @@ def test_stage_b_from_the_heads_keeps_what_the_row_statement_keeps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The heads of the candidates inside the reach, in place of the `loom.memory` read:
-    another type, a retired head, a deleted one and one with no search document are
-    left out, and a head's stage and scope tags are read as the statement's SQL twins
-    compute them."""
+    another type, a retired head, a deleted one, one with no search document and one of
+    another scope key are left out, and a head's stage and scope tags are read as the
+    statement's SQL twins compute them."""
     near = ["keep", "idea", "other_type", "retired", "high", "gone", "session"]
     ch = _TwoStageCH([(k, 0.01 * (i + 1)) for i, k in enumerate(near)] + [("far", 0.9)], set())
     heads = {
@@ -277,7 +277,8 @@ def test_stage_b_from_the_heads_keeps_what_the_row_statement_keeps(
     assert len(ch.calls) == 1 and "{ids:" not in ch.calls[0][0], "no row read in ClickHouse"
 
 
-def test_heads_the_filters_drop_widen_stage_a_as_rows_do(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_dropped_heads_widen_stage_a(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Candidates whose heads stage B drops widen stage A (x4), as dropped rows do."""
     dead = [(f"dead{i:02d}", 0.01 + i * 0.001) for i in range(40)]
     alive = [(f"live{i:02d}", 0.2 + i * 0.001) for i in range(12)]
     ch = _TwoStageCH(dead + alive, set())

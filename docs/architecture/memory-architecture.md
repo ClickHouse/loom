@@ -191,8 +191,8 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     An undecided row ([stage and speaker](../features/memory/extraction.md#stage-and-speaker),
     `memory/domain/memory_stage.py`) disputes nothing, and a decision disputes no idea.
     Each peer statement selects the stage with its SQL twin
-    (`UNDECIDED_SQL AS undecided`; under Postgres a set reads it from each peer's head and
-    each committed row),
+    (`UNDECIDED_SQL AS undecided`; under Postgres a set reads it from each peer's head, and
+    from each gap row its commit absorbs),
     and the conflict and the resolver's mark read only the decided peers
     (`_disputed_verdict`). An idea is
     no rule to contradict, whoever floated it: flagging a decision against it would put

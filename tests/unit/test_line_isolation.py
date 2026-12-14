@@ -797,7 +797,7 @@ def _gap_row(key: str, tags: list[str] | None, **over: Any) -> dict[str, Any]:
     return row
 
 
-def test_pg_peer_row_carries_scope_tags() -> None:
+def test_a_peer_row_carries_scope_tags() -> None:
     row = conflicts.peer_row(_gap_row("k", ["topic", *SESSION]))
     assert row["scope_tags"] == SESSION
     assert "scope_tags" not in conflicts.peer_row(_gap_row("k", None))

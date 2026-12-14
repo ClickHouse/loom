@@ -313,15 +313,15 @@ async def nearest_peer_rows(
     while True:
         cand = await ch.query_all(_peer_candidates_sql(k, in_scope), params={**params, "k": k})
         inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
-        live: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        rows: list[dict[str, Any]] = []
         if inside and from_heads:
-            live = {_ident(r): r for r in await _peer_heads(params, inside)}
+            rows = await _peer_heads(params, inside)
         elif inside:
             rows = await ch.query_all(
                 _PEER_ROWS_SQL,
                 params={**params, "ids": [_ident(c) for c in inside]},
             )
-            live = {_ident(r): r for r in rows}
+        live = {_ident(r): r for r in rows}
         out = [{**live[_ident(c)], "dist": float(c["dist"])} for c in inside if _ident(c) in live]
         out = fact_scope.peers_for(out, write_scope)
         exhausted = len(cand) < k or len(inside) < len(cand)
@@ -347,19 +347,17 @@ def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
 async def _peer_heads(
     params: Mapping[str, Any], candidates: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Stage B from the Postgres heads: each candidate's live head that `_PEER_ROWS_SQL`
-    would keep (of the write's type, active or conflicted) and that has a search
-    document, as `peer_row` shapes it."""
+    """Stage B from the Postgres heads: each candidate's head of the write's type that is
+    live as a peer (`_live_peer`: what `_PEER_ROWS_SQL` keeps, with a search document), as
+    `peer_row` shapes it."""
     from server.memory.store import pg_memory
 
-    org, ns = str(params["org"]), str(params["ns"])
+    org, ns = params["org"], params["ns"]
     heads = await pg_memory.heads_by_keys([(org, ns, *_ident(c)) for c in candidates])
     return [
         peer_row(h)
         for h in heads.values()
-        if h.get("memory_type") == params["mt"]
-        and str(h.get("status") or "active") in ("active", "conflicted")
-        and pg_memory.embedded(h)
+        if h.get("memory_type") == params["mt"] and _live_peer(h)
     ]
 
 
@@ -1422,18 +1420,28 @@ def trim_peers(
     return near + [r for r in pinned if not inside(r)]
 
 
-def could_be_peer(row: Mapping[str, Any], user_id: str, write_scope: tuple[str, ...]) -> bool:
-    """Whether a committed row can be a peer of this writer's check, its type, key and
-    distance aside: live, with a search document (a 'high' row is never a peer, so its
-    value never reaches the LLM, and a redacted one holds no value; `peer_rows` can
-    still return either until the retirement of the key's older vector is published),
-    active or conflicted, of the write's scope key (a row whose tags were not read may
-    be one), and inside the writer's scope or pinned."""
+def _live_peer(row: Mapping[str, Any]) -> bool:
+    """Whether a stored row is live as a peer: not deleted, with a search document (a 'high'
+    row is never a peer, so its value never reaches the LLM, and a redacted one holds no
+    value), active or conflicted."""
     from server.memory.store import pg_memory
 
-    if row.get("tombstoned_at") is not None or not pg_memory.embedded(row):
-        return False
-    if str(row.get("status") or "active") not in ("active", "conflicted"):
+    return (
+        row.get("tombstoned_at") is None
+        and pg_memory.embedded(row)
+        and str(row.get("status") or "active") in ("active", "conflicted")
+    )
+
+
+def could_be_peer(row: Mapping[str, Any], user_id: str, write_scope: tuple[str, ...]) -> bool:
+    """Whether a committed row can be a peer of this writer's check, its type, key and
+    distance aside: live (`_live_peer`), of the write's scope key (a row whose tags were not
+    read may be one), and inside the writer's scope or pinned. The scoped arm of
+    `peer_rows(from_heads=True)` keeps only live heads; its pinned arm, the one-statement
+    join past `_PEER_MAX_K` candidates and the row reads without `from_heads` can still
+    return a 'high' or redacted row until the retirement of the key's older vector is
+    published."""
+    if not _live_peer(row):
         return False
     tags = row.get("tags")
     if tags is not None and fact_scope.scope_id(tags, str(row.get("session_id") or "")) != "|".join(

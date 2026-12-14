@@ -1226,8 +1226,10 @@ def _set_verdict(
 def test_a_postgres_sets_verdict_reads_its_peers_rows_from_the_heads(
     monkeypatch, case: str
 ) -> None:
-    """Under Postgres a set's verdict reads its peers' rows from the heads, never again
-    from ClickHouse after the vector scan, and answers what the ClickHouse rows give."""
+    """Under Postgres a set's verdict reads its peers' rows from the heads, never again from
+    ClickHouse after the vector scan, and answers what the ClickHouse rows give. The two
+    cases with no scoped candidate inside the reach (another user's pin, another user's row
+    under a namespace-wide token) read no head: they check only that the verdicts match."""
     from server.core import pg
     from server.memory.store import pg_memory
 

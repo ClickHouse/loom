@@ -290,7 +290,7 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         (*_SET, _PROPOSED),
         _seq("memory.app.set_commit._pg_peer_rows", "memory_embeddings"),
-        _CH_ROWS,
+        _VECTORS,
     ),
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE),
@@ -315,7 +315,7 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         ("memory.set",),
         _seq("memory.app.set_commit._pg_peer_rows", "memory"),
-        _VECTORS,
+        "the pinned rows ranked by their vectors: memory_embeddings has no pinned column",
         sent_by="some_request",
     ),
     # A set whose edges land after a later write of its key moved the key on.
