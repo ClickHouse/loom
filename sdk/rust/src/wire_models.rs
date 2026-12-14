@@ -35997,6 +35997,66 @@ pub struct RepoAnchorTotals {
     pub precision: Option<RepoPrecision>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CheckTextAnchorFinding {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "anchor_broken")]
+    AnchorBroken,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckTextAnchor {
+    pub section: String,
+    pub anchor: AnchorOut,
+    #[serde(default = "default_check_text_anchor_glob_re2")]
+    pub glob_re2: String,
+    #[serde(default = "default_check_text_anchor_declared_path")]
+    pub declared_path: String,
+    #[serde(default = "default_check_text_anchor_finding")]
+    pub finding: CheckTextAnchorFinding,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckTextWarning {
+    pub code: String,
+    pub declared: String,
+    pub channel: String,
+    pub section: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckTextLink {
+    pub section: String,
+    pub line: Integer,
+    pub link: String,
+    #[serde(default = "default_check_text_link_target_path")]
+    pub target_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckTextResult {
+    pub repo: String,
+    pub repo_path: String,
+    pub known: bool,
+    #[serde(default = "default_check_text_result_selected")]
+    pub selected: bool,
+    #[serde(default = "default_check_text_result_indexed_commit")]
+    pub indexed_commit: String,
+    #[serde(default = "default_check_text_result_anchors")]
+    pub anchors: Vec<CheckTextAnchor>,
+    #[serde(default = "default_check_text_result_warnings")]
+    pub warnings: Vec<CheckTextWarning>,
+    #[serde(default = "default_check_text_result_links_broken")]
+    pub links_broken: Vec<CheckTextLink>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeInspectOutput {
@@ -36027,8 +36087,31 @@ pub struct KnowledgeInspectOutput {
     pub anchors: AnchorTotals,
     #[serde(default = "default_knowledge_inspect_output_repositories")]
     pub repositories: Vec<RepoAnchorTotals>,
+    #[serde(default = "default_knowledge_inspect_output_check_results")]
+    pub check_results: Vec<CheckTextResult>,
     #[serde(default = "default_knowledge_inspect_output_skipped")]
     pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckTextIn {
+    pub repo: String,
+    pub repo_path: String,
+    pub content: String,
+}
+impl CheckTextIn {
+    pub fn new(
+        repo: impl Into<String>,
+        repo_path: impl Into<String>,
+        content: impl Into<String>,
+    ) -> Self {
+        Self {
+            repo: repo.into(),
+            repo_path: repo_path.into(),
+            content: content.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36082,6 +36165,12 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_value"
     )]
     pub section_budget_bytes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub check_texts: Option<Vec<CheckTextIn>>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -36099,6 +36188,7 @@ impl KnowledgeInspectInput {
             sample_cursor: None,
             document_budget_bytes: None,
             section_budget_bytes: None,
+            check_texts: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36135,6 +36225,10 @@ impl KnowledgeInspectInput {
     }
     pub fn section_budget_bytes(mut self, section_budget_bytes: impl Into<Integer>) -> Self {
         self.section_budget_bytes = Some(section_budget_bytes.into());
+        self
+    }
+    pub fn check_texts(mut self, check_texts: Vec<CheckTextIn>) -> Self {
+        self.check_texts = Some(check_texts);
         self
     }
     pub async fn send(
@@ -94302,6 +94396,36 @@ fn default_repo_anchor_totals_precision() -> Option<RepoPrecision> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_inspect_output_repositories() -> Vec<RepoAnchorTotals> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_check_text_result_selected() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_check_text_result_indexed_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_text_anchor_glob_re2() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_text_anchor_declared_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_text_anchor_finding() -> CheckTextAnchorFinding {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_text_result_anchors() -> Vec<CheckTextAnchor> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_check_text_result_warnings() -> Vec<CheckTextWarning> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_check_text_link_target_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_text_result_links_broken() -> Vec<CheckTextLink> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_inspect_output_check_results() -> Vec<CheckTextResult> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_inspect_output_skipped() -> Vec<String> {

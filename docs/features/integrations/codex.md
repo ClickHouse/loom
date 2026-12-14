@@ -182,6 +182,9 @@ The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
 `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
 loads them from the plugin; invoke one by name (`$loom-status`) or let its description
 trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+`loom-code` asks the agent to run `loom docs check --changed` before it pushes a change to
+Markdown that names code, and to fix what it counts
+([from a terminal](../living-documents.md#from-a-terminal-loom-docs-check)).
 
 ## Off the record
 

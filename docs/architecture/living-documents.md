@@ -1202,6 +1202,42 @@ through its key or the `source_uri` bloom index, and its live-document subquerie
 point reads; the link check still reads the namespace's live addresses, where its links
 point.
 
+**A checkout's texts.** `check_texts` (`document_checks.check_texts`) groups its entries by
+repository and resolves each through `code_readers.readable_repo`: a repository the caller
+cannot read answers as one the server does not know, `known: false` with nothing checked.
+Each text is parsed by `anchoring.dry_run` as the mirror would store it, at
+`repo_documents.address(repo_id, path)` in the trunk code namespace with the repository
+document's tags, over the row stored there, at most 8 at a time: the parse, its anchors
+resolved at the indexed head, its warnings and its links. As in the mirror's write, the
+stored row's text lets a renamed and edited section keep its key, its sticky columns
+(`auto_anchors_off`) carry and the mutes of a stored record hold. Nothing is written.
+An anchor is broken by `check_rules.broken`, the predicate the stored rule's statement
+holds (`document_anchors._BROKEN`), so a pending name is never broken. A link into the
+trunk code namespace is checked against its live addresses and the files the index holds
+at the head (`memory_links.present_paths`), a link into another namespace through
+`link_targets`, as the stored rule checks them, with the same bounds: a call reads its
+first `CROSS_LINKS_MAX` targets in other namespaces and a text its first `LINKS_MAX` links,
+and its `skipped` names a cut. `loom docs check --changed` sends a branch's files in
+batches of 50 within 1 MiB and leaves out what resolves after the merge: an anchor whose
+file, glob or symbol the branch brings, and a link to a file of the checkout that git
+does not ignore.
+
+**Counted by the curator.** The curator's pass runs `run_checks` with every code, no place
+listed and the near-duplicate rule's bound of `finding: near_duplicate_sections`, and
+stores a `knowledge.<code>` count for each rule that ran
+([the finding counts](curator.md#the-finding-counts)); `namespace.findings_history` serves
+each with `document_checks.meaning`. The pass has no principal, so `authz.row_reach`
+admits every namespace of the org, as with auth off: a link into another namespace counts
+as resolved whenever a live document is at its target, and `anchor_precision_low` folds
+the marks of every namespace. A stored count can then differ from what a reader's own
+`knowledge.inspect` counts, where a target the reader cannot read is broken and the fold
+covers only the namespaces the reader reads. It moves when a document is written or
+deleted at such a target, or a mark closes in such a namespace. This is accepted because
+the pass stores numbers only: no stored row names a target, a document or a mark. Once a
+pass, a count tells at most whether a live document is at an address the namespace's own
+documents link to, or how many of the repositories they anchor to have a flag kind whose
+precision over every namespace's closed marks is low.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a

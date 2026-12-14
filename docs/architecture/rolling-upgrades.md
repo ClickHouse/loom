@@ -5506,8 +5506,20 @@ full stop covers it.
      ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
      leases; the mixed-version gate does not check this rule.
 
-282. **A session erasure's audit rows around its ledger rows** (migration
-     `235_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
+     nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
+     it names the field in `ignored_args` and answers the namespace's report with no
+     `check_results`, and `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError`
+     and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
+     `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
+     on N reads that day's keys as not counted, never as zero, and on N-1 serves a
+     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     the repository card's Check documents call only fields of rules 272 and 279, and
+     read a code a report does not run as not checked. A rollback leaves the stored keys,
+     which N-1 serves as above.
+
+283. **A session erasure's audit rows around its ledger rows** (migration
+     `237_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -5518,7 +5530,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 234: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 236: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window, the shutdown drain and the 7 days a session

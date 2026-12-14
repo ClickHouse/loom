@@ -3666,8 +3666,11 @@ verdicts their own token computes, and for a found quote the passage around it
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their
 versions ClickHouse reads as live, what was extracted from them, and where their
-`knowledge.ingest` jobs stand. It reads what is stored, never parses a document, never
-calls an extractor and writes nothing. It is in the [assistant
+`knowledge.ingest` jobs stand. It reads what is stored, parses only the texts
+`check_texts` sends (a branch's Markdown files, checked against the trunk and answered in
+`check_results` alone; see [the document
+check](./living-documents.md#a-branchs-markdown-files-check_texts)), never calls an
+extractor and writes nothing. It is in the [assistant
 toolset](../reference/mcp.md#the-assistant-toolset), and the dashboard's assistant panel
 shows it as the card of its "What documents does it hold?" starter. `sample_limit` (0–100,
 default 20) bounds the listed documents and every finding's samples.
