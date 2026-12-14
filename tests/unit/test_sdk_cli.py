@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent, cli, cli_output, ops
-from loom.cli_fields import FieldForm, build_body, forms
+from loom.cli_fields import ANY_OP_KEYS, FieldForm, build_body, forms
 from loom.errors import AuthInsufficient
 
 
@@ -58,12 +58,6 @@ def test_data_is_applied_first_and_its_keys_are_not_checked() -> None:
     assert held == {"tags": ["z"]}
 
 
-def test_list_names_every_op_with_its_role(capsys) -> None:
-    assert cli.main(["call", "--list"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert any(line.split() == ["grants.approve", "admin"] for line in lines), lines[:5]
-
-
 class _Wire:
     def __init__(self, status: int = 200, body: Any = None) -> None:
         self.status, self.body = status, body if body is not None else {"ok": True}
@@ -71,13 +65,16 @@ class _Wire:
         self.headers: list[httpx.Headers] = []
         # The `X-Request-Id` each response carries; None sends none.
         self.request_id: str | None = None
+        # `(status, body)` answers served first, in order; `status` and `body` after them.
+        self.queue: list[tuple[int, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         sent = json.loads(request.content) if request.content else None
         self.seen.append((request.method, request.url.path, sent))
         self.headers.append(request.headers)
         answered = {"X-Request-Id": self.request_id} if self.request_id else {}
-        return httpx.Response(self.status, json=self.body, headers=answered)
+        status, body = self.queue.pop(0) if self.queue else (self.status, self.body)
+        return httpx.Response(status, json=body, headers=answered)
 
 
 @pytest.fixture
@@ -160,10 +157,13 @@ def test_call_prints_the_request_id_on_stderr_when_asked(wire, capsys) -> None:
         plain = capsys.readouterr()
         assert cli.main([*call, "--show-request-id"]) == 1
         assert capsys.readouterr() == plain and "request-id:" not in plain.err
+    # `--list` reads the server's operations, here refused, and prints no request id.
     sent = len(wire.seen)
     assert cli.main(["call", "--list", "--show-request-id"]) == 0
     listed = capsys.readouterr()
-    assert listed.err == "" and "memory.search" in listed.out and len(wire.seen) == sent
+    assert wire.seen[sent:] == [("GET", "/v1/operations", None)]
+    assert len(listed.out.splitlines()) == len(ops.OPS) and "memory.search" in listed.out
+    assert listed.err == _unlisted("[AUTH_INSUFFICIENT] nope") and "request-id:" not in listed.err
 
 
 def test_a_path_is_sent_as_given(wire) -> None:
@@ -286,11 +286,13 @@ def test_options_may_come_before_the_fields(wire) -> None:
 
 
 def test_an_unknown_operation_points_at_the_list(wire, capsys) -> None:
-    """Fails when the line names no route for an op of a newer server, or when a field
-    of an op the SDK does not know is checked against a table that lacks the op."""
+    """Fails when the line names no route for an op of a newer server, when it says the
+    list holds only what the SDK knows, or when a field of an op the SDK does not know is
+    checked against a table that lacks the op."""
     assert cli.main(["call", "memory.nosuch"]) == 2
     line = capsys.readouterr().err
     assert "--list" in line and "/v1/memory.nosuch" in line and line.count("\n") == 1
+    assert "the server's operations" in line and "this SDK knows" not in line
     assert cli.main(["call", "memory.nosuch", "a=b"]) == 2
     assert capsys.readouterr().err == line and wire.seen == []
     assert cli.main(["call"]) == 2
@@ -693,3 +695,340 @@ def test_leftover_tokens_of_a_command_that_declares_an_op_are_typed(capsys) -> N
         with pytest.raises(SystemExit) as e:
             cli._take_tokens(parser, argparse.Namespace(cmd="proposals", **declared), extra)
         assert e.value.code == 2 and words in capsys.readouterr().err
+
+
+REFUSED = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "nope"}}
+NO_OPERATION = "the answer names no operation"
+
+
+def _unlisted(why: str) -> str:
+    """What `loom call --list` says on standard error beside the installed table."""
+    return (
+        f"loom call: the server's operations could not be read ({why}); "
+        "this is the installed SDK's table\n"
+    )
+
+
+def _unread(op: str, why: str, table: str = "; this is the installed SDK's table") -> str:
+    """What `loom call <op> --help` says on standard error when the server's reference
+    could not be read."""
+    return f"loom call: the server's reference for {op} could not be read ({why}){table}\n"
+
+
+def _served(text: str, **more: Any) -> dict[str, Any]:
+    """A `help.get` answer that holds `text`."""
+    return {"available": True, "found": True, "path": "p.md", "text": text, **more}
+
+
+def _commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    """The subparsers of `parser` by command name, in the order they were added."""
+    (sub,) = (a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    return dict(sub.choices)
+
+
+def test_build_parser_registers_every_command(monkeypatch) -> None:
+    """Fails when the command tree can only be built by running `main`, when a command is
+    missing from it or out of order, or when building it reads the stored sign-in."""
+    from server.cli.login import SDK_COMMANDS
+
+    def read() -> dict[str, Any]:
+        raise AssertionError("building the parser read the credentials file")
+
+    monkeypatch.setattr("loom.credentials._read", read)
+    parser = cli.build_parser()
+    commands = _commands(parser)
+    assert list(commands) == list(cli.COMMANDS) and set(commands) == set(SDK_COMMANDS)
+    assert (parser.prog, commands["call"].prog) == ("loom", "loom call")
+    assert _commands(cli.build_parser("python -m loom"))["call"].prog == "python -m loom call"
+
+
+def test_a_family_command_returns_its_modules_exit_code(monkeypatch) -> None:
+    """Fails when a family's exit code is dropped, when a family is run by a branch of its
+    own beside the table, or when a command with no `--server` reads the stored sign-in
+    for one."""
+    assert [name for name, _ in cli.FAMILIES] == list(cli.COMMANDS[7:])
+    ran: list[tuple[str, str | None]] = []
+
+    def run(args: argparse.Namespace, base_url: str | None) -> int:
+        ran.append((args.cmd, base_url))
+        return 7
+
+    monkeypatch.setattr("loom.cli_namespace.run", run)
+    assert cli.main(["namespace", "list", "--server", "http://loom.test/"]) == 7
+    assert ran == [("namespace", "http://loom.test")]
+
+    def signed_in(profile: str | None = None) -> str | None:
+        raise AssertionError("a command with no --server read the stored sign-in")
+
+    monkeypatch.setattr("loom.credentials.signed_in_server", signed_in)
+    assert cli._server(argparse.Namespace()) is None
+
+
+def test_call_help_without_an_operation_prints_the_commands_help_and_sends_nothing(
+    wire, capsys
+) -> None:
+    """Fails when the help of `loom call` exits the process, goes to standard error, or
+    sends a request when no op is named."""
+    for argv in (
+        ["call", "--help"],
+        ["call", "-h"],
+        ["call", "/v1/me/service_accounts", "--help"],
+        ["call", "--list", "--help"],
+    ):
+        assert cli.main(argv) == 0
+        printed = capsys.readouterr()
+        assert printed.out.startswith("usage: ") and "--list" in printed.out
+        # The help text wraps at the terminal's width.
+        assert "with an op name its reference" in " ".join(printed.out.split())
+        assert printed.err == ""
+    assert wire.seen == []
+
+
+def test_op_help_prints_the_servers_reference_across_two_reads(wire, capsys) -> None:
+    """Fails when `--help` beside an op prints the command's help, when a cut reference
+    is not read on from its next offset, when something is printed between two reads, or
+    when the identity options, the run label or a request id line reach the read."""
+    wire.request_id = "srv-7f3a"
+    wire.queue = [
+        (200, _served("## `memory.search`\n\nfirst,", truncated=True, next_offset=16000)),
+        (200, _served(" second\n")),
+    ]
+    options = ["--org", "acme", "--namespace", "docs", "--run-id", "r1", "--show-request-id"]
+    assert cli.main(["call", "memory.search", "--help", *options]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == "## `memory.search`\n\nfirst, second\n" and printed.err == ""
+    assert [(method, path) for method, path, _ in wire.seen] == [("POST", "/v1/help.get")] * 2
+    first, second = (body for _, _, body in wire.seen)
+    assert (first["path"], first["anchor"]) == ("reference/operations/memory.md", "memorysearch")
+    assert "offset" not in first and second == {**first, "offset": 16000}
+    assert first["org"] == "" and "namespace" not in first
+    assert not any("x-loom-run-id" in headers for headers in wire.headers)
+    assert cli._reference("knowledge.source.sync_now") == (
+        "reference/operations/knowledge.md",
+        "knowledgesourcesync_now",
+    )
+
+
+def test_op_help_stops_after_five_reads_and_says_where_the_rest_is(wire, capsys) -> None:
+    """Fails when a reference that is always cut is read without end, when the texts read
+    are dropped, when the line does not name the offset the rest starts at, or when a cut
+    answer that names no later offset is read again."""
+    wire.queue = [
+        (200, _served(f"part {n}, ", truncated=True, next_offset=16000 * n)) for n in range(1, 7)
+    ]
+    assert cli.main(["call", "memory.search", "--help"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == "part 1, part 2, part 3, part 4, part 5, \n"
+    assert [body.get("offset", 0) for _, _, body in wire.seen] == [0, 16000, 32000, 48000, 64000]
+    assert printed.err == (
+        "loom call: the reference for memory.search is longer than five reads; the rest "
+        "starts at offset 80000 (loom call help.get path=reference/operations/memory.md "
+        "anchor=memorysearch offset:=80000)\n"
+    )
+    wire.seen.clear()
+    wire.queue = [(200, _served("whole\n", truncated=True, next_offset=0))]
+    assert cli.main(["call", "memory.search", "--help"]) == 0
+    assert capsys.readouterr() == ("whole\n", "") and len(wire.seen) == 1
+
+
+def test_op_help_reads_no_field_and_no_file(wire, capsys, monkeypatch) -> None:
+    """Fails when `--help` types a field, opens the file a field names, checks `--data` or
+    reads standard input before it prints the reference."""
+
+    class Unread:
+        def read(self) -> str:
+            raise AssertionError("--help read standard input")
+
+    monkeypatch.setattr("sys.stdin", Unread())
+    wire.body = _served("## `memory.set`\n")
+    for argv in (
+        ["call", "memory.set", "value=@/no/such/file", "--help"],
+        ["call", "memory.set", "--help", "value=@/no/such/file"],
+        ["call", "memory.set", "--data", "[1]", "--help"],
+        ["call", "memory.set", "--data", "-", "value=@-", "top_k=five", "--help"],
+    ):
+        assert cli.main(argv) == 0
+        assert capsys.readouterr() == ("## `memory.set`\n", "")
+    assert all(set(body) <= {*ANY_OP_KEYS, "path", "anchor"} for _, _, body in wire.seen)
+
+
+@pytest.mark.parametrize(
+    ("answers", "why"),
+    [
+        ([(401, {"detail": {"code": "AUTH_INVALID", "message": "sign in"}})], "AUTH_INVALID"),
+        ([(503, {"detail": {"code": "BACKEND_UNAVAILABLE", "message": "down"}})], "down"),
+        ([(200, {"available": False, "found": False})], "this server ships no documentation"),
+        ([(200, {"available": True, "found": False})], "it has no section for memory.set"),
+        (
+            [(200, _served("PARTIAL", truncated=True, next_offset=16000)), (403, REFUSED)],
+            "[AUTH_INSUFFICIENT] nope",
+        ),
+    ],
+    ids=["refused", "unavailable", "no documentation", "no section", "second read refused"],
+)
+def test_op_help_falls_back_to_the_installed_table(
+    wire, capsys, answers: list[tuple[int, Any]], why: str
+) -> None:
+    """Fails when a server that cannot serve the reference leaves `--help` with nothing or
+    with exit 1, when a failed read is sent again, when the table printed lacks a field,
+    its form, its choices or the op's role, or when part of a server text is printed."""
+    wire.queue = list(answers)
+    assert cli.main(["call", "memory.set", "--help"]) == 0
+    printed = capsys.readouterr()
+    assert len(wire.seen) == len(answers) and "PARTIAL" not in printed.out
+    lines = printed.out.splitlines()
+    assert lines[:3] == ["memory.set", "POST /v1/memory.set (role writer, idempotent)", ""]
+    fields = {line.split()[0]: line for line in lines[3:]}
+    assert list(fields) == list(ops.MemorySetBody.__annotations__)
+    assert "required" in fields["memory_key"].split() and "required" in fields["value"].split()
+    assert "=text ..." in fields["tags"] and "required" not in fields["tags"]
+    assert fields["citations"].split()[1] == ":=json"
+    assert fields["on_expire"].endswith("one of: '', tombstone, demote, anonymize")
+    assert all(line == line.rstrip() for line in lines)
+    assert printed.err.count("\n") == 1 and why in printed.err
+    assert printed.err.startswith("loom call: the server's reference for memory.set could not")
+    assert printed.err.endswith("); this is the installed SDK's table\n")
+
+
+def test_op_help_names_role_and_audit_and_escapes_a_refusals_text(
+    wire, capsys, monkeypatch
+) -> None:
+    """Fails when the installed table leaves out that an op is audited or names a read as
+    a write, when a control character of a refusal's message reaches the terminal, or when
+    an op whose body declares no field prints more than its two lines."""
+    wire.status = 403
+    wire.body = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "no \x1b[31mred"}}
+    assert cli.main(["call", "grants.approve", "--help"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[1] == (
+        "POST /v1/grants.approve (role admin, idempotent, audited)"
+    )
+    assert printed.err == _unread("grants.approve", "[AUTH_INSUFFICIENT] no \\x1b[31mred")
+    monkeypatch.setattr(ops, "FreeKeysBody", dict[str, int], raising=False)
+    spec = dataclasses.replace(ops.OPS["memory.get"], name="free.keys", body="FreeKeysBody")
+    monkeypatch.setitem(ops.OPS, "free.keys", spec)
+    assert cli._offline_help("free.keys") == "free.keys\nPOST /v1/free.keys (role viewer, read)"
+
+
+def test_op_help_for_a_name_no_table_knows(wire, capsys) -> None:
+    """Fails when `--help` for a name neither the server nor the SDK knows exits 0, when
+    it claims the server does not know a name the server was never asked for, or when an
+    op only the server documents gets no reference."""
+    unknown = (
+        "loom call: unknown operation 'memory.nosuch': `loom call --list` lists the "
+        "server's operations; one this SDK lacks is called by its route, "
+        "`loom call /v1/memory.nosuch`, which fills in and types nothing\n"
+    )
+    help_for = ["call", "memory.nosuch", "--help"]
+    wire.body = {"available": True, "found": False}
+    assert cli.main(help_for) == 2
+    assert capsys.readouterr() == ("", unknown)
+    wire.status, wire.body = 403, REFUSED
+    assert cli.main(help_for) == 2
+    unread = _unread("memory.nosuch", "[AUTH_INSUFFICIENT] nope", "")
+    assert capsys.readouterr() == ("", unread + unknown)
+    wire.status, wire.body = 200, {"available": False, "found": False}
+    assert cli.main(help_for) == 2
+    unread = _unread("memory.nosuch", "this server ships no documentation", "")
+    assert capsys.readouterr() == ("", unread + unknown)
+    wire.body = _served("## `memory.nosuch`\n\nA newer op.\n")
+    assert cli.main(help_for) == 0
+    assert capsys.readouterr() == ("## `memory.nosuch`\n\nA newer op.\n", "")
+    assert wire.seen[-1][2]["anchor"] == "memorynosuch"
+    # The same line as a call of the name prints.
+    assert cli.main(["call", "memory.nosuch"]) == 2
+    assert capsys.readouterr() == ("", unknown)
+
+
+def test_list_prints_the_servers_operations_and_marks_what_this_sdk_lacks(wire, capsys) -> None:
+    """Fails when `--list` prints the installed table while the server answers, when the
+    rows keep the server's order or its upper-case role, when an op this SDK lacks is
+    left out or unmarked, or when an op the server did not list is printed."""
+    wire.body = [
+        {"name": "memory.search", "required_role": "VIEWER", "idempotent": True},
+        {"name": "zeta.newer", "required_role": "ADMIN"},
+        {"name": "grants.approve", "required_role": "ADMIN"},
+    ]
+    assert cli.main(["call", "--list"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        f"{'grants.approve':<40} admin",
+        f"{'memory.search':<40} viewer",
+        f"{'zeta.newer':<40} admin  not in this SDK: call it as /v1/zeta.newer",
+    ]
+    assert wire.seen == [("GET", "/v1/operations", None)] and printed.err == ""
+    # An element that is no object or names no text is no row; a row with no text role
+    # prints its name alone.
+    wire.body = ["memory.set", {"name": 5}, {"required_role": "ADMIN"}, {"name": "memory.get"}]
+    assert cli.main(["call", "--list"]) == 0
+    assert capsys.readouterr() == ("memory.get\n", "")
+
+
+def test_list_filters_by_prefix(wire, capsys) -> None:
+    """Fails when a word beside `--list` is ignored, when its place on the line matters,
+    when a prefix that matches nothing prints a table or fails, or when a field or
+    `--data` beside `--list` is dropped in silence."""
+    names = ("memory.search", "grants.list", "memory.get")
+    served = [{"name": name, "required_role": "VIEWER"} for name in names]
+    for argv in (["call", "--list", "memory."], ["call", "memory.", "--list"]):
+        wire.body = served
+        assert cli.main(argv) == 0
+        printed = capsys.readouterr()
+        assert [line.split()[0] for line in printed.out.splitlines()] == [
+            "memory.get",
+            "memory.search",
+        ]
+        assert printed.err == ""
+        wire.body = {}
+        assert cli.main(argv) == 0
+        printed = capsys.readouterr()
+        assert [line.split()[0] for line in printed.out.splitlines()] == sorted(
+            name for name in ops.OPS if name.startswith("memory.")
+        )
+        assert printed.err == _unlisted(NO_OPERATION)
+    # A lone token after --list is the prefix, and a prefix that matches nothing is no
+    # failure.
+    no_match = "loom call: no operation starts with 'x=1'\n"
+    wire.body = served
+    assert cli.main(["call", "--list", "x=1"]) == 0
+    assert capsys.readouterr() == ("", no_match)
+    wire.body = {}
+    assert cli.main(["call", "--list", "x=1"]) == 0
+    assert capsys.readouterr() == ("", _unlisted(NO_OPERATION) + no_match)
+    wire.seen.clear()
+    for argv in (
+        ["call", "--list", "memory.", "x=1"],
+        ["call", "memory.", "--list", "x=1"],
+        ["call", "--list", "--data", "{}"],
+    ):
+        with pytest.raises(SystemExit) as e:
+            cli.main(argv)
+        assert e.value.code == 2
+        assert "--list takes one optional PREFIX and no field" in capsys.readouterr().err
+    assert wire.seen == []
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "why"),
+    [
+        (403, REFUSED, "[AUTH_INSUFFICIENT] nope"),
+        (200, {"ops": []}, NO_OPERATION),
+        (200, [], NO_OPERATION),
+        (200, ["memory.set", {"name": 5}, {"required_role": "ADMIN"}], NO_OPERATION),
+    ],
+    ids=["refused", "an object", "an empty list", "no text name"],
+)
+def test_list_falls_back_to_the_installed_table_with_one_line(
+    wire, capsys, status: int, body: Any, why: str
+) -> None:
+    """Fails when a server that cannot be read leaves `--list` with nothing or with exit
+    1, when the installed table is printed without saying so, or when it lacks an op or
+    its role."""
+    wire.status, wire.body = status, body
+    assert cli.main(["call", "--list"]) == 0
+    printed = capsys.readouterr()
+    lines = printed.out.splitlines()
+    assert [line.split()[0] for line in lines] == sorted(ops.OPS)
+    assert any(line.split() == ["grants.approve", "admin"] for line in lines), lines[:5]
+    assert "not in this SDK" not in printed.out
+    assert printed.err == _unlisted(why) and len(wire.seen) == 1

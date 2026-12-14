@@ -321,3 +321,67 @@ def test_every_command_that_builds_an_agent_passes_the_options() -> None:
     # `call`, `token`, `connect` and `pointers`, and the four command modules' sessions.
     assert len(built) >= 8
     assert bare == []
+
+
+def _printed() -> str:
+    """What the command wrote on the standard output `_streams` put in place."""
+    out = sys.stdout
+    assert isinstance(out, Stream)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("out", "env"),
+    [(True, {}), (False, {"LOOM_SESSION_PROTECTION": "v1"})],
+    ids=["at a terminal", "piped on a host that declares"],
+)
+def test_list_reads_the_catalogue_at_a_terminal_without_declaring(
+    monkeypatch: pytest.MonkeyPatch, server: Server, out: bool, env: dict[str, str]
+) -> None:
+    """Fails when `loom call --list` declares: the operation list is a JSON list, which a
+    declaring command's capsule withholds, so the server's list would never be printed
+    where a command declares."""
+    server.body = [{"name": "memory.get", "required_role": "VIEWER"}]
+    stderr = _streams(monkeypatch, out, env=env)
+    assert cli.main(["call", "--list"]) == 0
+    assert _printed() == f"{'memory.get':<40} viewer\n"
+    assert [request.url.path for request in server.requests] == ["/v1/operations"]
+    assert HEADER not in server.requests[0].headers
+    assert server.held == [[]] and stderr.getvalue() == ""
+
+
+def test_op_help_at_a_terminal_declares_as_any_call(
+    monkeypatch: pytest.MonkeyPatch, server: Server, scratch: Path
+) -> None:
+    """Fails when the read of an op's reference is the one call of `loom call` that sends
+    no declaration at a terminal, or when a declared read's text is not printed."""
+    text = "## `memory.get`\n\nRead one memory.\n"
+    server.body = {"available": True, "found": True, "path": "p.md", "text": text}
+    stderr = _streams(monkeypatch, out=True)
+    assert cli.main(["call", "memory.get", "--help"]) == 0
+    assert [request.url.path for request in server.requests] == ["/v1/help.get"]
+    assert server.requests[0].headers[HEADER] == "v1"
+    assert _printed() == text
+    assert stderr.getvalue() == "" and list(scratch.iterdir()) == []
+
+
+def test_op_help_a_capsule_withholds_gives_the_installed_table(
+    monkeypatch: pytest.MonkeyPatch, server: Server, scratch: Path
+) -> None:
+    """Fails when a reference the capsule could not check is printed, when the command
+    fails instead of printing the installed table, or when its capsule is left behind."""
+    server.body = ["WITHHELD"]
+    stderr = _streams(monkeypatch, out=True)
+    assert cli.main(["call", "memory.set", "--help"]) == 0
+    printed = _printed()
+    assert printed.splitlines()[:2] == [
+        "memory.set",
+        "POST /v1/memory.set (role writer, idempotent)",
+    ]
+    assert "WITHHELD" not in printed + stderr.getvalue()
+    assert stderr.getvalue() == (
+        "loom call: the server's reference for memory.set could not be read (Session "
+        "protection state could not be confirmed); this is the installed SDK's table\n"
+    )
+    assert len(server.requests) == 1 and server.requests[0].headers[HEADER] == "v1"
+    assert list(scratch.iterdir()) == []
