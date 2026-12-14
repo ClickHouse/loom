@@ -43,7 +43,7 @@ misses in `llm_cache_hits` and `llm_cache_misses`. A call that raises stops the 
 when the corrections call is held the fact call stops too and the capture waits whole, and
 when the fact call fails the corrections call stops with it.
 
-The server checks each item before it records anything:
+The server checks the first 10 items of the reply before it records anything:
 
 | Check                                                                         | Dropped as          |
 | ----------------------------------------------------------------------------- | ------------------- |
@@ -74,11 +74,12 @@ An event carries the identity tuple of the capture, its session (which is also t
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
 row, so it opens the turn it came from. A replayed or re-extracted window writes the same
 `event_id` again and replaces its rows: a turn counts once, and its latest examination
-stands. When the corrections call is shown a turn and does not report it, the turn's
+stands. When the corrections call is shown a turn and lists no item for it, the turn's
 correction from an earlier examination is written again as dismissed by
 `process:user_corrections`, without its text: it is no longer listed, counted, offered or
-marked, and a later call that reports the turn again restores it. A correction a person
-dismissed stays dismissed.
+marked, and a later call that reports the turn again restores it. A turn the call lists
+keeps its earlier correction even when the item fails a check or is past the first 10. A
+correction a person dismissed stays dismissed.
 
 ## Which memories the corrections call sees
 

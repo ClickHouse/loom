@@ -2945,10 +2945,11 @@ person corrected the agent in `loom.memory_user_corrections`
 The table is not memory: no read path serves it as a fact, no belief-revision operation
 changes it, and a row is replaced only by a replay of its own window (`event_id` is a hash
 of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
-`version`. A replay whose corrections call was shown a turn and did not report it writes
-the turn's earlier `correction` row again, dismissed by `process:user_corrections` and
-without its text, at the capture's `version`: the latest examination of a turn stands, and
-a person's dismissal, at a higher `version`, outlives it. The recorder
+`version`. A replay whose corrections call was shown a turn and listed no item for it
+writes the turn's earlier `correction` row again, dismissed by `process:user_corrections`
+and without its text, at the capture's `version`: the latest examination of a turn stands,
+and a person's dismissal, at a higher `version`, outlives it. An item that names the turn
+keeps the row even when it does not hold or is past the items the recorder reads. The recorder
 (`server/memory/app/user_corrections.py`, `record`) runs beside the evidence links, the
 chunks and the session summary once the batch is written, and its failure never fails the
 capture: it notes `user_corrections_record_failed`.

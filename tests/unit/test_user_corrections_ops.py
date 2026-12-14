@@ -346,7 +346,7 @@ async def test_dismiss_permissions(monkeypatch: pytest.MonkeyPatch, table: _Stor
     assert table.rewrites[-1] == {
         "by": "key",
         "author": None,
-        "events": [""],
+        "events": (),
         "key": "package_manager",
     }
 

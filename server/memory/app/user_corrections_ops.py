@@ -241,7 +241,7 @@ async def handle_user_corrections_dismiss(
         input.namespace,
         "event" if input.event_id else "key",
         author=None if admin else session_owner(),
-        events=[input.event_id],
+        events=[input.event_id] if input.event_id else (),
         key=input.memory_key,
     )
     if not rows:

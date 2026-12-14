@@ -346,6 +346,29 @@ async def test_reported_or_unexamined_turn_keeps_its_correction(rec: _Recorder) 
     assert rec.kind("correction") == [] and len(rec.reads) == reads
 
 
+async def test_listed_turn_keeps_its_correction_though_its_item_does_not_hold(
+    rec: _Recorder,
+) -> None:
+    """A turn the call lists an item for was reported, even when the item does not hold
+    (a subject `SUBJECT_RE` refuses, no instruction) or is past `MAX_ITEMS`: its earlier
+    correction is neither read nor retired, and only a turn listed nowhere is."""
+    await _record()
+    (first,) = rec.kind("correction")
+    rec.live = [first]
+    for items in (
+        [{**ITEM, "subject": "package-manager"}],
+        [{**ITEM, "instruction": " "}],
+        [{**ITEM, "turn": 3}] * uc.MAX_ITEMS + [ITEM],
+    ):
+        rec.rows.clear()
+        reads = len(rec.reads)
+        await _record(_state(items))
+        assert all(r["event_id"] != first["event_id"] for r in rec.rows)
+        assert all(_correction_id(MSGS[1]) not in r["events"] for r in rec.reads[reads:])
+    assert ("user_corrections", "subject", 1) in rec.drops
+    assert ("user_corrections", "instruction", 1) in rec.drops
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_latest_examination_stands_in_the_table(
     rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -23,7 +23,7 @@ from server.memory.domain.prompt_fence import FENCE_NOTE
 # `namespace.register` takes no `user_corrections`, until every live replica runs it.
 MIGRATION: Final = 216
 # The version of a row a capture writes; a rewrite (dismiss, decision) takes `time_ns()`,
-# so a replayed capture never revives a dismissed row.
+# so a replayed capture never revives a row a person dismissed.
 CAPTURE_VERSION: Final = 1
 # The `dismissed_by` of a correction row a later examination of its turn did not report,
 # written again at `CAPTURE_VERSION`: it counts nowhere and is not listed, and a capture
@@ -163,16 +163,17 @@ def validate(
     last_messages: Sequence[Mapping[str, Any]],
     existing: Sequence[Mapping[str, Any]],
 ) -> tuple[list[Correction], Counter[str]]:
-    """The reported corrections that hold, and the drops by reason. An item holds when its
-    `turn` is a user turn of `msgs`, not empty, that answers an assistant turn (the last of
-    `last_messages` for turn 0), is no switch turn, and names a subject and an instruction;
-    one item per turn, the first. These are the turns `answered_turns` shows the call, each
-    of which gets a `turn` row. `contradicts` and `stated_by` index `existing`, the list the
-    corrections call was shown (an index out of range names nothing)."""
+    """The reported corrections that hold among the first `MAX_ITEMS` items, and the drops
+    by reason. An item holds when its `turn` is a user turn of `msgs`, not empty, that
+    answers an assistant turn (the last of `last_messages` for turn 0), is no switch turn,
+    and names a subject and an instruction; one item per turn, the first. These are the
+    turns `answered_turns` shows the call, each of which gets a `turn` row. `contradicts`
+    and `stated_by` index `existing`, the list the corrections call was shown (an index out
+    of range names nothing)."""
     kept: list[Correction] = []
     drops: Counter[str] = Counter()
     seen: set[int] = set()
-    for item in items:
+    for item in items[:MAX_ITEMS]:
         turn = _index(item.get("turn"), len(msgs))
         before = msgs[turn - 1] if turn else (last_messages[-1] if last_messages else None)
         # Stray underscores dropped, so `package__manager_` groups with `package_manager`.
@@ -211,6 +212,12 @@ def validate(
                 )
             )
     return kept, drops
+
+
+def listed_turns(items: Iterable[Mapping[str, Any]], size: int) -> set[int]:
+    """The turns of a window of `size` messages that the items name, whether or not the
+    item holds or is read (`validate`): the turns the call reported."""
+    return {t for item in items if (t := _index(item.get("turn"), size)) is not None}
 
 
 def _named(existing: Sequence[Mapping[str, Any]], index: Any) -> Mapping[str, Any]:
