@@ -74,6 +74,7 @@ READS = {
         "",
     ),
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
+    "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
 }
 # Two kinds `KINDS` lacks, as a later server could list them.
@@ -482,7 +483,12 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " target's kind, memory or document; a memory also takes `--agent AGENT`, the agent"
         " in its brackets)"
     )
-    # Seven kinds have a command that reads one row, each a kind the server declares.
+    assert headers["suite_draft"][2] == (
+        "  read one with `python -m loom suites show REF --namespace team --org acme`"
+        " (REF: a row's first cell, listed with `--kind suite_draft`)"
+    )
+    # Eight kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 8
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
@@ -533,6 +539,7 @@ def test_the_commands_it_prints_parse(
         "proposal": ("proposals", "show"),
         CURATOR_DRAFT_KIND: ("learnings", "show"),
         "skill_draft": ("skill", "show"),
+        "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}
@@ -582,6 +589,15 @@ def test_an_entry_starts_with_its_reference_and_names_who_acts(
             waiting_since="2027-01-13T12:00:00",
         ),
         _entry(
+            "suite_draft",
+            target_kind="suite",
+            target_key="billing",
+            ref="billing",
+            state="pending",
+            label="3 draft cases",
+            waiting_since="2027-01-13T12:00:00",
+        ),
+        _entry(
             "correction",
             **correction,
             target_key="cor-1",
@@ -604,6 +620,8 @@ def test_an_entry_starts_with_its_reference_and_names_who_acts(
             "  0b7c6a1e-cand-1  pending  memory curator/gap/3f9a (agent loom-curator)  waiting 3d"
         ],
         "skill_draft": ["  deploy-runbook  draft  skill deploy-runbook revision 3  waiting 2d"],
+        # A suite's entry names no steward: stewardship addresses no suite.
+        "suite_draft": ["  billing  3 draft cases  pending  suite billing  waiting 2d"],
         "correction": [
             "  cor-1  2 of 5 plan items applied  partly_applied  correction cor-1  waiting 3d",
             "  cor-2  partly_applied  correction cor-2  waiting 3d",
