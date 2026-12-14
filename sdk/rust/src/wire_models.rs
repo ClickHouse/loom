@@ -4628,6 +4628,14 @@ pub struct KnowledgeGetOutput {
     pub replaced_by: Option<ReplacedByOut>,
     #[serde(default = "default_knowledge_get_output_replaces")]
     pub replaces: Option<Vec<ReplacesOut>>,
+    #[serde(default = "default_knowledge_get_output_protected")]
+    pub protected: Option<bool>,
+    #[serde(default = "default_knowledge_get_output_protected_by")]
+    pub protected_by: Option<String>,
+    #[serde(default = "default_knowledge_get_output_protected_at")]
+    pub protected_at: Option<String>,
+    #[serde(default = "default_knowledge_get_output_protected_prefix")]
+    pub protected_prefix: Option<String>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -31961,6 +31969,10 @@ pub struct KnowledgeEntryRefusal {
     pub code: String,
     #[serde(default = "default_knowledge_entry_refusal_reason")]
     pub reason: String,
+    #[serde(default = "default_knowledge_entry_refusal_refused_action")]
+    pub refused_action: String,
+    #[serde(default = "default_knowledge_entry_refusal_declared")]
+    pub declared: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36451,6 +36463,30 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_nullable"
     )]
     pub properties: Option<Option<std::collections::HashMap<String, String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected_by: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected_prefix: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -45110,6 +45146,12 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub check: bool,
     #[serde(default = "default_knowledge_update_metadata_output_chunks_reindexed")]
     pub chunks_reindexed: Integer,
+    #[serde(default = "default_knowledge_update_metadata_output_protected")]
+    pub protected: bool,
+    #[serde(default = "default_knowledge_update_metadata_output_protected_by")]
+    pub protected_by: String,
+    #[serde(default = "default_knowledge_update_metadata_output_protected_at")]
+    pub protected_at: Option<String>,
     #[serde(default = "default_knowledge_update_metadata_output_confirm_results")]
     pub confirm_results: Vec<ConfirmResultOut>,
     #[serde(default = "default_knowledge_update_metadata_output_note")]
@@ -45340,6 +45382,12 @@ pub struct KnowledgeUpdateMetadataInput {
         deserialize_with = "present_nullable"
     )]
     pub hidden_visible: Option<Option<KnowledgeUpdateMetadataInputHiddenVisible>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub protected: Option<Option<bool>>,
 }
 impl KnowledgeUpdateMetadataInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -45359,6 +45407,7 @@ impl KnowledgeUpdateMetadataInput {
             note: None,
             client_channel: None,
             hidden_visible: None,
+            protected: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -45457,6 +45506,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn hidden_visible_null(mut self) -> Self {
         self.hidden_visible = Some(None);
+        self
+    }
+    pub fn protected(mut self, protected: bool) -> Self {
+        self.protected = Some(Some(protected));
+        self
+    }
+    pub fn protected_null(mut self) -> Self {
+        self.protected = Some(None);
         self
     }
     pub async fn send(
@@ -67420,6 +67477,14 @@ pub enum NamespaceGetOutputClassification {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ProtectedPrefixOut {
+    pub prefix: String,
+    pub set_by: String,
+    pub set_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DocumentRulesOut {
     pub namespace: String,
     #[serde(default = "default_document_rules_out_document_repo")]
@@ -67434,6 +67499,8 @@ pub struct DocumentRulesOut {
     pub auto_anchors_set_by: String,
     #[serde(default = "default_document_rules_out_auto_anchors_set_at")]
     pub auto_anchors_set_at: Option<String>,
+    #[serde(default = "default_document_rules_out_protected_prefixes")]
+    pub protected_prefixes: Vec<ProtectedPrefixOut>,
     #[serde(default = "default_document_rules_out_updated_by")]
     pub updated_by: String,
     #[serde(default = "default_document_rules_out_updated_at")]
@@ -67527,6 +67594,8 @@ pub struct NamespaceGetOutput {
     pub guide_summary: Option<String>,
     #[serde(default = "default_namespace_get_output_document_rules")]
     pub document_rules: Option<DocumentRulesOut>,
+    #[serde(default = "default_namespace_get_output_document_rules_note")]
+    pub document_rules_note: String,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -69568,6 +69637,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub protected_prefixes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub proposal_policy: Option<Option<NamespaceRegisterInputProposalPolicy>>,
     #[serde(
         default,
@@ -69625,6 +69700,7 @@ impl NamespaceRegisterInput {
             captured_conflict_confidence: None,
             document_repo: None,
             document_auto_anchors: None,
+            protected_prefixes: None,
             proposal_policy: None,
             code_change_policy: None,
             curator_mode: None,
@@ -69875,6 +69951,19 @@ impl NamespaceRegisterInput {
     }
     pub fn document_auto_anchors_null(mut self) -> Self {
         self.document_auto_anchors = Some(None);
+        self
+    }
+    pub fn protected_prefixes(
+        mut self,
+        protected_prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.protected_prefixes = Some(Some(
+            protected_prefixes.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn protected_prefixes_null(mut self) -> Self {
+        self.protected_prefixes = Some(None);
         self
     }
     pub fn proposal_policy(
@@ -89014,6 +89103,18 @@ fn default_replaces_out_live() -> bool {
 fn default_knowledge_get_output_replaces() -> Option<Vec<ReplacesOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_get_output_protected() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_protected_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_protected_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_protected_prefix() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -93633,6 +93734,12 @@ fn default_knowledge_bulk_entry_outcome_current() -> Option<DocumentCurrent> {
 fn default_knowledge_entry_refusal_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_entry_refusal_refused_action() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_entry_refusal_declared() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -95933,6 +96040,15 @@ fn default_knowledge_update_metadata_output_check() -> bool {
 }
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_protected() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_protected_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_protected_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_confirm_result_out_mark_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -99361,6 +99477,9 @@ fn default_document_rules_out_auto_anchors_set_by() -> String {
 fn default_document_rules_out_auto_anchors_set_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_document_rules_out_protected_prefixes() -> Vec<ProtectedPrefixOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_document_rules_out_updated_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -99369,6 +99488,9 @@ fn default_document_rules_out_updated_at() -> Option<String> {
 }
 fn default_namespace_get_output_document_rules() -> Option<DocumentRulesOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_document_rules_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_get_output_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

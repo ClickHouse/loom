@@ -1499,7 +1499,7 @@ class _Library:
             self.chunk_revisions[chunk_set] = int(json.loads(r["chunk_metadata"])["revision"])
         return len(batch)
 
-    async def bulk_delete(self, input: Any) -> None:
+    async def bulk_delete(self, input: Any, **_: Any) -> None:
         self.deletes.append(list(input.source_uris))
         for uri in input.source_uris:
             self.docs.pop(uri, None)
@@ -2121,7 +2121,7 @@ def test_a_commit_never_moves_the_checkpoint_past_a_removal_it_did_not_apply(
     gone = [{"document_id": "page-1", "kind": "gone"}]
     assert _commit(claim, 1, checkpoint="before").status == "ok"
 
-    async def down(input: Any) -> None:
+    async def down(input: Any, **_: Any) -> None:
         raise RuntimeError("the store did not answer")
 
     monkeypatch.setattr(kh, "handle_knowledge_bulk_delete", down)
@@ -2301,7 +2301,7 @@ def test_a_revocation_retires_outside_the_sources_lease(
     turn_lease = domain.turn_lease_name(ORG, HOME, "notes")
     seen: list[tuple[bool, Any, int, bool, str]] = []
 
-    async def retires(input: Any) -> None:
+    async def retires(input: Any, **_: Any) -> None:
         seen.append(
             (
                 held,
@@ -2332,7 +2332,7 @@ def test_a_revocation_retires_outside_the_sources_lease(
     assert answer.retired == 3 and library.copies(src.source_id) == []
     assert world.leases == {}
 
-    async def cancelled(input: Any) -> None:
+    async def cancelled(input: Any, **_: Any) -> None:
         raise asyncio.CancelledError
 
     world.assign()  # a new row version ends the wait for a person
@@ -2368,7 +2368,7 @@ def test_a_retry_of_a_revoked_last_commit_keeps_the_turn_lease_while_the_copies_
     )
     seen: list[tuple[str, int, bool]] = []
 
-    async def retried(input: Any) -> None:
+    async def retried(input: Any, **_: Any) -> None:
         retry = await turns.handle_knowledge_source_worker_commit(last)
         seen.append((retry.status, retry.retired, turn_lease in world.leases))
         await library.bulk_delete(input)

@@ -1194,6 +1194,8 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     nate = await IDN.resolve(ORG, NS, ["Nate"], op="memory.timeline", ch=ch)
     await IDN.hidden_among(nate, ["sam"], op="memory.timeline", ch=ch)
     await IDN.search_names(ORG, [NS, "n2"], ["Nate"], op="memory.search", ch=ch)
+    # the whole namespace's identity: the communities pass, the export, consolidation
+    await IDN.namespace_mapping(ORG, NS, ch=ch)
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT

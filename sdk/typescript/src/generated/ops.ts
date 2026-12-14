@@ -5309,6 +5309,8 @@ export interface KnowledgeBulkEntryOutcome {
 export interface KnowledgeEntryRefusal {
   code: string;
   reason?: string;
+  refused_action?: string;
+  declared?: string;
 }
 
 export interface KnowledgeBulkAddOutput {
@@ -6239,6 +6241,10 @@ export interface KnowledgeGetOutput {
   derived_from?: DerivedFromOut[] | null;
   replaced_by?: ReplacedByOut | null;
   replaces?: ReplacesOut[] | null;
+  protected?: boolean | null;
+  protected_by?: string | null;
+  protected_at?: string | null;
+  protected_prefix?: string | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6836,6 +6842,10 @@ export interface KnowledgeListEntry {
   source_modified_at?: string | null;
   anchor_warnings?: number;
   properties?: Record<string, string> | null;
+  protected?: boolean | null;
+  protected_by?: string | null;
+  protected_at?: string | null;
+  protected_prefix?: string | null;
   text_owner?: TextOwner | null;
   marks?: MarkOut[];
   tracks_code_in?: string[];
@@ -9042,6 +9052,7 @@ export interface KnowledgeUpdateMetadataInput {
   note?: string;
   client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
   hidden_visible?: string[] | "all_current" | null;
+  protected?: boolean | null;
 }
 
 export interface ConfirmResultOut {
@@ -9070,6 +9081,9 @@ export interface KnowledgeUpdateMetadataOutput {
   auto_anchors?: boolean;
   check?: boolean;
   chunks_reindexed?: number;
+  protected?: boolean;
+  protected_by?: string;
+  protected_at?: string | null;
   confirm_results?: ConfirmResultOut[];
   note?: string;
   hidden_visible?: string[] | null;
@@ -13577,8 +13591,15 @@ export interface DocumentRulesOut {
   document_auto_anchors?: boolean;
   auto_anchors_set_by?: string;
   auto_anchors_set_at?: string | null;
+  protected_prefixes?: ProtectedPrefixOut[];
   updated_by?: string;
   updated_at?: string | null;
+}
+
+export interface ProtectedPrefixOut {
+  prefix: string;
+  set_by: string;
+  set_at: string; // date-time
 }
 
 export interface NamespaceGetOutput {
@@ -13625,6 +13646,7 @@ export interface NamespaceGetOutput {
   guide_revision?: number | null;
   guide_summary?: string | null;
   document_rules?: DocumentRulesOut | null;
+  document_rules_note?: string;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -13951,6 +13973,7 @@ export interface NamespaceRegisterInput {
   captured_conflict_confidence?: number;
   document_repo?: string | null;
   document_auto_anchors?: boolean | null;
+  protected_prefixes?: string[] | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
@@ -18868,7 +18891,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": ""} },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": ""} },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -18995,7 +19018,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

@@ -5550,7 +5550,31 @@ full stop covers it.
      the server CLI and the dashboard report them as not applied. The answer fields
      `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
      additive; an older dashboard ignores them.
-285. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+
+285. **A document's protection and a namespace's protected prefixes**
+     (`loom.documents.protected_by`, `protected_at` and `protected_channel`;
+     `loom.document_rules.protected_prefixes`; migration `238_document_protection.sql`):
+     turning protection on is gated. N's `update_metadata` `protected: true` and a
+     `namespace.register` that adds a prefix answer 503 `rollout_incomplete` until
+     every live replica runs migration 238 (`machines.fleet_at`), since N-1 judges no
+     agent write against protection. Removing protection or a prefix is not gated. N-1
+     names `protected` and `protected_prefixes` in `ignored_args` and stores nothing;
+     `APPLIED_FIELDS` names `protected` and `document_rules` as the proof, so the SDKs
+     raise `NotAppliedError`. What a document N-1 rewrites keeps depends on the storage
+     authority. Under the ClickHouse authority its version row keeps the three columns
+     (rule 2), except the copy a move makes, which is a new key. Under the Postgres
+     authority N-1 commits a head without them: until ClickHouse holds that version N
+     reads the document as unprotected, and a publication N's worker makes stores it
+     unprotected (N knows the columns, so nothing carries them); one N-1 makes keeps
+     them (rule 2). N's `knowledge.get` and `knowledge.list` rows carry `protected`,
+     `protected_by`, `protected_at` and `protected_prefix`, its `update_metadata`
+     answers carry the first three, and its `namespace.get` carries
+     `document_rules.protected_prefixes` and `document_rules_note`; N-1 serves none of
+     them, and a client reads an absent field as not served. A
+     rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
+     so list what is protected before rolling back
+     ([upgrades](../operations/upgrades.md)).
+286. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
      entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
      entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
@@ -5558,7 +5582,10 @@ full stop covers it.
      an operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
      `code.repo.remove_all`: send either call again through N. N-1's `code.repos`
      answers no `self_service`, which the dashboard reads as on, so it offers the
-     retirement and N-1 refuses it as above. No gate holds the rollout, and a rollback
+     retirement and N-1 refuses it as above. N refuses both ops to a token narrowed below
+     its namespace; N-1 still serves its `code.repo.remove` to one, so during a rollout
+     such a token with ADMIN can retire a page entry there and erase every user's rows in
+     its namespace, as it can on N-1 alone. No gate holds the rollout, and a rollback
      keeps the entry retired.
      `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
      not check this rule.
