@@ -539,7 +539,10 @@ export const BASES_KEPT = 32;
 // A larger local file is not read; its sections count as absent.
 const LOCAL_FILE_MAX_BYTES = 1024 * 1024;
 const GIT_CALL_MS = 1000;
-const COMMIT = /^[0-9a-f]{7,40}$/i;
+// A marking commit passed to git: 7 to 40 hex characters, the server's
+// `seen_commit` rule and loom._checkout.COMMIT. Any other text, which git could
+// read as an option, counts as no mark.
+const MARKING_COMMIT = /^[0-9a-f]{7,40}$/i;
 
 /** The checkout verdict of a section (tests/fixtures/checkout_compare/cases.json,
  *  shared with loom._checkout.checkout_verdict). `localSha` is "" when the
@@ -654,7 +657,7 @@ export async function compareCheckout({ sections, rel, row, git, bases }) {
   const localSha = local ? textSha256(local) : "";
   const trunkSha = String(row.section_sha256);
   const commit = String(row.checkout?.marking_commit || "");
-  const marked = COMMIT.test(commit);
+  const marked = MARKING_COMMIT.test(commit);
   if ((localSha && localSha === trunkSha) || !marked) {
     return { verdict: checkoutVerdict({ localSha, trunkSha, marked, containsMarking: null, baseSha: null }), name: "" };
   }

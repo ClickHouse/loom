@@ -306,6 +306,25 @@ test("a marked copy git says nothing of in time is only different", async () => 
   }
 });
 
+test("a marking commit that is not 7 to 40 hex characters never reaches git", async () => {
+  const repo = repository();
+  try {
+    const wt = repo.worktree("older", repo.A);
+    // With origin/HEAD at trunk, git would read this copy as predating any commit it was given.
+    repo.git(wt, "update-ref", "refs/remotes/origin/HEAD", repo.C);
+    const written = path.join(repo.base, "git.out");
+    for (const commit of [`--output=${written}`, "c".repeat(64)]) {
+      const row = served(repo.C);
+      const out = await printed(wt, { ...row, checkout: { ...row.checkout, marking_commit: commit } });
+      assert.equal(out.rows[0].compared.verdict, "different", commit);
+      assert.equal(out.state.bases, undefined, `${commit}: git is asked nothing`);
+    }
+    assert.equal(fs.existsSync(written), false);
+  } finally {
+    repo.done();
+  }
+});
+
 test("a row this agent context was shown is not compared", async () => {
   const repo = repository();
   try {

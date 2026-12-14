@@ -73,13 +73,12 @@
 // up or not, lines name the sections that describe them, with no server call:
 // first those of the symbols the edit names, then those whose lines it
 // changes, then the rest (at most EDIT_LINES_MAX per call, across every file
-// an apply_patch names). Past the
-// session's document tokens, sections print by location and only the edit
-// lines of named or changed symbols print, in short form. A repository whose
-// Markdown files are not documents brings its notice once per machine, where
-// the checkout tracks Markdown the client does not load: under Claude Code as
-// the systemMessage, else as a line for the agent to relay, its own
-// instruction on the next.
+// an apply_patch names). Past the session's document tokens, sections print
+// by location and only the edit lines of named or changed symbols print, in
+// short form. A repository whose Markdown files are not documents brings its
+// notice once per machine, where the checkout tracks Markdown the client does
+// not load: under Claude Code as the systemMessage, else as a line for the
+// agent to relay, its own instruction on the next.
 //
 //   LOOM_FILE_CONTEXT=off             disable
 //   LOOM_FILE_CONTEXT_TOKENS=300      budget for the block's rows other than decisions
