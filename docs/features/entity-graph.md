@@ -68,7 +68,8 @@ edges of the entities its writer declared, never its text.
    (`Billing_Service`, `billing service`) when one candidate clearly wins, or maps to itself. Its candidates are the
    stored names that share a blocking key with it (`loom.entity_name_keys`): the same compact form or identifier, the
    same file under a longer root or cut short, the same first or last five characters at a length within two of its
-   own. The namespace's size and the order its names arrived in change no decision. A name with a map row keeps it, so
+   own. Spellings one write brings that are all new and differ only in case, `-`, `_` or spaces map to one of them.
+   The namespace's size and the order its names arrived in change no decision. A name with a map row keeps it, so
    a write never re-points another name, and a new name a person decision names maps to itself. An identifier (a path,
    URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`, `server/x.py:469` and
    `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart (`shard-12` and `shard-13`,

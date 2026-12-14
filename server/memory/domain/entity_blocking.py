@@ -132,15 +132,14 @@ def query_keys(mention: str) -> list[QueryKey]:
 
 
 def prefix_range(mention: str) -> str | None:
-    """The `LIKE` pattern, over `i` keys, of the stored files whose name continues the new
-    name `mention` inside its last segment (`a/b/decis` for `a/b/decisions.py`); None
-    when no file can: a name with a file extension is a whole file name, and one without
-    a `/` names no path."""
+    """The `i` key prefix of the stored files whose name continues the new name `mention`
+    inside its last segment (`a/b/decis` for `a/b/decisions.py`): their keys start with
+    it and hold no `/` after it. None when no file can: a name with a file extension is a
+    whole file name, one without a `/` names no path, and a URL is no file."""
     key = identifier_key(mention)
-    if "/" not in key or has_file_extension(key):
+    if "/" not in key or has_file_extension(key) or identifier_kind(mention) == "url":
         return None
-    escaped = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"file:{escaped}_%"
+    return f"file:{key}"
 
 
 def token_keys(name: str) -> list[str]:

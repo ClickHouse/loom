@@ -189,6 +189,23 @@ async def test_a_revisions_entities_are_paired_and_its_text_is_not_mined(
     assert projected == [declared_entities(["Orion", "Vega"])] == [["orion", "vega"]]
 
 
+async def test_a_revision_maps_the_names_its_edges_store(
+    monkeypatch: pytest.MonkeyPatch, projected: list[list[str]]
+) -> None:
+    """The edges keep the names as written; the alias map learns the ones it never saw."""
+    mapped: list[tuple[str, str, list[str]]] = []
+
+    async def resolve(org: str, namespace: str, names: Any, *, ch: Any) -> None:
+        mapped.append((org, namespace, list(names)))
+
+    monkeypatch.setattr(edge_links.entity_resolution, "resolve_entities_for_write", resolve)
+    await edge_links.project_revised_edges(
+        _row(), "Orion ships with Vega", op="memory.update", ch=None, entities=["Orion", "Vega"]
+    )
+    assert mapped == [("o", "n", projected[0])]
+    assert {"orion", "vega"} <= set(projected[0])
+
+
 async def test_a_revision_that_sent_none_pairs_the_kept_entities_and_the_mined_names(
     projected: list[list[str]],
 ) -> None:

@@ -429,7 +429,7 @@ async def candidates_by_point(
         return []
     rows = await ch.query_all(
         f"""
-        SELECT DISTINCT toString(kind) AS kind, key, clen, name FROM {KEYS}
+        SELECT DISTINCT kind, key, clen, name FROM {KEYS}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND ((kind, key, clen) IN {{windowed:Array(Tuple(String, String, UInt16))}}
                OR (kind, key) IN {{plain:Array(Tuple(String, String))}})
@@ -449,19 +449,26 @@ async def candidates_by_point(
 
 
 async def candidates_by_range(
-    ch: _CHClient, *, org: str, namespace: str, like: str, cap: int = RANGE_CAP
+    ch: _CHClient, *, org: str, namespace: str, prefix: str, cap: int = RANGE_CAP
 ) -> list[str]:
-    """The names filed under an `i` key that `like` matches (a fixed prefix, so a
-    primary-key range), the first `cap` in key order."""
+    """The names filed under an `i` key that continues `prefix` with no `/` after it (a
+    fixed prefix, so a primary-key range), the first `cap` in key order."""
+    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT key, clen, name FROM {KEYS}
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND kind = 'i' AND key LIKE {{like:String}}
+          AND kind = 'i' AND key LIKE {{longer:String}} AND key NOT LIKE {{deeper:String}}
         ORDER BY key, clen, name
         LIMIT {{cap:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "like": like, "cap": cap},
+        params={
+            "org": org,
+            "ns": namespace,
+            "longer": f"{escaped}_%",
+            "deeper": f"{escaped}%/%",
+            "cap": cap,
+        },
     )
     return [str(r["name"]) for r in rows]
 

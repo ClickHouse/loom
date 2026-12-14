@@ -367,19 +367,22 @@ async def _keepers_on_the_authority(
     ]
 
 
-async def _bulk_resolve_entities(ch: Any, input: MemoryBulkSetInput) -> None:
-    """Phase 3: map the names the batch's entities and relation ends name that the alias
-    map has never seen, in one namespace-local resolution. The rows store the names as
-    written: the map only keeps reads current."""
+async def _bulk_resolve_entities(
+    ch: Any, edges: MemoryBulkSetInput, triples: MemoryBulkSetInput
+) -> None:
+    """The map leg: map the names the landed entries' edges (`edges`) and relation ends
+    (`triples`) store that the alias map has never seen, in one namespace-local
+    resolution, as a point write maps them beside its edges. An entry the batch refused
+    or skipped maps nothing. The rows store the names as written: the map only keeps
+    reads current."""
     from server.memory.app.entity_resolution import resolve_entities_for_write
 
-    names: list[str] = []
-    for entry in input.entries:
-        names.extend(str(e) for e in (entry.entities or []) if e)
+    names = [str(e) for entry in edges.entries for e in (entry.entities or []) if e]
+    for entry in triples.entries:
         for rel in list(entry.relations or []):
             if isinstance(rel, (list, tuple)) and len(rel) == 3:
                 names.extend([str(rel[0]), str(rel[2])])
-    await resolve_entities_for_write(input.org, input.namespace, names, ch=ch)
+    await resolve_entities_for_write(edges.org, edges.namespace, names, ch=ch)
 
 
 def _bulk_log_skips(state: _BulkWriteState) -> None:
@@ -1378,6 +1381,7 @@ async def _bulk_run_projections(
             "derived_facts",
             lambda: write_derived_facts(p_input, p_results, ch=ch),
         ),
+        lambda: _bulk_resolve_entities(ch, e_input, p_input),
     ]
     if state.entity_types:
         _legs.append(lambda: _write_types(ch, p_input, p_results, state))
@@ -1741,10 +1745,6 @@ async def _bulk_phases(
     identity_dupes = {} if strict_append else await _bulk_identity_dupes(ch, input, keepers)
 
     _bulk_clock.mark("existing_lookup")
-    if not strict_append:
-        await _bulk_resolve_entities(ch, input)
-
-    _bulk_clock.mark("entity_resolution")
     await _bulk_build_rows(input, state, identity_dupes)
     if state.pending:
         # Before the calls it pays for: a vector the coded table cannot take fails the batch.

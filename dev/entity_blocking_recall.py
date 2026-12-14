@@ -73,22 +73,20 @@ class Index:
             for group in groups:
                 cut |= len(group) > PER_KEY
                 found.update(group[:PER_KEY])
-        if like := prefix_range(mention):
-            longer = self._range(like, mention)
+        if prefix := prefix_range(mention):
+            longer = self._range(prefix, mention)
             cut |= len(longer) > RANGE_CAP
             found.update(longer[:RANGE_CAP])
         return found, cut
 
-    def _range(self, like: str, mention: str) -> list[str]:
-        """The names under the `i` keys the fixed-prefix pattern `like` matches."""
-        prefix = like.removesuffix("_%").replace("\\_", "_").replace("\\%", "%")
-        prefix = prefix.replace("\\\\", "\\")
+    def _range(self, prefix: str, mention: str) -> list[str]:
+        """The names under the `i` keys that continue `prefix` with no `/` after it."""
         out: list[str] = []
         at = bisect.bisect_left(self.files, prefix)
         while at < len(self.files) and self.files[at].startswith(prefix):
-            key = self.files[at]
-            if len(key) > len(prefix):
-                out += [n for _c, n in self.by_key[("i", key)] if n != mention]
+            rest = self.files[at][len(prefix) :]
+            if rest and "/" not in rest:
+                out += [n for _c, n in self.by_key[("i", self.files[at])] if n != mention]
             at += 1
         return out
 

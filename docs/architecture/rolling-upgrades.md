@@ -5636,8 +5636,9 @@ full stop covers it.
      `entity_name_keys.delete` step: a namespace erasure leaves the namespace's keys, and
      a user erasure leaves the keys of the names it removes. A completed saga is not run
      again by `loom erasure-re-verify`, so file those erasures again once every process
-     runs N. A rollback leaves the table, which N-1 ignores, and the names N stored as
-     written, which N-1 reads through the identity as N does.
+     runs N: that reaches a namespace's keys, not the keys of the names whose rows N-1
+     already removed. A rollback leaves the table, which N-1 ignores, and the names N
+     stored as written, which N-1 reads through the identity as N does.
 
 ## What checks them
 

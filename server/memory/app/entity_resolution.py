@@ -18,7 +18,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from server.core import namespace_write_marks
 from server.core.background import bounded_gather
@@ -74,7 +74,8 @@ class EntityResolutionDecision:
 
 
 def entity_similarity(a: str, b: str) -> float:
-    """String similarity over canonical and compact forms."""
+    """The score `choose_canonical_candidate` gates on, for one pair of raw names: the
+    oracle the blocking keys and the prefilter are tested against."""
 
     a_canon = canonical_entity_text(a)
     b_canon = canonical_entity_text(b)
@@ -140,8 +141,8 @@ PreparedCandidate = tuple[str, str, int, int]
 
 # --- candidate prefilter -------------------------------------------------------
 # `choose_canonical_candidate` scores a mention against every candidate it is given,
-# each score two `SequenceMatcher` passes, so a long candidate list (a caller that
-# passes thousands of names) costs seconds per mention without the prefilter below.
+# each score two `SequenceMatcher` passes, so a long candidate list (the heads of
+# every stored name a new name's keys hold) costs seconds without the prefilter below.
 # The prefilter is EXACT, not heuristic. `SequenceMatcher.ratio()` is 2*M/T where
 # M is matched characters and T the combined length, so it is bounded above by
 # 2*min(la, lb) / (la + lb). If that bound is below `min_score` the pair cannot
@@ -236,26 +237,14 @@ class PreparedCandidates(list[PreparedCandidate]):
 
 
 def _prepare_candidates(candidates: Iterable[str]) -> PreparedCandidates:
-    """(canonical, compact, len(canonical), len(compact), chars, compact chars)
-    once per resolution, sorted, with the length indexes built.
-
-    Hoisted out of the per-mention loop so `choose_canonical_candidate` does
-    not re-canonicalize, de-duplicate and sort the whole candidate list on
-    every call (a further ~6% of the cost).
-    """
-    return _prepare_canonical_candidates(
-        canonical_entity_text(raw) if raw else "" for raw in candidates
-    )
-
-
-def _prepare_canonical_candidates(candidates: Iterable[str]) -> PreparedCandidates:
-    """Index normalized names without repeating their idempotent normalization."""
+    """Each candidate's (canonical, compact, len(canonical), len(compact)), once per
+    canonical name, sorted, with the length indexes built."""
     prepared: dict[str, PreparedCandidate] = {}
-    for canon in candidates:
-        if not canon or canon in prepared:
-            continue
-        compact = compact_canonical(canon)
-        prepared[canon] = (canon, compact, len(canon), len(compact))
+    for raw in candidates:
+        canon = canonical_entity_text(raw) if raw else ""
+        if canon and canon not in prepared:
+            compact = compact_canonical(canon)
+            prepared[canon] = (canon, compact, len(canon), len(compact))
     return PreparedCandidates(prepared[k] for k in sorted(prepared))
 
 
@@ -336,7 +325,7 @@ def _overlap_upper_bound(chars_a: Counter[str], la: int, chars_b: Counter[str], 
 
 def choose_canonical_candidate(
     mention_text: str,
-    candidates: Sequence[str] | Sequence[PreparedCandidate],
+    candidates: Sequence[str],
     *,
     min_score: float = _MIN_FUZZY_SCORE,
     max_entropy: float = _MAX_NORMALIZED_ENTROPY,
@@ -355,13 +344,7 @@ def choose_canonical_candidate(
     mention = canonical_entity_text(mention_text)
     if not mention:
         return EntityResolutionDecision("", "", 0.0, "empty")
-    prepared: PreparedCandidates
-    if isinstance(candidates, PreparedCandidates):
-        prepared = candidates
-    elif candidates and isinstance(candidates[0], tuple):
-        prepared = PreparedCandidates(cast("Sequence[PreparedCandidate]", candidates))
-    else:
-        prepared = _prepare_candidates(cast("Sequence[str]", candidates))
+    prepared = _prepare_candidates(candidates)
     if any(c[0] == mention for c in prepared):
         return EntityResolutionDecision(mention, mention, 1.0, "exact")
     kind = identifier_kind(mention)
@@ -460,16 +443,18 @@ class _Reads:
     ) -> list[T]:
         return await bounded_gather(_READS_AT_ONCE, (read(p) for p in chunks(sorted(names))))
 
+    async def _merged[V](
+        self, read: Callable[[list[str]], Awaitable[dict[str, V]]], names: Iterable[str]
+    ) -> dict[str, V]:
+        return {k: v for found in await self._parts(read, names) for k, v in found.items()}
+
     async def forward(self, names: Iterable[str]) -> dict[str, MapRow]:
-        out: dict[str, MapRow] = {}
-        for found in await self._parts(
+        return await self._merged(
             lambda part: store.map_rows(
                 self.ch, org=self.org, namespace=self.namespace, names=part
             ),
             names,
-        ):
-            out.update(found)
-        return out
+        )
 
     async def decisions(self, names: Iterable[str], *, sequential: bool) -> list[Decision]:
         with sequential_reads() if sequential else plain_reads():
@@ -482,24 +467,19 @@ class _Reads:
         return [r.decision() for rows in parts for r in rows]
 
     async def members(self, heads: Iterable[str]) -> dict[str, list[str]]:
-        out: dict[str, list[str]] = {}
-        for found, _capped in await self._parts(
-            lambda part: store.members_of(
+        async def read(part: list[str]) -> dict[str, list[str]]:
+            found, _capped = await store.members_of(
                 self.ch, org=self.org, namespace=self.namespace, heads=part
-            ),
-            heads,
-        ):
-            out.update(found)
-        return out
+            )
+            return found
+
+        return await self._merged(read, heads)
 
     async def degree(self, names: Iterable[str]) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for found in await self._parts(
+        return await self._merged(
             lambda part: store.degree(self.ch, org=self.org, namespace=self.namespace, names=part),
             names,
-        ):
-            out.update(found)
-        return out
+        )
 
     async def filed(
         self, wanted: dict[str, list[QueryKey]]
@@ -536,15 +516,15 @@ class _Reads:
         )
         return [row for part in parts for row in part], cut_short
 
-    async def ranges(self, likes: dict[str, str]) -> tuple[dict[str, list[str]], bool]:
+    async def ranges(self, prefixes: dict[str, str]) -> tuple[dict[str, list[str]], bool]:
         """The longer file names each new name's prefix range holds, and whether a range
         held more than one read answers."""
-        names = sorted(likes)
+        names = sorted(prefixes)
         found = await bounded_gather(
             _READS_AT_ONCE,
             (
                 store.candidates_by_range(
-                    self.ch, org=self.org, namespace=self.namespace, like=likes[n]
+                    self.ch, org=self.org, namespace=self.namespace, prefix=prefixes[n]
                 )
                 for n in names
             ),
@@ -591,11 +571,12 @@ async def _joins(reads: _Reads, plain: list[str]) -> dict[str, EntityResolutionD
     """The new names that join a head, and how: the heads of the stored names sharing a
     blocking key with each, less a candidate a `different` cut from its head, a hidden
     head and a head the identifier gate refuses; then a spelling variant's largest
-    star, else `choose_canonical_candidate`."""
+    star, else `choose_canonical_candidate`. Spellings of one name that join no stored
+    head join each other (`_variants_of_each_other`)."""
     wanted = {n: query_keys(n) for n in plain}
-    likes = {n: like for n in plain if (like := prefix_range(n))}
+    prefixes = {n: prefix for n in plain if (prefix := prefix_range(n))}
     (filed, keys_cut), (longer, ranges_cut), fresh = await asyncio.gather(
-        reads.filed(wanted), reads.ranges(likes), _in_window(reads)
+        reads.filed(wanted), reads.ranges(prefixes), _in_window(reads)
     )
     if keys_cut or ranges_cut:
         # The cut is in key order, the same on every replica: what was read is judged.
@@ -617,6 +598,25 @@ async def _joins(reads: _Reads, plain: list[str]) -> dict[str, EntityResolutionD
         decision = await _decide(reads, n, joinable)
         if decision.canonical_text != n:
             out[n] = decision
+    out.update(_variants_of_each_other([n for n in plain if n not in out]))
+    return out
+
+
+def _variants_of_each_other(selves: list[str]) -> dict[str, EntityResolutionDecision]:
+    """The joins among `selves`, the sorted new names that joined no stored head: each
+    one that is no identifier joins the smallest spelling variant of it among them that
+    the identifier gate allows, as it would had that one been written first."""
+    heads: dict[str, list[str]] = {}
+    out: dict[str, EntityResolutionDecision] = {}
+    for n in selves:
+        if identifier_kind(n):
+            continue
+        variants = heads.setdefault(compact_canonical(n), [])
+        head = next((h for h in variants if not identifier_mismatch(n, h)), None)
+        if head is None:
+            variants.append(n)
+        else:
+            out[n] = EntityResolutionDecision(n, head, 1.0, "variant")
     return out
 
 

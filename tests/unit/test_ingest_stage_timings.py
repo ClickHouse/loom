@@ -124,7 +124,6 @@ async def test_bulk_tail_legs_overlap_and_phases_are_named(monkeypatch: pytest.M
     assert _overlap(spans.spans["entity_edges"], spans.spans["derived_facts"])
     for phase in (
         "existing_lookup",
-        "entity_resolution",
         "prepare",
         "embed",
         "verdicts",
@@ -260,6 +259,41 @@ async def test_entity_texts_ride_the_value_embedding_batch(monkeypatch: pytest.M
     ev = [rows for table, rows in ch.inserts if table == "loom.entity_vectors"]
     assert ev and ev[0][0]["entity_embedding"] == [0.1, 0.2, 0.3]
     assert {r["entity_text"].lower() for r in ev[0]} >= {"lisbon"}
+
+
+@pytest.mark.asyncio
+async def test_the_map_leg_maps_only_the_names_of_entries_that_landed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A refused entry's names never reach the alias map: no erasure could find them there.
+    from server.memory.app.blacklist_guard import BlacklistPattern
+
+    _wire(monkeypatch, _Spans())
+    mapped: list[list[str]] = []
+
+    async def _resolve(org: str, namespace: str, names: Any, *, ch: Any) -> None:
+        mapped.append(list(names))
+
+    async def _refuse_nightjar(*, value: str, **_: Any) -> BlacklistPattern | None:
+        if "nightjar" not in value.lower():
+            return None
+        return BlacklistPattern("p1", "test", "ns", "nightjar", "substring", "namespace", "")
+
+    monkeypatch.setattr("server.memory.app.entity_resolution.resolve_entities_for_write", _resolve)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.find_match", _refuse_nightjar)
+    batch = _input()
+    batch.entries.append(
+        _BulkSetEntry(
+            memory_key="codename",
+            value="the launch is called Nightjar",
+            memory_type="semantic",
+            entities=["Project Nightjar"],
+            relations=[("launch", "called", "Project Nightjar")],
+        )
+    )
+    out = await mx.handle_memory_bulk_set(batch)
+    assert out.skipped_blacklisted == ["codename"]
+    assert mapped == [["Lisbon", "user", "Lisbon"]]
 
 
 @pytest.mark.asyncio

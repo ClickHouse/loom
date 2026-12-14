@@ -139,9 +139,8 @@ def _mutations(word: str) -> list[str]:
 def test_prefilter_preserves_every_decision(candidate: str) -> None:
     """Each real-shaped candidate, plus typos/truncations/separator variants of
     it, must resolve identically with and without the prefilter."""
-    prepared = _prepare_candidates(CANDIDATES)
     for mention in _mutations(candidate):
-        got = choose_canonical_candidate(mention, prepared)
+        got = choose_canonical_candidate(mention, CANDIDATES)
         want = _reference(mention, CANDIDATES)
         assert (got.canonical_text, got.strategy) == (
             want.canonical_text,
@@ -154,9 +153,8 @@ def test_prefilter_preserves_decisions_on_random_strings() -> None:
     rng = random.Random(4242)
     alphabet = "abcdefghijklmnopqrstuvwxyz _-"
     pool = ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 24))) for _ in range(150)]
-    prepared = _prepare_candidates(CANDIDATES)
     for mention in pool:
-        got = choose_canonical_candidate(mention, prepared)
+        got = choose_canonical_candidate(mention, CANDIDATES)
         want = _reference(mention, CANDIDATES)
         assert (got.canonical_text, got.strategy) == (
             want.canonical_text,
@@ -184,7 +182,6 @@ def test_a_runner_up_below_min_score_still_closes_the_gap(
     want = EntityResolutionDecision(mention, mention, 1.0, "self")
     assert _reference(mention, candidates) == want
     assert choose_canonical_candidate(mention, candidates) == want
-    assert choose_canonical_candidate(mention, _prepare_candidates(candidates)) == want
 
 
 def test_prefilter_preserves_decisions_on_edited_variants() -> None:
@@ -309,16 +306,8 @@ def test_prepare_candidates_dedupes_and_normalises() -> None:
 
 
 def test_exact_match_still_short_circuits() -> None:
-    prepared = _prepare_candidates(CANDIDATES)
-    got = choose_canonical_candidate("ClickHouse Cloud", prepared)
+    got = choose_canonical_candidate("ClickHouse Cloud", CANDIDATES)
     assert (got.canonical_text, got.strategy) == ("clickhouse cloud", "exact")
-
-
-def test_plain_string_list_still_accepted() -> None:
-    """The public signature must keep working — callers outside the hot path pass
-    a list of strings."""
-    got = choose_canonical_candidate("clickhouse", CANDIDATES)
-    assert got.strategy == "exact"
 
 
 def test_prefilter_is_substantially_cheaper() -> None:
@@ -390,9 +379,8 @@ def test_overlap_bound_preserves_decisions_on_near_anagrams() -> None:
         "view materialized",
         "materialised view",
     ]
-    prepared = _prepare_candidates(CANDIDATES + pool)
     for mention in pool + _mutations("clickhouse cloud") + _mutations("materialized view"):
-        got = choose_canonical_candidate(mention, prepared)
+        got = choose_canonical_candidate(mention, CANDIDATES + pool)
         want = _reference(mention, CANDIDATES + pool)
         assert (got.canonical_text, got.strategy) == (want.canonical_text, want.strategy), mention
 
@@ -508,10 +496,9 @@ def test_blocking_is_substantially_cheaper_than_the_scan() -> None:
         }
     )[:3000]
     mentions = [" ".join(rng.choice(vocab) for _ in range(2)) + f" zz{i}" for i in range(10)]
-    prepared = _prepare_candidates(many)
     t0 = time.perf_counter()
     for m in mentions:
-        choose_canonical_candidate(m, prepared)
+        choose_canonical_candidate(m, many)
     blocked = time.perf_counter() - t0
     t0 = time.perf_counter()
     for m in mentions:

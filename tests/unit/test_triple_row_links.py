@@ -1016,3 +1016,35 @@ def test_a_link_built_without_its_rows_key_is_refused() -> None:
         projections.edge_row_link("o", "n", "m", "h", ("a", "b"))  # type: ignore[call-arg]
     with pytest.raises(TypeError):
         projections.triple_row_link("o", "n", "m", "h", ("s", "r", "o"))  # type: ignore[call-arg]
+
+
+async def test_a_point_write_maps_the_ends_of_the_relations_it_states(monkeypatch) -> None:
+    # The triples keep the names as written; the alias map learns the ones it never saw.
+    from server.memory.app import triple_projections
+
+    mapped: list = []
+
+    async def resolve(org, namespace, names, *, ch):
+        mapped.append((org, namespace, list(names)))
+
+    async def write(*_args, **_kwargs):
+        pass
+
+    monkeypatch.setattr(triple_projections.entity_resolution, "resolve_entities_for_write", resolve)
+    monkeypatch.setattr(triple_projections, "write_entity_triples", write)
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "home",
+        "memory_id": "m1",
+        "version": 1,
+        "confidence": 1.0,
+    }
+    relations = [("user", "live_in", "rome"), ("rome", "capital_of", "italy")]
+    await triple_projections._write_stated_relations(
+        row, "I live in Rome", relations, op="memory.set", ch=None
+    )
+    assert mapped == [("o", "n", ["user", "rome", "rome", "italy"])]

@@ -740,10 +740,8 @@ fails the job, so the rebuild starts again from its snapshot.
 - **Stated relations.** Wave 3 keeps the relations a write states (`memory.set`'s
   `relations`, a `memory.bulk_set` entry's, and the facet triples of files, concepts and
   topics) in a typed `revision_relations (org, namespace, seq, ord)` table:
-  - one row per stated relation, its subject, relation and object as plain columns, both
-    as written and as entity resolution resolved them
-    (`server/memory/app/entity_resolution.py`), so a rebuild in revision order is
-    deterministic, with a hash index where a lookup by triple needs one;
+  - one row per stated relation, its subject, relation and object as written, as plain
+    columns, with a hash index where a lookup by triple needs one;
   - kept as long as the revision's metadata and cascading with it, with a census row
     (`pg:loom.revision_relations`, owned by `pg_memory.delete`), reached by erasure;
   - reached by redaction too, which also scrubs or retires the revision's triples in

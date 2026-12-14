@@ -191,8 +191,7 @@ def _frozen_raw_entity_decision(
     return owner.EntityResolutionDecision(mention, mention, 1.0, "self")
 
 
-@pytest.mark.parametrize("shape", ["prepared", "tuples", "raw"])
-def test_prepared_scoring_reuses_pair_surfaces_and_preserves_ratio_order(monkeypatch, shape):
+def test_prepared_scoring_reuses_pair_surfaces_and_preserves_ratio_order(monkeypatch):
     from difflib import SequenceMatcher
 
     from server.memory.app import entity_resolution as owner
@@ -203,7 +202,6 @@ def test_prepared_scoring_reuses_pair_surfaces_and_preserves_ratio_order(monkeyp
     assert all(len(candidate) == 4 for candidate in prepared)
     expected = _frozen_raw_entity_decision("Northwind AI", raw)
     assert expected == owner.EntityResolutionDecision("northwind ai", "northwind ai", 1.0, "self")
-    candidates = raw if shape == "raw" else list(prepared) if shape == "tuples" else prepared
     normalize = owner.canonical_entity_text
     normalizations, ratios = [], []
 
@@ -217,19 +215,18 @@ def test_prepared_scoring_reuses_pair_surfaces_and_preserves_ratio_order(monkeyp
 
     monkeypatch.setattr(owner, "canonical_entity_text", counted_normalize)
     monkeypatch.setattr(owner, "SequenceMatcher", observed_ratio)
-    assert owner.choose_canonical_candidate("Northwind AI", candidates) == expected
+    assert owner.choose_canonical_candidate("Northwind AI", raw) == expected
     # Both compact-equal candidates must still be scored, in stable canonical order.
     assert ratios == [
         surface
         for canonical, compact, _length, _compact_length in prepared
         for surface in (("northwind ai", canonical), ("northwindai", compact))
     ]
-    # Mention parsing and raw candidate preparation remain unchanged; scoring must not
-    # normalize either already prepared surface again.
-    assert normalizations == ["Northwind AI", *(raw if shape == "raw" else [])]
+    # The mention and each candidate are normalized once; scoring must not normalize
+    # either prepared surface again.
+    assert normalizations == ["Northwind AI", *raw]
 
 
-@pytest.mark.parametrize("shape", ["prepared", "tuples", "raw"])
 @pytest.mark.parametrize(
     ("mention", "raw"),
     [
@@ -244,12 +241,10 @@ def test_prepared_scoring_reuses_pair_surfaces_and_preserves_ratio_order(monkeyp
         ("novel entity", []),
     ],
 )
-def test_prepared_decision_matches_independent_raw_scorer(shape, mention, raw):
+def test_prepared_decision_matches_independent_raw_scorer(mention, raw):
     from server.memory.app import entity_resolution as owner
 
-    prepared = owner._prepare_candidates(raw)
-    candidates = raw if shape == "raw" else list(prepared) if shape == "tuples" else prepared
-    assert owner.choose_canonical_candidate(mention, candidates) == _frozen_raw_entity_decision(
+    assert owner.choose_canonical_candidate(mention, raw) == _frozen_raw_entity_decision(
         mention, raw
     )
 
@@ -278,7 +273,6 @@ def test_generic_similarity_keeps_raw_normalization_contract(monkeypatch, left, 
     assert calls == [left, right]
 
 
-@pytest.mark.parametrize("shape", ["prepared", "tuples", "raw"])
 @pytest.mark.parametrize(
     ("mention", "suffixes"),
     [
@@ -286,7 +280,7 @@ def test_generic_similarity_keeps_raw_normalization_contract(monkeypatch, left, 
         ("hijk", ["hij", "hik", "hjk"]),
     ],
 )
-def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, shape, mention, suffixes):
+def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, mention, suffixes):
     from server.memory.app import entity_resolution as owner
 
     prefix = "gate-95e31a07d4c84b62a90f65de28c713bf-2-"
@@ -295,7 +289,6 @@ def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, shape, me
     expected = _frozen_raw_entity_decision(mention, raw)
     assert expected == owner.EntityResolutionDecision(mention, mention, 1.0, "self")
     prepared = owner._prepare_candidates(raw)
-    candidates = raw if shape == "raw" else list(prepared) if shape == "tuples" else prepared
     score_pair = owner._prepared_similarity
     pairs = []
 
@@ -304,7 +297,7 @@ def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, shape, me
         return score_pair(left, right, compact_left, compact_right)
 
     monkeypatch.setattr(owner, "_prepared_similarity", observed_score)
-    assert owner.choose_canonical_candidate(mention, candidates) == expected
+    assert owner.choose_canonical_candidate(mention, raw) == expected
     # Two exact scores already make the winner gap impossible, even for a later score of one.
     assert pairs == [(mention, candidate[0]) for candidate in prepared[:2]]
 
@@ -327,8 +320,7 @@ def test_ambiguous_gap_bound_keeps_smaller_or_unordered_gap_scoring(monkeypatch,
 
     monkeypatch.setattr(owner, "_prepared_similarity", observed_score)
     assert (
-        owner.choose_canonical_candidate(mention, prepared, min_gap=min_gap, max_entropy=1.0)
-        == expected
+        owner.choose_canonical_candidate(mention, raw, min_gap=min_gap, max_entropy=1.0) == expected
     )
     # Equality still admits a winner; zero, negative and NaN gaps cannot prove rejection.
     assert pairs == [(mention, candidate[0]) for candidate in prepared]
@@ -374,8 +366,7 @@ def test_gap_bound_leaves_room_for_later_perfect_candidate(monkeypatch, gap):
 
     monkeypatch.setattr(owner, "_prepared_similarity", observed_score)
     assert (
-        owner.choose_canonical_candidate(mention, prepared, min_gap=min_gap, max_entropy=1.0)
-        == expected
+        owner.choose_canonical_candidate(mention, raw, min_gap=min_gap, max_entropy=1.0) == expected
     )
     if gap != "above":
         assert pairs == [(mention, candidate) for candidate in raw]

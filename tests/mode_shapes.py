@@ -129,7 +129,6 @@ _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
-_ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -176,7 +175,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
-    *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
     # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
@@ -224,11 +222,12 @@ P_ALLOWED: tuple[Allowed, ...] = (
 )
 
 P_KEPT: tuple[Kept, ...] = (
-    # A name the map has never seen: the decisions naming it and its candidates, and the
-    # namespace's identity key, which says whether to read them sequentially.
+    # The map rows and decisions of the names a write stores and of a new name's
+    # candidates, and the namespace's identity key, which says whether to read the
+    # candidates' decisions sequentially.
     *_kept(
         (*_SET, _PROPOSED, *_UPDATE),
-        ["final:entity_decisions", "keeper:namespace_write_keys"],
+        ["final:entity_canonical_map", "final:entity_decisions", "keeper:namespace_write_keys"],
         _IDENTITY,
     ),
     # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.

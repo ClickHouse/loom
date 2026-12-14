@@ -104,8 +104,11 @@ def test_every_one_edit_pair_the_fuzzy_gate_passes_shares_a_key() -> None:
     ("new", "stored"),
     [
         ("Northwind AI", "northwind-ai"),  # one compact form
-        ("server/x.py:9", "a/server/x.py"),  # the file under a longer root
-        ("a/server/x.py", "server/x.py"),  # the longer root finds the shorter
+        ("server/x.py:9", "a/server/x.py"),  # a line of the file under a diff prefix
+        ("a/server/x.py", "server/x.py"),  # the file under a diff prefix finds it
+        ("components/x.tsx", "src/components/x.tsx"),  # the file under a longer root
+        ("src/components/x.tsx", "components/x.tsx"),  # the longer root finds the shorter
+        ("src/app/utils", "app/utils"),  # a shorter root that is no file, by its name
         ("src/app/x.py:470", "src/app/x.py"),  # a line of the file
         ("payments-error", "paymentserror"),  # error names apart only in separators
         ("server/memory/app/entity_resolution.py", "server/memory/app/entity_res"),  # a cut
@@ -116,11 +119,12 @@ def test_a_new_name_finds_another_spelling_of_itself(new: str, stored: str) -> N
 
 
 def test_a_cut_file_name_reads_the_longer_files_by_range() -> None:
-    assert prefix_range("server/memory/app/entity_res") == "file:server/memory/app/entity\\_res_%"
-    assert prefix_range("a/b%c") == "file:a/b\\%c_%"
-    # A whole file name, and a name with no path, continue no file.
+    assert prefix_range("server/memory/app/entity_res") == "file:server/memory/app/entity_res"
+    assert prefix_range("a/src/app/entity_res") == "file:src/app/entity_res"
+    # A whole file name, a name with no path and a URL continue no file.
     assert prefix_range("src/app/x.py") is None
     assert prefix_range("billing") is None
+    assert prefix_range("https://example.com/docs") is None
 
 
 def test_token_keys_are_the_name_then_each_part() -> None:

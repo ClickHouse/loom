@@ -20,6 +20,16 @@ NOW = datetime(2026, 2, 3, 4, 5, 6)
 DECIDED = datetime(2026, 1, 2, 3, 4, 5)
 
 
+def _like(pattern: str) -> re.Pattern[str]:
+    """A `LIKE` pattern as a regular expression: `_` one character, `%` any run, and a
+    character after `\\` itself."""
+    wildcards = {"_": ".", "%": ".*"}
+    return re.compile(
+        "".join(wildcards.get(t) or re.escape(t[-1]) for t in re.findall(r"\\.|.", pattern, re.S)),
+        re.S,
+    )
+
+
 class TablesCH:
     """The map, key, decision and degree tables of one namespace, held in memory and
     answering the statements the resolver makes."""
@@ -95,13 +105,11 @@ class TablesCH:
         if "loom.entity_degree" in sql:
             return [{"entity": n, "n": self.degree[n]} for n in p["names"] if n in self.degree]
         if "LIKE" in sql:
-            like = re.compile(
-                re.escape(p["like"]).replace("_", ".").replace("%", ".*").replace(r"\\\.", "_")
-            )
+            longer, deeper = _like(p["longer"]), _like(p["deeper"])
             return [
                 {"key": key, "clen": clen, "name": name}
                 for kind, key, clen, name in sorted(self.keys)
-                if kind == "i" and like.fullmatch(key)
+                if kind == "i" and longer.fullmatch(key) and not deeper.fullmatch(key)
             ][: p["cap"]]
         if "loom.entity_name_keys" in sql:
             windowed, plain = set(p["windowed"]), set(p["plain"])
@@ -191,10 +199,40 @@ async def test_one_edit_on_a_long_name_joins_by_score() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_line_of_a_file_joins_the_file_under_a_longer_root() -> None:
+async def test_two_new_spellings_in_one_write_join_each_other() -> None:
+    ch = TablesCH()
+    assert await _resolve(ch, "Northwind AI", "northwind-ai") == {
+        "northwind ai": ("northwind ai", "self"),
+        "northwind-ai": ("northwind ai", "variant"),
+    }
+    # The identifier gate still keeps different digit runs apart.
+    assert await _resolve(TablesCH(), "shard-1-2", "shard 12") == {
+        "shard 12": ("shard 12", "self"),
+        "shard-1-2": ("shard-1-2", "self"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_line_of_a_file_joins_the_file_under_a_diff_prefix() -> None:
     ch = TablesCH()
     ch.store("a/server/x.py")
     assert await _resolve(ch, "server/x.py:9") == {"server/x.py:9": ("a/server/x.py", "fuzzy")}
+
+
+@pytest.mark.asyncio
+async def test_a_cut_file_name_joins_the_file_it_continues_through_the_range() -> None:
+    # No key of the cut name is filed for the file; only the prefix range finds it. The
+    # deeper file is no candidate: the identifier gate refuses a `/` past the cut.
+    ch = TablesCH()
+    ch.store("server/memory/app/entity_resolution.py")
+    ch.store("server/memory/app/entity_resolution/x.py")
+    assert await _resolve(ch, "server/memory/app/entity_resolution") == {
+        "server/memory/app/entity_resolution": (
+            "server/memory/app/entity_resolution.py",
+            "fuzzy",
+        )
+    }
+    assert any("LIKE" in sql for sql, _ in ch.reads)
 
 
 @pytest.mark.asyncio
