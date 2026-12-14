@@ -8,10 +8,11 @@ connection. A sign-in on an org host names its org (`platform_org`): under
 
 Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a sign-in
 names (`platform_org`), never in oidc_jit_org, and only on an admission: the email owns the
-org (the router's email-to-org index answers `check`), a personal org where no account was
-ever made, so its loom.namespaces holds no row, active or not, and its account also gets the
-org's admin row; or a live grant of the org is stored under the email (an invitation). A
-refused email's row of the index is removed: it only sent the sign-in to the wrong org."""
+org (the router's email-to-org index answers `check`), a personal org in which no account
+was ever made, so its loom.namespaces holds no row, active or not; the owner's new account
+also gets the org's admin row. An invitation admits too: a live grant of the org stored
+under the email. A refused email's row of the index is removed: it only sent the sign-in to
+the wrong org."""
 
 from __future__ import annotations
 
@@ -266,7 +267,6 @@ async def _provision_jit(
     # On a cell, an account is written only in an org it holds (recorded, or 503 for a
     # configured org not placed yet).
     from server.auth import tenancy
-    from server.auth.org_claims import ungrant
     from server.core import org_admins
 
     write_deadline.start()  # before the check that admits the org
@@ -288,13 +288,9 @@ async def _provision_jit(
             index_role="owner" if owner else "member",
         )
     except Exception:
-        # Revoked only when the account did not land: one that did (its owner grant failed,
-        # or its write raised after landing) keeps the row, and its next sign-in writes the
-        # grant (`finish_unfinished_account`). A failed read leaves the row live, which no
-        # new account takes (`free_name`).
-        if owner and not is_their_account(await registry_row(org, name), ident):
-            await ungrant(org, name)
-        raise
+        if owner:
+            await _ungrant_unless_landed(org, name, ident)
+        raise  # the account write's error
     await audit.emit(
         "auth.jit_provisioned",
         org=org,
@@ -305,6 +301,24 @@ async def _provision_jit(
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
     return await _resolve_as_written(ident, connection_org, platform_org)
+
+
+async def _ungrant_unless_landed(org: str, name: str, ident: str) -> None:
+    """After an owner's account write failed: revoke the admin row it granted only when the
+    account did not land. One that did (its owner grant failed, or its write raised after
+    landing) keeps the row, and its next sign-in writes the grant
+    (`finish_unfinished_account`). A read that fails keeps the row too, logged and audited
+    as a revoke that fails is (`org_claims.ungrant`); no new account takes its name
+    (`free_name`)."""
+    from server.auth import org_claims
+
+    try:
+        row = await registry_row(org, name)
+    except Exception as e:  # noqa: BLE001 — best effort: the account write's failure answers
+        await org_claims.left_live(org, name, e)
+        return
+    if not is_their_account(row, ident):
+        await org_claims.ungrant(org, name)
 
 
 async def _admission(org: str, ident: str) -> str:

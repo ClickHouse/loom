@@ -550,15 +550,17 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   router answers it, but makes no org: with no row there it resolves the accounts of that
   cell's orgs, as under `fixed`.
 - **Admission.** A member or invited row only routes. The org host makes an account only for
-  the owner of a personal org (the router's `check`) where no account was ever made, so its
-  `loom.namespaces` holds no row, active or not, who also becomes its admin; or for an email
-  a live grant of the org is stored under, in any case, as an invitation under the OIDC
-  provider is. A release and a delete keep the account's row, so an owner row admits only
-  the org's first account. The owner's admin row is written before the account and revoked
-  only when the account did not land: one that landed without its owner grant keeps it, and
-  its next sign-in writes the grant. A sign-in nothing admits removes its row, so a stale
-  row misroutes once. An org's own sign-in connection provisions anyone it admits, with no
-  index admission.
+  the owner of a personal org (the router's `check`) in which no account was ever made, so
+  its `loom.namespaces` holds no row, active or not; that account also becomes the org's
+  admin. It also makes one for an email a live grant of the org is stored under, in any
+  case, as an invitation under the OIDC provider is. A release and a delete keep the
+  account's row, so an owner row admits only the org's first account. The owner's admin row
+  is written before the account and revoked only when the account did not land: one that
+  landed without its owner grant keeps it, and its next sign-in writes the grant. A read
+  that cannot tell keeps the row and writes `auth.org_owner_ungrant_failed` naming it, as a
+  revoke that fails does. A sign-in nothing admits removes its row, so a stale row misroutes
+  once. An org's own sign-in connection provisions anyone it admits, with no index
+  admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where

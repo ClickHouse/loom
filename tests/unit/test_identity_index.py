@@ -362,12 +362,11 @@ async def test_an_owners_failed_account_write_revokes_its_admin_row(
     assert personal_jit["revoked"] == personal_jit["granted"] != []
 
 
-@pytest.mark.parametrize("read_fails", [False, True])
 async def test_an_owners_account_that_landed_keeps_its_admin_row(
-    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any], read_fails: bool
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
 ) -> None:
     """The account row landed and its owner grant failed: the next sign-in writes the grant,
-    so the admin row stays. A read that cannot tell leaves it too."""
+    so the admin row stays."""
     _admits(monkeypatch, owner=True, held=False, granted=False)
     landed: dict[str, dict[str, Any]] = {}
 
@@ -376,8 +375,6 @@ async def test_an_owners_account_that_landed_keeps_its_admin_row(
         raise BackendUnavailableError("the owner grant")
 
     async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
-        if landed and read_fails:
-            raise BackendUnavailableError("the read")
         return landed.get(namespace)
 
     monkeypatch.setattr(self_signup, "provision_account", provision)
@@ -385,6 +382,53 @@ async def test_an_owners_account_that_landed_keeps_its_admin_row(
     with pytest.raises(login.SignInUnavailable):
         await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
     assert personal_jit["granted"] != [] and personal_jit["revoked"] == []
+
+
+async def test_a_failed_read_after_an_owners_failed_write_keeps_and_names_its_admin_row(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    """The account did not land, and the read after it failed too (ClickHouse down, the
+    admin rows in Postgres): the admin row stays, `auth.org_owner_ungrant_failed` names it,
+    and the sign-in fails with the write's error, not the read's."""
+    from server.observability import audit
+
+    _admits(monkeypatch, owner=True, held=False, granted=False)
+    written: list[str] = []
+    events: list[tuple[str, dict[str, Any]]] = []
+    write_failed = BackendUnavailableError("the account write")
+
+    async def provision(**kw: Any) -> None:
+        written.append(kw["namespace"])
+        raise write_failed
+
+    async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+        if written:
+            raise BackendUnavailableError("the read")
+        return None
+
+    async def emit(event: str, **kw: Any) -> str:
+        events.append((event, kw))
+        return ""
+
+    monkeypatch.setattr(self_signup, "provision_account", provision)
+    monkeypatch.setattr(jit, "registry_row", registry_row)
+    monkeypatch.setattr(audit, "emit", emit)
+    with pytest.raises(login.SignInUnavailable) as failed:
+        await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
+    assert failed.value.__cause__ is write_failed
+    [(org, name)] = personal_jit["granted"]
+    assert personal_jit["revoked"] == []
+    assert events == [
+        (
+            "auth.org_owner_ungrant_failed",
+            {
+                "org": org,
+                "namespace": name,
+                "actor": name,
+                "subject": {"org": org, "namespace": name},
+            },
+        )
+    ]
 
 
 async def test_under_fixed_an_org_hosts_sign_in_makes_an_account_only_in_the_jit_org(

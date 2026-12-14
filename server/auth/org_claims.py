@@ -660,19 +660,25 @@ async def ungrant(org: str, subject: str) -> None:
     leaves the row live: no account can take its name (JIT walks past it, every other
     account creator refuses it), and `auth.org_owner_ungrant_failed` names it for
     `remove_org_admin`."""
-    from server.observability import audit
-
     try:
         await org_admins.revoke(org, subject)
     except Exception as e:  # noqa: BLE001 — best effort: the account write's failure answers
-        log.error("owner of %r: the admin row of %r is left live: %s", org, subject, e)
-        await audit.emit(
-            "auth.org_owner_ungrant_failed",
-            org=org,
-            namespace=subject,
-            actor=subject,
-            subject={"org": org, "namespace": subject},
-        )
+        await left_live(org, subject, e)
+
+
+async def left_live(org: str, subject: str, cause: Exception) -> None:
+    """Log and audit the admin row of `subject` that a failed account write left live, so a
+    platform admin can remove it with `remove_org_admin`."""
+    from server.observability import audit
+
+    log.error("owner of %r: the admin row of %r is left live: %s", org, subject, cause)
+    await audit.emit(
+        "auth.org_owner_ungrant_failed",
+        org=org,
+        namespace=subject,
+        actor=subject,
+        subject={"org": org, "namespace": subject},
+    )
 
 
 async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Response:
