@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { listCorrections, type CorrectionRow } from "../../api/corrections";
 import { getKnowledge } from "../../api/knowledge";
 import {
   addEvidence,
@@ -20,13 +21,17 @@ import { axeViolations } from "../../test/axe";
 import { ReportDrawer } from "./ReportDrawer";
 import { ReportsPanel } from "./Reports";
 
-vi.mock("../../api/reports", () => ({
+// The real module under the mocked calls: the forms read the op's bounds from it.
+vi.mock("../../api/reports", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/reports")>()),
   listReports: vi.fn(),
   getReport: vi.fn(),
   submitReport: vi.fn(),
   updateReport: vi.fn(),
   addEvidence: vi.fn(),
 }));
+// The opened report lists its corrections: none, unless a case says otherwise.
+vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
@@ -55,6 +60,9 @@ const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
 const WRITING = "Wait for the change that is being made.";
 const RUN_PREFIX = "Enter the id with or without the run: prefix.";
 const GAP_PREFIX = "Enter the id with or without the gap: prefix.";
+const REFLECTION_PREFIX = "Enter the id with or without the reflection: prefix.";
+const DISMISS_LEAVES_OPEN = "A correction is open on this report. Dismissing the report does not close it.";
+const RESOLVE_LEAVES_OPEN = "A correction is open on this report. Resolving the report does not close it.";
 const MAINTAINER = ["Take", "Release", "Ask for evidence", "Resolve", "Dismiss", "Reopen", "Link a related report"];
 /** The version `memory.get` serves for the reported row: newer than the reported one. */
 const SERVED = "1765000600000000457";
@@ -97,6 +105,22 @@ const report = (id: string, over: Partial<ReportDetail> = {}): ReportDetail => (
   target_session_id: "s-1",
   ...over,
 });
+
+/** One correction opened on the report, as the list serves it. */
+const correction = (over: Partial<CorrectionRow> = {}): CorrectionRow => ({
+  correction_id: "cor-0123456789abcdef0123-01",
+  state: "open",
+  opened_by: "host@example.com",
+  attempt: 1,
+  opened_at: "2026-11-03T10:00:00Z",
+  updated_at: "2026-11-03T11:00:00Z",
+  ...over,
+});
+/** The status region that says `text`, if one does. */
+const statusLine = (dialog: HTMLElement, text: string) =>
+  within(dialog)
+    .queryAllByRole("status")
+    .find((el) => el.textContent?.includes(text));
 
 /** The reports the server holds, by id: a read answers one, and a test changes one to stand
  *  for a write, its own or another person's. */
@@ -160,6 +184,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   for (const call of [listReports, getReport, updateReport, addEvidence, toast, getMemory, getKnowledge])
     vi.mocked(call).mockReset();
+  vi.mocked(listCorrections).mockReset();
+  vi.mocked(listCorrections).mockResolvedValue({ items: [] });
   // The row a report of these tests is about, as `memory.get` answers it.
   vi.mocked(getMemory).mockResolvedValue({
     found: true,
@@ -348,7 +374,8 @@ describe("acting on an opened report", () => {
   });
 
   // Fails when the control depends on anything but `filed_by_me` and the state: a name that
-  // matches the caller's, an administrator's role, or a state that does not wait for evidence.
+  // matches the caller's, an administrator's role, a report that is resolved or dismissed,
+  // or an open report the reporter is not offered it on.
   it.each<[string, Partial<ReportDetail>, boolean]>([
     ["the reporter of a report that waits for evidence", { state: "needs_evidence", filed_by_me: true }, true],
     ["another person's report that waits", { state: "needs_evidence", filed_by_me: false }, false],
@@ -358,8 +385,10 @@ describe("acting on an opened report", () => {
       false,
     ],
     ["a server that does not say", { state: "needs_evidence", filed_by_me: undefined }, false],
-    ["the reporter's open report", { state: "open", filed_by_me: true }, false],
-    ["the reporter's taken report", { state: "taken", filed_by_me: true }, false],
+    ["the reporter's open report", { state: "open", filed_by_me: true }, true],
+    ["the reporter's taken report", { state: "taken", filed_by_me: true }, true],
+    ["an open report the server does not say the caller filed", { state: "open", filed_by_me: undefined }, false],
+    ["the reporter's resolved report", { state: "resolved", filed_by_me: true }, false],
     ["the reporter's dismissed report", { state: "dismissed", filed_by_me: true }, false],
   ])("offers Add evidence to the reporter only: %s", async (_case, over, shown) => {
     const dialog = await open(over);
@@ -419,14 +448,82 @@ describe("acting on an opened report", () => {
     await waitFor(() => expect(vi.mocked(addEvidence).mock.calls).toEqual([[SCOPE, "rep-1", ["gap:g-12"]]]));
   });
 
+  // Fails when an administrator is not offered the reflection kind, when its field keeps
+  // another kind's label or hint, or when the id is sent under another prefix or with its
+  // prefix twice.
+  it("offers a reflection reference to an administrator", async () => {
+    const dialog = await open({ state: "open", filed_by_me: true });
+    await userEvent.click(button(dialog, "Add evidence"));
+    const kinds = within(dialog).getByRole("radiogroup", { name: "Reference" });
+    expect(within(kinds).getAllByRole("radio")).toHaveLength(3);
+    await userEvent.click(within(kinds).getByRole("radio", { name: "Reflection" }));
+    expect(within(dialog).queryByRole("textbox", { name: "Run id" })).toBeNull();
+    const field = within(dialog).getByRole("textbox", { name: "Reflection id" });
+    expect(field).toHaveAccessibleDescription(REFLECTION_PREFIX);
+    await userEvent.type(field, "reflection:r-7");
+    await userEvent.click(button(dialog, "Send evidence"));
+    await waitFor(() => expect(vi.mocked(addEvidence).mock.calls).toEqual([[SCOPE, "rep-1", ["reflection:r-7"]]]));
+  });
+
+  // Fails when the dismiss form or the resolve dialog does not say that an open correction
+  // stays open, says it as an alert, or says it of a correction that is not open, of a read
+  // that failed or of a report with none.
+  it("warns in the dismiss form and the resolve dialog while a correction is open", async () => {
+    vi.mocked(listCorrections).mockResolvedValue({ items: [correction()] });
+    const dialog = await open();
+    await within(dialog).findByRole("link", { name: "Open correction cor-0123456789abcdef0123-01" });
+    await userEvent.click(button(dialog, "Dismiss"));
+    expect(statusLine(dialog, DISMISS_LEAVES_OPEN)).toBeVisible();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await userEvent.click(button(dialog, "Resolve"));
+    const resolve = await screen.findByRole("dialog", { name: "Resolve this report" });
+    expect(statusLine(resolve, RESOLVE_LEAVES_OPEN)).toBeVisible();
+    expect(within(resolve).queryByRole("alert")).toBeNull();
+    cleanup();
+
+    const quiet: [() => void, string][] = [
+      [
+        () =>
+          vi.mocked(listCorrections).mockResolvedValue({
+            items: [correction({ state: "closed", result: "awaiting_review", plan_state: "awaiting_review" })],
+          }),
+        "Plan ready, Awaiting review",
+      ],
+      [
+        () => vi.mocked(listCorrections).mockRejectedValue(refused(503, "BACKEND_UNAVAILABLE", "the store is down")),
+        "The corrections could not be read.",
+      ],
+      [() => vi.mocked(listCorrections).mockResolvedValue({ items: [] }), "No correction was opened on this report."],
+    ];
+    for (const [answer, words] of quiet) {
+      answer();
+      const report = await open();
+      await within(report).findByText(words);
+      await userEvent.click(button(report, "Dismiss"));
+      expect(within(report).getByRole("textbox", { name: "Why is this dismissed?" })).toBeVisible();
+      expect(within(report).queryByText(DISMISS_LEAVES_OPEN)).toBeNull();
+      await userEvent.click(button(report, "Resolve"));
+      const over = await screen.findByRole("dialog", { name: "Resolve this report" });
+      expect(within(over).queryByText(RESOLVE_LEAVES_OPEN)).toBeNull();
+      cleanup();
+    }
+  });
+
   // Fails when the controls are hidden from a caller below administrator, can be pressed,
-  // or do not say the role they take; or when the evidence form shows for a report that
-  // does not wait for evidence.
+  // or do not say the role they take; or when the reporter's own control is missing from
+  // an open report they filed, or unavailable at writer.
   it("shows the maintainer controls as unavailable below administrator", async () => {
     act(() => useStore.setState({ myNamespaces: [member("writer")] }));
     const dialog = await open({ state: "open", filed_by_me: true });
-    expect(offered(dialog)).toEqual(["Take", "Ask for evidence", "Resolve", "Dismiss", "Link a related report"]);
-    for (const name of offered(dialog)) {
+    expect(offered(dialog)).toEqual([
+      "Take",
+      "Ask for evidence",
+      "Resolve",
+      "Dismiss",
+      "Link a related report",
+      "Add evidence",
+    ]);
+    for (const name of offered(dialog).slice(0, 5)) {
       const control = button(dialog, name ?? "");
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(NEEDS_ADMIN);
@@ -437,7 +534,8 @@ describe("acting on an opened report", () => {
     // Resolve opened no dialog, and read nothing of the item.
     expect(screen.getAllByRole("dialog")).toEqual([dialog]);
     expect(getMemory).not.toHaveBeenCalled();
-    expect(within(dialog).queryByRole("button", { name: "Add evidence" })).toBeNull();
+    // The reporter's own control is theirs at writer, on a report that is still open.
+    expect(within(dialog).getByRole("button", { name: "Add evidence" })).not.toHaveAttribute("aria-disabled");
     cleanup();
 
     // The reporter's own control is theirs at writer, beside the maintainer's they cannot use.
@@ -460,8 +558,12 @@ describe("acting on an opened report", () => {
   // Fails when a form's field has no name, its hint or error is not tied to it, or the row
   // of controls has a control axe cannot name.
   it("has no accessibility violation with a form open", async () => {
+    vi.mocked(listCorrections).mockResolvedValue({ items: [correction()] });
     const dialog = await open({ state: "needs_evidence", filed_by_me: true, target_readable: false });
+    await within(dialog).findByRole("link", { name: "Open correction cor-0123456789abcdef0123-01" });
     await userEvent.click(button(dialog, "Dismiss"));
+    // The notice of the open correction stands over the form's field.
+    expect(statusLine(dialog, DISMISS_LEAVES_OPEN)).toBeVisible();
     expect(await axeViolations(dialog)).toEqual([]);
     await userEvent.click(button(dialog, "Add evidence"));
     await userEvent.type(within(dialog).getByRole("textbox", { name: "Run id" }), "not an id");
@@ -738,7 +840,7 @@ describe("acting on an opened report", () => {
 
   // Fails when a refused write to a report that is still there hides the server's words or
   // loses the id typed, or when the report is not read again: the call names no version,
-  // so only a read shows whether the report still waits for evidence.
+  // so only a read shows whether the report is still open.
   it("shows the server's words when its evidence is not found", async () => {
     const dialog = await open({ state: "needs_evidence", filed_by_me: true });
     vi.mocked(addEvidence).mockRejectedValueOnce(refused(422, "VALIDATION_FAILED", "evidence 'run:r-9' was not found"));

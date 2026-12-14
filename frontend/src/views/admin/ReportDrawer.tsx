@@ -5,6 +5,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { getReport, type ReportDetail } from "../../api/reports";
 import { AgentBadge, NameBadge } from "../../components/AgentBadge";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink, referencePage } from "../../components/PageLink";
 import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Tip } from "../../components/ui";
 import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
@@ -14,6 +15,7 @@ import { kindLabel, noItemWords, stateLabel, stateTone } from "../../lib/reportW
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
 import { ReportActions } from "./ReportActions";
+import { ReportCorrections, useReportCorrections } from "./ReportCorrections";
 import { ReportSearch } from "./ReportSearch";
 
 // The server withholds the words written about an item, which may quote it, in two cases:
@@ -50,10 +52,10 @@ export interface ReportDrawerProps {
 
 /**
  * One problem report in a dialog over the list: what was reported, about which item and
- * revision, by whom, what a maintainer decided, and the acts the caller may take on it
- * (`ReportActions`). It reads when a report is named, when another is, on Retry, after a
- * write from the memory drawer, after an act and after a refused act that may mean the
- * report changed elsewhere.
+ * revision, by whom, the corrections opened on it (`ReportCorrections`), what a maintainer
+ * decided, and the acts the caller may take on it (`ReportActions`). It reads when a report
+ * is named, when another is, on Retry, after a write from the memory drawer, after an act
+ * and after a refused act that may mean the report changed elsewhere.
  *
  * The page shows what the server answers and derives nothing from it: a withheld field has
  * its sentence, and a report that does not exist and one the caller may not read are one
@@ -267,6 +269,10 @@ function ReportBody({
 }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
+  const corrections = useReportCorrections(org, namespace, report.report_id);
+  // Only a correction the read listed as open warns: a failed, absent, pending or refused
+  // read says nothing of one.
+  const correctionOpen = corrections.read.at === "read" && corrections.read.rows.some((row) => row.state === "open");
   const key = report.target_key ?? "";
   const noItem = noItemWords(report);
   const readable = report.target_readable !== false;
@@ -374,7 +380,14 @@ function ReportBody({
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
       {/* One report's form is not another's: a report opened in this one's place starts with none. */}
-      <ReportActions key={report.report_id} org={org} namespace={namespace} report={report} onChanged={onChanged} />
+      <ReportActions
+        key={report.report_id}
+        org={org}
+        namespace={namespace}
+        report={report}
+        correctionOpen={correctionOpen}
+        onChanged={onChanged}
+      />
       <section className="space-y-1">
         <SectionHeading label="Problem" level={3} />
         {report.problem ? (
@@ -394,14 +407,27 @@ function ReportBody({
         <section className="space-y-1">
           <SectionHeading label="Evidence" level={3} />
           <ul className="m-0 list-none space-y-1 p-0 text-xs">
-            {evidence.map((ref) => (
-              <li key={ref} className="break-all font-mono">
-                {ref}
-              </li>
-            ))}
+            {evidence.map((ref) => {
+              // A run's reference opens the run; a kind no page opens stays text.
+              const page = referencePage(ref);
+              return (
+                <li key={ref} className="break-all font-mono">
+                  {page ? (
+                    <PageLink view={page.view} query={page.query} namespace={namespace}>
+                      {ref}
+                    </PageLink>
+                  ) : (
+                    ref
+                  )}
+                </li>
+              );
+            })}
             {report.run_id && (
-              <li>
-                Run <span className="break-all font-mono">{report.run_id}</span>
+              <li className="break-all">
+                Run{" "}
+                <PageLink view="runs" query={{ run: report.run_id }} namespace={namespace}>
+                  {report.run_id}
+                </PageLink>
               </li>
             )}
           </ul>
@@ -429,6 +455,12 @@ function ReportBody({
           </ul>
         </section>
       )}
+      <ReportCorrections
+        namespace={namespace}
+        reportId={report.report_id}
+        read={corrections.read}
+        onRetry={corrections.retry}
+      />
       {(!!reason || !!reasonWithheld || !!resolution) && (
         <section className="space-y-1">
           <SectionHeading label="What was decided" level={3} />
