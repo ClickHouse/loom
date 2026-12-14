@@ -1,6 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings | stewardship`:
+instructions | repo-group | docs | agent-use | suites | definitions | learnings |
+stewardship | tasks`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -106,6 +107,11 @@ under review, `loom stewardship assign` names a steward and a review interval, a
 `loom stewardship review` records a review by the hash of the content read
 (`loom stewardship --help`).
 
+`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`
+prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,
+`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
+(`loom tasks --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -178,6 +184,7 @@ from loom import (
     cli_skill,
     cli_stewardship,
     cli_suites,
+    cli_tasks,
     cli_worklist,
     credentials,
 )
@@ -226,6 +233,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
+    ("tasks", cli_tasks),
 )
 
 COMMANDS = (

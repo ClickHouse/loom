@@ -1,6 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings | stewardship`:
+instructions | repo-group | docs | agent-use | suites | definitions | learnings |
+stewardship | tasks`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -63,6 +64,8 @@ SDK_COMMANDS = {
     "stewardship": "List who answers for a namespace's shared memories and documents, read "
     "one with its reviews, assign a steward, and record a review by the hash of the content "
     "read (`loom stewardship --help`).",
+    "tasks": "List the tasks of an inbox or the ones you posted, read one with a weekly "
+    "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
 }
 
 
