@@ -58,6 +58,7 @@ from server.code.app.spans import (
 )
 from server.code.domain import deadline as code_deadline
 from server.code.domain.index.grep_plan import ascii_lower
+from server.code.domain.repo_groups import named_group
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import estimate_json_tokens
@@ -102,7 +103,7 @@ async def _code_grep(
         raise ValidationError("regex=true and message mode each require one pattern string")
     if input.include_body and input.mode != "matches":
         raise ValidationError("include_body on code.grep requires mode: 'matches'")
-    if input.repo_group.strip() and input.mode != "presence":
+    if named_group(input.repo_group) and input.mode != "presence":
         raise ValidationError(
             "code.grep: repo_group works in mode 'presence' (which repositories contain the "
             "pattern); for lines, call code.grep with namespace set to one member"

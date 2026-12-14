@@ -36,6 +36,7 @@ from server.code.app.spans import (
     with_stage_ms,
 )
 from server.code.domain import deadline as code_deadline
+from server.code.domain.repo_groups import named_group
 from server.code.domain.search_scope import SearchScope
 from server.code.domain.units import remaining_token_budget
 from server.code.store.index import CodeRepo
@@ -67,7 +68,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     require_code_intel()
     # A repository group: its members, every one readable, searched as `namespaces` is; a
     # group with one indexed member left is the single-namespace search on it.
-    if group := input.repo_group.strip():
+    if group := named_group(input.repo_group):
         from server.code.app import groups
         from server.code.app import search_fanout as fanout
 

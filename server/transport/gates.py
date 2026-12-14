@@ -500,9 +500,10 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
         return
     from server.code.app.common import require_published, resolve_code_identity
+    from server.code.domain.repo_groups import named_group
     from server.core.errors import LoomServerError
 
-    if getattr(input_obj, "repo_group", ""):
+    if named_group(getattr(input_obj, "repo_group", "")):
         return  # `groups.authorize` refuses an unreadable member, then an unpublished one
     listed = list(getattr(input_obj, "namespaces", None) or [])
     named = getattr(input_obj, "namespace", "")

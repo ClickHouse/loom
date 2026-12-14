@@ -525,3 +525,102 @@ async def test_a_cross_repository_read_checks_each_group_member_for_publication(
     _group_world(monkeypatch, set())
     side = await cross_repo.side_for("g", "o", "code-main", op=op_name)
     assert list(side.members) == ["code-main", "code-feat"]
+
+
+# ---- a blank `repo_group` is no group, at the gate and at every handler ----------
+
+_BLANK_GROUPS = ["", " ", "   ", "\t", "\n", " \t\n "]
+
+
+@pytest.mark.parametrize("blank", _BLANK_GROUPS)
+async def test_the_gate_checks_a_seeding_namespace_given_a_blank_repo_group(
+    monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """The handlers read a blank `repo_group` as none and read the namespace; the gate does
+    the same, or the copied rows of a seeding namespace are served before publication."""
+    from server.code.api.models_grep import CodeGrepInput
+
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    inp = CodeGrepInput.model_construct(
+        org="o", namespace="code-feat", namespaces=[], repo_group=blank
+    )
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await gates.refuse_unpublished(_op(), inp)
+
+
+async def test_the_gate_still_leaves_a_named_group_to_its_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    inp = SimpleNamespace(org="o", namespace="code-feat", namespaces=[], repo_group=" g ")
+    await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == []
+
+
+async def test_the_http_transport_refuses_a_seeding_namespace_given_a_blank_repo_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException
+
+    from server.transport import http
+
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    ran: list[Any] = []
+    op = _recording_grep(ran)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat", repo_group="  ")
+    with pytest.raises(HTTPException) as refused:
+        await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    assert refused.value.status_code == 503
+    assert "code-feat" in str(refused.value.detail)
+    assert ran == []
+
+
+async def test_the_mcp_transport_refuses_a_seeding_namespace_given_a_blank_repo_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.transport import mcp_call
+
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    ran: list[Any] = []
+    op = _recording_grep(ran)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat", repo_group="  ")
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await mcp_call._handle(op, payload)
+    assert ran == []
+
+
+@pytest.mark.parametrize("blank", _BLANK_GROUPS)
+async def test_a_presence_call_given_a_blank_repo_group_reads_the_namespace(blank: str) -> None:
+    from server.code.app import presence
+
+    inp = SimpleNamespace(org="o", namespace="code-feat", namespaces=[], repo_group=blank)
+    namespaces, group = await presence._scope(inp, "code.grep")
+    assert (namespaces, group) == (["code-feat"], "")
+
+
+async def test_one_normalizer_reads_repo_group_everywhere() -> None:
+    """The gate and the handlers name a group through `repo_groups.named_group`: a
+    `repo_group.strip()` of its own is a second reading that can disagree with the gate."""
+    import pathlib
+    import re
+
+    root = pathlib.Path(__file__).resolve().parents[2] / "server"
+    own = re.compile(r"repo_group\.strip\(\)|repo_group\)\.strip|\"repo_group\"\)\)\.strip")
+    found = [
+        f"{p.relative_to(root.parent)}:{n}"
+        for p in root.rglob("*.py")
+        for n, line in enumerate(p.read_text().splitlines(), 1)
+        if own.search(line)
+    ]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "named"),
+    [("", ""), ("  ", ""), ("\t\n", ""), (" g ", "g"), ("g", "g"), (None, "")],
+)
+async def test_named_group_strips_and_blank_is_none(raw: Any, named: str) -> None:
+    from server.code.domain.repo_groups import named_group
+
+    assert named_group(raw) == named

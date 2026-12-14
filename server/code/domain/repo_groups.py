@@ -45,6 +45,13 @@ class GroupRecord:
     version: int
 
 
+def named_group(raw: Any) -> str:
+    """The repository group a call names: `raw` stripped, '' for none or blank. The
+    one reading of `repo_group`: the publication gate and every handler take the group
+    from it, so a blank selector is no group at either."""
+    return str(raw or "").strip()
+
+
 def normalise_members(raw: Sequence[str]) -> list[str]:
     """Each member stripped, empty ones dropped, the first of each kept, in order."""
     return list(dict.fromkeys(name for m in raw if (name := m.strip())))

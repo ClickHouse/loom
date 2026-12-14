@@ -49,6 +49,7 @@ from server.code.domain.index.epistemic import (
 )
 from server.code.domain.index.grep_plan import MIN_LITERAL_BYTES
 from server.code.domain.index.remote import repo_key
+from server.code.domain.repo_groups import named_group
 from server.code.domain.spread import round_robin_by_file
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.store.index import CodeRepo
@@ -185,7 +186,7 @@ async def side_for(
     runs first, so a caller never learns the members of a group it cannot use. Without
     it, a side that runs the not-searched check, unless `op` is code.callees or
     `check_unsearched` is False (a reader that cannot act on its cause)."""
-    group = repo_group.strip()
+    group = named_group(repo_group)
     if not group:
         return Side(active=check_unsearched and op != "code.callees")
     if op == "code.callees":
