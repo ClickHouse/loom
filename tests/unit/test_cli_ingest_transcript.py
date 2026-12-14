@@ -729,9 +729,11 @@ def test_injected_tags_stripped_without_dropping_real_prompts_or_xml_replies(
 
 def test_claude_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
     """The plugin's `transcriptTurns`: trimmed blocks with an image placeholder, one `tool`
-    turn for the images tool results hold, and a slash command's or skill's body the client
-    wrote (`isMeta`). Hook feedback, a subagent's turns, the compaction summary and
-    bash-mode rows are not what the person said."""
+    turn for the images tool results hold, and a slash command's or skill's body or a goal
+    check-in the client wrote (`isMeta`). Hook feedback, a subagent's turns, the compaction
+    summary and bash-mode rows are not what the person said. A client row that reads as a
+    `loom:` switch is dropped whole (`keptObjs`): only the person's prompt sets a switch.
+    The person's own text stays, whatever it opens with."""
     from server.cli._transcripts.claude_code import parse_claude_jsonl
 
     def user(content: Any, **extra: Any) -> dict[str, Any]:
@@ -760,8 +762,13 @@ def test_claude_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> No
                     {"type": "tool_result", "content": [{"type": "image"}]},
                 ]
             ),
+            user([{"type": "tool_result", "content": [{"type": "image"}]}]),
             user([{"type": "tool_result", "content": [{"type": "text", "text": "ok"}]}]),
             user("Stop hook feedback: fix lint", isMeta=True),
+            user("Stop hook feedback: is what my hook prints, why?"),
+            user("loom: on the record\nRun the review.", isMeta=True),
+            user("loom: off", isMeta=True),
+            user("Goal check-in: «ship the fix»", isMeta=True),
             user(
                 [{"type": "text", "text": "# Review\n\nReview the diff for regressions."}],
                 isMeta=True,
@@ -776,6 +783,7 @@ def test_claude_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> No
             user("subagent prompt", isSidechain=True),
             user("This session is being continued...", isCompactSummary=True),
             user("< 10ms p99 target"),
+            user("<div>hi</div> why is this blank?"),
         ],
     )
     parsed = parse_claude_jsonl(src)
@@ -784,8 +792,12 @@ def test_claude_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> No
         ("user", "look at this\n[image: image/png]"),
         ("user", "[image: image https://x/a.png]"),
         ("tool", "[image: 3 image results returned by a tool]"),
+        ("tool", "[image: 1 image result returned by a tool]"),
+        ("user", "Stop hook feedback: is what my hook prints, why?"),
+        ("user", "Goal check-in: «ship the fix»"),
         ("user", "# Review\n\nReview the diff for regressions."),
         ("user", "< 10ms p99 target"),
+        ("user", "<div>hi</div> why is this blank?"),
     ]
 
 

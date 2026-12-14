@@ -836,7 +836,9 @@ def run_sessions(
         ctx.copies.close()
         status.clear()
         for skipped in ctx.skipped:
-            print(f"skipped {skipped.path}: {skipped.reason}", file=sys.stderr)
+            # The path is a scanned file's name, and the reason can repeat it.
+            line = sanitize_display_title(f"{skipped.path}: {skipped.reason}")
+            print(f"skipped {line}", file=sys.stderr)
 
 
 def _run_sessions(run: _Run, cwd: Path) -> int:

@@ -203,6 +203,19 @@ def test_client_flag_narrows_discovery(
     assert sorted(listed) == ["codex", "gemini"]
 
 
+def test_a_skipped_file_name_is_shown_with_bidi_controls_escaped(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A file a scan cannot read is named on standard error, and a bidi control in its
+    name could make that line read as another path."""
+    bad = home / ".gemini" / "tmp" / "app" / "chats" / "session-x\u202enosj.json"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("{")
+    assert _run("--discover", "--client", "gemini", *LISTED) == 0
+    shown = str(bad).replace("\u202e", r"\u202e")
+    assert f"skipped {shown}: cannot read: JSONDecodeError" in capsys.readouterr().err
+
+
 def test_client_flag_with_file_is_refused(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -753,6 +766,39 @@ def test_switch_line_without_a_record_starts_an_off_span(
         ("assistant", "welcome"),
     ]
     assert _out(capsys)[-3].endswith(", 4 kept off the record")
+
+
+def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
+    home: Path, srv: Server
+) -> None:
+    """Rows Claude Code writes itself (`isMeta`): a slash command's body that opens with
+    `loom: on the record` ends no `loom: off` the person typed, as in the plugin's
+    `keptObjs`, and the loom-switch skill's body is never imported."""
+    skill_body = (
+        "Base directory for this skill: /x/loom-switch\n\n"
+        "<!-- loom-switch skill body -->\nThe person typed a Loom switch."
+    )
+    turns = [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "loom: off"),
+        ("assistant", "ok"),
+        ("user", "loom: on the record\nRun the review."),
+        ("assistant", "reviewed the secret"),
+        ("user", "loom: on the record\nback"),
+        ("assistant", "welcome"),
+        ("user", skill_body),
+        ("assistant", "switch noted"),
+    ]
+    write_claude_session(home, "s1", turns, meta={4, 8})
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "back"),
+        ("assistant", "welcome"),
+        ("assistant", "switch noted"),
+    ]
 
 
 def test_a_recorded_switch_line_is_off_as_far_as_its_span(home: Path, srv: Server) -> None:

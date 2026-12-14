@@ -18,11 +18,19 @@ from server.cli._transcripts.model import (
     guarded,
     ts_bounds,
 )
+from server.cli.client_state import switch_word
 
-# A row the client wrote itself (`isMeta`) that carries a hook's feedback, which the person
-# did not say. Another `isMeta` row stays: the body of a slash command or a skill the person
-# ran is one, and can be the session's only prompt.
+# The feedback of a hook, which the person did not say, in a row the client wrote (`isMeta`).
 _HOOK_FEEDBACK_RE = re.compile(r"^[\w:]+ hook feedback:")
+
+
+def _client_row_left_out(text: str) -> bool:
+    """Whether a row the client wrote itself (`isMeta`) is left out: hook feedback, or text
+    that reads as a `loom:` switch. Only the person's own prompt sets a switch, so the
+    plugin's `keptObjs` drops such a row whole, and the off-the-record filter never sees
+    it. Another `isMeta` row stays: the body of a slash command or a skill the person ran
+    is one, and can be the session's only prompt."""
+    return bool(_HOOK_FEEDBACK_RE.match(text)) or switch_word(text) is not None
 
 
 def _block_text(block: Any) -> str:
@@ -123,7 +131,7 @@ def _turn(rec: dict[str, Any]) -> SessionTurn | None:
         role, text = "tool", _tool_image_turn(content)
     elif rec_type == "user":
         role, text = "user", _strip_injected_tags(_extract_claude_text(content))
-        if rec.get("isMeta") and _HOOK_FEEDBACK_RE.match(text):
+        if rec.get("isMeta") and _client_row_left_out(text):
             return None
     elif rec_type == "assistant":
         role, text = "assistant", _extract_claude_text(content)

@@ -594,9 +594,9 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
 def test_titles_show_bidi_controls_escaped() -> None:
     """A bidi control reorders what follows it on a terminal, so a title could read as
     another; it is shown escaped, and right-to-left letters stay as they are."""
-    title = "notes\u202egpj.exe \u2066שלום\u2069\u200e\u200f\u202a\u202d"
+    title = "notes\u202egpj.exe \u2066שלום\u2069\u200e\u200f\u061c\u202a\u202d"
     assert sanitize_display_title(title) == (
-        r"notes\u202egpj.exe \u2066" + "שלום" + r"\u2069\u200e\u200f\u202a\u202d"
+        r"notes\u202egpj.exe \u2066" + "שלום" + r"\u2069\u200e\u200f\u061c\u202a\u202d"
     )
 
 

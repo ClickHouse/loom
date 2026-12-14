@@ -195,14 +195,17 @@ copied: the line says to close the tool and run again. A file or store in a form
 command does not know is listed on standard error (`skipped <path>: <reason>`) and the
 rest are read.
 
-A Claude Code or Codex session's turns are what the person and the assistant said: the
-prompts, the body of a slash command or a skill the person ran, and the assistant's text.
-A pasted image is an `[image: <media type>]` line, and the images a tool returned are one
-`tool` turn, `[image: <N> image results returned by a tool]`. Left out are tool calls and
-their other results, a subagent's turns, the summary a compaction writes, hook feedback,
-the blocks the client wraps around a prompt (`<system-reminder>`, `<command-name>`,
-bash mode's `<bash-input>` and `<bash-stdout>`), and the `AGENTS.md` instructions Codex
-sends as a user message.
+A Claude Code or Codex session's turns are the person's prompts, the assistant's text,
+and the rows Claude Code writes as user turns: the body of a slash command or a skill the
+person ran, and the notes of an active goal (`Goal check-in: …`). A pasted image is an
+`[image: <media type>]` line, with its URL after the type when it was given by URL, and
+the images a tool returned are one `tool` turn,
+`[image: <N> image results returned by a tool]`. Left out are tool calls and their other
+results, a subagent's turns, the summary a compaction writes, hook feedback, a row Claude
+Code writes that opens with a `loom:` switch (only the person's own prompt turns the
+record off or on), the blocks the client wraps around a prompt (`<system-reminder>`,
+`<command-name>`, bash mode's `<bash-input>` and `<bash-stdout>`), and the `AGENTS.md`
+instructions Codex sends as a user message.
 
 ## One file
 
