@@ -1332,7 +1332,7 @@ and **All documents** say nothing of it.
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
-who**, the same dialog with its controls unavailable. The collection's menu holds
+who**, the same dialog with its controls unavailable. The collection's menu also holds
 **Budget…**, unavailable below admin, and for its admins **Move…** and **Delete
 collection**: they move it under another collection or to the top (`collection.move`;
 beside the tree, dragging it onto a collection it may go inside, or onto **Drop here for
@@ -1987,9 +1987,10 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-The Review queue's tabs, in tab-bar order; Learnings and Exceptions appear only while
-they hold an item, and Auto-resolved while it holds one or for a role that cannot read
-it:
+Learnings appears only while a learning waits for review, Exceptions only while it holds
+an exception, and Auto-resolved while it holds a retirement or, with a notice saying
+why, when the dashboard cannot read retirements for the caller. The tabs, in tab-bar
+order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
