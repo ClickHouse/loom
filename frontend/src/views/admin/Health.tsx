@@ -2,12 +2,15 @@ import { useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { useStore, useIdentity } from "../../lib/state";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
+  CONSOLIDATION_RUNS_LIMIT,
   getJson,
+  getMemoryById,
   listConsolidations,
   type ConsolidationRunRow,
   getExtractionQuality,
@@ -22,13 +25,24 @@ import { Skeleton, TableSkeleton } from "../../components/Skeleton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
+import { errorLine } from "../../lib/errorWords";
+import * as words from "../../lib/maintenanceWords";
 import { ListTime } from "../../components/ui/ListTime";
 import { parseChTime } from "../../lib/chTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageContainer } from "../../layout/PageContainer";
-import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger } from "../../components/ui";
+import {
+  Alert,
+  LoadingSkeleton,
+  MetaList,
+  MetaRow,
+  PageHeader,
+  Stat,
+  TabTrigger,
+  TextClamp,
+} from "../../components/ui";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
@@ -959,7 +973,7 @@ const CLASS_BAR: Record<string, string> = {
   other: "bg-text-muted",
 };
 
-function ConsolidationsPanel() {
+export function ConsolidationsPanel() {
   const identity = useIdentity();
   const [rows, setRows] = useState<ConsolidationRunRow[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -969,7 +983,10 @@ function ConsolidationsPanel() {
     (signal, live) => {
       setRows(null);
       setError(null);
-      listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 50, signal })
+      listConsolidations(
+        { org: identity.org, namespace: identity.namespace },
+        { limit: CONSOLIDATION_RUNS_LIMIT, signal },
+      )
         .then((r) => {
           if (live()) setRows(r.rows || []);
         })
@@ -999,44 +1016,209 @@ function ConsolidationsPanel() {
   );
 }
 
+/** A summary's link that did not open the drawer, with why. It holds the run as the read
+ *  answered it, so the line shows under that run alone. */
+interface Unopened {
+  run: ConsolidationRunRow;
+  text: string;
+}
+
 function ConsolidationsTable({ rows }: { rows: ConsolidationRunRow[] }) {
+  const identity = useIdentity();
+  const inspect = useStore((s) => s.inspect);
+  // The summary link pressed last, until its read answered. A later press, in the same row
+  // or another, replaces it: the answer of the one before is dropped, so the drawer opens
+  // on the summary pressed last.
+  const [asked, setAsked] = useState<{ run: ConsolidationRunRow } | null>(null);
+  const [unopened, setUnopened] = useState<Unopened | null>(null);
+
+  useAbortableEffect(
+    (_signal, live) => {
+      if (!asked) return;
+      const { run } = asked;
+      const say = (text: string) => live() && setUnopened({ run, text });
+      // The row is only named here, so a high-sensitivity value is not read. The read takes
+      // no signal: the client then bounds it, so a read that stalls ends as a failure the
+      // line says, and `live` drops the answer of a press that a later one replaced.
+      getMemoryById(identity.org, run.output_memory_id, { omit_high_value: true })
+        .then((row) => {
+          if (!live()) return;
+          // The drawer reads by key in the header's namespace: a row the read does not find
+          // there is not opened.
+          if (!row.found || row.namespace !== identity.namespace) say(words.UNOPENED);
+          else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+        })
+        .catch((e: unknown) => say(words.couldNotOpen(errorLine(e, { read: true }))));
+    },
+    [asked],
+  );
+
   if (rows.length === 0) {
-    return (
-      <ListState
-        kind="empty"
-        icon="cards"
-        title="No consolidation runs yet"
-        description="The background consolidator merges semantically-similar memories. Runs appear here once it fires."
-      />
-    );
+    return <ListState kind="empty" icon="cards" title={words.NO_RUNS_TITLE} description={words.NO_RUNS_DESCRIPTION} />;
   }
+  const openMemory = (run: ConsolidationRunRow) => {
+    setUnopened(null);
+    setAsked({ run });
+  };
   return (
-    <Table
-      size="sm"
-      headers={[
-        { label: "Status", width: "110px" },
-        { label: "Output key" },
-        { label: "Sources", width: "90px" },
-        { label: "Tokens", width: "90px" },
-        { label: "Duration", width: "100px" },
-        { label: "When", width: "120px" },
-      ]}
-      rows={rows.map((r) => ({
-        id: r.run_id,
-        items: [
-          { label: <Badge size="sm" text={r.status} state={RUN_STATE[r.status] ?? "neutral"} /> },
-          { label: <span className="font-mono text-xs">{r.output_memory_key ?? "—"}</span> },
-          { label: <span className="tabular">{r.cluster_size}</span> },
-          { label: <span className="tabular">{(r.tokens_in ?? 0) + (r.tokens_out ?? 0)}</span> },
-          { label: <span className="tabular">{r.duration_ms}ms</span> },
-          { label: <ListTime time={r.ran_at} quiet className="text-text-muted" /> },
-        ],
-      }))}
-    />
+    <>
+      <Table
+        aria-label={words.RUNS_TABLE}
+        size="sm"
+        headers={[
+          { label: "Status", width: "110px" },
+          { label: "Output key" },
+          { label: "Sources", width: "90px" },
+          { label: "Tokens", width: "90px" },
+          { label: "Duration", width: "100px" },
+          { label: "When", width: "120px" },
+        ]}
+        rows={rows.map((r) => ({
+          id: r.run_id,
+          items: [
+            {
+              label: (
+                <Badge size="sm" text={words.runStatusLabel(r.status)} state={RUN_STATE.get(r.status) ?? "neutral"} />
+              ),
+            },
+            {
+              label: (
+                <RunDetails run={r} unopened={unopened?.run === r ? unopened.text : null} onOpenMemory={openMemory} />
+              ),
+              overflowMode: "wrap",
+            },
+            { label: <span className="tabular">{r.cluster_size}</span> },
+            { label: <span className="tabular">{(r.tokens_in ?? 0) + (r.tokens_out ?? 0)}</span> },
+            { label: <span className="tabular">{r.duration_ms}ms</span> },
+            { label: <ListTime time={r.ran_at} quiet className="text-text-muted" /> },
+          ],
+        }))}
+      />
+      {/* The op has no cursor: a full read may leave older runs out, and nothing reaches them. */}
+      {rows.length >= CONSOLIDATION_RUNS_LIMIT && (
+        <p className="mt-2 text-xs text-text-muted">{words.newestRuns(CONSOLIDATION_RUNS_LIMIT)}</p>
+      )}
+    </>
   );
 }
 
-const RUN_STATE: Record<string, BadgeState> = { written: "success", failed: "danger" };
+// A map, so a status that happens to name an object member has no state.
+const RUN_STATE = new Map<string, BadgeState>([
+  ["written", "success"],
+  ["failed", "danger"],
+  ["skipped", "warning"],
+]);
+
+/** What the server answers as the id of a run that wrote no summary. */
+const NO_MEMORY_ID = "00000000-0000-0000-0000-000000000000";
+
+/** How many merged keys a run's details list before they say how many more there are. */
+const KEYS_SHOWN = 10;
+
+/**
+ * A run's output key, why it failed or was skipped on one line and, behind "Details", what
+ * the list answered about it: the whole reason, the memories it merged or left, the memory
+ * it wrote and the model that merged. The reason sits in this cell, the table's one
+ * column without a fixed width: beside the docked assistant the fixed columns leave no
+ * width to give the Status column. The read of a pressed "Open memory" and its line are
+ * the table's, so one read is in flight for all rows; this holds only whether it is open.
+ */
+function RunDetails({
+  run,
+  unopened,
+  onOpenMemory,
+}: {
+  run: ConsolidationRunRow;
+  /** Why this run's summary did not open, when it was the one pressed last. */
+  unopened: string | null;
+  onOpenMemory: (run: ConsolidationRunRow) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  // A field a malformed body lacks reads as empty.
+  const reason = str(run.failure_reason) ?? "";
+  const keys = Array.isArray(run.source_memory_keys) ? run.source_memory_keys : [];
+  const wrote = str(run.output_memory_id) ?? "";
+  const wroteId = wrote === NO_MEMORY_ID ? "" : wrote;
+  const model = str(run.llm_model) ?? "";
+  const hasDetails = !!reason || keys.length > 0 || !!wroteId || !!model;
+  const rest = keys.length - KEYS_SHOWN;
+
+  return (
+    <div className="min-w-0">
+      <div className="break-all font-mono text-xs">{run.output_memory_key || "—"}</div>
+      {/* A cut line is a tab stop whose tooltip holds the whole reason. `w-0 min-w-full`
+          takes the width the cell has and asks for none of its own. */}
+      {reason && (
+        <TextClamp
+          text={reason}
+          lines={1}
+          max={200}
+          reach="tooltip"
+          className={`mt-1 w-0 min-w-full text-xs ${run.status === "failed" ? "text-danger" : "text-text-muted"}`}
+        />
+      )}
+      {hasDetails && (
+        <Button
+          type="empty"
+          htmlType="button"
+          iconLeft={open ? "chevron-down" : "chevron-right"}
+          onClick={() => setOpen((v) => !v)}
+          aria-expanded={open}
+        >
+          {words.DETAILS}
+        </Button>
+      )}
+      {hasDetails && open && (
+        <div className="mt-2 max-w-full p-2 text-xs text-text-muted bg-surface-2 rounded overflow-x-auto leading-relaxed">
+          <MetaList>
+            {reason && (
+              <MetaRow label={words.WHY} className="whitespace-pre-wrap">
+                {reason}
+              </MetaRow>
+            )}
+            {keys.length > 0 && (
+              // Only a run that wrote its summary merged them.
+              <MetaRow label={run.status === "written" ? words.MERGED_MEMORIES : words.NOT_MERGED}>
+                <ul className="m-0 list-none p-0">
+                  {keys.slice(0, KEYS_SHOWN).map((key) => (
+                    <li key={key} className="break-all font-mono">
+                      {key}
+                    </li>
+                  ))}
+                </ul>
+                {rest > 0 && <div>{words.andMore(rest)}</div>}
+              </MetaRow>
+            )}
+            {wroteId && (
+              <MetaRow label={words.WROTE}>
+                <span className="mr-2 break-all font-mono">{wroteId}</span>
+                <Link
+                  component="button"
+                  type="button"
+                  size="sm"
+                  aria-label={words.openMemoryNamed(run.output_memory_key)}
+                  onClick={() => onOpenMemory(run)}
+                >
+                  {words.OPEN_MEMORY}
+                </Link>
+              </MetaRow>
+            )}
+            {model && (
+              <MetaRow label={words.MODEL} mono>
+                {model}
+              </MetaRow>
+            )}
+          </MetaList>
+          {unopened !== null && (
+            <div role="status" className="mt-1">
+              {unopened}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // Per-namespace approve/reject ratio for the learnings queue.
 function ExtractionQualityPanel() {
