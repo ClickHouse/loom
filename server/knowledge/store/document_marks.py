@@ -495,19 +495,20 @@ async def _repo_namespaces(client: _CHClient, org: str, repo_id: str) -> list[st
 
 
 async def closed_by_delete(
-    org: str, namespace: str, source_uri: str, deleted_at: datetime, *, ch: _CHClient | None = None
+    org: str, namespace: str, source_uri: str, since: datetime, *, ch: _CHClient | None = None
 ) -> list[Mark]:
-    """The document's episodes its delete at `deleted_at` closed (`document_deleted` at
-    that instant): a prefix of the episode key, at most one episode per section and
-    cause, however many older ones the document holds."""
+    """The document's episodes closed `document_deleted` at or after `since`: those its
+    newest delete closed when `since` is not after that delete's instant (a deleted
+    document is not deleted again). A prefix of the episode key, at most one episode per
+    section and cause, however many older ones the document holds."""
     rows = await (ch or _default_client()).query_all(
         f"{_DOCUMENT_EPISODES} AND closed_how = 'document_deleted'"
-        " AND closed_at = {at:DateTime64(3)} LIMIT {limit:UInt32}",
+        " AND closed_at >= {since:DateTime64(3)} LIMIT {limit:UInt32}",
         {
             "org": org,
             "ns": namespace,
             "uri": source_uri,
-            "at": deleted_at,
+            "since": since,
             "limit": _OPEN_PER_DOCUMENT,
         },
     )

@@ -51,6 +51,7 @@ from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.report_rules import RuleContract, RuleLog
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_anchors import DerivedFromOut
 from server.knowledge.api.models_inspect import (
     AnchorTotals,
     ChunkModelCount,
@@ -81,6 +82,7 @@ from server.knowledge.app import (
     copy_freshness,
     ingest_jobs,
     inspect_living,
+    links_read,
     marks_read,
     source_access,
     source_publication,
@@ -1011,7 +1013,7 @@ class _Inspect:
             if chunks is not None:
                 doc.chunks = _document_chunks(c)
             out.append(doc)
-        await self.revisions(out)
+        await asyncio.gather(self.revisions(out), self.links(out))
         return out
 
     async def living(
@@ -1092,6 +1094,27 @@ class _Inspect:
                 f"revisions: cut at {past_store.REVISIONS_LISTED} for {cut} documents"
             )
 
+    async def links(self, listed: list[InspectDocument]) -> None:
+        """Set each listed document's `derived_from`, as `knowledge.get` serves it, and
+        `derived_into`; a failed read leaves them null."""
+        i = self.inp
+        keys = [(i.namespace, d.source_uri) for d in listed]
+
+        async def read() -> tuple[
+            dict[links_read.Key, list[DerivedFromOut]], dict[links_read.Key, links_read.Into]
+        ]:
+            return await asyncio.gather(
+                links_read.derived_from(i.org, keys), links_read.derived_into(i.org, keys)
+            )
+
+        found = await self.guarded("links", read, None)
+        if found is None:
+            return
+        sources, into = found
+        for doc, key in zip(listed, keys, strict=True):
+            doc.derived_from = sources[key]
+            doc.derived_into, doc.derived_into_more = into[key]
+
     async def one(self) -> list[InspectDocument]:
         """The one document the request names, live or deleted, with its revisions, its
         mark history and its anchors and marks; none for a withheld copy, which is not
@@ -1121,6 +1144,7 @@ class _Inspect:
             self.revisions([doc]),
             self.guarded("stale_history", lambda: self.history(doc), None),
             self.document_living([doc]),
+            self.links([doc]),
         )
         return [doc]
 

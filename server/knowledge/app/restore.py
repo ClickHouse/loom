@@ -248,7 +248,9 @@ async def _write_back(
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
-    ctx = WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    ctx = WriteContext.stored(
+        row, route="knowledge.restore", actor=writer_actor(), prior=doc, inert_edges="revive"
+    )
     assert ctx.row is not None  # a stored write carries its row
     await document_effects.guarded(
         anchoring.revive(doc, ctx.row, actor=ctx.actor, at=naive_utc_now_ms()), ctx

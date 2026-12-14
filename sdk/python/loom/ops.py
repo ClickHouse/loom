@@ -7200,8 +7200,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.source.add": {"repo": ""},
     "knowledge.source.update": {"repo": ""},
-    "knowledge.add": {"expected_revision": "outcome"},
-    "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.bulk_add": {
+        "entries[].derived_from": "sources_linked",
+        "entries[].expected_revision": "outcomes",
+    },
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
@@ -7214,7 +7217,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "confirm": "confirm_results",
         "expected_revision": "outcome",
     },
-    "knowledge.upsert": {"expected_revision": "outcome"},
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     "memory.for_file": {"include_documents": ""},
     "memory.set_from_messages": {"source_class": ""},
 }
@@ -14448,6 +14451,15 @@ class KnowledgeAddInput(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
+    derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+
+
+class DerivedFromIn(TypedDict, total=False):
+    "One source document a page is built from."
+
+    namespace: NotRequired[Optional[str]]
+    source_uri: Required[str]
+    revision: Required[int]
 
 
 class KnowledgeAddBody(TypedDict, total=False):
@@ -14468,6 +14480,7 @@ class KnowledgeAddBody(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
+    derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
@@ -14549,6 +14562,7 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
+    derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -14568,6 +14582,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     unchanged: NotRequired[list[str]]
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
     outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
+    sources_linked: NotRequired[Optional[int]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -15246,7 +15261,7 @@ class MarkOut(TypedDict, total=False):
 
 
 class PartOut(TypedDict, total=False):
-    "One anchor of a code mark. `key` is opaque: it matches a part across reads."
+    "One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it"
 
     key: Required[str]
     kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
@@ -15270,6 +15285,7 @@ class PartOut(TypedDict, total=False):
     opened_at: Required[str]  # date-time as ISO-8601 text
     returned_at: NotRequired[Optional[str]]
     closed: NotRequired[Optional["CloseOut"]]
+    source: NotRequired[Optional["DerivedFromOut"]]
 
 
 class PlaceOut(TypedDict, total=False):
@@ -15310,6 +15326,18 @@ class CloseOut(TypedDict, total=False):
     revision: NotRequired[int]
     commit: NotRequired[str]
     commit_author: NotRequired[str]
+
+
+class DerivedFromOut(TypedDict, total=False):
+    "One document a page was built from, as you may know of it."
+
+    readable: Required[bool]
+    state: Required[Literal["live", "revised", "deleted", "gone", "returned"]]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
+    revision: NotRequired[int]
+    revision_now: NotRequired[int]
 
 
 class CheckStateOut(TypedDict, total=False):
@@ -15661,6 +15689,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     text_owner: NotRequired[Optional["TextOwner"]]
     write_note: NotRequired[Optional[str]]
     stale_sections: NotRequired[Optional[list["MarkOut"]]]
+    derived_from: NotRequired[Optional[list["DerivedFromOut"]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15988,6 +16017,9 @@ class InspectDocument(TypedDict, total=False):
     deleted_at: NotRequired[Optional[str]]
     stale_history: NotRequired[Optional[list["MarkOut"]]]
     stale_history_more: NotRequired[bool]
+    derived_from: NotRequired[Optional[list["DerivedFromOut"]]]
+    derived_into: NotRequired[Optional[list["DerivedIntoOut"]]]
+    derived_into_more: NotRequired[bool]
     anchors: NotRequired[Optional[list["AnchorOut"]]]
     marks: NotRequired[Optional[list["MarkOut"]]]
 
@@ -16065,6 +16097,16 @@ class DocumentRevision(TypedDict, total=False):
     recorded_at: Required[str]  # date-time as ISO-8601 text
     retired_at: NotRequired[Optional[str]]
     passages: Required[int]
+
+
+class DerivedIntoOut(TypedDict, total=False):
+    "One live document built from this one that you can read."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    title: Required[str]
+    revision: Required[int]
+    state: Required[Literal["live", "revised", "deleted"]]
 
 
 class AnchorOut(TypedDict, total=False):
@@ -17312,6 +17354,7 @@ class SearchHit(TypedDict, total=False):
     code_rev: NotRequired[str]
     code_moved: NotRequired[list["CodeLink"]]
     stale_anchors: NotRequired[list["PartOut"]]
+    derived_from_changes: NotRequired[list["DerivedFromOut"]]
     text_owner: NotRequired[Optional["TextOwner"]]
     stale_note: NotRequired[str]
     doc_version: NotRequired[Optional[int]]
@@ -18995,10 +19038,21 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
 
 
 class ConfirmIn(TypedDict, total=False):
-    "One section to confirm still holds after its code changed."
+    "One section to confirm still holds after its code changed, or one source of a page"
 
     section: Required[str]
     seen_commit: NotRequired[str]
+    seen_source: NotRequired[Optional["SeenSource"]]
+    mark_id: NotRequired[str]
+
+
+class SeenSource(TypedDict, total=False):
+    "The revision of a changed source you read before confirming a page built from it."
+
+    namespace: NotRequired[Optional[str]]
+    source_uri: Required[str]
+    revision: Required[int]
+    deleted: NotRequired[bool]
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
@@ -19047,6 +19101,8 @@ class ConfirmResultOut(TypedDict, total=False):
     result: Required[Literal["cleared", "conflict", "skipped", "not_open"]]
     latest_commit: NotRequired[str]
     state: NotRequired[str]
+    revision_now: NotRequired[int]
+    deleted: NotRequired[bool]
 
 
 class KnowledgeUpsertInput(TypedDict, total=False):
@@ -19069,6 +19125,7 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
+    derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
@@ -19091,6 +19148,7 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     session_id: NotRequired[str]
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
+    derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):

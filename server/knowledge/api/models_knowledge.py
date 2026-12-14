@@ -31,6 +31,8 @@ from server.knowledge.api.models_anchors import (
     ClientChannelIn,
     ConfirmIn,
     ConfirmResultOut,
+    DerivedFromIn,
+    DerivedFromOut,
     MarkOut,
     MarkRef,
     PartOut,
@@ -44,6 +46,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.document_links import DERIVED_FROM_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
@@ -129,6 +132,14 @@ class KnowledgeAddInput(BaseModel):
     # numbered: write it once without the field, which numbers it. None (the default)
     # writes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
+    # Built from: up to 50 source documents and the revision of each this text was made
+    # from; the page is marked when one changes or is deleted. Sending it replaces the
+    # stored list and stores the text as `derived` ([] as the writer's class); omitting it
+    # keeps the list. Sent with the text and class the document already holds, nothing is
+    # stored (`unchanged`) and the list still applies: naming a source's live revision
+    # clears its mark (a rebuild). Without expected_revision, a rebuild whose document
+    # another write changed in the meantime answers 409; send it again.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
 
 
 # ---- Safe concurrent writes (FR-25..FR-28) ----
@@ -356,6 +367,9 @@ class _SearchHit(BaseModel):
     # Every anchor of the section that left fresh: state, channel, change kind, commits,
     # new place.
     stale_anchors: list[PartOut] = Field(default_factory=list)
+    # The documents this page was built from that changed since (revised, deleted, no
+    # longer available, or back to the text used), as you may know of them.
+    derived_from_changes: list[DerivedFromOut] = Field(default_factory=list)
     # Where the document's text is changed.
     text_owner: TextOwner | None = None
     # What changed, where to fix the text and what to check, for this hit; '' when
@@ -642,6 +656,8 @@ class _KnowledgeBulkEntry(BaseModel):
     # As `knowledge.add`'s, for this entry: a mismatch answers `conflict` in its
     # `outcomes` entry, and the other entries are written.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
+    # As `knowledge.add`'s, for this entry.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -751,6 +767,9 @@ class KnowledgeBulkAddOutput(BaseModel):
     # One per entry, in input order: what was done with it. Null from a server that does
     # not report it.
     outcomes: list[_KnowledgeBulkEntryOutcome] | None = None
+    # The documents the `derived_from` lists of the entries written or rebuilt name. Null
+    # from a server that does not read `derived_from`.
+    sources_linked: int | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -1105,6 +1124,9 @@ class KnowledgeGetOutput(BaseModel):
     # empty when it has none, null when its marks could not be read (`degraded` names
     # `marks_unread`).
     stale_sections: list[MarkOut] | None = None
+    # The documents this one was built from, each with its state now, as you may know of
+    # them; [] when it names none, null when they were not read (as stale_sections).
+    derived_from: list[DerivedFromOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.

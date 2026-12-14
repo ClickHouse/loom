@@ -1173,7 +1173,16 @@ ORG_PICKS: dict[str, OrgPicks] = {
         )
     ),
     "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
-    "code_doc_anchors_reconcile": _picks(("server.knowledge.app.anchor_reconcile.reconcile",)),
+    "code_doc_anchors_reconcile": _picks(
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass.verify_links",
+        ),
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass._step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),

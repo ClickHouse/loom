@@ -1,9 +1,9 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
-each mark's block, the confirm line that a shell splits back into the words it was
-built from and that confirms its own row from anywhere, who is offered it, the markers a
-checkout of the repository adds, the saved listing, and exit 2 for an unknown repository
-and for a server that cannot list."""
+each mark's block (a page built from other documents included), the confirm line that a
+shell splits back into the words it was built from and that confirms its own row from
+anywhere, who is offered it, the markers a checkout of the repository adds, the saved
+listing, and exit 2 for an unknown repository and for a server that cannot list."""
 
 from __future__ import annotations
 
@@ -61,6 +61,50 @@ def mark(
         "trust": trust,
         "cannot_check_note": "",
         **more,
+    }
+
+
+def source_mark(
+    *parts: dict[str, Any], trust: str = "possibly_stale", mark_id: str = "s1"
+) -> dict[str, Any]:
+    """A page's built-from mark: document level, no commit, one part per changed source."""
+    return {
+        "mark_id": mark_id,
+        "cause": "source",
+        "section": "",
+        "section_path": [],
+        "state": parts[0]["state"],
+        "change_readable": all(p["source"]["readable"] or p["state"] == "gone" for p in parts),
+        "latest_commit": "",
+        "latest_commit_author": "",
+        "changed_at": "2026-12-01T10:00:00Z",
+        "parts": list(parts),
+        "note": "built from a source that changed: check it before relying on this page",
+        "trust": trust,
+        "cannot_check_note": "",
+    }
+
+
+def source_part(
+    state: str, namespace: str = "", uri: str = "", revision_now: int = 0, *, readable: bool = True
+) -> dict[str, Any]:
+    """An open part naming one source; a source no longer available names none."""
+    shown = readable and state != "gone"
+    source = {
+        "readable": shown,
+        "state": state,
+        "namespace": namespace if shown else "",
+        "source_uri": uri if shown else "",
+        "title": "",
+        "revision": 3 if shown else 0,
+        "revision_now": revision_now if shown else 0,
+    }
+    return {
+        "key": f"e:{uri}",
+        "kind": "derived_from",
+        "state": state,
+        "closed": None,
+        "source": source,
     }
 
 
@@ -162,17 +206,31 @@ def test_each_printed_confirm_line_runs_against_its_row(
 ) -> None:
     """Each line is split by a shell as printed; its words are the argv it was built from,
     and run from a checkout of another repository holding a file at the same path, under
-    a token whose first namespace is not the row's, they confirm the listed row."""
+    a token whose first namespace is not the row's, they confirm the listed row: a code
+    mark with the commit listed, a built-from mark with each source at the revision
+    listed (wherever the source lives, deleted or holding `@`) and its id when a source is
+    no longer available."""
     rows = [
         repo_doc("docs/specs/auth.md", mark("`verifyToken`")),
         doc("guides/set up.md", mark("Paths under $HOME"), namespace="team-b"),
         doc("faq.md", mark('The "fast" path'), mark("Don't retry", mark_id="m2")),
         doc("notes.md", mark(""), mark("--dry-run", mark_id="m3")),
+        doc("pages/revised.md", source_mark(source_part("revised", "team", "kb/refunds.md", 4))),
+        doc("pages/other.md", source_mark(source_part("revised", "support", "kb/ship it.md", 2))),
+        doc("pages/deleted.md", source_mark(source_part("deleted", "team", "kb/old.md", 7))),
+        doc("pages/gone.md", source_mark(source_part("gone"), mark_id="s4")),
+        doc(
+            "pages/mixed.md",
+            source_mark(
+                source_part("revised", "team", "kb/a@b.md", 5), source_part("gone"), mark_id="s5"
+            ),
+        ),
     ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     code, out, _ = docs(capsys, "stale", "--namespace", "team")
     assert code == 0
-    seen = ["--seen", COMMIT[:12], "--note", "<why it still holds>"]
+    note = ["--note", "<why it still holds>"]
+    seen = ["--seen", COMMIT[:12], *note]
     expected = [
         ["docs/specs/auth.md", "--repo", "widgets", "--section", "`verifyToken`", *seen],
         ["knowledge:team-b/guides/set up.md", "--section", "Paths under $HOME", *seen],
@@ -180,6 +238,37 @@ def test_each_printed_confirm_line_runs_against_its_row(
         ["knowledge:team/faq.md", "--section", "Don't retry", *seen],
         ["knowledge:team/notes.md", "--document", *seen],
         ["knowledge:team/notes.md", "--section=--dry-run", *seen],
+        [
+            "knowledge:team/pages/revised.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/refunds.md@4",
+            *note,
+        ],
+        [
+            "knowledge:team/pages/other.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:support/kb/ship it.md@2",
+            *note,
+        ],
+        [
+            "knowledge:team/pages/deleted.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/old.md@7:deleted",
+            *note,
+        ],
+        ["knowledge:team/pages/gone.md", "--document", "--mark", "s4", *note],
+        [
+            "knowledge:team/pages/mixed.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/a@b.md@5",
+            "--mark",
+            "s5",
+            *note,
+        ],
     ]
     printed = _act_lines(out)
     assert [_shell_words(ln) for ln in printed] == [
@@ -190,26 +279,43 @@ def test_each_printed_confirm_line_runs_against_its_row(
     checkout(elsewhere, "https://github.com/other/repo.git", {"docs/specs/auth.md": "# Other\n"})
     monkeypatch.chdir(elsewhere)
     monkeypatch.setenv("LOOM_API_KEY", token("scratch"))
+
+    def code(section: str) -> list[dict[str, Any]]:
+        return [{"section": section, "seen_commit": COMMIT[:12]}]
+
+    def source(namespace: str, uri: str, revision: int, deleted: bool = False) -> dict[str, Any]:
+        seen = {"namespace": namespace, "source_uri": uri, "revision": revision}
+        return {"section": "", "seen_source": seen | {"deleted": deleted}}
+
     targets = [
-        ("widgets", "repo-doc:r1:docs/specs/auth.md", "`verifyToken`"),
-        ("team-b", "guides/set up.md", "Paths under $HOME"),
-        ("team", "faq.md", 'The "fast" path'),
-        ("team", "faq.md", "Don't retry"),
-        ("team", "notes.md", ""),
-        ("team", "notes.md", "--dry-run"),
+        ("widgets", "repo-doc:r1:docs/specs/auth.md", code("`verifyToken`")),
+        ("team-b", "guides/set up.md", code("Paths under $HOME")),
+        ("team", "faq.md", code('The "fast" path')),
+        ("team", "faq.md", code("Don't retry")),
+        ("team", "notes.md", code("")),
+        ("team", "notes.md", code("--dry-run")),
+        ("team", "pages/revised.md", [source("team", "kb/refunds.md", 4)]),
+        ("team", "pages/other.md", [source("support", "kb/ship it.md", 2)]),
+        ("team", "pages/deleted.md", [source("team", "kb/old.md", 7, deleted=True)]),
+        ("team", "pages/gone.md", [{"section": "", "mark_id": "s4"}]),
+        (
+            "team",
+            "pages/mixed.md",
+            [source("team", "kb/a@b.md", 5), {"section": "", "mark_id": "s5"}],
+        ),
     ]
-    for words, (namespace, uri, section) in zip(expected, targets, strict=True):
+    for words, (namespace, uri, confirm) in zip(expected, targets, strict=True):
         server = wired(
             ScriptedServer(
                 code_repos=[{"repos": [trunk_row()]}],
                 knowledge_get=[{"found": True, "revision": 4, "text_owner": {"kind": "loom"}}],
-                knowledge_update_metadata=[_cleared(section)],
+                knowledge_update_metadata=[_cleared(confirm[0]["section"])],
             )
         )
         assert docs(capsys, "confirm", *words)[0] == 0, words
         (body,) = server.sent("knowledge.update_metadata")
         assert (body["namespace"], body["source_uri"]) == (namespace, uri)
-        assert body["confirm"] == [{"section": section, "seen_commit": COMMIT[:12]}]
+        assert body["confirm"] == confirm
         assert body["expected_revision"] == 4
 
 
@@ -358,6 +464,27 @@ def test_a_possibly_stale_row_is_never_labelled(
     )
 
 
+def test_source_rows_render(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """A built-from mark is the page's document level, labelled when its sources are back
+    to the revisions it was built from, with no author; a reader who cannot read one of
+    its sources is told who can check it in place of a confirm line."""
+    back = source_mark(source_part("returned", "team", "kb/a.md", 3), trust="back")
+    unread = source_mark(source_part("revised", readable=False), mark_id="s2")
+    unread["cannot_check_note"] = "Only someone who can read that source can check this"
+    wired(ScriptedServer(knowledge_list=[page(doc("faq.md", back), doc("hub.md", unread))]))
+    out = docs(capsys, "stale", "--namespace", "team")[1].splitlines()
+    assert out == [
+        "1 possibly stale sections · 1 back to anchored text",
+        "1. [faq.md] (whole document) [source back to the revision it was built from]",
+        "   built from a source that changed: check it before relying on this page",
+        "   loom docs confirm knowledge:team/faq.md --document --seen-revision "
+        f"knowledge:team/kb/a.md@3 --note {NOTE}",
+        "2. [hub.md] (whole document)",
+        "   built from a source that changed: check it before relying on this page",
+        "   Only someone who can read that source can check this",
+    ]
+
+
 def test_default_repo_is_the_checkouts_origin(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -409,27 +536,38 @@ def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str])
 
 def test_by_commit_groups(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     other = "b" * 40
+    built = source_mark(source_part("revised", "team", "kb/a.md", 4))
     rows = [
         doc("a.md", mark("A"), mark("B", commit=other, author="lee", mark_id="m2")),
+        doc("faq.md", built),
         doc("b.md", mark("C", mark_id="m3")),
     ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     out = docs(capsys, "stale", "--namespace", "team", "--by-commit")[1].splitlines()
     heads = [ln for ln in out if not ln.startswith(" ")]
     assert heads == [
-        "3 possibly stale sections",
+        "4 possibly stale sections",
         "a1b2c3d4e5f6 (dana): 2 sections",
         "1. [a.md] A",
         "2. [b.md] C",
         "bbbbbbbbbbbb (lee): 1 sections",
         "3. [a.md] B",
+        "built from: 1 documents",
+        "4. [faq.md] (whole document)",
     ]
 
 
 def test_listing_saved_for_row(
     wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    rows = [doc("a.md", mark("A")), repo_doc("docs/b.md", mark("B", mark_id="m2"))]
+    built = source_mark(
+        source_part("deleted", "kb", "old.md", 7), source_part("gone"), trust="possibly_stale"
+    )
+    rows = [
+        doc("a.md", mark("A")),
+        repo_doc("docs/b.md", mark("B", mark_id="m2")),
+        doc("faq.md", built),
+    ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     assert docs(capsys, "stale", "--namespace", "team")[0] == 0
     saved = tmp_path / "docs-stale.json"
@@ -447,6 +585,8 @@ def test_listing_saved_for_row(
             "trust": "possibly_stale",
             "mark_id": "m1",
             "seen_commit": COMMIT,
+            "seen_sources": [],
+            "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
         },
         {
@@ -459,6 +599,24 @@ def test_listing_saved_for_row(
             "trust": "possibly_stale",
             "mark_id": "m2",
             "seen_commit": COMMIT,
+            "seen_sources": [],
+            "unavailable": False,
+            "changed_at": "2026-12-01T10:00:00Z",
+        },
+        {
+            "n": 3,
+            "namespace": "team",
+            "source_uri": "faq.md",
+            "location": "[faq.md] (whole document)",
+            "section": "",
+            "cause": "source",
+            "trust": "possibly_stale",
+            "mark_id": "s1",
+            "seen_commit": "",
+            "seen_sources": [
+                {"namespace": "kb", "source_uri": "old.md", "revision": 7, "deleted": True}
+            ],
+            "unavailable": True,
             "changed_at": "2026-12-01T10:00:00Z",
         },
     ]

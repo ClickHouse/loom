@@ -95,13 +95,16 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.label.code_changed_body": "[code changed (body)]",
     "cli.label.code_moved": "[code moved]",
     "cli.label.back": "[code back to anchored text]",
+    "cli.label.back_source": "[source back to the revision it was built from]",
     "cli.stale_by": "by {author}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
+    "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
     "cli.stale_needs_writer": (
         "confirming this needs writer on {namespace}; ask a writer of it, or an admin of it "
         "to grant you writer"
     ),
     "cli.stale_by_commit": "{c} ({author}): {n} sections",
+    "cli.stale_by_source": "built from: {n} documents",
     # What this checkout's copy of a marked section of its own repository means.
     "cli.stale_fixed": "fixed in your checkout",
     "cli.stale_fixed_confirm": "clears when your change reaches trunk; don't confirm",
@@ -144,7 +147,13 @@ CLI_TEXT: Mapping[str, str] = {
         "--row <n>, or --commit <commit> with --moved, --body or --returned"
     ),
     "cli.confirm_seen_usage": (
-        "loom docs confirm: name what you read: --seen <commit>, the commit of the change"
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, or "
+        "--document with --seen-revision <source>@<n> (and --mark <mark_id> for a source no "
+        "longer available) for a built-from mark"
+    ),
+    "cli.confirm_bad_seen_revision": (
+        "loom docs confirm: --seen-revision takes <source>@<revision>, or "
+        "<source>@<revision>:deleted for a deleted source's last revision"
     ),
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
@@ -465,14 +474,22 @@ async def resolve_document(
     a file of the current checkout is a document of the checkout's repository when its
     origin names one this server indexes; anything else is a source_uri in the agent's
     namespace."""
-    named, slash, source_uri = target.removeprefix(KNOWLEDGE_ADDRESS).partition("/")
-    if target.startswith(KNOWLEDGE_ADDRESS) and named and slash and source_uri:
-        return named, source_uri
+    if addressed := knowledge_address(target):
+        return addressed
     if repo:
         return repository_document(await repository(agent, repo, cmd=cmd), target, cmd=cmd)
     if not namespace and (found := await _checkout_document(agent, target)):
         return found
     return agent.namespace, target
+
+
+def knowledge_address(target: str) -> tuple[str, str] | None:
+    """(namespace, source_uri) of `knowledge:<namespace>/<source_uri>`, None for any other
+    text: a namespace name holds no `/`, so the first one ends it."""
+    named, slash, source_uri = target.removeprefix(KNOWLEDGE_ADDRESS).partition("/")
+    if target.startswith(KNOWLEDGE_ADDRESS) and named and slash and source_uri:
+        return named, source_uri
+    return None
 
 
 async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
