@@ -175,7 +175,8 @@ async def key_lock_for(
 ) -> AsyncIterator[None]:
     """The key's write lock for `what` (an Undo, a pin, an unpin). When it cannot be
     taken, the answer keeps its status (409 while another write holds the key, 503 while
-    the lease store is down) but says to retry `what`, not a conditional write."""
+    the lease store is down under the ClickHouse authority) but says to retry `what`, not
+    a conditional write."""
     held = False
     try:
         async with key_write_locks.hold(org, namespace, agent, user_id, session_id, memory_key):

@@ -1,4 +1,5 @@
-"""Conditional writes (`if_match_sha256`) to one memory key are serialized."""
+"""Conditional writes (`if_match_sha256`) to one memory key are serialized: across processes
+by a Keeper lease under the ClickHouse authority, within one process under Postgres."""
 
 from __future__ import annotations
 
