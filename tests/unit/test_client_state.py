@@ -584,13 +584,17 @@ _SKILL_TAGS = (
     "<skill-format>true</skill-format>"
 )
 _SKILL_BODY = "Base directory for this skill: /s/review\n\n# Review\n\nReview the diff."
+_IDE_FILE = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>"
 _user = partial(_claude_row, "user")
 # Claude Code rows an import reads as the plugin's `transcriptTurns` reads them. Left out
-# are the shapes they read apart on purpose: the person's prompt that opens with `<` (the
-# import strips the tag blocks the client wraps around a prompt and keeps the rest), a
-# compaction summary and the caveat older builds wrote with no tag, which the import
-# leaves out, and a client row that reads as a `loom:` switch, which the import drops as
-# `keptObjs` does.
+# are the shapes they read apart on purpose. The import strips every tag block the client
+# wraps around a prompt and keeps the rest, where the plugin strips the blocks that open a
+# text block: a prompt that, past them, opens with `<` or still holds the closing tag of
+# such a block, which the plugin reads as nothing; a block in a text block of its own
+# between two texts, where the import leaves a blank line; and a block inside one text,
+# which the plugin keeps and the import removes. Also a compaction summary and the caveat
+# older builds wrote with no tag, which the import leaves out, and a client row that reads
+# as a `loom:` switch, which the import drops as `keptObjs` does.
 TURN_ROWS: dict[str, dict[str, Any]] = {
     "text_and_image": _user([_text("  look at this  "), _IMAGE]),
     "image_without_media_type": _user([{"type": "image", "source": {"type": "base64"}}]),
@@ -614,6 +618,20 @@ TURN_ROWS: dict[str, dict[str, Any]] = {
     "bash_input": _user("<bash-input>git status</bash-input>"),
     "bash_output": _user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
     "prompt": _user("  why is the build red?  "),
+    "ide_block_before_prompt": _user([_text(_IDE_FILE), _text(" fix the bug "), _IMAGE]),
+    "ide_selection_in_prompt": _user(
+        "<ide_selection>The user selected lines 3 to 4 of /w/a.py:\nx = 1</ide_selection>\n"
+        "why is x one?"
+    ),
+    "ide_block_alone": _user([_text(_IDE_FILE)]),
+    "task_notice_then_reminder": _user(
+        "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+        "</task-notification>\n<system-reminder>The task finished.</system-reminder>",
+        origin={"kind": "task-notification"},
+    ),
+    "client_reminder_then_text": _user(
+        "<system-reminder>Remember the plan.</system-reminder>\nKeep going.", isMeta=True
+    ),
     "reply": _claude_row(
         "assistant",
         [
@@ -630,7 +648,7 @@ def test_turn_text_agrees_with_the_plugin(tmp_path: Path) -> None:
     """Fails when an import reads another turn from a Claude Code row than the plugin's
     `transcriptTurns` captures: the image lines, the turn for a tool's images, hook
     feedback, a client row that opens with a tag, a slash command's or skill's body, a goal
-    check-in and the assistant's text."""
+    check-in, a prompt after an IDE's block and the assistant's text."""
     ours: dict[str, list[list[str]]] = {}
     for name, row in TURN_ROWS.items():
         path = tmp_path / f"{name}.jsonl"
@@ -658,5 +676,7 @@ def test_turn_text_agrees_with_the_plugin(tmp_path: Path) -> None:
         "skill_the_model_loaded",
         "goal_check_in",
         "prompt",
+        "ide_block_before_prompt",
+        "ide_selection_in_prompt",
         "reply",
     }
