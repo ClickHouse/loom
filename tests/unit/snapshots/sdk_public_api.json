@@ -2943,6 +2943,7 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
           "tags",
           "run_id",
           "session_id",
@@ -3654,7 +3655,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",

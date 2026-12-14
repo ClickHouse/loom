@@ -337,9 +337,10 @@ server/memory/app/curator_questions.py::_mirrored::1                            
 server/memory/app/curator_questions.py::_reports::1                                    logged_only_nonanswer  # the curator pass's question walk: a report read that fails gives no report question, the pass keeps its gap questions and notes a failed leg
 server/memory/app/curator_questions.py::eligibility::1                                 fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_requests.py::_unmet::1                                       fail_closed            # the refusal's wording: a mode that cannot be read refuses with the gate, as an unmet one does
+server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
+server/memory/app/decision.py::_link_depends_on::1                                     noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
-server/memory/app/decision.py::handle_decision_record::1                               write
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
@@ -417,7 +418,7 @@ server/memory/app/ops.py::_open_conflict_for_edge::1                            
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
 server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
-server/memory/app/ops.py::handle_memory_link::1                                        write
+server/memory/app/ops.py::edge_author::1                                               write  # the author column of an edge row being written: a caller with no auth context writes it empty
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write
 server/memory/app/ops.py::handle_memory_outcome_run::1                                 write
