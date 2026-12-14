@@ -6116,7 +6116,7 @@
           "default": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most exposure rows one usage-fold pass reads to credit acted-on memories; the watermark holds until a pass drains below it."
+          "description": "Most acted pairs one usage-fold pass reads; a full page moves the watermark to the second before its last write, past that second when one second fills the page (its pairs beyond the limit go uncredited), never past the write lag behind the pass clock."
         },
         "memory_usage_fold_max_memories_per_pass": {
           "default": 1000,

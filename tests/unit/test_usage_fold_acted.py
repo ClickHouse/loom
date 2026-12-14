@@ -492,13 +492,14 @@ def test_a_full_page_within_one_lag_window_still_moves_the_watermark(events, mon
     ch.query_all_returns.append(_id_rows("k1", "k2"))
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
     assert usage_fold.current_acted_watermark() == start + timedelta(seconds=19)
-    # A page of writes newer than the lag window moves it no further than the lag.
-    late = [_acted_row("k3"), _acted_row("k4")]
-    late[0]["first_write"] = (T0 - timedelta(seconds=30)).replace(tzinfo=None)
+    # The next page reads the last write's second again: k2 is credited once. A page of
+    # writes newer than the lag window moves the watermark no further than the lag.
+    late = [rows[1], _acted_row("k3")]
     late[1]["first_write"] = (T0 - timedelta(seconds=10)).replace(tzinfo=None)
     ch.query_all_returns.append(late)
-    ch.query_all_returns.append(_id_rows("k3", "k4"))
+    ch.query_all_returns.append(_id_rows("k3"))
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert [e["memory_id"] for e in events] == ["id-k1", "id-k2", "id-k3"]
     assert usage_fold.current_acted_watermark() == T0 - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
     )

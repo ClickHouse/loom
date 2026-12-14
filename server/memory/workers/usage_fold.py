@@ -985,7 +985,8 @@ async def acted_pass(
     new_pairs = [pair for bucket in pending.values() for pair, _mark in bucket]
     ids_by_org = await _lookup_org_ids(ch, new_pairs, pass_budget_s)
     # An org's pairs without ids stay unmarked for the next pass, which re-reads only
-    # ACTED_WRITE_LAG_SECONDS back: its pairs older than that are lost.
+    # past the new watermark (ACTED_WRITE_LAG_SECONDS back, or a full page's last second):
+    # its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
     # The marks are read after the lookups, so they also hold what a leader overlapping
     # this one marked meanwhile: those credits are its own.
@@ -1000,23 +1001,14 @@ async def acted_pass(
         result.acted_emitted += await record_usage_for_rows(
             org, ids, event_type="acted", agent=agent, ch=ch
         )
-    full = len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass
-    if full:
-        # A full page holds every pair written before its last write's second; that
-        # second's pairs may be cut by the limit, and a write inside the lag window may
-        # not be read yet. The watermark moves to the earlier of the two, so a page whose
-        # writes all fall within one lag window still moves it (the remembered pairs stop
-        # the overlap from double-crediting).
-        last_write = max((_utc(r.get("first_write")) for r in rows), default=since)
+    lagged = now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
+    if len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass:
+        # Every pair before the last write's second is on the page; that second may be cut,
+        # and a page that one second fills moves past it, leaving its rest uncredited.
+        last_write = max(_utc(r.get("first_write")) for r in rows)
         cut = last_write - timedelta(seconds=1)
-        if cut <= since:
-            # One second holds more pairs than a page: its rest goes uncredited rather
-            # than every later pass reading the same page.
-            cut = last_write
-        lagged = now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
-        _acted_watermark = max(since, min(cut, lagged))
-    else:
-        _acted_watermark = max(since, now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS))
+        lagged = min(lagged, cut if cut > since else last_write)
+    _acted_watermark = max(since, lagged)
     _acted_recent = seen_now
     result.acted_ms = int((time.monotonic() - started) * 1000)
     return result
