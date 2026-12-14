@@ -2856,8 +2856,9 @@ async def chunk_heads(
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
-        "SELECT h.namespace, h.agent, h.user_id, h.memory_key, c.content, c.content_key, "
-        "c.memory_type FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
+        "SELECT h.namespace, h.agent, h.user_id, h.memory_key, head.content, "
+        "head.content_key, head.memory_type "
+        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
         "AS h(namespace, agent, user_id, memory_key) "
         # Each writer's heads by index: a plain join may hash every head of the org.
         # OFFSET 0 keeps the planner from turning the probe back into that join.
@@ -2865,7 +2866,7 @@ async def chunk_heads(
         f"{key_sql('c')} AS content_key, c.row->>'memory_type' AS memory_type "
         "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.memory_key = h.memory_key AND c.agent = h.agent AND c.user_id = h.user_id"
-        f"{live} OFFSET 0) c",
+        f"{live} OFFSET 0) head",
         org,
         *[[i[k] for i in ids] for k in range(4)],
     )
@@ -2913,7 +2914,7 @@ async def live_versions(
         # The id may sit under another key too (a namespace restored into itself).
         f"  AND {_meta('agent', 'r')} = c.agent AND {_meta('session_id', 'r')} = c.session_id "
         f"  AND {_meta('memory_key', 'r')} = c.memory_key "
-        "  AND r.version <= h.version ORDER BY r.version DESC LIMIT 1) LIMIT 1) c",
+        "  AND r.version <= h.version ORDER BY r.version DESC LIMIT 1) LIMIT 1) head",
         org,
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],
