@@ -730,9 +730,11 @@ its lease. A flush with no document refused makes neither that read nor that sen
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
 the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
-on those stripes meets them busy. A deletion of those scopes that meets one releases what
-it holds, so writes are not held back meanwhile; when the stripe expires within its wait
-it waits for that and takes everything again, and otherwise a forget answers 503 with
+on those stripes meets them busy. A deletion of those scopes that meets one waits for it
+as for a write in flight until the stripe has gone unrenewed past its holder's block
+deadline, about a minute at the defaults. From then the deletion releases what it holds,
+so writes are not held back meanwhile; when the stripe expires within its wait it waits
+for that and takes everything again, and otherwise a forget answers 503 with
 `retry_after_s` and an erasure step fails without spending one of the saga's attempts. A
 flush that meets one waits at it up to the 60 s write limit, and its process, which sends
 one flush at a time, holds every later commit in its queue meanwhile; a commit whose lease

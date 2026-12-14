@@ -77,13 +77,14 @@ stripe, so one waits for the other, and a write waits while a deletion holds a s
 needs. Each pass of a deletion's wait ends once its gate has used half its work time, so
 the deletion's own work keeps the other half; it then releases what it holds and takes
 again, until the 60 s write limit. A deletion that meets a stripe another write left to
-expire releases what it holds, so writes are not held back meanwhile, and takes
-everything again once the stripe expires. When that is past its wait, a forget answers
+expire waits for it as for a write in flight until the stripe has gone unrenewed past its
+holder's block deadline, about a minute at the defaults. From then it releases what it
+holds, so writes are not held back meanwhile, and takes everything again once the stripe
+expires. When that is past its wait, a forget answers
 503 `BACKEND_UNAVAILABLE` with `retry_after_s`, the seconds until that stripe expires (1
 to 60), and an erasure step fails without spending one of the saga's attempts. A stripe
-already expired it takes over at once. Erasure drains every stripe of its scope before
-capture, and a user erasure every organization stripe as well; it drains admitted sends
-before deleting content. Postgres stores policy
+already expired it takes over at once. An erasure drains before capture, so it waits out
+admitted sends before deleting content. Postgres stores policy
 beside canonical memory. Native writers share the organization policy lock before namespace,
 user, generation and head locks. Erasure takes its scope's lock exclusively; a user erasure
 also takes the organization lock exclusively, and a namespace erasure shares it, including
@@ -98,9 +99,9 @@ landed, stopped or left its stripe to expire before the deletion records its ref
 captures; a write whose turn came after reads that refusal or the open erasure at its
 policy read. Which stripe of a scope a write holds does not matter, since a deletion takes
 all of them; so a forget takes any free stripe of the scopes it does not cover whole. A
-deletion takes its gates first and its names in one sorted order, so two deletions never
-wait on each other in a cycle, and it never defers to another deletion's gate while it
-holds its own. The gate carries no safety: one that is missing, stale or ignored never
+deletion takes its gates first and its names in one sorted order, and the one free stripe
+a forget takes of a scope it does not cover whole ignores that scope's gate, so a deletion
+holding its own gates never waits on another's in a cycle. The gate carries no safety: one that is missing, stale or ignored never
 admits a send a stripe would refuse. The number of stripes is a protocol constant that
 every build shares: a deletion of a build with fewer stripes would miss a write on a
 stripe beyond them.

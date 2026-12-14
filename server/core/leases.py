@@ -508,11 +508,11 @@ async def _insert_wave(
             if not key_exists(e):
                 raise
             # A retry of an insert that landed reads as taken too: delete what is ours
-            await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+            await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
             return None
     except BaseException as e:
         # A failed insert may have landed; caller cancellation waits for this release.
-        await finish_cleanup(release_wave(wave), name="lease.take_free.release")
+        await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
         if isinstance(e, Exception):
             raise LeaseUnavailable("the lease store did not answer", operation=names[0]) from e
         raise
@@ -919,6 +919,7 @@ async def take_ordered(
     poll_s: float = 0.05,
     poll_max_s: float = 1.0,
     restarts: list[tuple[str, str, float]] | None = None,
+    waited_for: list[str] | None = None,
 ) -> list[Lease]:
     """Every name of `steps`, and one free stripe of each SlotGroup step, taken in the
     order given and held while a later one is waited for: takers that list shared names
@@ -940,13 +941,15 @@ async def take_ordered(
     held, and no deletion runs without a wait); LeaseUnavailable when the store cannot
     answer. Before any raise, every lease taken is released. Each restart is appended to
     `restarts` when given, as (cause, name, seconds slept before the next pass): cause
-    "left_to_expire" or "cap", the name that caused it."""
+    "left_to_expire" or "cap", the name that caused it. Each pause for a held name (a
+    group's first stripe while every stripe is held), and each sleep until a name left to
+    expire expires, appends that name to `waited_for` when given."""
     if wait_s <= 0:
         raise ValueError("an ordered take needs a positive wait_s")
     client = _client(ch)
     until = time.monotonic() + wait_s
     while True:
-        one_pass = _OrderedPass(ttl_s, until, client, poll_s, poll_max_s)
+        one_pass = _OrderedPass(ttl_s, until, client, poll_s, poll_max_s, waited_for)
         try:
             return await one_pass.run(steps, wave_max)
         except LeaseLeftToExpire as e:  # the pass released everything it held
@@ -955,6 +958,8 @@ async def take_ordered(
             nap = e.until_s + random.uniform(0.1, _EXPIRY_RETRY_S)
             if restarts is not None:
                 restarts.append(("left_to_expire", e.name, nap))
+            if waited_for is not None:
+                waited_for.append(e.name)
             await asyncio.sleep(nap)
         except _Capped as e:  # released everything, and the wait has time left
             if restarts is not None:
@@ -965,13 +970,20 @@ class _OrderedPass:
     """One pass of `take_ordered`: the leases it holds, taken by one holder."""
 
     def __init__(
-        self, ttl_s: float, until: float, client: Any, poll_s: float, poll_max_s: float
+        self,
+        ttl_s: float,
+        until: float,
+        client: Any,
+        poll_s: float,
+        poll_max_s: float,
+        waited_for: list[str] | None,
     ) -> None:
         self.ttl_s = ttl_s
         self.until = until  # when the whole take's wait ends (monotonic)
         self.client = client
         self.poll_s = poll_s
         self.poll_max_s = poll_max_s
+        self.waited_for = waited_for  # the take's caller's list: each name paused for
         self.holder = default_holder()
         self.held: list[Lease] = []
 
@@ -992,17 +1004,19 @@ class _OrderedPass:
                         break
                     wave.append(later)
                 held = await _held(self.client, wave)
-                free = next((k for k, name in enumerate(wave) if name in held), len(wave))
-                if free:  # the free run before the first held name, in one insert
-                    got = await _insert_wave(wave[:free], self.ttl_s, self.client, self.holder)
-                    if got is not None:
+                free_run = next((k for k, name in enumerate(wave) if name in held), len(wave))
+                if free_run:  # the free run before the first held name, in one insert
+                    got = await _insert_wave(wave[:free_run], self.ttl_s, self.client, self.holder)
+                    if got is None:
+                        # Raced: a name was taken since the read. Waiting for the first
+                        # one alone either takes it or pauses, so the pass cannot spin.
+                        free_run = 0
+                    else:
                         self.held += got
-                        i += free
-                        continue
-                    # Raced: a name was taken since the read. Waiting for the first one
-                    # alone either takes it or pauses, so the pass cannot spin.
-                self.held.append(await self._wait_for(wave[0]))
-                i += 1
+                        i += free_run
+                if free_run < len(wave):  # the first held name, waited for alone
+                    self.held.append(await self._wait_for(wave[free_run]))
+                    i += 1
             return self.held
         except BaseException:
             await finish_cleanup(_release_held(self.held), name="leases.take_ordered.release")
@@ -1027,6 +1041,8 @@ class _OrderedPass:
         now, end = time.monotonic(), self.end()
         if now >= end:
             raise self.stop(name)
+        if self.waited_for is not None:
+            self.waited_for.append(name)
         await asyncio.sleep(min(_pause(seconds, jitter=True), end - now))
 
     async def _wait_for(self, name: str) -> Lease:

@@ -3,7 +3,7 @@
 
 A deletion takes its scopes' gates, then every stripe in one sorted order, holding what
 it has while it waits; a publisher takes the stripes its rows hash to. These cases run
-both against a ClickHouse with Keeper: deletions under publisher load, the two builds of
+against a ClickHouse with Keeper: deletions under publisher load, the two builds of
 a rolling upgrade against each other, and a deletion that meets a stripe left to expire.
 Each case uses an organization of its own and deletes its lease names at the end.
 """
@@ -217,14 +217,16 @@ async def test_names_read_live_then_left_to_expire_then_stale(ch: CHClient) -> N
         for name in names[:20]:
             assert await leases.take(name, ttl_s=5, ch=ch) is not None
         assert await leases._insert_wave(names[20:], 5, ch, leases.default_holder())
+        last = time.monotonic()  # every name was renewed by now, the first at `started`
+        assert last - started < 1.0
         await _sleep_until(started + 1.0)
         assert {n: s.live for n, s in (await leases._held(ch, names)).items()} == dict.fromkeys(
             names, True
         )
-        await _sleep_until(started + 3.5)
+        await _sleep_until(last + 2.6)
         held = await leases._held(ch, names)
         assert sorted(held) == sorted(names)
-        assert all(s.expiring and not s.stale and 0.5 < s.left_s < 2.0 for s in held.values())
+        assert all(s.expiring and not s.stale and 0.5 < s.left_s < 2.5 for s in held.values())
         await _sleep_until(started + 6.0)
         held = await leases._held(ch, names)
         assert sorted(held) == sorted(names)

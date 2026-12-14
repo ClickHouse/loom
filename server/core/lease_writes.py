@@ -47,6 +47,10 @@ _LEFT_TO_EXPIRE = (
     "another write in this scope may still land; the deletion waits for its hold to expire"
 )
 
+# A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited
+# for; this much later, a timeout ends only a lease statement that hangs past the wait.
+_ORDERED_BACKSTOP_S = 5.0
+
 
 def fence_id(name: str) -> str:
     """A fence's id for a log line: '<first 8 hex>/<stripe>' for a name made of a digest
@@ -279,7 +283,11 @@ async def _admit_ordered(
     started = time.monotonic()
     last_busy = ""
     restarts: list[tuple[str, str, float]] = []
-    deadline = asyncio.timeout_at(asyncio.get_running_loop().time() + wait_s)
+    waited_for: list[str] = []
+    deadline = asyncio.timeout_at(asyncio.get_running_loop().time() + wait_s + _ORDERED_BACKSTOP_S)
+
+    def last_waited_for() -> str:
+        return fence_id(waited_for[-1]) if waited_for else ""
 
     def refused(error: FenceUnavailableError) -> FenceUnavailableError:
         _log_deletion_wait(error, restarts, time.monotonic() - started)
@@ -288,8 +296,15 @@ async def _admit_ordered(
     try:
         async with deadline:
             held = await leases.take_ordered(
-                steps, ttl_s=ttl, wait_s=wait_s, ch=ch, wave_max=_wave_size(), restarts=restarts
+                steps,
+                ttl_s=ttl,
+                wait_s=wait_s,
+                ch=ch,
+                wave_max=_wave_size(),
+                restarts=restarts,
+                waited_for=waited_for,
             )
+        last_busy = last_waited_for()
     except leases.LeaseLeftToExpire as e:
         last_busy = fence_id(e.name)
         retry_after_s = min(60, max(1, math.ceil(e.until_s)))
@@ -307,6 +322,7 @@ async def _admit_ordered(
     except TimeoutError:
         if not deadline.expired():
             raise
+        last_busy = last_waited_for()
         raise refused(_past_deadline(last_busy)) from None
     finally:
         waits = _admissions.get()

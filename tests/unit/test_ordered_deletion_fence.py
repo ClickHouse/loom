@@ -143,7 +143,7 @@ def _id(name: str) -> str:
 
 
 async def _drain(
-    store: _Store,
+    store: FakeLockTable,
     *,
     wait_s: float,
     kind: str = "namespace",
@@ -206,6 +206,9 @@ async def test_a_deletion_keeps_what_it_took_while_it_waits_in_order(clock, stor
     await _drain(store, wait_s=60, body=body)
     # While stripe 17 was held, the drain kept the gate and every stripe before it.
     assert holding == [_before(waited)]
+    # The wave read that found it held is not repeated from it: it is then read alone.
+    wave_reads = [p["names"] for _, sql, p in store.timeline if _kind(sql) == "held"]
+    assert not [names for names in wave_reads if names[0] == waited and len(names) > 1]
     fence = refusals.erasure_fence(ORG, "namespace", "n")
     assert inside == [{*fence.gates, *fence.names}]
     assert store.keys == {}
@@ -304,6 +307,36 @@ async def test_a_deletion_held_up_past_its_wait_releases_at_each_cap_and_answers
     )
     assert releases == [pytest.approx(CAP), pytest.approx(2 * CAP), pytest.approx(60)]
     assert store.mine() == set() and store.keys.keys() == {waited}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("released", [False, True])
+async def test_a_deletion_on_the_real_clocks_names_the_stripe_it_waited_for(
+    caplog, released
+) -> None:
+    """Without the fake clock the event loop's time reaches the wait too: a deletion
+    refused at its deadline, and one admitted after a wait, name the stripe it waited for."""
+    store = FakeLockTable()
+    waited = _stripe("namespace", "n", 5)
+    store.seed(waited, OTHER, ttl=141)
+    caplog.set_level(logging.WARNING, logger="server.core.lease_writes")
+
+    async def release_soon() -> None:
+        await asyncio.sleep(0.1)
+        del store.keys[waited]
+
+    with writes.counting_admission() as waits:
+        if released:
+            other = asyncio.create_task(release_soon())
+            await _drain(store, wait_s=5)
+            await other
+        else:
+            with pytest.raises(writes.FenceUnavailableError) as refused:
+                await _drain(store, wait_s=0.3)
+            assert (refused.value.kind, refused.value.fence) == ("admission_deadline", _id(waited))
+            assert f"kind=admission_deadline fence={_id(waited)} " in caplog.text
+    assert [fence for _, fence in waits] == [_id(waited)]
+    assert store.keys.keys() == (set() if released else {waited})
 
 
 @pytest.mark.asyncio
