@@ -276,12 +276,15 @@ _TEXT_RANKING_DETAIL = {
 }
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "
-    "checks the namespace, and this report's postings section says how far it is. The "
-    "status command lists the state of every namespace of the org. If a namespace's "
-    "postings stay incomplete or short of its chunks across checks, the reset command "
-    "has the worker delete them and write them again; it touches no chunk, and searches "
-    "of the namespace rank from chunk text until the worker has refilled it."
+    "checks the namespace, and this report's postings section says how far it is. If "
+    "the namespace's postings stay incomplete or short of its chunks across checks, ask "
+    "the deployment's operator for a postings reset. The reset is the operator's step "
+    "and no operation requests one: the status command and the reset command run on the "
+    "server host. A reset has the worker delete the namespace's postings and write them "
+    "again; it touches no chunk, and searches of the namespace rank from chunk text "
+    "until the worker has refilled it."
 )
+# The two commands are the operator's, and the remedy says so.
 _TEXT_RANKING_REFS = [
     "knowledge.search",
     "postings.state",
