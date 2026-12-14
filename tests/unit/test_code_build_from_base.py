@@ -1530,6 +1530,13 @@ class _Watched(_Repo):
             async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
                 return {k: await repo.get_state(org, ns, k) for k in keys}
 
+            async def state_versions(
+                self, pairs: list[tuple[str, str]], keys: list[str]
+            ) -> dict[Any, dict[str, tuple[str, int]]]:
+                return {
+                    (o, n): {k: (await repo.get_state(o, n, k), 0) for k in keys} for o, n in pairs
+                }
+
         monkeypatch.setattr(store, "CodeRepo", _Gate)
 
     async def seed_discard(self, org: str, ns: str) -> None:

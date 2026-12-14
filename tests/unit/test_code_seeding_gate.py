@@ -35,6 +35,19 @@ class _Repo:
         self.reads.append("all_state_many")
         return {(o, n): self._of(n) for o, n in pairs}
 
+    async def state_versions(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[Any, dict[str, tuple[str, int]]]:
+        self.reads.append("state_versions")
+        return {
+            (o, n): {
+                k: (str(self._of(n)[k].get("value") or ""), int(self._of(n)[k].get("version", 0)))
+                for k in keys
+                if k in self._of(n)
+            }
+            for o, n in pairs
+        }
+
 
 def _world(
     monkeypatch: pytest.MonkeyPatch,
@@ -93,7 +106,7 @@ async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.Monke
     inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
-    assert repo.reads == ["all_state_many"]  # one statement for the whole fan-out
+    assert repo.reads == ["state_versions"]  # one statement for the whole fan-out
 
 
 async def test_the_status_ops_and_writes_still_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,7 +161,7 @@ async def test_require_published_refuses_the_first_seeding_namespace_in_one_read
     )
     with pytest.raises(BackendUnavailableError, match="code-b"):
         await common.require_published("o", ["code-a", "code-b", "code-c"])
-    assert repo.reads == ["all_state_many"]
+    assert repo.reads == ["state_versions"]
     await common.require_published("o", ["code-a"])
     await common.require_published("o", [])
 
@@ -317,7 +330,7 @@ async def test_the_gate_leaves_a_fan_out_naming_an_unreadable_namespace_to_its_h
     _unreadable(monkeypatch, set())
     with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
-    assert repo.reads == ["all_state_many"]
+    assert repo.reads == ["state_versions"]
 
 
 async def test_the_gate_leaves_a_group_call_to_the_group_handler(
@@ -626,3 +639,187 @@ async def test_named_group_strips_and_blank_is_none(raw: Any, named: str) -> Non
     from server.code.domain.repo_groups import named_group
 
     assert named_group(raw) == named
+
+
+# ---- a read is bound to the publication generation it was admitted at ------------------
+
+
+def _flipping_grep(ran: list[Any], flip: Any, *, name: str = "code.grep") -> Any:
+    """The real operation `name`, its handler replaced by one that records the call, then
+    runs `flip` (what another worker writes while the read is under way)."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    op = next(o for o in ALL_OPERATIONS if o.name == name)
+
+    async def handler(inp: Any) -> Any:
+        ran.append(inp)
+        flip()
+        return op.output_model.model_construct()
+
+    return dataclasses.replace(op, handler=handler)
+
+
+async def _serve(monkeypatch: pytest.MonkeyPatch, transport: str, op: Any, payload: Any) -> Any:
+    """The call through the transport's one way to the handler; a refusal as the error the
+    MCP transport raises, the HTTP one's 503 included."""
+    from fastapi import HTTPException
+
+    from server.transport import http, mcp_call
+
+    if transport == "mcp":
+        return await mcp_call._handle(op, payload)
+    monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
+    try:
+        return await http._run_handler(op, payload, http._HttpCall(request_id="r"))
+    except HTTPException as refused:
+        assert refused.status_code == 503
+        raise BackendUnavailableError(str(refused.detail)) from refused
+
+
+_TRANSPORTS = ["http", "mcp"]
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_read_that_crosses_the_transition_to_copying_is_refused(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """The gate saw a published namespace; the copy lands while the handler reads. The
+    answer may hold rows the copy wrote and the heal has not reconciled: it is discarded."""
+    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
+
+    def copy_starts() -> None:
+        repo.state.pop("git_head")
+        repo.state["seed_cursor"] = {"value": "copy", "version": 5}
+
+    ran: list[Any] = []
+    op = _flipping_grep(ran, copy_starts)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await _serve(monkeypatch, transport, op, payload)
+    assert len(ran) == 1  # the handler did run: the answer is what was dropped
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_read_that_outlasts_a_whole_seed_is_refused(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """The seed started and published inside the read: the namespace is published at the
+    end and not at the generation the read was admitted at."""
+    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
+
+    def seed_ran_and_published() -> None:
+        repo.state["seed_cursor"] = {"value": "", "version": 9}
+        repo.state["git_head"] = {"value": "b" * 40}
+
+    op = _flipping_grep([], seed_ran_and_published)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await _serve(monkeypatch, transport, op, payload)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_read_over_an_unchanged_generation_is_served(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """The head moving under a read (an ingest pass publishing a commit) is no seed."""
+    repo = _world(
+        monkeypatch,
+        {"seed_cursor": {"value": "", "version": 4}, "git_head": {"value": "a" * 40}},
+    )
+
+    def head_moves() -> None:
+        repo.state["git_head"] = {"value": "b" * 40, "version": 8}
+
+    ran: list[Any] = []
+    op = _flipping_grep(ran, head_moves)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    await _serve(monkeypatch, transport, op, payload)
+    assert len(ran) == 1
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_fan_out_member_that_starts_copying_mid_read_refuses_the_answer(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """A namespace the handler authorizes itself (`search_fanout.authorize`) is bound too."""
+    from server.code.app import search_fanout
+    from server.operations.registry import ALL_OPERATIONS
+
+    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
+    _unreadable(monkeypatch, set())
+    op = next(o for o in ALL_OPERATIONS if o.name == "code.search")
+
+    async def handler(inp: Any) -> Any:
+        await search_fanout.authorize(inp.org, list(inp.namespaces), op=op.name)
+        repo.by_ns["code-feat"] = {"seed_cursor": {"value": "copy", "version": 3}}
+        return op.output_model.model_construct()
+
+    op = dataclasses.replace(op, handler=handler)
+    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await _serve(monkeypatch, transport, op, payload)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_namespace_the_input_does_not_name_is_bound_where_the_handler_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """A trunk or release branch the handler adds (`readable_subset`) is bound like a named
+    one: it reads as published, then starts copying before the answer returns."""
+    from server.code.app import search_fanout
+
+    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
+    _unreadable(monkeypatch, set())
+    ran: list[Any] = []
+
+    def trunk_starts_copying() -> None:
+        repo.by_ns["code-main"] = {"seed_cursor": {"value": "copy", "version": 6}}
+
+    op = _flipping_grep(ran, trunk_starts_copying, name="code.grep")
+
+    async def handler(inp: Any) -> Any:
+        readable, skipped = await search_fanout.readable_subset("o", ["code-main"])
+        assert readable == ["code-main"] and not skipped
+        return await inner(inp)
+
+    inner = op.handler
+    op = dataclasses.replace(op, handler=handler)
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    with pytest.raises(BackendUnavailableError, match="code-main"):
+        await _serve(monkeypatch, transport, op, payload)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_caller_in_process_is_bound_by_the_request_it_runs_in(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """`require_published` from a handler of another plane (memory.ask's grounding, the
+    tracker's duplicate check) binds the answer of the op it runs in."""
+    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
+    ran: list[Any] = []
+
+    def code_starts_copying() -> None:
+        repo.by_ns["code-feat"] = {"seed_cursor": {"value": "heal", "version": 2}}
+
+    op = _flipping_grep(ran, code_starts_copying, name="memory.ask")
+
+    async def handler(inp: Any) -> Any:
+        await common.require_published("o", ["code-feat"])
+        return await inner(inp)
+
+    inner = op.handler
+    op = dataclasses.replace(op, handler=handler)
+    payload = op.input_model.model_construct(org="o")
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
+        await _serve(monkeypatch, transport, op, payload)
+
+
+@pytest.mark.parametrize("transport", _TRANSPORTS)
+async def test_a_call_that_checks_no_publication_reads_none_after_the_handler(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    repo = _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    op = _flipping_grep([], lambda: None, name="code.index_status")
+    payload = op.input_model.model_construct(org="o", namespace="code-feat")
+    await _serve(monkeypatch, transport, op, payload)
+    assert repo.reads == []

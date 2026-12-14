@@ -8,7 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -273,32 +273,76 @@ def seeding_refusal(ns: str) -> Exception:
 
 async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
-    store on every call: one point read for one namespace, one statement
-    (`all_state_many`) for several. The as-of cache is no answer here: it is per process
-    and keyed by name, so a name removed and added again within its TTL would read as
-    published while it holds copied rows."""
+    store on every call, one statement for any number of them (`state_versions`). The as-of
+    cache is no answer here: it is per process and keyed by name, so a name removed and
+    added again within its TTL would read as published while it holds copied rows.
+
+    A namespace that reads as published is entered in the call's publication ledger, at the
+    generation it was read at, when a read is bound to publication (`bound_to_publication`)."""
+    held, generations = await _publication(pairs)
+    if (ledger := _LEDGER.get()) is not None:
+        for pair, generation in generations.items():
+            if pair not in held:
+                ledger.setdefault(pair, generation)
+    return held
+
+
+async def _publication(
+    pairs: list[tuple[str, str]],
+) -> tuple[list[tuple[str, str]], dict[tuple[str, str], int]]:
+    """The `pairs` that are seeding, in order, and the publication generation of each of
+    `pairs`: the version of its seed cursor row, 0 for a namespace no build from a base
+    ever wrote one for. The cursor is written at every step of a seed, so the generation
+    moves when a seed starts, goes on and ends, and not when an ingest pass moves the head."""
     from server.code.app.index.seed import CHOOSE, CURSOR_KEY
     from server.code.store.index import CodeRepo
 
     if not pairs:
-        return []
-    repo = CodeRepo()
-    held: dict[tuple[str, str], dict[str, str]]
-    if len(pairs) == 1:
-        org, ns = pairs[0]
-        held = {pairs[0]: await repo.get_states(org, ns, [CURSOR_KEY, "git_head"])}
-    else:
-        held = {
-            pair: {k: str((e or {}).get("value") or "") for k, e in state.items()}
-            for pair, state in (await repo.all_state_many(pairs)).items()
-        }
-    out: list[tuple[str, str]] = []
+        return [], {}
+    rows = await CodeRepo().state_versions(list(dict.fromkeys(pairs)), [CURSOR_KEY, "git_head"])
+    held: list[tuple[str, str]] = []
+    generations: dict[tuple[str, str], int] = {}
     for pair in dict.fromkeys(pairs):
-        values = held.get(pair, {})
-        cursor = values.get(CURSOR_KEY, "")
-        if cursor and cursor != CHOOSE and not values.get("git_head", ""):
-            out.append(pair)
-    return out
+        values = rows.get(pair, {})
+        cursor, generation = values.get(CURSOR_KEY, ("", 0))
+        generations[pair] = generation
+        if cursor and cursor != CHOOSE and not values.get("git_head", ("", 0))[0]:
+            held.append(pair)
+    return held, generations
+
+
+# The (org, namespace) pairs a read has found published, each with the generation it was
+# found at; None outside `bound_to_publication`.
+_LEDGER: ContextVar[dict[tuple[str, str], int] | None] = ContextVar(
+    "code_publication_ledger", default=None
+)
+
+
+async def bound_to_publication[T](read: Callable[[], Awaitable[T]]) -> T:
+    """Run `read` and hand back its answer only if every namespace it found published still
+    is, at the generation it was found at. The gate's check and the handler's reads are
+    separate statements, so a seed can start between them (or run and end) and the handler
+    read rows the copy wrote before the heal reconciled them; a namespace the read checked
+    and that moved is refused as `seeding` (`seeding_refusal`, retryable) and the answer is
+    dropped. A call nested in another read is bound by the outer one.
+
+    Every check (`seeding_each`, so `require_published`, the transport gate and the
+    fan-out's choke points) enters its namespaces, so a namespace a handler reaches that the
+    input does not name is bound with the ones it names."""
+    if _LEDGER.get() is not None:
+        return await read()
+    ledger: dict[tuple[str, str], int] = {}
+    token = _LEDGER.set(ledger)
+    try:
+        answer = await read()
+    finally:
+        _LEDGER.reset(token)
+    if ledger:
+        held, generations = await _publication(list(ledger))
+        moved = [pair for pair in ledger if pair in held or generations[pair] != ledger[pair]]
+        if moved:
+            raise seeding_refusal(moved[0][1])
+    return answer
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count

@@ -126,6 +126,34 @@ class CodeRepoBase:
         )
         return {str(r["state_key"]): str(r["state_value"] or "") for r in rows}
 
+    async def state_versions(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[tuple[str, str], dict[str, tuple[str, int]]]:
+        """For each (org, namespace) of `pairs`, the `keys` rows as (value, version), one
+        statement; a key with no row is left out and a namespace with none maps to {}. The
+        version is the row's own: it moves with every write to that key, so a reader that
+        keeps it can tell a key written again since from one that never moved."""
+        if not pairs:
+            return {}
+        rows = await self._ch.query_all(
+            """
+            SELECT org, namespace, state_key, state_value, version
+            FROM loom.code_index_state FINAL
+            WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
+              AND state_key IN {keys:Array(String)}
+            """,
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "keys": keys},
+        )
+        out: dict[tuple[str, str], dict[str, tuple[str, int]]] = {
+            (str(o), str(n)): {} for o, n in pairs
+        }
+        for r in rows:
+            out.setdefault((str(r["org"]), str(r["namespace"])), {})[str(r["state_key"])] = (
+                str(r["state_value"] or ""),
+                int(r["version"] or 0),
+            )
+        return out
+
     async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
         """Every `prefix` record (the tier-health family) as (org, namespace, tier) and,
         for a failing one, its value ('' for the rest). A record `forget` emptied is not

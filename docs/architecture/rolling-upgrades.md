@@ -181,7 +181,9 @@ full stop covers it.
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An
    add asks the fleet nothing, but the copy does: it runs only while every live replica carries
    migration 235 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
-   read of a namespace being seeded (`gates.refuse_unpublished`). A build without it never sees
+   read of a namespace being seeded (`gates.refuse_unpublished`), and drops the answer of a read that
+   a seed started, went on or ended under (`gates.serve_published`, by the version of the seed cursor
+   row). A build without it never sees
    copied rows, because none are copied while it serves; where the fleet is below the migration the
    branch takes the full build, and where it is at it the branch seeds from the base the view
    names. The check runs at the copy and before every later step a resume can start at, finish

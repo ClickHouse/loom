@@ -496,6 +496,7 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     leaves it out), and so is each caller in process outside `server/code/` and
     `server/transport/` (memory.ask's grounding, the decision extractor, the tracker's
     duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
+    The check is of the moment before the handler: `serve_published` binds the answer to it.
     Raises BackendUnavailableError, which names the retry."""
     if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
         return
@@ -522,6 +523,22 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     pairs = list(dict.fromkeys([*readable, *single]))
     if pairs:
         await require_published(pairs[0][0], [ns for _, ns in pairs])
+
+
+async def serve_published(op: Operation, input_obj: Any) -> Any:
+    """The handler's answer, for a call that passed `refuse_unpublished`, and only if the
+    namespaces it read are still published at the generation they were admitted at
+    (`common.bound_to_publication`): the gate's check and the handler's reads are separate
+    statements, and a build from a base that starts copying between them leaves rows in the
+    live tables that the heal has not reconciled. Raises BackendUnavailableError, which
+    names the retry, and drops the answer. Both transports run the handler through here."""
+    from server.code.app.common import bound_to_publication
+
+    async def read() -> Any:
+        await refuse_unpublished(op, input_obj)
+        return await op.handler(input_obj)
+
+    return await bound_to_publication(read)
 
 
 async def _readable(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:

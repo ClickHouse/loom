@@ -568,9 +568,9 @@ def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] |
 
 
 async def _handle(op: Operation, input_obj: Any) -> Any:
-    """The handler, once the namespaces it reads are published (`gates.refuse_unpublished`)."""
-    await gates.refuse_unpublished(op, input_obj)
-    return await op.handler(input_obj)
+    """The handler, once the namespaces it reads are published, and its answer only while
+    they stay so (`gates.serve_published`)."""
+    return await gates.serve_published(op, input_obj)
 
 
 @contextmanager

@@ -346,6 +346,16 @@ class _StateRepo:
     async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
         return {(o, n): self._of(n) for o, n in pairs}
 
+    async def state_versions(
+        self, pairs: list[tuple[str, str]], keys: list[str]
+    ) -> dict[Any, dict[str, tuple[str, int]]]:
+        return {
+            (o, n): {
+                k: (str(self._of(n)[k].get("value") or ""), 0) for k in keys if k in self._of(n)
+            }
+            for o, n in pairs
+        }
+
 
 @pytest.fixture
 def wired(monkeypatch: pytest.MonkeyPatch, configured) -> Any:
