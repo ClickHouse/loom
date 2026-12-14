@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from bisect import bisect_right
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from server.knowledge.domain import section_split
@@ -251,17 +251,23 @@ def spans_of(hidden_json: str) -> list[HiddenSpan]:
     return _load(hidden_json) or []
 
 
-def verified(content: str, spans: Sequence[HiddenSpan]) -> bool:
-    """Whether every span lies in `content`, in order and apart, with a known reason, and
-    the text it covers hashes to its passage hash."""
+def _placed(spans: Sequence[HiddenSpan], length: int) -> bool:
+    """Whether every span lies in a text of `length` code points, in order and apart,
+    with a known reason."""
     last = 0
     for s in spans:
-        if not (last <= s.start < s.end <= len(content)) or s.reason not in REASONS:
-            return False
-        if passage_sha256(content[s.start : s.end]) != s.passage_sha256:
+        if not (last <= s.start < s.end <= length) or s.reason not in REASONS:
             return False
         last = s.end
     return True
+
+
+def verified(content: str, spans: Sequence[HiddenSpan]) -> bool:
+    """Whether every span lies in `content`, in order and apart, with a known reason, and
+    the text it covers hashes to its passage hash."""
+    return _placed(spans, len(content)) and all(
+        passage_sha256(content[s.start : s.end]) == s.passage_sha256 for s in spans
+    )
 
 
 def excluded(span: HiddenSpan) -> bool:
@@ -326,6 +332,26 @@ def served(content: str, hidden_json: str, *, include: bool = False) -> Served:
     return Served(text, len(cuts), kept, False, cuts)
 
 
+def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
+    """`served` of `body`, the slice of the stored text from code point `offset`: the
+    excluded spans over it removed, one crossing its edge cut to it. Only a span wholly
+    inside is verified by its passage hash, which for one crossing the edge covers text
+    the slice does not hold."""
+    spans = _load(hidden_json)
+    if spans is None:
+        return Served(body, 0, (), True)
+    end = offset + len(body)
+    over = [s for s in spans if s.start < end and s.end > offset]
+    cut = [
+        replace(s, start=max(s.start, offset) - offset, end=min(s.end, end) - offset) for s in over
+    ]
+    whole = [c for c, s in zip(cut, over, strict=True) if c.end - c.start == s.end - s.start]
+    if not _placed(cut, len(body)) or not verified(body, whole):
+        return Served(body, 0, (), True)
+    text, cuts, kept = _without(body, cut)
+    return Served(text, len(cuts), kept, False, cuts)
+
+
 def without_hidden(content: str, spans: Sequence[HiddenSpan]) -> tuple[str, int]:
     """`content` without the excluded `spans` (already verified), and how many."""
     text, cuts, _ = _without(content, spans)
@@ -352,6 +378,12 @@ def row_ranges(row: Any) -> list[tuple[int, int]]:
     the same ranges as `apart`."""
     spans = spans_of(row.hidden_json)
     return [(s.start, s.end) for s in spans] if verified(row.content, spans) else []
+
+
+def row_shape(row: Any) -> str:
+    """A document row's text with its `row_ranges` blanked: what the parse reads
+    headings, markers and names in, so hidden text opens no section and names nothing."""
+    return blank_ranges(row.content, row_ranges(row))
 
 
 def mark_for(reason: str, passage: str) -> ChunkMark:

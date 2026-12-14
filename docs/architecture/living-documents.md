@@ -1149,8 +1149,11 @@ text says, and no model reads it.
 - **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
   blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
   names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
-  the chunks'. Bodies and their hashes still come from the stored text. A document's spans are a parse input
-  (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile leg parses again.
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
+  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
+  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
+  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
+  leg parses again.
 
 ### Exclusion
 
@@ -1165,7 +1168,8 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
 - **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
   (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
-  list preview is cut at the first hidden passage.
+  list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
+  ([one section, not the document](#the-file-hooks-documents)).
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
@@ -1303,12 +1307,15 @@ branch sentence follows the same marks.
 
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
-code points, as `substringUTF8` does), and under the Postgres authority slices the
-head's text. For a heading whose own body is empty the slice runs to the end of its
-subtree, the subsections that are its text. The slice must hash to the row's
-`section_sha256`; otherwise the document changed between the reads and the pointer prints
-instead. Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
+Postgres authority slices the head's text. For a heading whose own body is empty the
+slice runs to the end of its subtree, the subsections that are its text. The slice must
+hash to the row's `section_sha256`; otherwise the document changed between the reads and
+the pointer prints instead. Only then are the passages the original hid removed
+(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
+A passage crossing the slice's edge is cut to it, and only the passages wholly inside it
+are verified by their hash. The hook never asks for hidden text. Marker lines are
+blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit

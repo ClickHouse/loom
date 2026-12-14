@@ -717,7 +717,7 @@ def _previous_off(
     if not text_changed:
         return parsed.auto_off_sections
     if prior is not None and prior.content_sha256 == live_rec["content_sha256"]:
-        return grammar.auto_off_sections(prior.content, previous)
+        return grammar.auto_off_sections(hidden_text.row_shape(prior), previous)
     return None
 
 

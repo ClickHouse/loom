@@ -526,28 +526,37 @@ async def page_documents(
     ]
 
 
+class SectionSlice(NamedTuple):
+    """A section's stored text, and its document's hidden spans (`hidden_json`, offsets
+    into the whole text)."""
+
+    body: str
+    hidden_json: str
+
+
 async def section_slice(
     org: str, namespace: str, source_uri: str, start: int, end: int, *, ch: _CHClient | None = None
-) -> str | None:
+) -> SectionSlice | None:
     """The live document's text from code point `start` to `end` (a section's parse
-    offsets), without the rest of its text; None when no document is live. Under the
-    Postgres authority the head's text is sliced, and a source with no head reads as not
-    live."""
+    offsets), without the rest of its text, and its hidden spans; None when no document
+    is live. Under the Postgres authority the head's text is sliced, and a source with no
+    head reads as not live."""
     from server.core import pg
 
     if pg.enabled():
         from server.knowledge.store import pg_documents
 
         heads = await pg_documents.heads(
-            org, namespace, [source_uri], columns=("content", "superseded_at")
+            org, namespace, [source_uri], columns=("content", "superseded_at", "hidden_json")
         )
         head = heads.get(source_uri)
         if head is None or head.row.get("superseded_at") is not None:
             return None
-        return str(head.row.get("content") or "")[start:end]
+        body = str(head.row.get("content") or "")[start:end]
+        return SectionSlice(body, str(head.row.get("hidden_json") or ""))
     # No LIMIT: the key bounds the answer at one live row, as in `page_documents`.
     rows = await (ch or _default_client()).query_all(
-        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body "
+        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body, hidden_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL",
@@ -559,7 +568,7 @@ async def section_slice(
             "n": max(end - start, 0),
         },
     )
-    return str(rows[0]["body"]) if rows else None
+    return SectionSlice(str(rows[0]["body"]), str(rows[0]["hidden_json"])) if rows else None
 
 
 class StoredCopy(NamedTuple):

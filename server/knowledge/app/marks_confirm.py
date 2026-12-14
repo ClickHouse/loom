@@ -84,8 +84,7 @@ async def _sections(doc: DocumentRow) -> list[DocSection]:
     held = from_record(rec["sections"]) if rec is not None else []
     if document_parses.is_current(rec, content_sha256=doc.content_sha256, version=doc.version):
         return held
-    shape = hidden_text.blank_ranges(doc.content, hidden_text.row_ranges(doc))
-    return keyed(doc.source_uri, doc.content, held, shape=shape)
+    return keyed(doc.source_uri, doc.content, held, shape=hidden_text.row_shape(doc))
 
 
 def _keys(

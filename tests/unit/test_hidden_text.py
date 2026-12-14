@@ -131,6 +131,33 @@ def test_no_spans_serve_the_text_as_it_is(stored: str) -> None:
     assert (s.text, s.omitted, s.stale) == ("text", 0, False)
 
 
+def test_served_slice_removes_the_passages_over_the_slice_and_cuts_one_at_its_edge() -> None:
+    """Fails when a slice of the stored text keeps a passage inside it, keeps the part of
+    one crossing its edge, or drops the separator it would drop from the whole text."""
+    content, spans = _joined(
+        Part("Lead."),
+        Part("Over the edge.", "vanish"),
+        Part("A."),
+        Part("H.", "vanish"),
+        Part("B."),
+    )
+    start = content.index("edge.")
+    s = hidden_text.served_slice(content[start:], spans, offset=start)
+    assert (s.text, s.omitted, s.stale) == ("A.\n\nB.", 2, False)
+    assert hidden_text.served_slice(content[:4], spans, offset=0).text == "Lead"
+
+
+def test_served_slice_verifies_the_spans_wholly_inside_it() -> None:
+    """Fails when a span inside the slice whose passage hash does not hold still cuts the
+    slice, or when spans that cannot be read do: the stored slice is served, `stale`."""
+    content, spans = _joined(Part("A."), Part("Hidden.", "vanish"), Part("B."))
+    start = content.index("Hidden.") - 1
+    moved = content[:start] + "x" + content[start:]  # the same spans, one code point off
+    s = hidden_text.served_slice(moved[start:], spans, offset=start)
+    assert (s.text, s.omitted, s.stale) == (moved[start:], 0, True)
+    assert hidden_text.served_slice("text", "{", offset=0).stale
+
+
 def test_spans_json_round_trips_and_says_whether_the_text_was_checked() -> None:
     r = join_parts([Part("A."), Part("Hidden.", "vanish", "p 2")])
     assert hidden_text.spans_of(spans_json(r.spans, checked=True)) == list(r.spans)

@@ -4180,6 +4180,8 @@ pub struct DocumentPassage {
     pub doc_version: Integer,
     #[serde(default = "default_document_passage_revision")]
     pub revision: Integer,
+    #[serde(default = "default_document_passage_hidden")]
+    pub hidden: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4362,6 +4364,18 @@ pub struct Coverage {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct HiddenPassageOut {
+    pub passage_sha256: String,
+    pub reason: String,
+    pub label: String,
+    pub place: String,
+    pub start: Integer,
+    pub end: Integer,
+    pub excluded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeGetOutput {
     pub found: bool,
     pub source_uri: String,
@@ -4421,6 +4435,12 @@ pub struct KnowledgeGetOutput {
     pub restored_since: Option<bool>,
     #[serde(default = "default_knowledge_get_output_history_coverage")]
     pub history_coverage: Option<Coverage>,
+    #[serde(default = "default_knowledge_get_output_hidden_omitted")]
+    pub hidden_omitted: Integer,
+    #[serde(default = "default_knowledge_get_output_hidden_note")]
+    pub hidden_note: String,
+    #[serde(default = "default_knowledge_get_output_hidden_passages")]
+    pub hidden_passages: Vec<HiddenPassageOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4478,6 +4498,12 @@ pub struct KnowledgeGetInput {
         deserialize_with = "present_nullable"
     )]
     pub lines: Option<Option<LineRange>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_hidden: Option<bool>,
 }
 impl KnowledgeGetInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -4489,6 +4515,7 @@ impl KnowledgeGetInput {
             known_as_of: None,
             revision: None,
             lines: None,
+            include_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -4525,6 +4552,10 @@ impl KnowledgeGetInput {
     }
     pub fn lines_null(mut self) -> Self {
         self.lines = Some(None);
+        self
+    }
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
         self
     }
     pub async fn send(
@@ -4699,6 +4730,8 @@ pub struct KnowledgeSearchHit {
     pub superseded_at: Option<String>,
     #[serde(default = "default_knowledge_search_hit_restored_since")]
     pub restored_since: Option<bool>,
+    #[serde(default = "default_knowledge_search_hit_hidden")]
+    pub hidden: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -5055,6 +5088,12 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub live_sources: Option<Vec<KnowledgeSearchInputLiveSourceRef>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_hidden: Option<bool>,
 }
 impl KnowledgeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -5087,6 +5126,7 @@ impl KnowledgeSearchInput {
             brute_force: None,
             known_as_of: None,
             live_sources: None,
+            include_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -5222,6 +5262,10 @@ impl KnowledgeSearchInput {
     }
     pub fn live_sources(mut self, live_sources: Vec<KnowledgeSearchInputLiveSourceRef>) -> Self {
         self.live_sources = Some(live_sources);
+        self
+    }
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
         self
     }
     pub async fn send(
@@ -8173,6 +8217,16 @@ pub struct OpCapability {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ExtractorRoute {
+    pub setting: String,
+    #[serde(default = "default_extractor_route_formats")]
+    pub formats: Vec<String>,
+    #[serde(default = "default_extractor_route_hidden_text")]
+    pub hidden_text: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
     #[serde(default = "default_ops_capabilities_output_build_commit")]
     pub build_commit: String,
@@ -8182,6 +8236,10 @@ pub struct OpsCapabilitiesOutput {
     pub ops: Vec<OpCapability>,
     #[serde(default = "default_ops_capabilities_output_consumer_field")]
     pub consumer_field: String,
+    #[serde(default = "default_ops_capabilities_output_extractors")]
+    pub extractors: Vec<ExtractorRoute>,
+    #[serde(default = "default_ops_capabilities_output_hidden_text_unchecked")]
+    pub hidden_text_unchecked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33818,6 +33876,8 @@ pub struct GrepLine {
     pub context_before: Vec<String>,
     #[serde(default = "default_grep_line_context_after")]
     pub context_after: Vec<String>,
+    #[serde(default = "default_grep_line_hidden")]
+    pub hidden: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33897,6 +33957,12 @@ pub struct KnowledgeGrepInput {
         deserialize_with = "present_nullable"
     )]
     pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_hidden: Option<bool>,
 }
 impl KnowledgeGrepInput {
     pub fn new(pattern: impl Into<String>) -> Self {
@@ -33911,6 +33977,7 @@ impl KnowledgeGrepInput {
             context: None,
             limit: None,
             cursor: None,
+            include_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33951,6 +34018,10 @@ impl KnowledgeGrepInput {
     }
     pub fn cursor_null(mut self) -> Self {
         self.cursor = Some(None);
+        self
+    }
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
         self
     }
     pub async fn send(
@@ -35640,6 +35711,8 @@ pub struct KnowledgeOutlineOutput {
     pub anchors_current: bool,
     #[serde(default = "default_knowledge_outline_output_automatic")]
     pub automatic: Option<AutomaticOut>,
+    #[serde(default = "default_knowledge_outline_output_hidden_omitted")]
+    pub hidden_omitted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35670,6 +35743,12 @@ pub struct KnowledgeOutlineInput {
         deserialize_with = "present_value"
     )]
     pub include_children: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_hidden: Option<bool>,
 }
 impl KnowledgeOutlineInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -35679,6 +35758,7 @@ impl KnowledgeOutlineInput {
             source_uri: source_uri.into(),
             section_path: None,
             include_children: None,
+            include_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -35698,6 +35778,10 @@ impl KnowledgeOutlineInput {
     }
     pub fn include_children(mut self, include_children: bool) -> Self {
         self.include_children = Some(include_children);
+        self
+    }
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
         self
     }
     pub async fn send(
@@ -43383,6 +43467,8 @@ pub struct KnowledgeSynthesizeOutput {
     pub calculations: Vec<SynthesizeCalculation>,
     #[serde(default = "default_knowledge_synthesize_output_model")]
     pub model: String,
+    #[serde(default = "default_knowledge_synthesize_output_hidden_omitted")]
+    pub hidden_omitted: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43437,6 +43523,12 @@ pub struct KnowledgeSynthesizeInput {
         deserialize_with = "present_value"
     )]
     pub max_windows: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_hidden: Option<bool>,
 }
 impl KnowledgeSynthesizeInput {
     pub fn new(task: impl Into<String>) -> Self {
@@ -43450,6 +43542,7 @@ impl KnowledgeSynthesizeInput {
             window_chars: None,
             max_answer_chars: None,
             max_windows: None,
+            include_hidden: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43482,6 +43575,10 @@ impl KnowledgeSynthesizeInput {
     }
     pub fn max_windows(mut self, max_windows: impl Into<Integer>) -> Self {
         self.max_windows = Some(max_windows.into());
+        self
+    }
+    pub fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = Some(include_hidden);
         self
     }
     pub async fn send(
@@ -86679,6 +86776,9 @@ fn default_document_passage_section_path() -> Vec<String> {
 fn default_document_passage_revision() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_document_passage_hidden() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_get_output_passages() -> Option<Vec<DocumentPassage>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -86729,6 +86829,15 @@ fn default_coverage_valid_basis() -> Option<ValidBasis> {
 }
 fn default_knowledge_get_output_history_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_hidden_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_get_output_hidden_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_get_output_hidden_passages() -> Vec<HiddenPassageOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
@@ -86876,6 +86985,9 @@ fn default_knowledge_search_hit_superseded_at() -> Option<String> {
 }
 fn default_knowledge_search_hit_restored_since() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_hidden() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_search_output_reranked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -87379,6 +87491,18 @@ fn default_ops_capabilities_output_ops() -> Vec<OpCapability> {
 }
 fn default_ops_capabilities_output_consumer_field() -> String {
     serde_json::from_str("\"consumer\"").expect("schema default")
+}
+fn default_extractor_route_formats() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_extractor_route_hidden_text() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_ops_capabilities_output_extractors() -> Vec<ExtractorRoute> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -91589,6 +91713,9 @@ fn default_grep_line_context_before() -> Vec<String> {
 fn default_grep_line_context_after() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_grep_line_hidden() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_grep_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -92045,6 +92172,9 @@ fn default_automatic_out_off_sections() -> Vec<String> {
 }
 fn default_knowledge_outline_output_automatic() -> Option<AutomaticOut> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_outline_output_hidden_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
     serde_json::from_str("[]").expect("schema default")
@@ -93126,6 +93256,9 @@ fn default_knowledge_synthesize_output_calculations() -> Vec<SynthesizeCalculati
 }
 fn default_knowledge_synthesize_output_model() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_synthesize_output_hidden_omitted() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_outcome() -> Option<KnowledgeUpdateMetadataOutputOutcome>
 {

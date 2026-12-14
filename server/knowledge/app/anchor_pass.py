@@ -41,7 +41,7 @@ from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
 from server.knowledge.app import anchor_baselines, mark_writes
 from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
-from server.knowledge.domain import anchor_check, anchor_grammar
+from server.knowledge.domain import anchor_check, anchor_grammar, hidden_text
 from server.knowledge.domain.anchor_check import (
     CHECKED_MARK,
     CURSOR_NS,
@@ -669,9 +669,11 @@ async def _section_files(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf,
 
 
 async def _cited_names(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf, list[str]]:
-    """The names each row's section cites as code, read from its document's text,
-    CLAIM_WAVE documents a read; none for a document whose parse record is not current
-    for its text (its section offsets are another text's)."""
+    """The names each row's section cites as code, read from its document's text with
+    the passages its original hid blanked, as the parse reads them, CLAIM_WAVE documents
+    a read; none for a document whose parse record is not current for its text (its
+    section offsets are another text's)."""
+    # not served: only names are read, and hidden text names none (`hidden_text.row_shape`)
     sections: dict[tuple[str, str], set[str]] = defaultdict(set)
     for r in rows:
         sections[(r["namespace"], r["source_uri"])].add(r["section_key"])
@@ -685,7 +687,9 @@ async def _cited_names(p: _Pass, rows: Sequence[AnchorRow]) -> dict[SectionOf, l
                     rec, content_sha256=doc.content_sha256, version=doc.version
                 ):
                     continue
-                cited = anchor_grammar.cited_by_section(doc.content, from_record(rec["sections"]))
+                cited = anchor_grammar.cited_by_section(
+                    hidden_text.row_shape(doc), from_record(rec["sections"])
+                )
                 for key in sections[(ns, doc.source_uri)]:
                     out[(ns, doc.source_uri, key)] = anchor_grammar.cited_in(cited, key)
     return out
