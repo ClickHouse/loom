@@ -157,6 +157,9 @@ def test_search_takes_any_other_field_as_a_token(
         (("query=x",), "query"),
         (("namespace=other",), "namespace"),
         (("org=other",), "org"),
+        (("--order", "recent", "order=relevance"), "order"),
+        # The default order is sent as no field, and is still the flag's to set.
+        (("--order", "relevance", "order=recent"), "order"),
         (("live_sources:=[]",), "live_sources"),
     ],
 )

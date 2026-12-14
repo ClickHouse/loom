@@ -124,8 +124,9 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
 
 def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
     """The search's body: the fields the flags set and the tokens, each name given once
-    (`FieldError` otherwise). The default order is sent as no field; an order by date is
-    sent in lexical mode, the one mode it is served in, unless a token names a mode."""
+    (`FieldError` otherwise). The default order is the flag's to set like the other, and
+    is sent as no field; an order by date is sent in lexical mode, the one mode it is
+    served in, unless a token names a mode."""
     flags: dict[str, Any] = {
         "org": agent.org,
         "namespace": agent.namespace,
@@ -137,10 +138,12 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "uri_prefix": args.folder,
         "contains": args.exact,
         "cursor": args.cursor,
-        "order": "recent" if args.order == "recent" else None,
+        "order": args.order,
     }
     flags.update({name: value for name, value in given.items() if value is not None})
     body = with_flags(flags, args.token_fields)
+    if args.order == "relevance":
+        del body["order"]
     if body.get("order") == "recent" and "search_mode" not in body:
         body["search_mode"] = "lexical"
     return body
