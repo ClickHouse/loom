@@ -508,9 +508,7 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     of the three writes the row as active, as memory.set does. Only a level the entry names
     counts: an extracted fact names none, and keeps the stored one. The same bytes under
     another scope key are a revision: the user restated the fact with another limit. So is
-    a restatement of an active row whose recheck time a confirmation moves (a cadence, a
-    one-off date passed), as on memory.set; a conflicted row's stays skipped, so a
-    replayed batch changes no status."""
+    a restatement that confirms the row (`_confirms`)."""
     live = state.existing_rows.get(entry.memory_key)
     if live is not None and fact_scope.scope_key(
         entry.tags or (), live.session_id
@@ -532,10 +530,10 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
 
 def _confirms(state: _BulkWriteState, live: Any) -> bool:
     """Whether a restatement of `live` confirms it: a current active row whose recheck
-    time a confirmation moves (a cadence, a one-off date passed). Any other status keeps
-    its time, so a replayed batch changes no status; so does a row past its expiry or its
-    `valid_to`, which is never due. A batch under review confirms nothing: its
-    restatement of an accepted fact stays unchanged."""
+    time a confirmation moves (a cadence, a one-off date passed). A row of any other
+    status keeps its time, so a replayed batch changes no status. A row past its expiry
+    or its `valid_to` is never due and keeps its time too. A batch under review confirms
+    nothing: its restatement of an accepted fact stays unchanged."""
     now = state.now_utc
     if live is None or live.status != "active" or state.review:
         return False

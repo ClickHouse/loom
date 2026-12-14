@@ -324,8 +324,8 @@ async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monk
 
 
 async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
-    # Under review a confirmation would be refused as review_required; the repeat of an
-    # accepted fact stays unchanged, as it was before recheck times.
+    # Under review a confirmation would be refused as review_required: the repeat of an
+    # accepted fact stays unchanged.
     import server.memory.store as memory_repo
     from server.memory.app import blacklist_guard
     from server.memory.app.bulk_rows import _bulk_build_rows, _BulkWriteState
