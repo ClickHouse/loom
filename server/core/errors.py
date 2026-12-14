@@ -609,16 +609,21 @@ class RepoQuotaError(LoomServerError):
 
 
 class RunChecksLimitError(LoomServerError):
-    """409 — `run.progress` or `run.complete` reported checks that would take the run past
-    the distinct check ids it may hold (`limit`). Nothing was written; a report that
-    replays only ids the run holds is stored. Report a long-lived job's checks under
-    runs of its own."""
+    """409 — `run.progress` or `run.complete` reported checks whose new ids would take the
+    run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
+    Nothing was written; a report of at most `limit - held` new ids, or of ids the run
+    holds, is stored. Report a long-lived job's checks under runs of its own."""
 
     code = "RUN_CHECKS_LIMIT"
     status_code = 409
 
-    def __init__(self, limit: int) -> None:
-        super().__init__(f"the run already holds {limit} checks", limit=limit)
+    def __init__(self, limit: int, held: int) -> None:
+        super().__init__(
+            f"this call's new check ids would take the run past {limit}: it holds {held}, "
+            f"room for {max(limit - held, 0)} more",
+            limit=limit,
+            held=held,
+        )
 
 
 class OrgSuspendedError(LoomServerError):

@@ -2,9 +2,10 @@
 answers each check name's summary and the run's newest checks, and a check naming a
 requirement covers it.
 
-Pins: a resent check id stores one check; checks land on a closed run; failures in a row
-read the run as stuck and a pass resets the streak; a call past the run's limit stores
-nothing of itself.
+Pins: a resent check id stores one check; a check text the namespace's blacklist
+matches is stored empty and named in `skipped`; checks land on a closed run; failures in
+a row read the run as stuck and a pass resets the streak; a call past the run's limit
+stores nothing of itself.
 
 Needs LOOM_BASE_URL.
 """
@@ -113,6 +114,33 @@ async def test_a_resent_check_is_stored_once(agent: Any) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_blacklisted_check_text_is_stored_empty_and_named(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    from loom import Agent
+    from loom.run import check
+
+    org = unique_org("run-checks-bl")
+    async with Agent(
+        org=org,
+        namespace="ns",
+        agent="w",
+        base_url=control_plane_url,
+        api_key=mint_test_token(org=org, namespaces=["ns"], roles=["admin"]),
+    ) as admin:
+        await admin.blacklist.add("codename", scope="namespace", reason="t", created_by="t")
+        run_id = await _begun(admin)
+        out = await admin.run.progress(
+            run_id,
+            checks=[check("ruff", "pass"), check("pytest", "pass", summary="codename passed")],
+        )
+        assert out["checks_recorded"] == 2
+        assert out["skipped"] == ["checks[1].summary: blacklisted"]
+        got = await _got(admin, run_id)
+        assert {r["name"]: r["summary"] for r in got["check_runs"]} == {"ruff": "", "pytest": ""}
+
+
+@pytest.mark.asyncio
 async def test_checks_land_on_a_closed_run(agent: Any) -> None:
     from loom.run import check
 
@@ -164,7 +192,7 @@ async def test_a_call_past_the_runs_limit_stores_nothing(agent: Any) -> None:
         await agent.run.progress(run_id, checks=held[at : at + 50])
     with pytest.raises(PreconditionFailed) as refused:
         await agent.run.progress(run_id, doing="one check too many", checks=[check("ruff", "pass")])
-    assert refused.value.code == "RUN_CHECKS_LIMIT"
+    assert refused.value.code == "RUN_CHECKS_LIMIT" and refused.value.detail["held"] == 2_000
     got = await _got(agent, run_id)
     assert got["state"]["doing"] == ""
     assert [c["name"] for c in got["checks"]] == ["pytest"]

@@ -5322,7 +5322,7 @@ CREATE TABLE IF NOT EXISTS loom.run_checks
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, run_id, check_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.run_state
 CREATE TABLE IF NOT EXISTS loom.run_state

@@ -17,7 +17,7 @@ async def masked(
     blacklist pattern of `namespace` matches it; and each field so emptied, as
     `"<field>: blacklisted"`."""
     cleaned = {f: clean(text, limit) for f, (text, limit) in values.items()}
-    blocked = await _blocked(org, namespace, cleaned.values())
+    blocked = await blacklisted(org, namespace, cleaned.values())
     skipped = [f"{f}: blacklisted" for f, text in cleaned.items() if text in blocked]
     return {f: "" if text in blocked else text for f, text in cleaned.items()}, skipped
 
@@ -25,11 +25,11 @@ async def masked(
 async def masked_texts(org: str, namespace: str, texts: Sequence[tuple[str, int]]) -> list[str]:
     """Each `(text, limit)` in order, stored as `masked` stores a named one."""
     cleaned = [clean(text, limit) for text, limit in texts]
-    blocked = await _blocked(org, namespace, cleaned)
+    blocked = await blacklisted(org, namespace, cleaned)
     return ["" if text in blocked else text for text in cleaned]
 
 
-async def _blocked(org: str, namespace: str, texts: Iterable[str]) -> set[str]:
+async def blacklisted(org: str, namespace: str, texts: Iterable[str]) -> set[str]:
     """The cleaned `texts` a blacklist pattern of `namespace` matches, each hit counted:
     one check per distinct non-empty text."""
     blocked: set[str] = set()

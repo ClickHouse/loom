@@ -429,10 +429,16 @@ def test_a_close_stores_its_checks_with_the_run_row(monkeypatch: pytest.MonkeyPa
 def test_a_close_past_the_runs_limit_of_checks_closes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The limit is read before any write: a refused close leaves the run open, so the
-    client can close it again without the checks."""
+    """The limit is read before any write, with sequential consistency: a refused close
+    leaves the run open, so the client can close it again without the checks."""
     ch = _install(monkeypatch, _stored(status="active"))
-    ch.on("FROM loom.run_checks", [{"n": RUN_CHECKS_MAX, "present": 0}])
+    consistent: list[bool] = []
+
+    def held(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        consistent.append(sequential_reads_active())
+        return [{"n": RUN_CHECKS_MAX, "present": 0}]
+
+    ch.on("FROM loom.run_checks", held)
     with pytest.raises(RunChecksLimitError):
         _close_with_checks(ch, monkeypatch)
-    assert [s.table for s in ch.calls if s.kind == "insert"] == []
+    assert [s.table for s in ch.calls if s.kind == "insert"] == [] and consistent == [True]

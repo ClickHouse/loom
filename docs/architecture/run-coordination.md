@@ -38,8 +38,19 @@ index on `repo_id` lets a read across namespaces find the runs of one repository
 TTL: checks are evidence, kept until erasure. The server clamps `ran_at` to the 30 days
 before it receives the check and the 5 minutes after (`check_ran_at`), so a client's
 clock never creates a partition of its own and one call of 50 checks writes to at most
-three, the window's months. The versions of one check carry one `ran_at` and share a partition, and
-`FINAL` merges across partitions anyway.
+three, the window's months. The versions of a derived id carry one `ran_at` and share a
+partition; a client's id resent with another `ran_at`, or one the clamp replaced, can
+span two, which `FINAL` still collapses, since it merges across partitions.
+
+Its granules hold 1,024 rows. A read of one run's checks (the limit's count on every
+report, `run.get`'s rows) reads about one granule in each part that holds the run's key
+range, and partitions never merge with each other, so what it reads grows with the
+months the table keeps: about the parts times the granularity. Over 2,000,000 checks in
+14 monthly partitions (`bench/run_coordination_seed.py --table run_checks --days 395`),
+the count read 352,075 rows and 5.36 MB at 8,192 (36 parts), 60,039 rows and 867 KB at
+1,024 (48 parts) and 12,348 rows and 93 KB at 256 (49 parts), each in 11 to 12 ms. The
+summaries of 5,000 runs took 137 ms a slice at 8,192, 177 ms at 1,024 and 537 ms at
+256, which is why the table stops at 1,024.
 
 `repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
 `server/code/domain/index/remote.py`), the id the coding plugins compute from the
@@ -245,26 +256,42 @@ The flag is advisory: Loom never stops, reassigns or messages a run.
 
 ## Checks and coverage
 
-`check_rows` in `server/tasks/app/run_progress.py` builds a call's rows: the run's
-identity tuple from its `agent_runs` row, the writer's `label_actor()` as `actor`, a
-`source_class` from `source_class_for` with the default its `source` names (`observed`
-for `hook`, `asserted` for `agent`, `external` for `ci`), `command` and `summary` through
-`masked_texts`, `name` and `subagent` through `clean`, `ran_at` clamped, and one row an
-id, the last copy a call sends. A check sent without an id gets
-`derived_check_id`: the first 32 hex digits of the SHA-256 of its run id, name, command
-and `ran_at`. Every row of a call takes one nanosecond version.
+A call's checks go through three steps in `server/tasks/app/run_progress.py`.
+`check_drafts` keeps one check an id, the last copy a call sends, with its texts through
+`clean` and `ran_at` clamped. A check sent without an id gets `derived_check_id`: the
+first 32 hex digits of the SHA-256 of its run id, cleaned name, cleaned command and
+`ran_at`. The cleaned command, so the id never hashes a credential span, and not the
+blacklist's verdict, which a pattern added before a resend would change.
+`admit_checks` judges the limit on those ids alone. `check_rows` then builds the rows of
+an admitted call: the run's identity tuple from its `agent_runs` row, the writer's
+`label_actor()` as `actor`, a `source_class` from `source_class_for` with the default
+its `source` names (`observed` for `hook`, `asserted` for `agent`, `external` for
+`ci`), and `command` and `summary` stored empty when a blacklist pattern of the
+namespace matches them (`run_text.blacklisted`), each so emptied named in `run.progress`'s
+`skipped` as `checks[<i>].<field>: blacklisted`. `run.complete` has no `skipped` and
+names none, as for its summary's texts. Every row of a call takes one nanosecond
+version.
 
-The limit is read before any write. `counts` in `server/tasks/store/run_checks.py` reads
-the run's distinct ids and how many of the call's it holds in one statement over the
-run's key prefix, `uniqExact(check_id)` and `uniqExactIf(check_id, check_id IN {ids})`.
-It needs no `FINAL`: the count of distinct key values is exact over unmerged versions.
-When the ids the run lacks would take it past 2,000, the call refuses with 409
-`RUN_CHECKS_LIMIT` (`RunChecksLimitError` in `server/core/errors.py`) and writes
-nothing. `run.progress` then inserts the checks and its state row concurrently, in one
-task group whose first error it raises as is; `run.complete` checks the limit before the
-close and inserts the checks with the run row and its closed state row, so a refused
-close closes nothing. Both inserts use `batched_insert_settings()`, so the next
-`run.get` sees them.
+The limit is read before any write, under `own_write_reads()`, so a check stored a
+moment ago on another replica counts. `counts` in `server/tasks/store/run_checks.py`
+reads the run's distinct ids and how many of the call's it holds in one statement over
+the run's key prefix, `uniqExact(check_id)` and
+`uniqExactIf(check_id, check_id IN {ids})`. It needs no `FINAL`: the count of distinct
+key values is exact over unmerged versions. `run.progress` reads it beside the run row
+and the state row; `run.complete` after the run row, only when the close carries
+checks. When the ids the run lacks would take it past 2,000, the call refuses with 409
+`RUN_CHECKS_LIMIT` (`RunChecksLimitError` in `server/core/errors.py`, which carries
+`held`) and writes nothing; a call refused so checks no text against the blacklist.
+Nothing orders two calls on one run, so calls that land together are each judged
+without the other's ids and can pass 2,000 by their own checks, at most 50 a call: the
+limit bounds how far one run grows, which needs no lock held from the read to the
+insert across server processes. `run.progress` then inserts the checks and its
+state row concurrently, in one task group whose first error it raises as is;
+`run.complete` checks the limit before the close and inserts the checks with the run
+row and its closed state row, so a refused close closes nothing. Both inserts use
+`batched_insert_settings()` and are answered once written. `run.get` reads the checks
+without sequential consistency, so one served by another replica can miss them until
+that replica fetches the part.
 
 The table is keyed by the check id, not written with an insert deduplication token,
 because a coding plugin sends a session's checks again when the session ends, hours
@@ -401,8 +428,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   checked against the namespace's blacklist; every name a run reports (`branch`,
   `task_id`, a repository's `owner/name`, a check's name and subagent) is bounded and
   masked.
-- A call's checks are counted against the run's limit before anything of the call is
-  written.
+- A call's checks are counted against the run's limit, under `own_write_reads()`,
+  before anything of the call is written.
 - A repository reference resolves through the code registry only for a repository the
   writer may read.
 
@@ -417,7 +444,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`, `check_summaries`,
   `coverage`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
-  `write_close_state`, `state_view`, `task_inbox_of`, `check_rows`, `run_story`.
+  `write_close_state`, `state_view`, `task_inbox_of`, `check_drafts`, `admit_checks`,
+  `check_rows`, `close_checks`, `run_story`.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on; `run_person`,
   the person of a run.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,

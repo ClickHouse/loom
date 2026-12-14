@@ -65,8 +65,9 @@ def check(
     """One check for the `checks` of `RunClient.progress` or `RunClient.complete`: what
     ran (`name`, a tool or suite such as "pytest"), how it ended, the command and a one-line
     `summary`, the id of the run's `requirement` it checks, and who saw it run (`source`).
-    `check_id` defaults to a new id, so the dict sent again is stored once; `ran_at`
-    defaults to when the server receives it."""
+    `check_id` (letters, digits and `._:/-`, at most 64 characters) defaults to a new id,
+    so the dict sent again is stored once; `ran_at` defaults to when the server receives
+    it."""
     out: dict[str, Any] = {
         "check_id": check_id or uuid.uuid4().hex,
         "name": name,

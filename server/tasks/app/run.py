@@ -865,7 +865,7 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
 
     # Before any write: a close that would take the run past its limit of checks stores
     # nothing, the close included.
-    checks = await run_progress.check_rows(ch, existing, input.checks)
+    checks = await run_progress.close_checks(ch, existing, input.checks)
     return await _complete(ch, input, existing, checks=checks)
 
 

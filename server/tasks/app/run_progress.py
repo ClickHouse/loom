@@ -121,31 +121,35 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     org, ns, run_id = input.org, input.namespace, clean_run_id(input.run_id)
     # Before the gather, so a reserved id reads no live state either.
     refuse_reserved(run_id)
-    ch = get_client()
+    ch, now = get_client(), naive_utc_now_ms()
+    drafts = check_drafts(run_id, input.checks, now)
+    # The limit is read with the run, before any write: a report that would take the run
+    # past it stores nothing.
     with own_write_reads():
-        run, stored = await asyncio.gather(
+        run, stored, admitted = await asyncio.gather(
             resolve_run(org, ns, run_id),
             state_store.fetch_state(ch, org, ns, run_id),
+            admit_checks(ch, org, ns, run_id, list(drafts)),
             return_exceptions=True,
         )
-    # Both reads have ended: a run the caller cannot reach answers as missing before a
-    # failed state read.
+    # Every read has ended: a run the caller cannot reach answers as missing before a
+    # failed state read or a refused check.
     if isinstance(run, BaseException):
         raise run
     if isinstance(stored, BaseException):
         raise stored
+    if isinstance(admitted, BaseException):
+        if isinstance(admitted, RunChecksLimitError):
+            metrics.record_run_progress(part="check", accepted=False)
+        raise admitted
     out = RunProgressOutput(run_id=run_id)
     if stored is not None:
         out.live_signal_at = _iso(stored.get("live_signal_at"))
-    # Before any write: a report that would take the run past its limit stores nothing.
-    try:
-        checks = await check_rows(ch, run, input.checks)
-    except RunChecksLimitError:
-        metrics.record_run_progress(part="check", accepted=False)
-        raise
+    checks, blacklisted = await check_rows(run, drafts, now)
     if checks:
         metrics.record_run_progress(part="check", accepted=True)
     row = await _state_row(input, run, stored, out, checked=bool(checks))
+    out.skipped += blacklisted
     try:
         async with asyncio.TaskGroup() as tg:
             if row is not None:
@@ -284,50 +288,105 @@ def _identity(row: RunLedgerRow) -> RunStateRow:
     }
 
 
-async def check_rows(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> list[RunCheckRow]:
-    """The rows `checks` store for the run `run`: one for each distinct check id (the last
-    one sent), with the run's identity tuple, the writer as `actor`, the command and
-    summary masked (`run_text.masked_texts`) and `ran_at` clamped (`check_ran_at`).
-    RunChecksLimitError when the ids the run does not hold yet would take it past
-    `RUN_CHECKS_MAX`: the caller checks this before any write, so a refusal stores
-    nothing."""
+class CheckDraft(NamedTuple):
+    """One check id of a call before its texts meet the namespace's blacklist: where the
+    call sent its last copy, that copy, its texts cleaned and its `ran_at` clamped."""
+
+    at: int
+    check: CheckIn
+    name: str
+    command: str
+    summary: str
+    ran_at: datetime
+
+
+def check_drafts(run_id: str, checks: Sequence[CheckIn], now: datetime) -> dict[str, CheckDraft]:
+    """The call's checks by id, the last copy of an id standing, their texts cleaned and
+    `ran_at` clamped (`check_ran_at`). An id the client sent none for is derived from the
+    cleaned name and command, so it never hashes a credential span `clean` masks, and not
+    from the blacklist's verdict, which a pattern added before a resend would change."""
+    drafts: dict[str, CheckDraft] = {}
+    for i, c in enumerate(checks):
+        name, command = clean(c.name, CHECK_NAME_CHARS), clean(c.command, CHECK_TEXT_CHARS)
+        ran_at = check_ran_at(c.ran_at, now)
+        drafts[c.check_id or derived_check_id(run_id, name, command, ran_at)] = CheckDraft(
+            i, c, name, command, clean(c.summary, CHECK_TEXT_CHARS), ran_at
+        )
+    return drafts
+
+
+async def admit_checks(ch: Any, org: str, ns: str, run_id: str, ids: Sequence[str]) -> None:
+    """RunChecksLimitError when the `ids` the run does not hold yet would take it past
+    `RUN_CHECKS_MAX`; the caller admits a call's checks before any write, so a refusal
+    stores nothing. Read with sequential consistency, so a check stored a moment ago on
+    another replica counts. Nothing orders two calls on one run: calls that land together
+    are each judged without the other's ids, and can pass the limit by their own checks,
+    at most 50 a call."""
+    if not ids:
+        return
+    with own_write_reads():
+        held, present = await checks_store.counts(ch, org, ns, run_id, ids)
+    if held + len(ids) - present > RUN_CHECKS_MAX:
+        raise RunChecksLimitError(RUN_CHECKS_MAX, held)
+
+
+async def check_rows(
+    run: RunLedgerRow, drafts: Mapping[str, CheckDraft], now: datetime
+) -> tuple[list[RunCheckRow], list[str]]:
+    """The rows the admitted `drafts` store for the run `run`, with the run's identity
+    tuple and the writer as `actor`; and each command or summary a blacklist pattern of
+    the run's namespace matches, stored empty and named as
+    `"checks[<i>].<field>: blacklisted"`."""
+    if not drafts:
+        return [], []
+    org, ns = str(run["org"]), str(run["namespace"])
+    blocked = await run_text.blacklisted(
+        org, ns, [t for d in drafts.values() for t in (d.command, d.summary)]
+    )
+    version, actor = time.time_ns(), label_actor()
+    rows: list[RunCheckRow] = []
+    skipped: list[str] = []
+    for check_id, d in drafts.items():
+        c, texts = d.check, {"command": d.command, "summary": d.summary}
+        skipped += [f"checks[{d.at}].{f}: blacklisted" for f, t in texts.items() if t in blocked]
+        rows.append(
+            {
+                "org": org,
+                "namespace": ns,
+                "agent": str(run.get("agent") or ""),
+                "user_id": str(run.get("user_id") or "-"),
+                "session_id": str(run.get("session_id") or "-"),
+                "run_id": str(run["run_id"]),
+                "check_id": check_id,
+                "actor": actor,
+                "source_class": source_class_for(default=CHECK_SOURCE_CLASS[c.source]),
+                "name": d.name,
+                "command": "" if d.command in blocked else d.command,
+                "result": c.result,
+                "summary": "" if d.summary in blocked else d.summary,
+                "requirement": c.requirement,
+                "source": c.source,
+                "subagent": clean(c.subagent, SUBAGENT_CHARS),
+                "ran_at": d.ran_at,
+                "duration_ms": c.duration_ms,
+                "recorded_at": now,
+                "version": version,
+            }
+        )
+    return rows, skipped
+
+
+async def close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> list[RunCheckRow]:
+    """The rows a close's `checks` store for the run `run`, admitted (`admit_checks`)
+    before the close writes anything. A text the blacklist empties is stored empty and
+    not named: the close's answer has no `skipped`, as for its summary's texts."""
     if not checks:
         return []
-    org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
-    now, version, actor = naive_utc_now_ms(), time.time_ns(), label_actor()
-    texts = await run_text.masked_texts(
-        org, ns, [(t, CHECK_TEXT_CHARS) for c in checks for t in (c.command, c.summary)]
-    )
-    rows: dict[str, RunCheckRow] = {}
-    for i, c in enumerate(checks):
-        ran_at = check_ran_at(c.ran_at, now)
-        check_id = c.check_id or derived_check_id(run_id, c.name, c.command, ran_at)
-        rows[check_id] = {
-            "org": org,
-            "namespace": ns,
-            "agent": str(run.get("agent") or ""),
-            "user_id": str(run.get("user_id") or "-"),
-            "session_id": str(run.get("session_id") or "-"),
-            "run_id": run_id,
-            "check_id": check_id,
-            "actor": actor,
-            "source_class": source_class_for(default=CHECK_SOURCE_CLASS[c.source]),
-            "name": clean(c.name, CHECK_NAME_CHARS),
-            "command": texts[2 * i],
-            "result": c.result,
-            "summary": texts[2 * i + 1],
-            "requirement": c.requirement,
-            "source": c.source,
-            "subagent": clean(c.subagent, SUBAGENT_CHARS),
-            "ran_at": ran_at,
-            "duration_ms": c.duration_ms,
-            "recorded_at": now,
-            "version": version,
-        }
-    held, present = await checks_store.counts(ch, org, ns, run_id, list(rows))
-    if held + len(rows) - present > RUN_CHECKS_MAX:
-        raise RunChecksLimitError(RUN_CHECKS_MAX)
-    return list(rows.values())
+    now, run_id = naive_utc_now_ms(), str(run["run_id"])
+    drafts = check_drafts(run_id, checks, now)
+    await admit_checks(ch, str(run["org"]), str(run["namespace"]), run_id, list(drafts))
+    rows, _ = await check_rows(run, drafts, now)
+    return rows
 
 
 async def task_inbox_of(org: str, task_id: str) -> str:

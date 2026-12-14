@@ -12,7 +12,9 @@ whole table.
 `--table run_checks` writes `--checks-per-run` checks for each of `--runs` runs over
 `--namespaces` namespaces, as `run.progress` writes them: a few check names a run,
 results with failing streaks, some naming a requirement, and `ran_at` spread over the
-last 30 days, the window the server clamps it to. Then `--point-reads` seeded runs are
+last `--days` days. The server clamps a check's `ran_at` to the last 30, so past 30 the
+rows stand for a table that has kept its checks that long, one monthly partition for
+each month. Then `--point-reads` seeded runs are
 read one by one as a report's limit (`counts`) and `run.get` (`recent`) read them, and
 the first `--active` runs at once as every reader of several runs sums them up
 (`summaries`, four slices at a time), each reported from `system.query_log` as for
@@ -43,7 +45,8 @@ ClickHouse.
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_state \
         --runs 100000 --namespaces 20 --repos 10 --active 5000 --point-reads 200
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --table run_checks \
-        --runs 100000 --checks-per-run 20 --namespaces 20 --active 5000 --point-reads 200
+        --runs 100000 --checks-per-run 20 --namespaces 20 --active 5000 --point-reads 200 \
+        --days 395
     PYTHONPATH=$PWD .venv/bin/python bench/run_coordination_seed.py --progress-rate 500 \
         --seconds 60 --namespaces 10 --senders 4 --base-url http://localhost:7790
 """
@@ -81,8 +84,8 @@ _POINT_READ_TAG = "bench.run_state_point_read"
 # streak the stuck rule reads, then a pass, a skip and an error.
 _CHECK_NAMES = ("pytest", "ruff", "mypy", "eslint", "go test")
 _CHECK_RESULTS = ("fail", "fail", "fail", "pass", "pass", "skipped", "error", "pass")
-# How far back a seeded check ran, at most: the 30 days the server clamps `ran_at` to.
-_CHECK_SPAN_S = 30 * 86_400 - 3600
+# A prime step that scatters the runs over the whole window, a year included.
+_SPREAD = 104_729
 
 
 def state_rows(
@@ -139,16 +142,17 @@ def state_rows(
 
 
 def check_rows(
-    org: str, runs: int, namespaces: int, per_run: int, *, now: datetime
+    org: str, runs: int, namespaces: int, per_run: int, *, now: datetime, days: int = 30
 ) -> list[dict[str, Any]]:
     """`per_run` checks for each of `runs` runs of `org`, round-robin over the namespaces;
     a run reports three names in turn, every third check names a requirement, and each
-    run's checks ran within one hour inside the last 30 days. Each row carries every
+    run's checks ran within one hour inside the last `days` days. Each row carries every
     column; the rows of one call share a version, as `run.progress` writes them."""
     version = time.time_ns()
+    span_s = days * 86_400 - 3600
     rows: list[dict[str, Any]] = []
     for i in range(runs):
-        started = now - timedelta(seconds=(i * 97) % _CHECK_SPAN_S + 3600)
+        started = now - timedelta(seconds=(i * _SPREAD) % span_s + 3600)
         for k in range(per_run):
             name = _CHECK_NAMES[(i + k % 3) % len(_CHECK_NAMES)]
             ran_at = started + timedelta(seconds=k * 3600 // max(per_run, 1))
@@ -182,17 +186,26 @@ def check_rows(
 async def _seed_run_checks(args: argparse.Namespace) -> dict[str, Any]:
     ch = get_client()
     rows = check_rows(
-        args.org, args.runs, args.namespaces, args.checks_per_run, now=naive_utc_now_ms()
+        args.org,
+        args.runs,
+        args.namespaces,
+        args.checks_per_run,
+        now=naive_utc_now_ms(),
+        days=args.days,
     )
+    keys = list(dict.fromkeys((str(r["namespace"]), str(r["run_id"])) for r in rows))
+    # In the order the checks ran, as the server receives them: an insert lands in one
+    # month's partition, or two.
+    rows.sort(key=lambda r: r["ran_at"])
     started = time.perf_counter()
     for at in range(0, len(rows), _BATCH):
         await ch.insert("loom.run_checks", rows[at : at + _BATCH], settings={"async_insert": 0})
+    await _merges_idle("run_checks")
     table = await ch.query_one(
         "SELECT count() AS rows, uniqExact(_part) AS parts, uniqExact(_partition_id) AS "
         "partitions FROM loom.run_checks WHERE org = {org:String}",
         {"org": args.org},
     )
-    keys = list(dict.fromkeys((str(r["namespace"]), str(r["run_id"])) for r in rows))
     return {
         "org": args.org,
         "table": "run_checks",
@@ -201,6 +214,22 @@ async def _seed_run_checks(args: argparse.Namespace) -> dict[str, Any]:
         **{k: int(v) for k, v in (table or {}).items()},
         "reads": await _check_reads(args.org, keys, args.point_reads, args.active),
     }
+
+
+async def _merges_idle(table: str, *, timeout_s: float = 600.0) -> None:
+    """Wait until no merge of `loom.<table>` has run for 5 seconds, at most `timeout_s`:
+    the reads then meet the parts a table that has kept its rows that long holds, not
+    the inserts' own."""
+    ch = get_client()
+    deadline, idle = time.monotonic() + timeout_s, 0
+    while idle < 5 and time.monotonic() < deadline:
+        row = await ch.query_one(
+            "SELECT count() AS n FROM system.merges WHERE database = {db:String} "
+            "AND table = {t:String}",
+            {"db": database(), "t": table},
+        )
+        idle = idle + 1 if row is None or int(row["n"]) == 0 else 0
+        await asyncio.sleep(1)
 
 
 async def _check_reads(org: str, keys: list[tuple[str, str]], n: int, pairs: int) -> dict[str, Any]:
@@ -488,6 +517,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     p.add_argument(
         "--checks-per-run", type=int, default=20, help="checks a run (--table run_checks)"
+    )
+    p.add_argument(
+        "--days", type=int, default=30, help="days the checks ran over (--table run_checks)"
     )
     p.add_argument("--namespaces", type=int, default=20)
     p.add_argument("--repos", type=int, default=10)

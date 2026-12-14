@@ -970,7 +970,7 @@ module ClickHouse
       CODE = "ROLE_CEILING"
     end
 
-    # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks that would take the run past the distinct check ids it may hold (`limit`).
+    # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
     class RunChecksLimit < Error
       CODE = "RUN_CHECKS_LIMIT"
     end

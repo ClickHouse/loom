@@ -89,9 +89,10 @@ class RequirementView(BaseModel):
 
 
 class CheckIn(BaseModel):
-    # The client's id for the check: a replay with the same id stores one check. "" derives
-    # one from the run, the name, the command and `ran_at`.
-    check_id: str = Field(default="", max_length=CHECK_ID_CHARS)
+    # The client's id for the check, from letters, digits and `._:/-`: a replay with the
+    # same id stores one check. "" derives one from the run, the name, the command and
+    # `ran_at`.
+    check_id: str = Field(default="", max_length=CHECK_ID_CHARS, pattern=r"^[A-Za-z0-9._:/-]*$")
     # What ran, a tool or a suite ("pytest", "ruff"): the run's checks are summed up by it.
     name: str = Field(min_length=1, max_length=CHECK_NAME_CHARS)
     # The command line; credential-shaped spans are stored as [redacted].
@@ -485,7 +486,9 @@ class RunProgressOutput(BaseModel):
     # When the run first reported live state, ISO UTC; "" before.
     live_signal_at: str = ""
     # The fields not applied, each "field: reason": `run is <status>`, `not the run's
-    # person`, `older signal`, `blacklisted` or `run already has a repository`.
+    # person`, `older signal`, `blacklisted` or `run already has a repository`. A check's
+    # text a blacklist pattern matches is stored empty and named by its place in
+    # `checks`, as `checks[2].summary: blacklisted`.
     skipped: list[str] = Field(default_factory=list)
 
 

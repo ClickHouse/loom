@@ -19,7 +19,7 @@ from server.memory.app import blacklist_guard
 from server.settings import settings
 from server.tasks.api.models_run import CheckIn, RunProgressInput
 from server.tasks.app import run_progress
-from server.tasks.domain.run_states import RUN_CHECKS_MAX
+from server.tasks.domain.run_states import RUN_CHECKS_MAX, derived_check_id
 from tests.unit.ch_fake import RecordingCH, server_error
 
 ANA, BEN = "human:ana@x.io", "human:ben@x.io"
@@ -125,7 +125,7 @@ def _install(
 
     ch.on("FROM loom.agent_runs FINAL", answer("agent_runs", ledger))
     ch.on("FROM loom.run_state FINAL", answer("run_state", state))
-    ch.on("FROM loom.run_checks", [{"n": held[0], "present": held[1]}])
+    ch.on("FROM loom.run_checks", answer("run_checks", {"n": held[0], "present": held[1]}))
     ch.on(
         "FROM loom.tasks FINAL",
         lambda sql, params: [TASKS[params["tid"]]] if params["tid"] in TASKS else [],
@@ -440,6 +440,59 @@ async def test_a_check_past_the_runs_limit_stores_nothing(
 
 
 @pytest.mark.asyncio
+async def test_the_limit_is_read_with_the_run_under_sequential_consistency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A check stored a moment ago on another replica counts against the limit."""
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state())
+    await _report(checks=[_check()])
+    assert sorted(ch.consistent) == [
+        ("agent_runs", True),
+        ("run_checks", True),
+        ("run_state", True),
+    ]
+
+
+def test_the_refusal_says_how_many_checks_the_run_holds() -> None:
+    """A run short of its limit is not told it holds the limit: a smaller report fits."""
+    err = RunChecksLimitError(RUN_CHECKS_MAX, RUN_CHECKS_MAX - 10)
+    assert err.message == (
+        f"this call's new check ids would take the run past {RUN_CHECKS_MAX}: it holds "
+        f"{RUN_CHECKS_MAX - 10}, room for 10 more"
+    )
+    assert (err.extra["limit"], err.extra["held"]) == (RUN_CHECKS_MAX, RUN_CHECKS_MAX - 10)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_report_checks_no_text_against_the_blacklist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The limit is judged on ids alone, so a refusal counts no blacklist hit for a text it
+    never stores."""
+    seen: list[str] = []
+
+    async def match(*, org: str, namespace: str, value: str) -> None:
+        seen.append(value)
+
+    monkeypatch.setattr(blacklist_guard, "find_match", match)
+    _install(monkeypatch, ledger=_ledger(), state=_state(), held=(RUN_CHECKS_MAX, 0))
+    with pytest.raises(RunChecksLimitError):
+        await _report(checks=[_check(command="pytest -q", summary="1 failed")])
+    assert seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_run_out_of_reach_answers_as_missing_before_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refusal by the limit would confirm the run exists: the missing run answers."""
+    ch = _install(monkeypatch, ledger=None, state=None, held=(RUN_CHECKS_MAX, 0))
+    with pytest.raises(NotFoundError):
+        await _report(checks=[_check()])
+    assert ("run_checks", True) in ch.consistent, "the limit was read beside the run"
+
+
+@pytest.mark.asyncio
 async def test_a_replay_at_the_limit_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
     """Ids the run already holds take no room: a replay of them at the limit is stored."""
     ch = _install(monkeypatch, ledger=_ledger(), state=_state(), held=(RUN_CHECKS_MAX, 1))
@@ -539,9 +592,50 @@ async def test_a_blacklisted_check_text_is_stored_empty(monkeypatch: pytest.Monk
     monkeypatch.setattr(blacklist_guard, "find_match", match)
     monkeypatch.setattr(blacklist_guard, "note_hit", counted)
     ch = _install(monkeypatch, ledger=_ledger(), state=_state())
-    await _report(checks=[_check(command="pytest tests/codename", summary="ok")])
-    (row,) = ch.inserted("run_checks")
-    assert (row["command"], row["summary"], row["name"]) == ("", "ok", "pytest")
+    out = await _report(
+        checks=[_check("ruff"), _check(command="pytest tests/codename", summary="codename ok")]
+    )
+    ruff, pytest_row = ch.inserted("run_checks")
+    assert (pytest_row["command"], pytest_row["summary"], pytest_row["name"]) == (
+        "",
+        "",
+        "pytest",
+    )
+    assert out.checks_recorded == 2 and ruff["name"] == "ruff"
+    assert out.skipped == ["checks[1].command: blacklisted", "checks[1].summary: blacklisted"]
+
+
+@pytest.mark.asyncio
+async def test_a_derived_id_hashes_the_cleaned_command_whatever_the_blacklist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The id of a check sent without one never hashes a credential span, and a resend
+    after a blacklist pattern came to match its command keeps its id."""
+    patterns: list[str] = []
+
+    async def match(*, org: str, namespace: str, value: str) -> Any:
+        if not any(p in value for p in patterns):
+            return None
+        return blacklist_guard.BlacklistPattern("p", org, namespace, "x", "substring", "", "")
+
+    async def counted(pattern_id: str) -> None:
+        return None
+
+    monkeypatch.setattr(blacklist_guard, "find_match", match)
+    monkeypatch.setattr(blacklist_guard, "note_hit", counted)
+    ch = _install(monkeypatch, ledger=_ledger(), state=_state())
+    ran = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(minutes=3)
+    check = _check(command=f"GH_TOKEN=ghp_{'a' * 36} pytest", ran_at=ran)
+    await _report(checks=[check])
+    patterns.append("pytest")
+    await _report(checks=[check])
+    first, resent = ch.inserted("run_checks")
+    assert (
+        first["check_id"]
+        == resent["check_id"]
+        == derived_check_id("r1", "pytest", first["command"], ran)
+    )
+    assert "ghp_" not in first["command"] and resent["command"] == ""
 
 
 def test_a_report_takes_at_most_50_checks_with_a_requirement_id() -> None:
@@ -549,3 +643,10 @@ def test_a_report_takes_at_most_50_checks_with_a_requirement_id() -> None:
         RunProgressInput(org="o", namespace="n", run_id="r1", checks=[_check()] * 51)
     with pytest.raises(ValidationError, match="requirement"):
         _check(requirement="R 1")
+
+
+@pytest.mark.parametrize("check_id", ["build 4821", "c1\n", "c\x1b1"])
+def test_a_check_id_is_an_identifier(check_id: str) -> None:
+    with pytest.raises(ValidationError, match="check_id"):
+        _check(check_id=check_id)
+    assert _check(check_id="build-4821/pytest:3.12").check_id == "build-4821/pytest:3.12"

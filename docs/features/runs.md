@@ -313,7 +313,7 @@ id under the run's identity:
 
 | Field         | Holds                                                                                                                                                                |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `check_id`    | the client's id for the check, at most 64 characters; `""` derives one from the run, `name`, `command` and `ran_at`                                                  |
+| `check_id`    | the client's id for the check, at most 64 characters from letters, digits and `._:/-`; `""` derives one from the run, `name`, `command` and `ran_at`                 |
 | `name`        | what ran, a tool or a suite such as `pytest` or `ruff`, 1 to 80 characters: the run's checks are summed up by it                                                     |
 | `result`      | `pass`, `fail`, `error` or `skipped`                                                                                                                                 |
 | `command`     | the command line, at most 300 characters                                                                                                                             |
@@ -326,21 +326,29 @@ id under the run's identity:
 
 - **One row a check id.** A report sent again with the same `check_id` stores one
   check, hours later too, and so does an id repeated in one call (its last copy
-  counts). `checks_recorded` in the answer counts the distinct ids stored. The Python
-  SDK draws a new id for each check it builds.
+  counts). A check sent without a `check_id` is stored once when it is sent again with
+  the same `ran_at`, inside the 30-day window; sent without `ran_at`, or with one the
+  server replaced, it derives a new id and is stored again. `checks_recorded` in the
+  answer counts the distinct ids stored. The Python SDK draws a new id for each check it
+  builds.
 - **Any writer, any status.** Checks are stored whatever the run's status, after its
   close too, and from any writer of the namespace: a CI job reports its checks on a
   run it did not open, with `source` `ci`. The run's identity tuple goes on each row,
   and `actor` names the principal that reported it. A call that carries only checks
   counts as the run's activity when it comes from the run's own person on an active
   run; from any other writer it changes nothing of the live state.
-- **The limit.** A run holds at most 2,000 distinct check ids. A call that would take
-  it past refuses with 409 `RUN_CHECKS_LIMIT` and stores nothing: on `run.complete` the
-  run is not closed either. A call that resends only ids the run holds is stored.
+- **The limit.** A run holds at most 2,000 distinct check ids. A call whose new ids
+  would take it past refuses with 409 `RUN_CHECKS_LIMIT`, naming how many the run holds
+  (`held`), and stores nothing: on `run.complete` the run is not closed either. A call
+  that resends only ids the run holds is stored. Calls on one run that land at the same
+  moment are each judged without the others' checks, so together they can pass 2,000 by
+  their own checks, at most 50 a call.
 - **Text.** `command` and `summary` lose their control characters, every
   credential-shaped span is replaced with `[redacted]`, and a text a blacklist pattern
-  of the namespace matches is stored empty. `name` and `subagent` are cleaned the same
-  way and never emptied.
+  of the namespace matches is stored empty. `run.progress` names such a text in
+  `skipped` by its place in `checks`, as `checks[2].summary: blacklisted`;
+  `run.complete`, whose answer has no `skipped`, stores it empty as it does its
+  summary's texts. `name` and `subagent` are cleaned the same way and never emptied.
 - **Provenance.** A check reported by a plugin's hook is stored as observed, by the
   agent as asserted, and by CI as external.
 
@@ -1770,8 +1778,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   `goal` at most 2,000 characters.
 - Live state: `doing` at most 300 characters, `last_action` 200, `repo` 300, `branch`
   200, `task_id` 128; `head_sha` and `base_commit` at most 64 hex digits.
-- Checks: at most 50 a call and 2,000 distinct check ids a run; `run.get` lists the
-  newest 200 and sums up each name over its 50 newest results.
+- Checks: at most 50 a call and 2,000 distinct check ids a run (calls that land
+  together can pass it by their own checks); `run.get` lists the newest 200 and sums up
+  each name over its 50 newest results.
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;

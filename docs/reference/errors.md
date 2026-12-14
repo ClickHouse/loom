@@ -1015,7 +1015,7 @@ Raised in `server/identity/app/grants.py`, `server/identity/app/invites.py`, `se
 
 #### `RUN_CHECKS_LIMIT`
 
-HTTP 409, raised as `server.core.errors.RunChecksLimitError`. 409 — `run.progress` or `run.complete` reported checks that would take the run past the distinct check ids it may hold (`limit`). Category `capacity`, retryable: no.
+HTTP 409, raised as `server.core.errors.RunChecksLimitError`. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds. Category `capacity`, retryable: no.
 
 #### `SANDBOX_UNAVAILABLE`
 

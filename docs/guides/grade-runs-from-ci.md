@@ -112,8 +112,8 @@ $ loom call run.progress namespace=alice-home run_id=<run_id> checks:='[{"check_
 ```
 
 - **One check per id.** A `check_id` the job derives from its build and the check's
-  name makes a re-run of the job store one check, not two; the answer's
-  `checks_recorded` counts the ids stored.
+  name (letters, digits and `._:/-`, at most 64) makes a re-run of the job store one
+  check, not two; the answer's `checks_recorded` counts the ids stored.
 - **Closed runs too.** A check lands on a run whatever its status, so the job posts
   after the session ended, as it grades. It changes nothing of the run's live state.
 - **Requirements.** When the run's caller set requirements, `"requirement": "<id>"` on

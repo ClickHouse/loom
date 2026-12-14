@@ -1,9 +1,10 @@
 -- One row per check a run reported (a test or lint command and its result), keyed by the
 -- client's check id so a replayed report stores one row. Evidence: kept until erasure or
 -- namespace deletion, with no TTL. Partitioned by the month the check ran, which the server
--- clamps to the last 30 days, so a report writes only to recent partitions, and the
--- versions of one check, which carry one ran_at, share one. Older builds neither read nor
--- write it.
+-- clamps to the last 30 days, so a report writes only to recent partitions. A read of one
+-- run reads about one granule in each part, and partitions never merge with each other,
+-- so its cost grows with the months kept: granules hold 1024 rows, not 8192. Older builds
+-- neither read nor write it.
 CREATE TABLE IF NOT EXISTS loom.run_checks
 (
     `org` LowCardinality(String),
@@ -30,4 +31,4 @@ CREATE TABLE IF NOT EXISTS loom.run_checks
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, run_id, check_id)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
