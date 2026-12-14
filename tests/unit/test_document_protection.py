@@ -6,9 +6,9 @@ A defect these fail on: an agent token or an MCP call protecting or unprotecting
 document, protection turned on before every replica runs the migration that adds it, a
 repository's document protected in Loom, a removal by someone who neither set it nor
 administers the namespace, a removal refused as theirs when its setter or admin check
-could not be read or answered as an outage for a read that failed before its own checks,
-a call that sends the stored state rewriting the row, a stored change without its audit
-row, or a route whose row drops the protection of the row it replaces."""
+could not be read, a removal answered as an outage because an earlier read failed, a call
+that sends the stored state rewriting the row, a stored change without its audit row, or
+a route whose row drops the protection of the row it replaces."""
 
 from __future__ import annotations
 

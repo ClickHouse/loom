@@ -54,8 +54,8 @@ async def protection_fields(
     for an agent or a call not over HTTP; 409 `mirrored_from_repository` for protecting a
     repository's document; 422 `signed_out` or 503 `rollout_incomplete` where protection
     would not hold yet; 403 `protection_owner` for a removal by neither its setter nor an
-    admin of the namespace, or 503 `BACKEND_UNAVAILABLE` when either check cannot be read
-    and the other answers no."""
+    admin of the namespace, or 503 `BACKEND_UNAVAILABLE` when a check cannot be read and
+    none allows it."""
     if input.protected is None:
         return {}
     document_rules.require_person("protection", actor=actor)
@@ -80,7 +80,7 @@ async def protection_fields(
 
 async def _require_remover(doc: DocumentRow, actor: str) -> None:
     """403 `protection_owner` unless `actor` set the protection on `doc` or administers
-    its namespace; 503 when either cannot be read and the other answers no."""
+    its namespace; 503 when a check cannot be read and none allows it."""
     setter, setter_unread = trust.subject_of(doc.protected_by), False
     if setter:
         fail_closed.reset()

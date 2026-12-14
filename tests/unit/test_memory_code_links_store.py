@@ -1,7 +1,7 @@
 """The link store's statements against a recording client: an insert drops its rows
 again for memories an erasure removed meanwhile, writes that follow a read take the
 version after it, and each read is scoped as its callers rely on. Which memories the
-drop counts as holding no links, and what a backfill page returns, is real SQL on
+drop counts as holding no links, and what a backfill page returns, are real SQL on
 clickhouse-local."""
 
 from __future__ import annotations

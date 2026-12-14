@@ -1,7 +1,6 @@
-"""A maintainer retires a repository index — registry and
-directory rows inactive, every other code_* table keyed by the namespace purged
-(through a detached erasure saga), the mirror removed
-when orphaned; the ingest worker skips deleted rows."""
+"""A maintainer retires a repository index — registry and directory rows inactive,
+every other code_* table keyed by the namespace purged (through a detached erasure
+saga), the mirror removed when orphaned; the ingest worker skips deleted rows."""
 
 from __future__ import annotations
 
@@ -958,13 +957,14 @@ async def test_a_registry_write_the_change_bound_cuts_still_retires(
 
     module, name = _WRITERS[entry]
     real = getattr(module, name)
-    change_s, made, bounds = 7.25, asyncio.timeout, []  # 7.25: tells the bound's timeout apart
+    change_s = 7.25  # the bound's own delay, to tell it apart; ample for the steps before
+    real_timeout, bounds = asyncio.timeout, []
 
     def _timeout(delay: float | None) -> Any:
-        made_one = made(delay)
+        timeout = real_timeout(delay)
         if delay == change_s:
-            bounds.append(made_one)
-        return made_one
+            bounds.append(timeout)
+        return timeout
 
     async def _cut(*a: Any, **k: Any) -> Any:
         (bound,) = bounds
@@ -997,7 +997,8 @@ async def test_a_registry_write_the_change_bound_cuts_still_retires(
         assert [
             (r["namespace"], r["row_kind"], r["active"], r["created_by"]) for (r,) in registry
         ] == [(ns, "page", False, "alice@x")]
-    assert "retired, then:" in caplog.text  # the bound's error, logged past the write
+    assert "retired, then: the change to" in caplog.text  # the bound's error, past the write
+    assert "did not finish in time" in caplog.text
 
 
 @pytest.mark.asyncio
