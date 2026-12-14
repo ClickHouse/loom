@@ -23,7 +23,12 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.core import org_quota, pg
 from server.core.ch import own_write_reads
 from server.core.error_summary import error_summary
-from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    DocumentLockedError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
@@ -54,6 +59,7 @@ from server.knowledge.app import (
     datasets,
     document_effects,
     document_gate,
+    document_rules,
     source_claims,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
@@ -603,6 +609,9 @@ class PreparedText:
     before its source's claim."""
 
     route: TextRoute
+    # The route the review judges the write as (`document_rules.judge`): `route`, or the
+    # internal route of an in-process writer.
+    review_route: str
     body: KnowledgeAddInput
     # The writer's authorship (`authorship`).
     stamp: dict[str, str]
@@ -639,15 +648,18 @@ async def prepare_text(
     stamp: dict[str, str],
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
+    review_route: str = "",
 ) -> PreparedText | write_outcome.Settled:
     """What a text write does before its source's claim, and takes none for: it reads the
-    source (the read under the claim decides; this one refuses early), plans the write
-    over it (the source's locks refuse here), answers a guarded write the document already
-    holds or whose `expected_revision` is not live (`write_outcome.Settled`, nothing
-    embedded), refuses a row the store cannot hold, text a required regression suite holds
-    (409 `CHECKS_REQUIRED`) and a source past the org's documents limit, then stores the
-    original's new bytes (inside `commit_guard`) and chunks and embeds the text. A refusal
-    stores nothing."""
+    source (the read under the claim decides; this one refuses early), judges the write
+    (`document_rules.judge`, as `review_route` or `route`: 423 for new text on a
+    repository's document), plans it over the source (the source's locks refuse here):
+    refusals that hold whatever revision the write names come first; then it answers a
+    guarded write the document already holds or whose `expected_revision` is not live
+    (`write_outcome.Settled`, nothing embedded), refuses a row the store cannot hold,
+    text a required regression suite holds (409 `CHECKS_REQUIRED`) and a source past the
+    org's documents limit, then stores the original's new bytes (inside `commit_guard`)
+    and chunks and embeds the text. A refusal stores nothing."""
     embedder = get_embedder()
     await codes_state.refuse_width("chunks", embedder.dim)
     # Read even when nothing is live: a deleted document's revision still counts. A
@@ -656,6 +668,15 @@ async def prepare_text(
         prior = await documents_repo.get_one(
             body.org, body.namespace, body.source_uri, include_superseded=True
         )
+    review_route = review_route or route
+    document_rules.judge(
+        review_route,
+        org=body.org,
+        uri=body.source_uri,
+        actor=stamp["actor"],
+        prior=prior,
+        write_tags=body.tags,
+    )
     fresh_sha = _fresh_sha(body)
     plan = _plan(prior, body, stamp, fresh_sha)
     if settled := _settle_text(body, prior, fresh_sha):
@@ -676,6 +697,7 @@ async def prepare_text(
     text = await _embedded(embedder, chunks, body.title, body.description)
     return PreparedText(
         route=route,
+        review_route=review_route,
         body=body,
         stamp=stamp,
         prior=prior,
@@ -698,11 +720,12 @@ async def commit_text(
 ) -> CommitResult | write_outcome.Settled:
     """What a text write does inside its source's claim, which its caller holds (this
     takes none): it reads the source's head again, refuses a head that is not
-    `read_version` (HeadMoved, 409), plans and settles the write again over a head that
-    moved since `prepare_text` read it (a guarded write stores nothing when it is
-    `unchanged` or a `conflict` there), and stores the chunks and the document row over
-    that head, so the write lands above it with the next revision number. A guarded write
-    whose Postgres commit is refused (HeadMoved) is a `conflict`."""
+    `read_version` (HeadMoved, 409), judges the write again over that head (first, as
+    `prepare_text` does), plans and settles it again over a head that moved since
+    `prepare_text` read it (a guarded write stores nothing when it is `unchanged` or a
+    `conflict` there), and stores the chunks and the document row over that head, so the
+    write lands above it with the next revision number. A guarded write whose Postgres
+    commit is refused (HeadMoved) is a `conflict`."""
     body = p.body
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
@@ -710,6 +733,9 @@ async def commit_text(
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
+    document_rules.judge(
+        p.review_route, org=org, uri=uri, actor=p.stamp["actor"], prior=head, write_tags=body.tags
+    )
     plan, original = p.plan, p.original
     if uri in heads.moved:
         plan = _plan(head, body, p.stamp, p.fresh_sha)
@@ -837,6 +863,7 @@ async def handle_knowledge_upsert(
     commit_guard: Callable[[], AbstractAsyncContextManager[None]] | None = None,
     author: str = "",
     duplicate_hints: bool = True,
+    review_route: str = "",
 ) -> KnowledgeUpsertOutput:
     """Insert new chunks for `source_uri`; soft-supersede prior chunks.
 
@@ -873,6 +900,9 @@ async def handle_knowledge_upsert(
     `duplicate_hints`: false for a sync write, whose answer no caller reads: it runs
     neither read over the namespace's hashes and answers no hint, so its reads do not
     grow with what other writers stored there. Never a field of the op.
+
+    `review_route`: the internal route (`document_review.ROUTES`) an in-process writer's
+    review judges the write as; '' judges it as `knowledge.upsert`. Never a field of the op.
     """
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     stamp = authorship(input)
@@ -888,6 +918,7 @@ async def handle_knowledge_upsert(
         stamp=stamp,
         commit_guard=commit_guard,
         permissions=permissions,
+        review_route=review_route,
     )
     if isinstance(p, write_outcome.Settled):
         return _unstored(KnowledgeUpsertOutput, input, p, chunks_superseded=0)
@@ -920,6 +951,7 @@ async def handle_knowledge_upsert(
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        note=mark_notes.warnings_note(r.anchors.warnings),
     )
 
 
@@ -950,6 +982,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        note=mark_notes.warnings_note(r.anchors.warnings),
     )
 
 
@@ -1258,7 +1291,9 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
     )
     # The same text: `knowledge.upsert` keeps its author (`_author_for`).
     try:
-        return await handle_knowledge_upsert(upsert_in, read_version=edit.version)
+        return await handle_knowledge_upsert(
+            upsert_in, read_version=edit.version, review_route="internal:reindex"
+        )
     except HeadMoved:
         if not edit.changed:  # this call wrote nothing
             raise
@@ -1338,12 +1373,15 @@ async def handle_knowledge_update_metadata(
 
 
 def _bulk_plans(
-    input: KnowledgeBulkAddInput, priors: Mapping[str, DocumentRow], stamp: dict[str, str]
+    input: KnowledgeBulkAddInput,
+    entries: list[_KnowledgeBulkEntry],
+    priors: Mapping[str, DocumentRow],
+    stamp: dict[str, str],
 ) -> dict[str, _Plan]:
-    """Each entry's plan over the row read before the claims, once the entry passed the
-    checks a single add makes: a sync-written document keeps its `source:*` tags and
+    """Each of `entries`' plan over the row read before the claims, once the entry passed
+    the checks a single add makes: a sync-written document keeps its `source:*` tags and
     `source_*` metadata, and the row's key columns are storable."""
-    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp) for e in input.entries}
+    plans = {e.source_uri: _plan(priors.get(e.source_uri), e, stamp) for e in entries}
     documents_repo.check_storable(
         [
             {**plan.author, "org": input.org, "namespace": input.namespace, "source_uri": uri}
@@ -1541,23 +1579,22 @@ def _refuse_repeated(uris: list[str]) -> None:
 
 
 async def _kept_back(
-    input: KnowledgeBulkAddInput, priors: Mapping[str, DocumentRow], embedding_model: str
+    input: KnowledgeBulkAddInput,
+    entries: list[_KnowledgeBulkEntry],
+    priors: Mapping[str, DocumentRow],
+    embedding_model: str,
 ) -> tuple[dict[str, _KnowledgeBulkEntryOutcome], DocumentAdmission]:
-    """The entries not to write, each with its outcome, before any is chunked: those that
-    settle (`_settle_entry`: with `replace`, those the live document already holds,
-    `unchanged`; a guarded one the document holds, `unchanged`, or whose revision is not
-    live, `conflict`); then, from one read of the required regression suites over the
-    rest, those a suite holds (`refused`, `CHECKS_REQUIRED`), which are listed while the
-    rest are written."""
+    """The entries of `entries` not to write, each with its outcome, before any is
+    chunked: those that settle (`_settle_entry`: with `replace`, those the live document
+    already holds, `unchanged`; a guarded one the document holds, `unchanged`, or whose
+    revision is not live, `conflict`); then, from one read of the required regression
+    suites over the rest, those a suite holds (`refused`, `CHECKS_REQUIRED`), which are
+    listed while the rest are written."""
     org, ns = input.org, input.namespace
-    same = (
-        await _unchanged(org, ns, input.entries, priors, embedding_model)
-        if input.replace
-        else set()
-    )
+    same = await _unchanged(org, ns, entries, priors, embedding_model) if input.replace else set()
     outcomes = {
         e.source_uri: _entry_settled(e.source_uri, settled)
-        for e in input.entries
+        for e in entries
         if (settled := _settle_entry(input.replace, e, priors.get(e.source_uri), same))
     }
     admission = await document_gate.admit(
@@ -1565,7 +1602,7 @@ async def _kept_back(
         ns,
         [
             (e.source_uri, _content_sha256(f"{e.title}\n{e.content}"))
-            for e in input.entries
+            for e in entries
             if e.source_uri not in outcomes
         ],
     )
@@ -1578,6 +1615,33 @@ async def _kept_back(
             _KnowledgeEntryRefusal(code=ChecksRequiredError.code),
         )
     return outcomes, admission
+
+
+def _judged(
+    input: KnowledgeBulkAddInput,
+    entries: list[_KnowledgeBulkEntry],
+    heads: Mapping[str, DocumentRow | None],
+    actor: str,
+) -> dict[str, _KnowledgeBulkEntryOutcome]:
+    """The entries of `entries` the review refuses over their heads (`document_rules.judge`:
+    new text on a repository's document), each `refused` with the refusal's code and
+    reason; the others are written."""
+    refused: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    for e in entries:
+        uri, head = e.source_uri, heads.get(e.source_uri)
+        try:
+            document_rules.judge(
+                "knowledge.bulk_add",
+                org=input.org,
+                uri=uri,
+                actor=actor,
+                prior=head,
+                write_tags=e.tags,
+            )
+        except DocumentLockedError as no:
+            why = _KnowledgeEntryRefusal(code=no.code, reason=str(no.extra.get("reason") or ""))
+            refused[uri] = _entry_outcome(uri, "refused", write_outcome.live_of(head).revision, why)
+    return refused
 
 
 async def _embed_entries(
@@ -1628,16 +1692,20 @@ async def _store_bulk_under_claim(
     b: _Bulk, writing: list[tuple[_KnowledgeBulkEntry, _Embedded]]
 ) -> list[_BulkStored]:
     """The entries of `writing` stored inside their sources' claims, which the caller
-    holds: each source's head read again; the plan of one that moved made again over it,
-    and the entry settled again over it (`_settle_entry`); then one insert of every chunk
-    and one of every document row, each over its head (`_insert_bulk`), and the committed
-    entries' effects, which their `published` outcomes answer. Answers the entries
-    committed."""
+    holds: each source's head read again; every entry judged again over its head
+    (`_judged`, first, as before the claims); the plan of one that moved made again over
+    it, and the entry settled again over it (`_settle_entry`); then one insert of every
+    chunk and one of every document row, each over its head (`_insert_bulk`), and the
+    committed entries' effects, which their `published` outcomes answer. Answers the
+    entries committed."""
     org, ns = b.input.org, b.input.namespace
     heads = await source_claims.heads_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e, _ in writing}
     )
-    moved = [e for e, _ in writing if e.source_uri in heads.moved]
+    b.outcomes.update(_judged(b.input, [e for e, _ in writing], heads.rows, b.stamp["actor"]))
+    moved = [
+        e for e, _ in writing if e.source_uri in heads.moved and e.source_uri not in b.outcomes
+    ]
     for entry in moved:  # the source's locks refuse the batch here, as before the claims
         b.plans[entry.source_uri] = _plan(heads.rows[entry.source_uri], entry, b.stamp)
     same = (
@@ -1738,8 +1806,9 @@ async def handle_knowledge_bulk_add(
     the document at its source, as an add does; with `replace` an entry its live
     document already matches (`_unchanged`) is neither embedded nor written; so is an
     entry with `expected_revision` the document already holds or whose revision is not
-    live. The entries written are stored under their sources' claims, held together
-    (`_store_bulk_under_claim`); every entry answers its outcome."""
+    live. An entry of new text on a repository's document is refused (`_judged`), the
+    others proceed. The entries written are stored under their sources' claims, held
+    together (`_store_bulk_under_claim`); every entry answers its outcome."""
     stamp = authorship(input)
     folded = [e.model_copy(update={"metadata": folded_metadata(e)}) for e in input.entries]
     input = input.model_copy(update={"entries": folded})
@@ -1754,8 +1823,12 @@ async def handle_knowledge_bulk_add(
             for d in await documents_repo.get_many_by_uris(org, ns, uris, include_superseded=True)
         }
     # Every entry is checked before any is chunked or embedded: a refusal writes nothing.
-    plans = _bulk_plans(input, priors, stamp)
-    outcomes, admission = await _kept_back(input, priors, embedder.model_name)
+    # The review's refusals come first, as for a single write, and refuse only their entry.
+    refused = _judged(input, input.entries, priors, stamp["actor"])
+    kept = [e for e in input.entries if e.source_uri not in refused]
+    plans = _bulk_plans(input, kept, priors, stamp)
+    outcomes, admission = await _kept_back(input, kept, priors, embedder.model_name)
+    outcomes.update(refused)
     writing = [e for e in input.entries if e.source_uri not in outcomes]
     new_sources = sum(documents_repo.new_source(priors.get(e.source_uri)) for e in writing)
     await org_quota.refuse(org, org_quota.DOCUMENTS, new_sources)

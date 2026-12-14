@@ -202,8 +202,11 @@ class World:
         assert actor == leg.ACTOR and prefix == docs.address_prefix(RID)
         return self.owed
 
-    async def _upsert(self, request: Any, *, duplicate_hints: bool = True, **kw: Any) -> Any:
-        assert duplicate_hints is False and not kw
+    async def _upsert(
+        self, request: Any, *, duplicate_hints: bool = True, review_route: str = "", **kw: Any
+    ) -> Any:
+        # the mirror writes through its own route, which no text-owner verdict refuses
+        assert duplicate_hints is False and review_route == "internal:repo-documents" and not kw
         assert (request.org, request.namespace) == (ORG, self.cfg.namespace)
         stamp = writes.authorship(request)
         self.docs[request.source_uri] = SimpleNamespace(

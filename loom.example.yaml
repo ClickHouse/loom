@@ -5089,8 +5089,9 @@ settings:
   # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
-  # Places a search hit moves down within the served results when its linked code
-  # changed, was not found again or is gone (0 moves nothing). [live]
+  # Places a memory or knowledge search hit moves down within the served results when
+  # its linked code (or a knowledge hit's section's described code) changed, was not
+  # found again or is gone (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -5936,6 +5937,12 @@ settings:
   # every 2 s while held. Past it a long-poll waits as a request and a stream gets 429
   # RATE_LIMITED. 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
+
+  # Share of each per-process pool (request and held slots, body bytes, uploads,
+  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
+  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+  # [live]
+  # tenant_pool_reserve: 0.0
 
   # ===== Process shape, deployment, event stream and cost budgets =====
 

@@ -26,6 +26,7 @@ import { MemoryTabs } from "../components/MemoryTabs";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { Alert, Chip, ListTime, Loading, PageHeader, SectionHeading, TabTrigger, TipTarget } from "../components/ui";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
@@ -587,17 +588,7 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
             : "The search reads the first three namespaces you took up; switch to one to search it."}
         </p>
       )}
-      {/* A note names an operation, so each is a mono item under the line, never part of it. */}
-      {answer.degraded.length > 0 && (
-        <div className="mt-2 text-xs text-text-muted">
-          <p>Part of this answer is missing:</p>
-          <ul className="break-all font-mono">
-            {answer.degraded.map((note, i) => (
-              <li key={`${i}:${note}`}>{note}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <DegradedNotes notes={answer.degraded} className="mt-2" />
     </section>
   );
 }

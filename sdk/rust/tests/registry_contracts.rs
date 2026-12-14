@@ -4099,6 +4099,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:coverage"
     );
+    assert_eq!(
+        encoded["code_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.search:code_note"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -4376,6 +4381,21 @@ fn knowledge_get() {
         encoded["properties"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:properties"
+    );
+    assert_eq!(
+        encoded["text_owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:text_owner"
+    );
+    assert_eq!(
+        encoded["write_note"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:write_note"
+    );
+    assert_eq!(
+        encoded["stale_sections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:stale_sections"
     );
     assert_eq!(
         encoded["as_recorded"],

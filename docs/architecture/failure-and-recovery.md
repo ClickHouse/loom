@@ -579,8 +579,9 @@ raise it with `retry_after`. Health checks take nothing.
   outweigh the wire for small values (over 100x for a list of empty items), so before
   parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
   value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
-  by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
-  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
+  by `tests/unit/test_admission.py`. A body whose reservation exceeds the pool less its
+  [tenant reserve](#tenant-reserve) gets 413 `PAYLOAD_TOO_LARGE`: at the defaults, a body
+  with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
 - **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
@@ -601,7 +602,8 @@ raise it with `retry_after`. Health checks take nothing.
   and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
   image does not warn. The pools bound request bodies, not what a handler builds from them.
 - **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
-  reason: the pool, or `too_large` for a 413).
+  reason: the pool, `tenant_reserve` when the pool had room and its [tenant
+  reserve](#tenant-reserve) refused the org, or `too_large` for a 413).
 
 ### Tenant slots
 
@@ -632,11 +634,63 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
   deployment-wide count would put a store round trip before every op.
 - **One org's own request cap** (`/v1/admin/tenant_inflight.set`, a `tenant.inflight` row
   in `loom.runtime_overrides`) replaces its request share on every process, on every
-  deployment shape; its held share stays the formula's
+  deployment shape, held to the request pool less its [tenant reserve](#tenant-reserve);
+  its held share stays the formula's
   ([cell administration](../operations/cell-administration.md#set-one-orgs-request-cap)).
 - At one replica the shares are 256, 64 and 32 per org at 1, 4 and 8 web workers. On a
   single process four orgs at their held share fill the 1024 held slots; past that a
   long-poll waits as a request and a stream gets 429 `SERVER_BUSY`.
+
+### Tenant reserve
+
+Shares and caps bound each org, but orgs within their shares can still fill a process's
+pools together, and every pool hands a freed unit to whoever asks first. With
+`LOOM_TENANT_POOL_RESERVE` above 0 (0 by default; a quarter in the [cell
+values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) every per-process pool
+keeps that share of itself for orgs that hold little of it (`server/core/tenant_pool.py`):
+
+| Pool                        | Size S                                                            | Reserve R   |
+| --------------------------- | ----------------------------------------------------------------- | ----------- |
+| Requests                    | `LOOM_MAX_IN_FLIGHT_REQUESTS`                                     | S x reserve |
+| Held calls                  | `LOOM_MAX_IN_FLIGHT_HELD`                                         | S x reserve |
+| Body bytes                  | `LOOM_MAX_IN_FLIGHT_BODY_BYTES`                                   | S x reserve |
+| Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
+| ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
+| Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
+
+A unit counts against the org of the request that takes it: for the process pools the
+verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
+of its tenant slot, and `-` outside a request.
+
+- **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
+  that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
+  connections, which one request holds two of) with them may. Orgs holding more than f units
+  therefore hold at most S - R together, and an org holding nothing is refused only when
+  about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
+  refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
+  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
+  answers 503 `OVERLOADED` past its wait.
+- **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
+  its body, before a token is verified: those units count in the pool's total alone, and the
+  request claims them for its org once the token is verified or its tenant slot is held,
+  which the rule may refuse with 429 `SERVER_BUSY`. `POST /v1/{op}` and the assistant route
+  claim at the token, before the body is read. A `POST /mcp` batch's body counts as its
+  first entry's org's, and each entry's slot as its own org's.
+- **One body takes no reserve.** A body that needs more than S - R bytes gets 413 with
+  `limit_bytes` S - R, 144 MiB at a quarter.
+- **An org's own request cap** is held to S - R of the request pool, 384 of 512 at a
+  quarter, so no override lets one org into the reserve.
+- **Postgres adds, ClickHouse carves.** Carving 2 of a small Postgres pool would refuse a
+  lone org's bursts, so a web process opens up to 2 more connections, which the chart's
+  [connection budget](../operations/postgres.md#connection-budget) counts. Adding to the
+  ClickHouse pool would let every process send more statements to the shared service, so
+  its reserve comes out of the pool: an org alone runs up to 48 of the default 64 at once.
+- **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
+  first upload past it is refused whatever its org holds.
+- **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
+  child and a command run no request. At 0 every pool admits as before, room only and first
+  come first served, and nothing in the reserve sends a statement or waits on a store.
 
 ### Batch sizes and queues
 

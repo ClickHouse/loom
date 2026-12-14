@@ -611,3 +611,36 @@ async def test_holding_all_of_no_names_holds_nothing() -> None:
     async with leases.holding_all([], ttl_s=60, ch=ch) as held:
         assert held
     assert ch.sql == []
+
+
+async def test_held_reads_live_then_left_to_expire_then_stale_with_no_overlap() -> None:
+    """A held name is live, then left to expire once idle past its holder's block deadline
+    plus the margin, then stale past its TTL: never left to expire and stale at once, so
+    a deletion takes a stale name over instead of waiting for an expiry already past."""
+    rows = {
+        "live": {"stale": 0, "idle_ms": 1_000, "left_ms": 140_000, "ttl_s": 141},
+        "left": {"stale": 0, "idle_ms": 70_000, "left_ms": 71_000, "ttl_s": 141},
+        "stale": {"stale": 1, "idle_ms": 150_000, "left_ms": -9_000, "ttl_s": 141},
+    }
+
+    class Store:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            assert sql == leases.LOCK_HELD
+            return [{"name": name, **rows[name]} for name in params["names"]]
+
+    held = await leases._held(Store(), ["live", "left", "stale"])
+    assert held == {
+        "live": leases.Held(stale=False, expiring=False, left_s=140.0),
+        "left": leases.Held(stale=False, expiring=True, left_s=71.0),
+        "stale": leases.Held(stale=True, expiring=False, left_s=0.0),
+    }
+    assert [held[name].live for name in rows] == [True, False, False]
+
+
+async def test_held_answers_lease_unavailable_when_the_store_does_not() -> None:
+    class Down:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            raise RuntimeError("connection refused")
+
+    with pytest.raises(leases.LeaseUnavailable):
+        await leases._held(Down(), ["a"])

@@ -315,3 +315,51 @@ async def for_documents_many(
     for r in rows:
         out[(str(r["namespace"]), str(r["source_uri"]))].append(cast(AnchorRow, r))
     return dict(out)
+
+
+# not a setting: one row per tracking section of a page of hits (40 documents x 100 sections)
+_TRACKING_MAX = 5_000
+
+
+async def tracking_of(
+    org: str,
+    code_namespaces: Sequence[str],
+    docs: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """(namespace, source_uri) -> one row per section of each of `docs` that holds a
+    tracking anchor in `code_namespaces`: `section_key`, `section_path`, and the
+    repositories (`repo_ids`, `code_namespaces`) of its tracking anchors. A tracking anchor
+    is live, resolved by a reader, follows code, was resolved at least once and is not
+    muted. Aggregated in ClickHouse after FINAL, so a tombstoned newest version hides its
+    older live ones."""
+    wanted = sorted(set(docs))
+    cns = sorted(set(code_namespaces))
+    if not wanted or not cns:
+        return {}
+    filters = (
+        "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+        " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, source_uri, section_key, any(section_path) AS section_path,
+               groupUniqArray(repo_id) AS repo_ids,
+               groupUniqArray(code_namespace) AS code_namespaces
+        FROM (
+            SELECT namespace, source_uri, section_key, section_path, code_namespace, repo_id
+            FROM {TABLE} FINAL
+            WHERE 1{keyed_by_index(TABLE, _KEY, filters)}
+              AND tombstoned_at IS NULL AND resolvable = 1 AND tracks = 1
+              AND qualified_name != '*' AND muted_at IS NULL
+        )
+        GROUP BY namespace, source_uri, section_key
+        LIMIT {{limit:UInt32}}
+        """,
+        {"org": org, "cns": cns, "docs": wanted, "limit": _TRACKING_MAX},
+    )
+    out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        out[(str(r["namespace"]), str(r["source_uri"]))].append(dict(r))
+    return dict(out)

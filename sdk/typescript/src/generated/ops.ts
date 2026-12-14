@@ -5042,6 +5042,7 @@ export interface AnchorWarningOut {
   channel?: "frontmatter" | "inline" | "automatic" | "";
   section?: string;
   detail?: string;
+  text?: string;
 }
 
 export interface KnowledgeAddOutput {
@@ -5831,6 +5832,79 @@ export interface KnowledgeGetInput {
   lines?: LineRange | null;
 }
 
+export interface TextOwner {
+  kind: "loom" | "repository" | "source" | "file";
+  repo?: string;
+  repo_name?: string;
+  repo_path?: string;
+  link?: string;
+  source_name?: string;
+  source_link?: string;
+}
+
+export interface MarkOut {
+  mark_id: string;
+  cause: "code" | "source";
+  section: string;
+  section_path?: string[];
+  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
+  demotes: boolean;
+  sorts_last: boolean;
+  repos?: string[];
+  change_readable: boolean;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_commit_author?: string;
+  since: string; // date-time
+  changed_at: string; // date-time
+  section_sha256?: string;
+  parts?: PartOut[];
+  note?: string;
+  trust?: "possibly_stale" | "code_changed_body" | "code_moved" | "back";
+  cannot_check_note?: string;
+  line?: number;
+}
+
+export interface PartOut {
+  key: string;
+  kind: "symbol" | "file" | "glob" | "derived_from";
+  channel?: "frontmatter" | "inline" | "automatic" | "";
+  declared?: string;
+  declared_in?: string;
+  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
+  repo?: string;
+  change_readable?: boolean;
+  change_kind?: "" | "signature" | "body";
+  anchored_commit?: string;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_author?: string;
+  place?: PlaceOut | null;
+  was?: PlaceOut | null;
+  opened_at: string; // date-time
+  returned_at?: string | null;
+  closed?: CloseOut | null;
+}
+
+export interface PlaceOut {
+  path: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+}
+
+export interface CloseOut {
+  at: string; // date-time
+  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed";
+  by: string;
+  by_kind: "person" | "agent" | "worker";
+  by_channel?: string;
+  note?: string;
+  revision?: number;
+  commit?: string;
+  commit_author?: string;
+}
+
 export interface DocumentPassage {
   chunk_idx: number;
   content: string;
@@ -5859,6 +5933,9 @@ export interface KnowledgeGetOutput {
   source_link?: string | null;
   source_modified_at?: string | null;
   properties?: Record<string, string> | null;
+  text_owner?: TextOwner | null;
+  write_note?: string | null;
+  stale_sections?: MarkOut[] | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6969,6 +7046,13 @@ export interface SearchHit {
   keys_matched?: string[];
   noise?: boolean;
   synced_from?: SyncedFrom | null;
+  code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
+  code_changed_since?: string;
+  code_rev?: string;
+  code_moved?: CodeLink[];
+  stale_anchors?: PartOut[];
+  text_owner?: TextOwner | null;
+  stale_note?: string;
   doc_version?: number | null;
   recorded_at?: string | null;
   since?: "current" | "changed" | null;
@@ -6981,6 +7065,19 @@ export interface SyncedFrom {
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;
+}
+
+export interface CodeLink {
+  code_namespace: string;
+  path: string;
+  symbol?: string;
+  start_line?: number;
+  end_line?: number;
+  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
+  changed_since?: string;
+  suggestion?: string;
+  was_path?: string;
+  was_symbol?: string;
 }
 
 export interface VectorIndexSkip {
@@ -7024,6 +7121,7 @@ export interface KnowledgeSearchOutput {
   next_cursor?: string | null;
   live?: KnowledgeLiveResults | null;
   coverage?: Coverage | null;
+  code_note?: string;
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -8356,6 +8454,7 @@ export interface CitedChunk {
   chunk_idx: number;
   revision?: number;
   locator?: Record<string, unknown> | null;
+  code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
 }
 
 export interface SynthesizeCalculation {
@@ -9012,19 +9111,6 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
-}
-
-export interface CodeLink {
-  code_namespace: string;
-  path: string;
-  symbol?: string;
-  start_line?: number;
-  end_line?: number;
-  state: "fresh" | "moved" | "changed" | "unresolved" | "missing";
-  changed_since?: string;
-  suggestion?: string;
-  was_path?: string;
-  was_symbol?: string;
 }
 
 export interface MemoryAskOutput {

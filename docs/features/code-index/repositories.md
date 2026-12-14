@@ -223,9 +223,11 @@ What the pass does with the option:
 - A document's address is `repo-doc:<repo id>:<path>`, where `<repo id>` is the id of
   the repository's `repo:<id>` tag. It is tagged `source-kind:repo_file` and
   `repo:<id>`, has the provenance class `imported`, and is written by the pass's own
-  actor, `worker:code-repo-documents`, which no token writes as. A writer's re-save of
-  such a document's text keeps the pass as its author and cannot change the `source_*`
-  keys of its metadata, its link among them (`SOURCE_METADATA_LOCKED`).
+  actor, `worker:code-repo-documents`, which no token writes as. Its text is changed in
+  the file: a writer's `knowledge.upsert` or `knowledge.add` of new text answers 423
+  `LOCKED` with `reason: "mirrored_from_repository"` and the file's `repo_path`, and
+  stores nothing
+  ([repository documents are edited in their file](../living-documents.md#repository-documents-are-edited-in-their-file)).
 - A path the entry's
   [exclusions](../../operations/code-index-operations.md#configure-the-entry) keep out of
   the code index is not a document, whatever the globs select: its `exclude` globs, a

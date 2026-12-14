@@ -93,6 +93,13 @@ def _refused(call: Any) -> tuple[int, str, str]:
     return refused.value.status_code, detail["code"], detail["message"]
 
 
+def _reason(call: Any) -> str | None:
+    """The `detail.reason` a refusal carries, which a client matches on; None for none."""
+    with pytest.raises(LoomServerError) as refused:
+        call()
+    return refused.value.to_detail().get("reason")
+
+
 def _stored(rows: ExclusionRows, name: str = "notes") -> tuple[Exclusion, ...]:
     return exclusions.decode(rows.rows[(ORG, HOME, name)][1])
 
@@ -229,8 +236,9 @@ def test_an_address_of_another_source_is_refused(
 ) -> None:
     """Fails when an address that is no live copy of this source is listed or retired:
     another source's copy, a document a member wrote at one of the source's addresses,
-    an address that holds nothing; or when the refusal does not name the address, or a
-    call that names one such address stores the others."""
+    an address that holds nothing; or when the refusal does not name the address or
+    carry the reason `not_a_copy`, when another 422 of the op carries a reason, or when
+    a call that names one such address stores the others."""
     src, other = world.assign(), world.assign("maps")
     own = library.seed(src.source_id, "page-1")
     theirs = library.seed(other.source_id, "page-9")
@@ -241,18 +249,21 @@ def test_an_address_of_another_source_is_refused(
         status, code, message = _refused(lambda uri=stranger: _exclude(add=[own, uri]))
         assert (status, code) == (422, "VALIDATION_FAILED")
         assert domain.shown(stranger) in message and "'notes'" in message
+        assert _reason(lambda uri=stranger: _exclude(add=[own, uri])) == "not_a_copy"
     assert exclusion_rows.writes == [] and library.deletes == []
     assert library.copies(src.source_id) == [own] and theirs in library.docs
     # Nothing named, more than 100 over both lists, and one address in both.
     many = [assigned_uri(src.source_id, f"page-{n}") for n in range(101)]
     for body in ({}, {"add": many[:60], "remove": many[60:]}, {"add": [own], "remove": [own]}):
         assert _refused(lambda body=body: _exclude(**body))[:2] == (422, "VALIDATION_FAILED")
+        assert _reason(lambda body=body: _exclude(**body)) is None
     assert exclusion_rows.writes == []
     # A source whose copies are not in the namespace has no list.
     world.write(dataclasses.replace(_shared(world, "private"), access=domain.MIRRORED_ACCESS))
     as_admin = principal("admin", subject="ada", namespaces=(HOME,))
     status, code, message = _refused(lambda: _exclude(as_admin, name="private", add=[own]))
     assert (status, code) == (422, "VALIDATION_FAILED") and "mirror" in message
+    assert _reason(lambda: _exclude(as_admin, name="private", add=[own])) is None
 
 
 def test_removing_the_entry_requests_a_full_turn(
@@ -375,9 +386,9 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     world: ops._World, library: ops._Library, copies: None, exclusion_rows: ExclusionRows
 ) -> None:
     """Fails when a list of more than 1,000 entries or more than 256 KiB is stored, when
-    the refusal does not say to remove entries, when the refused call retires a copy or
-    records a full sync request, or when a stored list past either bound is read as a
-    list."""
+    the refusal does not say to remove entries or carry the reason `list_full`, when the
+    refused call retires a copy or records a full sync request, or when a stored list
+    past either bound is read as a list."""
     src = world.assign()
     full = tuple(
         Exclusion(assigned_uri(src.source_id, f"old-{n}"), f"old-{n}", "") for n in range(1000)
@@ -387,6 +398,7 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     status, code, message = _refused(lambda: _exclude(add=[uri]))
     assert (status, code) == (422, "VALIDATION_FAILED")
     assert "1000 documents and 256 KiB" in message and message.endswith("Remove entries first.")
+    assert _reason(lambda: _exclude(add=[uri])) == "list_full"
     assert exclusion_rows.writes == [] and library.copies(src.source_id) == [uri]
     # A refused call that also removes an entry asks for no full turn: nothing changed.
     second = library.seed(src.source_id, "page-2")
@@ -403,6 +415,7 @@ def test_the_list_is_bounded_at_1000_entries_and_256_kib(
     assert _exclude(add=wide[:100]).excluded == 100
     status, code, message = _refused(lambda: _exclude(add=wide[100:]))
     assert (status, code) == (422, "VALIDATION_FAILED") and "Remove entries first." in message
+    assert _reason(lambda: _exclude(add=wide[100:])) == "list_full"
     assert len(_stored(exclusion_rows)) == 100
     assert set(wide[100:]) <= set(library.copies(src.source_id))
     # The decoder holds the same bounds: a longer stored list is unreadable, not cut.

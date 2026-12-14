@@ -1,10 +1,12 @@
 """The dashboard keeps within each op's input bounds: its pagers offer no page that starts
 past the largest `offset` an op serves, its Runs search is cut to the longest `q`, its quote
 check refuses a quote outside the lengths a citation takes, its Agent use windows are days
-code.agent_use reports, and its session list, timeline pages, timeline window and session
-ids are what code.agent_sessions and code.session_timeline take. Each constant in
-frontend/src/api, and the session id pattern in frontend/src/lib/sessionId.ts, must equal
-the server's bound, or the request is a 422."""
+code.agent_use reports, its session list, timeline pages, timeline window and session
+ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
+kind in full at the largest `limit` namespace.worklist takes, and its audit card's Over time
+windows are days namespace.findings_history answers. Each constant in frontend/src/api, and
+the session id pattern in frontend/src/lib/sessionId.ts, must equal the server's bound, or
+the request is a 422."""
 
 from __future__ import annotations
 
@@ -19,6 +21,8 @@ from server.code.api.models_agent_use import (
     CodeSessionTimelineInput,
 )
 from server.code.domain.clients import ID_RE
+from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
+from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.tasks.api.models_run import RunListInput
@@ -94,3 +98,22 @@ def test_a_session_id_the_dashboard_sends_is_one_the_timeline_takes() -> None:
     m = re.search(r"const SESSION_ID_PATTERN = /(.+)/;", src)
     assert m, "SESSION_ID_PATTERN not found in frontend/src/lib/sessionId.ts"
     assert m.group(1) == ID_RE
+
+
+def test_list_all_asks_for_the_worklists_largest_limit() -> None:
+    assert _constant("assistant.ts", "WORKLIST_MAX_LIMIT") == _bound(
+        NamespaceWorklistInput, "limit", "le"
+    )
+
+
+def test_the_over_time_windows_are_days_bounds() -> None:
+    src = (FRONTEND_API / "assistant.ts").read_text()
+    m = re.search(r"export const FINDINGS_HISTORY_WINDOWS = \[([0-9, ]+)\] as const;", src)
+    assert m, "FINDINGS_HISTORY_WINDOWS not found in frontend/src/api/assistant.ts"
+    windows = [int(w) for w in m.group(1).split(",")]
+    ge, le = (_bound(NamespaceFindingsHistoryInput, "days", b) for b in ("ge", "le"))
+    assert all(ge <= w <= le for w in windows)
+    assert max(windows) == le
+    default = NamespaceFindingsHistoryInput.model_fields["days"].default
+    assert _constant("assistant.ts", "FINDINGS_HISTORY_DEFAULT_DAYS") == default
+    assert default in windows

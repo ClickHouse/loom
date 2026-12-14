@@ -462,6 +462,7 @@
  "task_webhook_batch_limit",
  "tenant_max_concurrent_held",
  "tenant_min_in_flight_per_process",
+ "tenant_pool_reserve",
  "tracker_contract_check_budget_s",
  "tracker_dupcheck_fit_ttl_s",
  "tracker_dupcheck_links_budget_s",

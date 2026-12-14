@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 
 from server.core import pg, provider_process, retirement
+from server.core.tenant_pool import TenantPool
 from server.insights.app import provider_barrier as barrier
 from tests.unit import test_pg_retirement_settlement as settlement
 from tests.unit.pg_lock_fake import LockConn, Opens, idle_lock_sessions, idle_stack, short, until
@@ -674,7 +675,7 @@ async def test_forgetting_a_pool_gives_its_lock_places_back(monkeypatch, lock_se
 async def test_another_loops_idle_lock_session_is_ownership(monkeypatch, lock_sessions, idle_locks):
     other = asyncio.new_event_loop()
     stack = []
-    stack.append(pg._IdleLock(LockConn(), pg._Places(1), stack))
+    stack.append(pg._IdleLock(LockConn(), TenantPool(lambda: 1), stack))
     idle_locks[other] = stack
     try:
         with pytest.raises(retirement.ProcessStopping, match="Another event loop"):

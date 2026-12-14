@@ -214,6 +214,11 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.copy_rule.set": "writer",
   "memory.copy_rule.delete": "writer",
   "memory.copy_rule.run": "writer",
+  // A source's details and a document's row in the Library exclude a document of a source
+  // and let one back in. The server also asks for the source's manager: the subject that
+  // assigned an assigned source or a platform admin, a namespace administrator for a
+  // source added with a shared credential.
+  "knowledge.source.exclude": "writer",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

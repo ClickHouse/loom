@@ -119,6 +119,8 @@ and releases it with one delete. A wave with a key another holder keeps live is 
 after that read, as that key alone would be, and admission retries it; a wave whose held
 key is stale is taken key by key, which takes that key over. The names are the same
 either way, so an eraser or an older build taking one key sees the wave.
+A deletion takes the gates of its scopes, then their stripes in waves in sorted order,
+keeping the free run of each wave and waiting for a held key alone while it holds the rest.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
 pool during cleanup. Large ClickHouse namespace restores insert bounded batches to
 keep admission inside each batch's lease budget.
@@ -127,7 +129,11 @@ keep admission inside each batch's lease budget.
 A fence's own deadline answers 503 `BACKEND_UNAVAILABLE`; `outcome_unknown` is true
 when an admitted send may have landed, and its holders stay until sends expire.
 A busy fence or an unavailable
-Keeper refuses the write with a retryable 503. The check covers version inserts, not
+Keeper refuses the write with a retryable 503. A forget that meets a fence another write
+left to expire, which frees later than its wait allows, answers 503 `BACKEND_UNAVAILABLE`,
+"another write in this scope may still land; the deletion waits for its hold to expire",
+with `retry_after_s` the seconds until that fence frees (1 to 60). The forget has not run,
+so resending it after that wait is safe. The check covers version inserts, not
 in-place counter updates or redaction mutations. A serving build without these fences
 does not participate; during a rolling upgrade, the guarantee requires every writer to
 run a build that takes them and every older writer's admitted send to have settled.
@@ -724,15 +730,36 @@ its lease. A flush with no document refused makes neither that read nor that sen
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
 the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
-on those stripes meets them busy. A flush that meets one waits at it up to the 60 s write
-limit, and its process, which sends one flush at a time, holds every later commit in its
-queue meanwhile; a commit whose lease runs out there is left to the delivery worker. Under
-load this is how flushes leave writes to the worker. The wait is not cut to the flush's
+on those stripes meets them busy. A deletion of those scopes that meets one waits for it
+as for a write in flight until the stripe has gone unrenewed past its holder's block
+deadline, about a minute at the defaults. From then the deletion releases what it holds,
+so writes are not held back meanwhile; when the stripe expires within its wait it waits
+for that and takes everything again, and otherwise a forget answers 503 with
+`retry_after_s` and an erasure step fails without spending one of the saga's attempts. A
+flush that meets one waits at it up to the 60 s write limit, and its process, which sends
+one flush at a time, holds every later commit in its queue meanwhile; a commit whose lease
+runs out there is left to the delivery worker. Under load this is how flushes leave
+writes to the worker. The wait is not cut to the flush's
 lease: a group's lease is its oldest commit's, often under a second away, and a stripe held
 by a live sender would then fail the whole group. Each commit a flush leaves to the worker
 is logged with the stage and the cause that left it, and each send that leaves its fences to
 expire with the error that left it uncertain. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
+
+The server logs one warning for each memory deletion that these fences refused,
+`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=delete
+passes=<n> slept_s=<s> restarts=<cause>:<id>,…`, and one for each deletion that released
+what it held and took it again, `lease_writes: deletion waited again: passes=<n>
+slept_s=<s> waited_s=<s> restarts=<cause>:<id>,…`. An erasure whose drain failed logs
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not
+counted)`, or `attempt counted`, followed by the fence's kind and id and, for a fence left
+to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
+`<8 hex>/gate` for its gate. The 8 hex characters start the SHA-256 of the scope written as
+compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
+`["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
+`printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
+organization `acme`'s user `'-'` scope. `kind=left_to_expire` names the fence that an
+earlier send's `lease_writes: fences left to expire: … ids=` line left.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
@@ -2342,10 +2369,10 @@ its organization's 16 and is held to the end of the commit, so the commits of ev
 namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
 refused under load that a caller has to retry.
 
-The gate bars no latency. A forget keeps out every write its refusal could miss, and the
-refusal binds only the writes of its own namespace and user id, each of which takes one
-stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
-authority a forget therefore takes every stripe of one of the two (`refusals.fence_names`):
+The write-contention gate bars no latency. A forget keeps out every write its refusal
+could miss, and the refusal binds only the writes of its own namespace and user id, each
+of which takes one stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
+authority a forget therefore takes every stripe of one of the two (`refusals.forget_fence`):
 its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
 Writers take what they took before, so a forget of build N-1 or N still waits for the writes
 of either. This helps an organization whose `'-'` writes spread over several namespaces, as

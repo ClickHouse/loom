@@ -221,6 +221,16 @@ def _heading_at(lines: list[str], i: int) -> tuple[int, str, str, int]:
     return 0, "", "", 1
 
 
+def heading_start(text: str, body_start: int) -> int:
+    """Where the heading over the section body starting at `body_start` (`Section.start`)
+    begins in `text`: its line, or for a setext heading its title line over the
+    underline."""
+    last = text.rfind("\n", 0, max(body_start - 1, 0)) + 1  # where its last line starts
+    if last and _SETEXT_UNDERLINE.match(text[last : body_start - 1]):
+        return text.rfind("\n", 0, last - 1) + 1
+    return last
+
+
 class _Opaque:
     """Which lines are inside a fenced code block or an HTML block, where a `#`
     or an underline is text, never a heading (CommonMark's block rules)."""
