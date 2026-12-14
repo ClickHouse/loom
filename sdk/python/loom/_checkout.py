@@ -57,8 +57,12 @@ def git(args: Sequence[str], cwd: str | None = None, timeout: float = GIT_TIMEOU
 
 
 def toplevel(cwd: str | None = None) -> str | None:
-    """The root of the checkout holding `cwd`; None outside one."""
-    return git(["rev-parse", "--show-toplevel"], cwd) or None
+    """The root of the checkout holding `cwd`, a name that is not UTF-8 decoded as the
+    file system's (`os.fsdecode`); None outside one."""
+    done = _run(["rev-parse", "--show-toplevel"], cwd)
+    if done is None or done[0] != 0:
+        return None
+    return os.fsdecode(done[1].rstrip(b"\n")) or None
 
 
 def origin_repo(cwd: str | None = None) -> str:
