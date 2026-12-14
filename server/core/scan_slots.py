@@ -62,7 +62,6 @@ SELECT $1, s FROM generate_series(0, $2 - 1) AS s
 UNION ALL
 SELECT '', s FROM generate_series(0, $3 - 1) AS s
 ON CONFLICT DO NOTHING
-RETURNING slot
 """
 RENEW_SQL = f"""
 UPDATE loom.org_scan_slots
@@ -80,7 +79,7 @@ _pool_held = 0
 # One poller a process and org; the org's other waiting claims queue on its lock.
 _pollers: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 _releases = background.TaskSet()
-_sleep = asyncio.sleep  # the poller's wait, which a test replaces without asyncio's
+_sleep = asyncio.sleep  # the poller's wait; a test replaces it without patching asyncio
 
 
 def pool_held() -> int:
@@ -116,17 +115,20 @@ async def _claim_row(org: str, token: int) -> tuple[str, int, float] | None:
     )
     sent = time.monotonic()
     row = await pg.fetchrow(CLAIM_SQL, org, base, pool, token)
-    if row is None and await pg.fetch(SEED_SQL, org, base, pool):
+    if row is None:
+        # The org's rows may be missing: add them and claim again, also when this seed adds
+        # none because a concurrent claim's seed added them first.
+        await pg.execute(SEED_SQL, org, base, pool)
         sent = time.monotonic()
         row = await pg.fetchrow(CLAIM_SQL, org, base, pool, token)
     return None if row is None else (row["org"], row["slot"], sent)
 
 
 async def _wait_for_row(org: str, token: int, wanted: Callable[[], bool]) -> tuple[str, int, float]:
-    """A row for an admitted request's later claim: the process's one poller of `org`
-    claims after 20 ms, doubling to 500 ms, within a statement's bound, while `wanted()`
-    (a statement still waits for it); its other claims wait for the poller's lock.
-    RateLimitedError (429) when none comes."""
+    """A row for a claim that waits rather than answer 429: the process's one poller of
+    `org` claims after 20 ms, doubling to 500 ms, within a statement's bound, while
+    `wanted()` (a statement still waits for it); its other claims wait for the poller's
+    lock. RateLimitedError (429) when none comes."""
     until = time.monotonic() + _statement_bound_s()
     lock = _pollers.setdefault(org, asyncio.Lock())
     try:

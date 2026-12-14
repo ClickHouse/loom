@@ -8,13 +8,14 @@ request's permits, carries the slot's `max_threads`, ends inside the hold and is
 read-only. Under the ClickHouse authority nothing of it runs.
 
 Postgres is an in-memory stand-in for the table that answers the module's four statements
-as the table would; ClickHouse is a driver stand-in behind the real client."""
+as the table would (tests/integration/test_org_scan_slots_pg.py runs them on Postgres);
+ClickHouse is a driver stand-in behind the real client."""
 
 from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -35,6 +36,7 @@ class _Table:
         self.sent: list[str] = []
         self.released: list[tuple[str, int, int]] = []
         self.down = False
+        self.yields = False  # each statement lets other tasks run before it is applied
 
     def seed(self, org: str, base: int, pool: int) -> None:
         for key in [*((org, s) for s in range(base)), *(("", s) for s in range(pool))]:
@@ -46,9 +48,14 @@ class _Table:
     def holder(self, org: str, slot: int) -> int:
         return int(self.rows[(org, slot)][0])
 
-    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+    async def _sent(self) -> None:
+        if self.yields:
+            await asyncio.sleep(0)
         if self.down:
             raise PostgresUnavailableError("Postgres did not answer")
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        await self._sent()
         now = time.monotonic()
         if sql == scan_slots.CLAIM_SQL:
             self.sent.append("claim")
@@ -64,11 +71,6 @@ class _Table:
                     self.rows[(owner, free[0])] = [token, org, now + scan_slots.HOLD_S]
                     return [{"org": owner, "slot": free[0]}]
             return []
-        if sql == scan_slots.SEED_SQL:
-            self.sent.append("seed")
-            before = len(self.rows)
-            self.seed(*args)
-            return [{"slot": 0}] * (len(self.rows) - before)
         if sql == scan_slots.RENEW_SQL:
             self.sent.append("renew")
             org, slot, token = args
@@ -84,6 +86,11 @@ class _Table:
         return rows[0] if rows else None
 
     async def execute(self, sql: str, *args: Any) -> str:
+        await self._sent()
+        if sql == scan_slots.SEED_SQL:
+            self.sent.append("seed")
+            self.seed(*args)
+            return "INSERT 0 0"
         assert sql == scan_slots.RELEASE_SQL
         self.sent.append("release")
         org, slot, token = args
@@ -237,6 +244,26 @@ async def test_an_org_whose_rows_are_missing_adds_them_rather_than_take_the_pool
     assert table.sent[-3:] == ["claim", "seed", "claim"]
     assert table.holder("beta", 2) not in (0, 999)
     assert table.holder("", 0) == 0
+
+
+async def test_two_first_claims_that_find_the_rows_missing_each_get_an_own_row(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_cell_pool_slots", 2)
+    table.seed("acme", 2, 2)
+    table.yields = True
+    client, _ = _client()
+
+    async def _request(sql: str) -> None:
+        with tenant_slots.hold("beta"), scan_slots.counting("beta"):
+            await client.query_all(sql)
+
+    await asyncio.gather(_request("SELECT 1"), _request("SELECT 2"))
+    # Both claims missed before either seeded; the seed that added nothing claims again.
+    assert table.sent[:4] == ["claim", "claim", "seed", "seed"]
+    assert table.sent[4:6] == ["claim", "claim"]
+    assert table.holder("beta", 0) != 0 and table.holder("beta", 1) != 0
+    assert table.holder("", 0) == 0 and table.holder("", 1) == 0
 
 
 async def test_past_its_own_rows_an_org_claims_the_pool_and_then_answers_429(
@@ -480,31 +507,28 @@ async def test_the_per_process_share_refuses_nothing_under_postgres(
     assert tenant_slots._VECTOR_SCANS == {}
 
 
-async def test_every_search_counts_its_reads_on_the_org(
-    table: _Table, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _with_org(org: str, **fields: Any) -> Any:
+    return type("In", (), {"org": org, **fields})()
+
+
+@pytest.fixture
+def accounts(table: _Table, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The account each search's first read runs on: every search is stopped there."""
     from server.auth import authz
     from server.auth import fanout as auth_fanout
-    from server.code.app import answers
     from server.core.errors import ValidationError
     from server.knowledge.app import knowledge_search, session_search
     from server.memory.app.loom_search import fanout
     from server.memory.app.search import handler
 
-    seen: list[str] = []
-    accounts: list[Any] = []
-
-    def _note() -> None:
-        account = scan_slots.ACCOUNT.get()
-        seen.append(account.org if account is not None else "")
-        accounts.append(account)
+    seen: list[Any] = []
 
     async def _stop(*_args: Any, **_kw: Any) -> Any:
-        _note()
+        seen.append(scan_slots.ACCOUNT.get())
         raise LookupError
 
     async def _stop_the_fanout(*_args: Any, **_kw: Any) -> Any:
-        _note()
+        seen.append(scan_slots.ACCOUNT.get())
         raise ValidationError("stop")  # a reviewed_only fan-out raises its memory leg's
 
     async def _scope(*_args: Any) -> tuple[list[str], list[str]]:
@@ -520,25 +544,46 @@ async def test_every_search_counts_its_reads_on_the_org(
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", _stop_the_fanout)
     monkeypatch.setattr(auth_fanout, "namespaces_to_search", _scope)
     monkeypatch.setattr(authz, "row_reach", _readable)
-    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
-    monkeypatch.setattr(settings, "code_ask_memory_org", "bound")
+    return seen
 
-    def _with_org(org: str, **fields: Any) -> Any:
-        return type("In", (), {"org": org, **fields})()
+
+async def _memory_search() -> None:
+    from server.memory.app.search import handler
 
     with pytest.raises(LookupError):
         await handler.handle_memory_search(_with_org("acme"))
+
+
+async def _knowledge_search() -> None:
+    from server.knowledge.app import knowledge_search
+
     with pytest.raises(LookupError):
-        await knowledge_search.handle_knowledge_search(_with_org("beta"))
+        await knowledge_search.handle_knowledge_search(_with_org("acme"))
+
+
+async def _conversation_search() -> None:
+    from server.knowledge.app import session_search
+
     with pytest.raises(LookupError):
-        await session_search.search(_with_org("gamma", mode="hybrid", namespaces=[]))
-    # memory.ask and the source passages search documents through run_checked_search.
-    request = type("Request", (), {"input": _with_org("delta")})()
+        await session_search.search(_with_org("acme", mode="hybrid", namespaces=[]))
+
+
+async def _document_search() -> None:
+    """memory.ask and the source passages search documents through run_checked_search."""
+    from server.knowledge.app import knowledge_search
+
+    request = type("Request", (), {"input": _with_org("acme")})()
     with pytest.raises(LookupError):
-        await knowledge_search.run_checked_search(request, _with_org("delta", marked=False))
+        await knowledge_search.run_checked_search(request, _with_org("acme", marked=False))
+
+
+async def _loom_search() -> None:
+    from server.core.errors import ValidationError
+    from server.memory.app.loom_search import fanout
+
     with pytest.raises(ValidationError):
         await fanout.search_sections(
-            org="epsilon",
+            org="acme",
             namespace="ns",
             agent="a",
             query="why",
@@ -554,36 +599,90 @@ async def test_every_search_counts_its_reads_on_the_org(
             tracker_plan=None,
             reviewed_only=True,
         )
-    # code.ask's enrichment searches the bound org on the asking org's slots, and drops a
-    # failed search. Inside the ask its first claim is refused rather than wait for a slot.
-    with tenant_slots.hold("zeta"):
-        await answers._inject_memory_context("why is it so", "zeta")
-    assert seen == ["acme", "beta", "gamma", "delta", "epsilon", "zeta"]
-    assert not accounts[-1].admitted
 
 
-async def test_a_context_pack_counts_its_sections_on_one_account(
+@pytest.mark.parametrize(
+    "search",
+    [_memory_search, _knowledge_search, _conversation_search, _document_search, _loom_search],
+    ids=["memory.search", "knowledge.search", "conversations", "documents", "loom_search"],
+)
+async def test_each_search_counts_its_reads_on_the_org(
+    accounts: list[Any], search: Callable[[], Awaitable[None]]
+) -> None:
+    await search()
+    assert [account.org for account in accounts] == ["acme"]
+
+
+async def test_code_ask_counts_its_enrichment_on_the_asking_org(
+    accounts: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.code.app import answers
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "decisions")
+    monkeypatch.setattr(settings, "code_ask_memory_org", "bound")
+    # The enrichment searches the bound org on the asking org's slots and drops a failed
+    # search. Inside the ask its first claim is refused rather than wait for a slot.
+    with tenant_slots.hold("asking"):
+        await answers._inject_memory_context("why is it so", "asking")
+    assert [account.org for account in accounts] == ["asking"]
+    assert not accounts[0].admitted
+
+
+def _pack_input(**fields: Any) -> Any:
+    from server.memory.api.models_context import ContextPackInput
+
+    return ContextPackInput(org="acme", namespace="ns", agent="a", query="why", **fields)
+
+
+async def test_a_context_pack_counts_its_search_sections_on_one_account(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.memory.api.models_context import ContextPackInput
     from server.memory.app import context_pack
 
-    seen: list[Any] = []
+    seen: dict[str, Any] = {}
 
-    async def _section(_st: Any) -> None:
-        seen.append(scan_slots.ACCOUNT.get())
+    def _section(name: str) -> Callable[..., Awaitable[None]]:
+        async def _read(*_args: Any) -> None:
+            seen[name] = scan_slots.ACCOUNT.get()
 
-    monkeypatch.setattr(context_pack, "_pack_memories", _section)
-    monkeypatch.setattr(context_pack, "_pack_procedures", _section)
-    await context_pack.handle_context_pack(
-        ContextPackInput(
-            org="acme",
-            namespace="ns",
-            agent="a",
-            query="why",
-            only_sections=["memories", "procedures"],
+        return _read
+
+    searches = ["memories", "procedures", "knowledge", "conversations"]
+    for name in [*searches, "working_memory", "runs", "scoped_ended"]:
+        monkeypatch.setattr(context_pack, f"_pack_{name}", _section(name))
+    await context_pack.handle_context_pack(_pack_input(only_sections=["memories"]))
+    account = seen.pop("memories")
+    assert account is not None and account.org == "acme"
+    assert all(seen.pop(name) is account for name in searches[1:])
+    # The listings take no slot, as outside a pack.
+    assert seen == {"working_memory": None, "runs": None, "scoped_ended": None}
+
+
+async def test_a_context_pack_on_a_full_org_still_serves_its_listings(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import context_pack
+
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)
+    table.hold("acme", 1)
+    client, driver = _client()
+
+    async def _memories(_st: Any) -> None:
+        await client.query_all("SELECT 'memories'")
+
+    async def _working_memory(st: Any) -> None:
+        await client.query_all("SELECT 'working memory'")
+        st.put("working_memory", "where was I")
+
+    monkeypatch.setattr(context_pack, "_pack_memories", _memories)
+    monkeypatch.setattr(context_pack, "_pack_working_memory", _working_memory)
+    with tenant_slots.hold("acme"):
+        out = await context_pack.handle_context_pack(
+            _pack_input(only_sections=["memories", "working_memory"])
         )
-    )
-    assert len(seen) == 2
-    assert seen[0] is seen[1]
-    assert seen[0] is not None and seen[0].org == "acme"
+    # The memory search's first claim finds no slot and is refused; the working memory's
+    # read takes none and is served.
+    assert table.sent == ["claim", "seed", "claim"]
+    assert len(driver.settings) == 1
+    assert out.sections == {"working_memory": "where was I"}

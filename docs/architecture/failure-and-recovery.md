@@ -749,7 +749,8 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   are all held. Every ClickHouse read of a memory search (`memory.search`, `memory.ask`, an
   assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search` and a
   `context.pack` counts, its side legs', nested passes' and spawned tasks' included; a
-  `loom_search` or a `context.pack` counts all its legs or sections on one claim, a
+  `loom_search` counts all its legs on one claim, a `context.pack` its search sections
+  (memories, procedures, documents, conversations) on one claim and its listings on none, a
   `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
   request counts too. A request keeps one claim, which its first statement sends and its
   concurrent statements await; once its last statement ends the claim lingers
@@ -758,25 +759,26 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest free row,
   else, once all the org's rows exist, the pool's, so no org within its own slots is refused
   because others hold the pool and the pool holds only orgs past their own. A claim that
-  finds no row adds the org's rows and the pool's, so a new org, a raised
-  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a table a crash or failover emptied get the
-  org's own rows before the pool. Where no row is free a request's first claim answers
-  429 `RATE_LIMITED`; a later claim, and any claim of a request admitted earlier (an
-  assistant answer) or of a worker's search, waits behind one poller a process and org,
-  20 ms doubling to 500 ms, for up to a statement's bound, then answers 429. A poller stops
-  once no statement of its request waits for it. A hold runs 40 s from before the claim or
-  renewal that confirmed it was sent, a statement that starts more than 10 s into it first
-  renews it by token, and each statement's `max_execution_time` ends a second before the
-  hold does, so no statement outlives its slot even when its process dies; a renewal that
-  finds the row taken ends the hold, and a lost release frees the row when the hold runs
-  out. Each counted statement is sent read-only, so ClickHouse stops one its search cuts (at
-  a deadline, or when the client goes) rather than run it past the slot it gave back. Each
-  statement first takes one of `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request
-  (0 = no limit), before its ClickHouse pool slot, and carries `max_threads` =
-  `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
-  pool) × permits × threads threads, whatever its namespaces' sizes. A claim Postgres does
-  not answer fails the request with 503 `POSTGRES_UNAVAILABLE`. A process exports the pool
-  rows it holds (`loom.search.pool_slots_held`), and
+  finds no row adds the org's rows and the pool's and claims again, also when a concurrent
+  claim added them first, so a new org, a raised `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a
+  table a crash or failover emptied get the org's own rows before the pool. Where no row is
+  free a request's first claim answers 429 `RATE_LIMITED`; a later claim, and any claim of a
+  request admitted earlier (an assistant answer) or of a worker's search, waits behind one
+  poller a process and org, 20 ms doubling to 500 ms, for up to a statement's bound, then
+  answers 429. A poller stops once no statement of its request waits for it. A hold runs
+  40 s from before the claim or renewal that confirmed it was sent, a statement that starts
+  more than 10 s into it first renews it by token, and each statement's `max_execution_time`
+  ends a second before the hold does, so no statement outlives its slot even when its
+  process dies; a renewal that finds the row taken ends the hold, and a lost release frees
+  the row when the hold runs out. Each counted statement is sent read-only, so ClickHouse
+  stops one its search cuts (at a deadline, or when the client goes) rather than run it past
+  the slot it gave back. Each statement first takes one of
+  `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit), before its
+  ClickHouse pool slot, and carries `max_threads` = `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS`
+  (0 = unpinned), so one org runs at most (own slots + pool) × permits × threads threads,
+  whatever its namespaces' sizes. A claim Postgres does not answer fails the request with
+  503 `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds
+  (`loom.search.pool_slots_held`), and
   [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
   of the pool stays held; the cell's figures are in [cell
   administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
