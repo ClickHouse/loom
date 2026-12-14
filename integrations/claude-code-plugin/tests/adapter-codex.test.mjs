@@ -77,6 +77,54 @@ test("a Codex call of the Loom tool an answer names is a tool_call; another Loom
   assert.deepEqual(READ_CAPS, {});
 });
 
+test("Codex hands the hook its Loom MCP calls, as recorded: a symbol lookup is a tool_call, a rename plan a rename_plan", () => {
+  // Recorded from Codex 0.177.3 with the plugin installed (tests/fixtures/hook-payloads/codex):
+  // row 6 of the follow table is measured for Codex (server/code/domain/clients.py).
+  const symbol = parse(payload("codex", "mcp-symbol", CWD));
+  assert.deepEqual(
+    [symbol.session_id, symbol.tool_use_id, symbol.prompt_id, symbol.cwd, symbol.kind, symbol.tool_call],
+    [
+      "01a2741a-e507-72c1-8797-75d73b692a23",
+      "call_1",
+      "01a2741a-e51c-7670-a2b6-be13f455a676",
+      CWD,
+      "tool_call",
+      { op: "code.symbol" },
+    ],
+  );
+  const rename = parse(payload("codex", "mcp-rename-plan", CWD));
+  assert.deepEqual(
+    [rename.tool, rename.tool_use_id, rename.kind, rename.rename_plan],
+    ["mcp__loom__loom_code_rename_plan", "call_2", "rename_plan", { input: { name: "f0", new_name: "f1" } }],
+  );
+});
+
+test("a Codex call of the Loom rename-plan tool is a rename_plan, and its filled input runs allowed", () => {
+  const input = { name: "Store.put", new_name: "Store.save" };
+  for (const tool_name of ["mcp__loom__loom_code_rename_plan", "mcp__plugin_loom_loom__loom_code_rename_plan"]) {
+    const call = parse({ cwd: CWD, session_id: "019a-cx01", turn_id: "turn-7", tool_name, tool_input: input });
+    assert.deepEqual(call, {
+      client: "codex",
+      session_id: "019a-cx01",
+      tool_use_id: "",
+      prompt_id: "turn-7",
+      enforce: true,
+      cwd: CWD,
+      tool: tool_name,
+      kind: "rename_plan",
+      rename_plan: { input },
+    });
+  }
+  const verdict = { action: "rewrite", input: { ...input, changed_paths: ["a.py"] }, events: [] };
+  const { stdout } = reply(verdict, { kind: "rename_plan" });
+  assert.equal(
+    stdout,
+    '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",' +
+      '"updatedInput":{"name":"Store.put","new_name":"Store.save","changed_paths":["a.py"]}}}',
+  );
+  assert.deepEqual(reply(verdict, { kind: "rename_plan" }), claudeReply(verdict, { kind: "rename_plan" }));
+});
+
 test("Codex reads Claude Code's output, with its own allow output", () => {
   assert.equal(CLIENT, "codex");
   assert.ok(CLIENT_IDS.includes(CLIENT));

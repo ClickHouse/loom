@@ -21,18 +21,18 @@
     {
       "frontmatter": {
         "name": "loom-code",
-        "description": "Use before you grep or open files to answer how Loom-indexed code works, where it is defined, who calls it, what a change touches."
+        "description": "Use before you grep or open Loom-indexed code: how it works, where it is, who calls it, what a change touches, a Mermaid diagram."
       },
       "files": [
         {
           "path": "SKILL.md",
-          "digest": "sha256:2e9f5fcd0ccc7a2507d9e34a65c71a4df43a67ff3348ed70c1e888ad0301b714",
-          "size": 3094
+          "digest": "sha256:604d4b8c71ebb357df9fbc22c611fa88d2ac8a678dfdd01d97e9eace47b36a17",
+          "size": 3381
         },
         {
           "path": "reference.md",
-          "digest": "sha256:dc9bc390e7d085cee5ce0057eae34e2b8f9ee4fc8565daf51a47dd6ebc353c77",
-          "size": 7928
+          "digest": "sha256:553b569f7ace46c3857308cc6e26bee6fc6b4b9d7e06d20e2a5c68159018d441",
+          "size": 9265
         }
       ]
     }

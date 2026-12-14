@@ -3,7 +3,7 @@
 // rules live in lib/code-policy.mjs. Beside Claude Code's shapes, this file
 // holds the helpers the other adapters import: `field`, `record`,
 // `toolInput`, `sessionOf`, `loomTool`, `hookOutput` (the output Codex also
-// reads) and `answerToolOp`.
+// reads), `answerToolOp` and `isRenamePlan`.
 
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
@@ -76,6 +76,16 @@ export function answerToolOp(tool) {
   return named ? `code.${named[1]}` : "";
 }
 
+// The Loom rename-plan tool, under any client's MCP prefix or none.
+const RENAME_PLAN_RE = /(?:^|[^A-Za-z0-9])loom_code_rename_plan$/;
+
+/** Whether `tool` is the Loom rename-plan tool: its call runs with the
+ *  checkout's changed files in its input (`rename_plan`, lib/code-policy.mjs
+ *  fillRenamePlan). Claude Code's and Codex's adapters parse it. */
+export function isRenamePlan(tool) {
+  return RENAME_PLAN_RE.test(tool);
+}
+
 /** How Claude Code's model sees a Loom op's MCP tool, so a deferred tool can
  *  be loaded by name: under this plugin (CLAUDE_PLUGIN_ROOT) the tools of its
  *  `.mcp.json` server `loom` are `mcp__plugin_clickhouse-loom_loom__<tool>`;
@@ -91,8 +101,8 @@ function wantsLines(input) {
   return ["-n", "-A", "-B", "-C", "context"].some((k) => input[k] !== undefined && input[k] !== false);
 }
 
-/** The policy's call for a Read, a Grep or a Bash command; null for any other
- *  tool, and for a payload another host sent (foreignHost). */
+/** The policy's call for a Read, a Grep, a Bash command or a rename plan;
+ *  null for any other tool, and for a payload another host sent (foreignHost). */
 export function parse(payload) {
   if (foreignHost(payload)) return null;
   const tool = field(payload.tool_name);
@@ -126,17 +136,21 @@ export function parse(payload) {
   }
   if (normalizeToolName(tool) === "Bash")
     return { ...call, kind: "shell", shell: { command: commandText(input), cwd } };
+  if (isRenamePlan(tool)) return { ...call, kind: "rename_plan", rename_plan: { input } };
   return null;
 }
 
 /** The hook output Claude Code and Codex read for a verdict: `allow` for a
  *  call that runs, a permission decision for deny, the replaced tool input
- *  for rewrite. */
-export function hookOutput(verdict, allow) {
+ *  for rewrite. A rename plan's input runs allowed: a rewrite with no
+ *  decision can be refused in auto mode, and Codex 0.177.3 was recorded
+ *  applying the input only with one. The plan is a read that edits nothing. */
+export function hookOutput(verdict, allow, call) {
   const hookSpecificOutput = { hookEventName: "PreToolUse" };
   if (verdict.action === "deny") {
     Object.assign(hookSpecificOutput, { permissionDecision: "deny", permissionDecisionReason: verdict.text });
   } else if (verdict.action === "rewrite") {
+    if (call?.kind === "rename_plan") hookSpecificOutput.permissionDecision = "allow";
     hookSpecificOutput.updatedInput = verdict.input;
   } else {
     return { stdout: allow, exitCode: 0 };
@@ -144,6 +158,6 @@ export function hookOutput(verdict, allow) {
   return { stdout: JSON.stringify({ hookSpecificOutput }), exitCode: 0 };
 }
 
-export function reply(verdict) {
-  return hookOutput(verdict, ALLOW_OUTPUT);
+export function reply(verdict, call) {
+  return hookOutput(verdict, ALLOW_OUTPUT, call);
 }

@@ -147,9 +147,9 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "stands down. Use Loom only when asked about upstream, naming the indexed commit.\n\n"
         ),
         Edit(
-            "indexed: work locally.",
-            "indexed: work locally, or with no checkout (a chat client) say the index\n"
-            "does not hold it.",
+            "not indexed: work locally.",
+            "not indexed: work locally,\n"
+            "or with no checkout (a chat client) say the index does not hold it.",
         ),
         Edit(
             " Follow this routing even\n"

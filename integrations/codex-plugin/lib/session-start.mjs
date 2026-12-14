@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
-import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
+import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -426,6 +426,9 @@ const CODE_ARBITRATION =
   "- Use Loom first when indexed evidence is needed: loom_code_symbol for definitions, " +
   "loom_code_callers for callers, loom_code_search for concepts, loom_code_grep for exact text or errors, " +
   "loom_code_impact for a change's effects.\n" +
+  "- Beyond lookups: loom_code_rename_plan plans a rename (apply it by running its `patch_command`), " +
+  "loom_code_read with `prefix` reads a directory within a token budget, and code.diagram (through loom_op) " +
+  "draws calls, a change or modules as Mermaid: paste its `mermaid` unchanged.\n" +
   "- If the needed tool is deferred, discover it with the client's tool search (ToolSearch in Claude Code). " +
   "A definition does not supply its callers; retrieve the missing evidence for the question.\n" +
   "- If a hook already supplied the answer, use it; do not repeat the lookup. Read only a returned span " +
@@ -455,6 +458,68 @@ export function codeArbitration(status) {
       "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
       "index's path:line and name its commit.\n",
   );
+}
+
+// The most repository groups the primer names; the rest are counted.
+const GROUPS_NAMED = 3;
+
+/** The primer's line naming the repository groups that hold the checkout's
+ *  repository (`code.index_status` `groups`, in name order), at most
+ *  GROUPS_NAMED then how many more; "" for none, as from a server that names
+ *  none. */
+export function groupsLine(status) {
+  const groups = Array.isArray(status?.groups) ? status.groups.filter((g) => typeof g === "string" && g) : [];
+  if (!groups.length) return "";
+  const more = groups.length > GROUPS_NAMED ? ` and ${groups.length - GROUPS_NAMED} more` : "";
+  return (
+    `Repository groups: ${groups.slice(0, GROUPS_NAMED).join(", ")}${more}. Pass repo_group to code.search, ` +
+    "code.callers or code.impact to look across a group's repositories."
+  );
+}
+
+// --- the primer bundle -----------------------------------------------------------------
+// The repository's indexed files, read as one `code.read` bundle, when they fit
+// a token budget the developer set; files the checkout changed are left out.
+
+/** The budget code.read takes for a bundle over HTTP: at least, at most. */
+export const PRIMER_BUNDLE_MIN = 500;
+export const PRIMER_BUNDLE_MAX = 64_000;
+
+/** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, else the
+ *  plugin's `code_primer_bundle` (the Codex plugin's plugin-defaults.json);
+ *  0, unset or not a number turns the bundle off, and any other value is held
+ *  to code.read's bounds. */
+export function primerBundleBudget(env = process.env) {
+  const raw = String(env.LOOM_CODE_PRIMER_BUNDLE ?? "").trim() || String(pluginDefaults().code_primer_bundle ?? "");
+  const n = Math.round(Number(raw));
+  return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
+}
+
+/** The primer's sentence for a repository whose indexed files are more than
+ *  the bundle's budget (a `code.read` count's `total_tokens`). */
+export function overBundleLine(totalTokens) {
+  const total = Number(totalTokens) || 0;
+  return `# Loom code bundle: the repository is over the primer bundle budget (${total.toLocaleString("en-US")} tokens).`;
+}
+
+/** The primer's text of a `code.read` bundle: its summary, the files the
+ *  checkout changed (`changed`, a Set of repository paths) named on one line
+ *  to read locally and left out, then each other file under a `==> path <==`
+ *  line (an outline says so). "" for no bundle. */
+export function bundleBlock(bundle, changed) {
+  if (!bundle || !Array.isArray(bundle.files)) return "";
+  const files = bundle.files.filter((f) => f && typeof f.path === "string" && typeof f.text === "string");
+  const local = files.filter((f) => changed.has(f.path)).map((f) => f.path);
+  const blocks = files
+    .filter((f) => !changed.has(f.path))
+    .map((f) => `==> ${f.path}${f.mode === "outline" ? " (outline)" : ""} <==\n${f.text.replace(/\n$/, "")}`);
+  return [
+    `# Loom code bundle: ${String(bundle.summary || "").trim()}`,
+    local.length ? `read locally: ${local.join(", ")}` : "",
+    ...blocks,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // --- the code hook's notices --------------------------------------------------------

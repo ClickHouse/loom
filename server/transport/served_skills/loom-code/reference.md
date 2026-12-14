@@ -33,6 +33,10 @@ that needs no thought. Catch these:
 | Read a whole file to see **what is in it** | `code.outline` with `path="src/F.cpp"` | every declaration with its line span in source order, ~1.5K tokens for a 9,000-line file; then Read the one span (offset/limit) or `code.symbol` the name. A 200+ line class from `code.symbol` arrives the same way: skeleton + member outline, not a 12K-char join |
 | Open a file to see the **function around a grep hit** (`path:line`) | `code.symbol` with `name="src/F.cpp:123"`, or `code.enclosing` with `include_body=true` for many hits | the innermost function containing that line, body included, in one call — no file read |
 | Grep an **exact literal/error string** | `code.grep` | same exactness, but each hit arrives with its enclosing symbol, and unindexed fixture files don't pollute the list; `neighbours=true` on the same `code.grep` call adds callers / callees / tests / citing docs per enclosing function |
+| Rename a symbol by **editing each reference** | `code.rename_plan` with `name` and `new_name`, and the files your checkout changed as `changed_paths` | a git-apply diff of every reference the index binds, plus the sites it could not bind; files in `changed_paths` are never edited |
+| Draw **callers, a change or modules** for the user | `code.diagram` with `kind` (`calls`, `change`, `module`, or `service` for a `repo_group`) | a Mermaid diagram whose edges come only from index rows; paste `mermaid` unchanged in a mermaid code block |
+| Read **every file in a directory** | `code.read` with `prefix` and `token_budget`; `count_only=true` sizes it first | one bundle within the budget: whole files when they fit, else every file's outline plus the most-called bodies |
+| Search or find callers **across several repositories** | `code.search`, `code.callers` or `code.impact` with `repo_group` in place of `namespace` | one call over the group's member repositories; `code.repos` lists the groups each repository is in |
 | Work in an **unindexed repo or branch** | plain grep/rg — loom cedes this | no index, no answer; the abstentions will tell you |
 
 ## Reading a result
@@ -50,6 +54,11 @@ that needs no thought. Catch these:
   on every response names the branch/commit it reflects. A "not found" for a
   symbol you *just wrote* is expected, not a tool failure: read your own
   changes locally.
+- Apply a rename plan by running its `patch_command`, which pipes the whole
+  plan from the loom CLI to git apply; do not retype `diff` (a typed patch
+  loses CRLF line endings and drifts over long diffs) unless the CLI is
+  missing. A `mentions_count` above 0 means comments or strings still name
+  the symbol.
 - Caller/impact counts are floors, not totals: dynamic dispatch through
   function pointers is invisible to any static tier.
 - An empty `code.impact` / `code.outline` names why in `verdict` (`code.verify`

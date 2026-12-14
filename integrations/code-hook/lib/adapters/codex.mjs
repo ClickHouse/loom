@@ -7,7 +7,7 @@ import path from "node:path";
 import { ALLOW_BY_CLIENT } from "../allow-output.mjs";
 import { promptIdOf } from "../prompt-context.mjs";
 import { commandText, normalizeToolName } from "../shell-command.mjs";
-import { answerToolOp, field, hookOutput, loomTool, sessionOf, toolInput } from "./claude-code.mjs";
+import { answerToolOp, field, hookOutput, isRenamePlan, loomTool, sessionOf, toolInput } from "./claude-code.mjs";
 
 export const CLIENT = "codex";
 export const ALLOW_OUTPUT = ALLOW_BY_CLIENT[CLIENT];
@@ -24,9 +24,9 @@ export const READ_CAPS = Object.freeze({});
 // Its payload names the session as Claude Code's does.
 export { sessionOf };
 
-/** The policy's call for a shell command, or for a call of a Loom tool a hook
- *  answer names (`tool_call`: Codex's MCP calls carry no session); null for
- *  any other tool. */
+/** The policy's call for a shell command, for a call of a Loom tool a hook
+ *  answer names (`tool_call`: Codex's MCP calls carry no session) or for a
+ *  rename plan; null for any other tool. */
 export function parse(payload) {
   const tool = field(payload.tool_name);
   const call = {
@@ -36,6 +36,10 @@ export function parse(payload) {
     prompt_id: field(promptIdOf(payload)),
     enforce: true,
   };
+  if (isRenamePlan(tool)) {
+    const input = toolInput(payload);
+    return { ...call, cwd: field(payload.cwd) || process.cwd(), tool, kind: "rename_plan", rename_plan: { input } };
+  }
   const op = answerToolOp(tool);
   if (op) {
     return {
@@ -53,6 +57,6 @@ export function parse(payload) {
   return { ...call, cwd, tool, kind: "shell", shell: { command: commandText(input), cwd } };
 }
 
-export function reply(verdict) {
-  return hookOutput(verdict, ALLOW_OUTPUT);
+export function reply(verdict, call) {
+  return hookOutput(verdict, ALLOW_OUTPUT, call);
 }

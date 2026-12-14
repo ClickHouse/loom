@@ -19,9 +19,12 @@
 // with no index is told why none was looked up, and an indexed one is told
 // its namespace and tag unless the MCP connection carries them (`headerMay`
 // in lib/session-start.mjs): the plugin's session in an indexed checkout,
-// with no memory to prime, prints nothing. With `record_sessions` on, the
-// hook also turns recording on in an own namespace whose switch nobody ever
-// set (`recordOnce`).
+// with no memory to prime, prints nothing. The code block also names the
+// repository groups that hold the repository and, with a primer bundle
+// budget set (LOOM_CODE_PRIMER_BUNDLE), holds the repository's indexed files
+// when they fit it, less the files the checkout changed. With
+// `record_sessions` on, the hook also turns recording on in an own namespace
+// whose switch nobody ever set (`recordOnce`).
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -86,10 +89,12 @@ import { serverVersionLine } from "../lib/server-version.mjs";
 import {
   bookmarkBranch,
   buildingLine,
+  bundleBlock,
   codeArbitration,
   codeBaseNotice,
   codeRecordingNotice,
   codeScopeLine,
+  groupsLine,
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
@@ -98,7 +103,9 @@ import {
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  overBundleLine,
   ownsMcpEntry,
+  primerBundleBudget,
   recallFollows,
   scopedEndedAnswered,
   scopedEndedSince,
@@ -725,30 +732,67 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
     return { text, indexed: false };
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
+  // The bundle is the developer's choice, and stands down with the code hook
+  // in local-first mode, where the working tree is what is searched.
+  const budget = localFirstOn() ? 0 : primerBundleBudget();
+  const local = localState(root, entry, budget > 0);
   // An index that is not ready says so, also on a connection that carries it.
-  const [block, local] = await Promise.all([
+  const [block, { on, state }, bundle] = await Promise.all([
     indexedBlock(scope, token, { entry, status, remotes, bound, endpoint }),
-    prewarmLocalChanges(root, entry),
+    local,
+    budget && status?.git_head ? primerBundle(token, entry, budget, local) : "",
   ]);
-  const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
-  const notices = [indexedRecordingNotice(entry), codeBaseNotice(root, local)];
+  const text = [[block, buildingLine(entry)].filter(Boolean).join("\n"), bundle].filter(Boolean).join("\n\n");
+  const notices = [indexedRecordingNotice(entry), on ? codeBaseNotice(root, state) : null];
   return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 
-/** The checkout's local changes against the indexed commit, computed now so
- *  the session's first judged call finds them cached (lib/code-policy.mjs
- *  localChanges): their state. null where the code hook is off, and on a
- *  failure: the first judged call computes them then. */
-async function prewarmLocalChanges(root, entry) {
-  if (!root || !entry.namespace) return null;
+/** The checkout's local changes against the indexed commit
+ *  (lib/code-policy.mjs localChanges) and whether the code hook runs here
+ *  (`on`): computed now so the session's first judged call finds them cached.
+ *  With `bundle`, also where the hook is off, and `changed` holds every path
+ *  the checkout changed since the indexed commit, its working tree's
+ *  included, or null when they cannot be told. Neither, where the hook is
+ *  off and no bundle is asked for, and on a failure: the first judged call
+ *  computes them then. */
+async function localState(root, entry, bundle) {
+  const none = { on: false, state: null, changed: null };
+  if (!root || !entry.namespace) return none;
   try {
     const policy = await import("../lib/code-policy.mjs");
     const deadline = Date.now() + 2500;
-    if (!policy.shuntOn() || policy.repositoryOff(root, deadline)) return null;
-    return await policy.localChanges(root, entry, { deadline });
+    const on = policy.shuntOn() && !policy.repositoryOff(root, deadline);
+    if (!on && !bundle) return none;
+    const state = await policy.localChanges(root, entry, { deadline });
+    const told = bundle && (state.mode === "local" || state.mode === "server");
+    const worktree = told ? policy.worktreeChanges(root, deadline) : null;
+    return { on, state, changed: worktree && new Set([...state.committed, ...worktree]) };
   } catch {
-    return null;
+    return none;
   }
+}
+
+/** The primer bundle: one `code.read` count of the repository's indexed
+ *  files within `budget` tokens and, when they fit, one bundle of them,
+ *  less the files the checkout changed (`local`, the promise of localState).
+ *  The sentence that says so when they do not fit; "" where the changed
+ *  files cannot be told, and for a request that fails or times out. */
+async function primerBundle(token, entry, budget, local) {
+  const serverUrl = resolveServerUrl();
+  const body = {
+    ...indexStatusBody(entry),
+    prefix: "",
+    token_budget: budget,
+    consumer: "claude-code-session-start",
+  };
+  const [count, { changed }] = await Promise.all([
+    postBounded("code.read", { ...body, count_only: true }, { token, serverUrl }),
+    local,
+  ]);
+  if (!changed || !count?.counts) return "";
+  if (count.counts.fits !== true) return overBundleLine(count.counts.total_tokens);
+  const read = await postBounded("code.read", body, { token, serverUrl });
+  return bundleBlock(read?.bundle, changed);
 }
 
 /** The code block of a checkout the lookup found in an index. */
@@ -775,6 +819,8 @@ async function indexedBlock(scope, token, { entry, status, remotes, bound, endpo
       [quiet ? "" : codeScopeLine(hit, { ownEntry }), ...after].filter(Boolean).join(" "),
       // Team rules are memory the pre-edit lookup delivers.
       planeEnabled("memory") ? teamRulesLine(hit) : "",
+      // No header or instruction names the groups, so a bound connection hears them too.
+      groupsLine(status),
     ]
       .filter(Boolean)
       .join("\n");

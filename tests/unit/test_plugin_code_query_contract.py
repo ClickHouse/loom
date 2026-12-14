@@ -1,13 +1,24 @@
-"""The hook contract uses requests and replies served by the existing wire models."""
+"""The hook contract uses requests and replies served by the existing wire models, and the
+plugin's primer bundle and skill name the fields the code ops take and serve."""
 
 import asyncio
 import json
+import re
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
+from server.code.api.models_read import (
+    BundleBlock,
+    BundleFile,
+    CodeReadInput,
+    CodeReadOutput,
+    CountBlock,
+)
+from server.code.api.models_rename import CodeRenamePlanInput, CodeRenamePlanOutput
 from server.code.api.models_search import QUERY_MAX_CHARS, CodeSearchInput, CodeSearchOutput
 from server.code.api.models_symbol import (
     CodeCallersInput,
@@ -23,14 +34,15 @@ from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
 from server.code.app.search.state import CodeSearchResult
 from server.code.app.symbol import neighbours
-from server.code.domain import deadline
+from server.code.domain import bundle, deadline
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index import verdicts
 from server.code.domain.units import CodeUnit
 from server.settings import Settings
 
-_FIXTURES = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin/tests/fixtures"
+_PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
+_FIXTURES = _PLUGIN / "tests/fixtures"
 _PY = b'''\
 import os
 from helpers import retry
@@ -358,3 +370,60 @@ def test_prompt_pack_typed_fixtures_match_the_server_wire_contract():
     assert body_request.include_body
     assert body_request.token_budget == 600
     CodeSymbolOutput.model_validate(wire["symbol_body"]["response"])
+
+
+# The rename line the plugin's skill carries, word for word (its line breaks aside).
+_RENAME_LINE = (
+    "Apply a rename plan by running its `patch_command`, which pipes the whole plan from the "
+    "loom CLI to git apply; do not retype `diff` (a typed patch loses CRLF line endings and "
+    "drifts over long diffs) unless the CLI is missing. A `mentions_count` above 0 means "
+    "comments or strings still name the symbol."
+)
+
+
+def _js_number(source: str, name: str) -> int:
+    """The value of `export const <name> = <digits>;`, which may group them with `_`."""
+    found = re.search(rf"export const {name} = (\d[\d_]*);", source)
+    assert found, f"no {name}"
+    return int(found.group(1))
+
+
+def test_the_skill_applies_a_rename_plan_by_the_fields_the_plan_serves():
+    reference = (_PLUGIN / "skills/loom-code/reference.md").read_text()
+    assert _RENAME_LINE in " ".join(reference.split())
+    skill = (_PLUGIN / "skills/loom-code/SKILL.md").read_text()
+    assert "`loom_code_rename_plan` (`name`, `new_name`)" in skill
+    assert "`patch_command`" in skill
+    assert {"patch_command", "mentions_count", "diff"} <= CodeRenamePlanOutput.model_fields.keys()
+    assert {"name", "new_name", "changed_paths"} <= CodeRenamePlanInput.model_fields.keys()
+
+
+def test_the_primer_bundle_sends_what_code_read_takes_and_reads_what_it_serves():
+    """The session-start hook asks code.read for a count, then a bundle, of the whole
+    repository within a budget held to the bounds the request schema publishes, and
+    prints the bundle's summary and files."""
+    lib = (_PLUGIN / "lib/session-start.mjs").read_text()
+    least, most = _js_number(lib, "PRIMER_BUNDLE_MIN"), _js_number(lib, "PRIMER_BUNDLE_MAX")
+    assert (least, most) == (bundle.MIN_BUDGET, bundle.HTTP_MAX)
+    hook = (_PLUGIN / "hooks/loom-session-start.mjs").read_text()
+    asked = re.search(r"async function primerBundle\(.*?\n\}\n", hook, re.S)
+    assert asked
+    for sent in ('prefix: ""', "token_budget: budget", "count_only: true", "consumer: "):
+        assert sent in asked.group(0), sent
+    for budget in (least, most):
+        for count_only in (True, False):
+            CodeReadInput(
+                org="o",
+                namespace="n",
+                prefix="",
+                token_budget=budget,
+                count_only=count_only,
+                consumer="claude-code-session-start",
+            )
+    assert {"bundle", "counts"} <= CodeReadOutput.model_fields.keys()
+    assert {"fits", "total_tokens"} <= CountBlock.model_fields.keys()
+    assert {"summary", "files"} <= BundleBlock.model_fields.keys()
+    assert {"path", "mode", "text"} <= BundleFile.model_fields.keys()
+    # The block marks an outline by the mode the bundle serves it as.
+    assert '"outline"' in lib
+    assert "outline" in get_args(BundleFile.model_fields["mode"].annotation)

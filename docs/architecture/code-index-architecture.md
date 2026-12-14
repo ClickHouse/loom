@@ -1751,15 +1751,26 @@ The hook is one policy and a thin adapter per client:
   policy prints the client's allow output and exits 0.
 - An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
   payload into a call: a read, a grep or a shell command, with the session, the tool
-  call and the directory. `reply` turns the verdict into the client's output. Its allow
-  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  call and the directory; under Claude Code and Codex also a call of the Loom
+  rename-plan tool (`rename_plan`). `reply` turns the verdict into the client's
+  output. Its allow output comes from `lib/allow-output.mjs`, the one place an allow
+  literal is written.
   The Claude Code adapter also holds the helpers the other adapters import (`field`,
-  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`,
+  `isRenamePlan`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
   `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
   GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+  So is a rename plan (`fillRenamePlan`): its `changed_paths` become the sorted union of
+  the caller's list and the files the checkout changed since the indexed commit (the
+  committed part the hook keeps, and `git status` with untracked files), so the plan
+  never edits a file that differs locally. The reply is `permissionDecision: "allow"`
+  with `updatedInput`, since `code.rename_plan` is a read that edits nothing: Codex
+  0.177.3 was recorded applying the input to the MCP call with that decision and
+  ignoring it without one. A plan for another repository, a checkout whose changes
+  cannot be told, a hook turned off and a list over the op's 5,000 paths run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -1868,7 +1879,9 @@ under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to
 Mode program; a read, grep or shell call marked `codemode` would be only observed, as
 `observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
-and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
+and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
+(`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
+recorded from the clients' own sessions.
 
 ### Hook events
 

@@ -45,7 +45,9 @@
 // to code.hook_events; LOOM_SHUNT_REPORT=off records nothing. Under a client
 // whose MCP calls carry no session (Codex, Cursor, Copilot CLI, Gemini CLI) it
 // also sees a call of a Loom tool an answer named, which it records and never
-// refuses.
+// refuses. Under Claude Code and Codex it sees a call of the Loom rename-plan
+// tool, which runs allowed with the checkout's changed files added to its
+// input, files the plan never edits (lib/code-policy.mjs fillRenamePlan).
 //
 // Output: the client's allow output (nothing for Claude Code and Codex, `{}`
 // for Cursor, Copilot CLI and Gemini CLI), one `deny` whose reason carries the
@@ -141,7 +143,7 @@ async function main() {
     if (verdict) return finish(adapter.reply(verdict).stdout);
   }
   const { judge } = await import("../lib/code-policy.mjs");
-  return finish(adapter.reply(await judge(call, ctx)).stdout);
+  return finish(adapter.reply(await judge(call, ctx), call).stdout);
 }
 
 /** The end of a session: flush its event spools while the code plane runs

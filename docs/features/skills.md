@@ -176,7 +176,7 @@ loom skill list --json
       "namespace": "",
       "name": "loom-code",
       "kind": "builtin",
-      "description": "Use before you grep or open files to answer how Loom-indexed code works, where it is defined, who calls it, what a change touches.",
+      "description": "Use before you grep or open Loom-indexed code: how it works, where it is, who calls it, what a change touches, a Mermaid diagram.",
       "state": "published",
       "published_revision": 0,
       "latest_revision": 0,
