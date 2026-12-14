@@ -881,10 +881,17 @@ def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> N
             "dist/base.json",
             "dist/base.js",
         ),
+        # an `exports` of false resolves nothing, as a missing one
+        (
+            "@org/config/base.json",
+            {"exports": False, "typesVersions": {"*": {"base.json": ["alt.json"]}}},
+            "alt.json",
+            "base.json",
+        ),
     ],
     ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
     + ["package-tsconfig", "package-field", "directory-tsconfig", "target-directory"]
-    + ["pattern-without-an-ending"],
+    + ["pattern-without-an-ending", "false-exports"],
 )
 def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
     tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
@@ -969,20 +976,27 @@ def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
 
 
+_SUB = {"typesVersions": {"*": {"sub": ["root.json"]}}}
+
+
 @pytest.mark.parametrize(
     ("manifest", "read", "unread"),
-    [({}, "sub/own.json", "root.json"), ({"exports": None}, "root.json", "sub/own.json")],
-    ids=["no-exports", "null-exports"],
+    [
+        (_SUB, "sub/own.json", "root.json"),
+        ({"exports": None, **_SUB}, "root.json", "sub/own.json"),
+        ({"exports": None}, "sub/tsconfig.json", "sub/own.json"),
+    ],
+    ids=["no-exports", "null-exports", "null-exports-no-key"],
 )
 def test_a_subpath_s_own_manifest_is_read_only_where_the_package_has_no_exports_field(
     tmp_path: Path, manifest: dict[str, Any], read: str, unread: str
 ) -> None:
-    """TypeScript reads the `package.json` in the directory a package subpath names, and
-    not the package's `typesVersions`, only when the package's manifest holds no `exports`
-    field at all: one that is null resolves nothing but still sends the lookup through the
-    package's own manifest."""
-    versions = {"typesVersions": {"*": {"sub": ["root.json"]}}}
-    _versioned_package(tmp_path, "@org/config/sub", {**manifest, **versions})
+    """TypeScript reads the `package.json` in the directory a package subpath names, its
+    `tsconfig` field included, and not the package's `typesVersions`, only when the
+    package's manifest holds no `exports` field at all: one that is null resolves nothing
+    but still sends the lookup through the package's own manifest, and then the subpath's
+    tsconfig.json."""
+    _versioned_package(tmp_path, "@org/config/sub", manifest)
     _write(tmp_path, "packages/config/sub/package.json", json.dumps({"tsconfig": "./own.json"}))
     for name in (read, unread):
         _write(tmp_path, f"packages/config/{name}", "{}")
@@ -994,6 +1008,33 @@ def test_a_subpath_s_own_manifest_is_read_only_where_the_package_has_no_exports_
     config = tmp_path / "apps/web/tsconfig.json"
     got = _MOD._extended_config(config, "@org/config/sub")
     assert got == tmp_path / "node_modules/@org/config" / read
+
+
+@pytest.mark.parametrize(
+    ("spec", "unread"),
+    [("@org/config/base.js", "base.js"), ("@org/config/base.d.ts", "base.d.ts")]
+    + [("@org/config/base", "base")],
+    ids=["js", "declaration", "no-ending"],
+)
+def test_a_package_entry_reads_the_json_config_typescript_finds_for_it(
+    tmp_path: Path, spec: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 reads the `.json` file beside a package `extends` entry ending in
+    `.js`, `.ts` or `.d.ts`, and the entry with `.json` added when it has no ending, never
+    the entry's own file: a window that edits only that file rebuilds no member."""
+    _versioned_package(tmp_path, spec, {})
+    for name in ("base.json", unread):
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config/base.json"
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in (("base.json", projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
 
 
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
