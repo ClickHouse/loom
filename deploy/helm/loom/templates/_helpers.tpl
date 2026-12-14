@@ -416,17 +416,18 @@ pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
 {{- end }}
 
 {{/* The Postgres connections the release's pods can open, from its values
-(docs/operations/postgres.md#connection-budget). One process opens at most its pool, its two
-session caps and one retirement proof session, and a web process 2 more for the pool's
+(docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
+two session caps and one retirement proof session, and a web process 2 more for the pool's
 tenant reserve (server/core/pg.py RESERVED_CONNECTIONS). A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
-scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also runs
-the workers child. `web` and `workers` are each Deployment's figure with one ReplicaSet
-running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a hook at a time,
-and the analytics export), all at the web values without the reserved connections, which
-only a process serving requests opens. Only the lease holder runs the child, so `webPod`
-leaves it out and `web` counts it once (`child`). `pods` is the web pods `web` counts.
-Beside postgres.host the sizes are rendered, so they are refused below the floors boot
+scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
+runs the workers child. `web` and `workers` are each Deployment's figure with one
+ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
+hook at a time, and the analytics export), all at the web values without the reserved
+connections, which only a process serving requests opens. Only the lease holder
+runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `pods` is
+the web pods `web` counts. Beside
+postgres.host the sizes are rendered, so they are refused below the floors boot
 refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
 {{- define "loom.pgFigures" -}}
 {{- $s := include "loom.pgSizes" . | fromYaml -}}
@@ -598,8 +599,8 @@ pods are these values or the live Deployment records its pods. */ -}}
 live count until then. */}}
 {{- $oldPods := max (int $live.webPods) (int $live.webReplicas) }}
 {{- $newPods := ternary (max (int $f.pods) (int $live.webReplicas)) (int $f.pods) $.Values.autoscaling.enabled }}
-{{- $pods := include "loom.pgRolloutPods" (dict "root" $ "pods" (max $oldPods $newPods)) | int }}
-{{- $mixed := add (mul $pods (max $oldPod $webPod)) $oldChild $child }}
+{{- $rolloutPods := include "loom.pgRolloutPods" (dict "root" $ "pods" (max $oldPods $newPods)) | int }}
+{{- $mixed := add (mul $rolloutPods (max $oldPod $webPod)) $oldChild $child }}
 {{- $apart := add (mul $oldPods $oldPod) $oldChild (mul $newPods $webPod) $child }}
 {{- $added = sub (min $mixed $apart) (int $live.webFigure) }}
 {{- end -}}

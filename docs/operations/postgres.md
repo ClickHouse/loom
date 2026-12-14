@@ -205,9 +205,10 @@ the new one (an earlier, larger size's, still terminating). The web term there i
 new pods add to the old: the whole new `web`, unless the live web Deployment records its
 pods and its pods exit within the new `minReadySeconds`. Then old and new pods together are
 the rollout pods of the larger count at the larger pod figure, or each pod at its own
-figure, whichever is less, beside both leaders' workers children. The old and the new pods
-count the live Deployment's replicas where they are more: an HPA takes a lowered
-`maxReplicas` only at its next sync, and the new Deployment keeps the live count until then.
+figure, whichever is less, beside both leaders' workers children. The old pods count the
+live Deployment's replicas where they are more, and so do the new ones with autoscaling on:
+an HPA takes a lowered `maxReplicas` only at its next sync, and the new Deployment keeps the
+live count until then.
 The workers peak is per ordinal while the StatefulSet is live: the larger of its size and
 the new one, times the larger of the pod figure its template or any of its live pods records
 and the new one. Before it is live (an install, the upgrade that replaces a workers
@@ -255,8 +256,12 @@ Limits of the check:
 - Evictions. The web PodDisruptionBudget counts ready pods against the Deployment's
   replicas, so while a rollout's surge pods are ready a node drain or a consolidation can
   evict as many web pods at once, and a pod not yet ready at any time. Each evicted pod
-  keeps its connections for its grace period while its replacement starts. Drain or
-  consolidate no node while a cell with a budget rolls.
+  keeps its connections for its grace period while its replacement starts. A node
+  autoscaler acts on its own, and a rollout empties nodes step by step, so before a cell
+  with a budget rolls, pause voluntary disruption of its nodes (for example a disruption
+  budget of zero nodes on the node pool, or a do-not-disrupt annotation on its web pods)
+  and drain none by hand. Lift the pause once `kubectl rollout status` returns and no pod
+  of the release is terminating.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
 

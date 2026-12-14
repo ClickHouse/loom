@@ -26,6 +26,7 @@ import json
 import math
 import subprocess
 import sys
+from dataclasses import dataclass
 from typing import Any
 
 import yaml
@@ -112,6 +113,8 @@ CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
 # `helm test`'s pod: it probes health and runs no Loom process.
 HEALTH_TEST = "Pod/loom-test-health"
 FIGURE = "loom.clickhouse.com/pg-connections"
+# The units a claim's size is written in, in GiB.
+GIB = {"Gi": 1, "Ti": 1024}
 
 
 def pod_env(pod: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
@@ -223,9 +226,42 @@ def web_deployment(docs: list[dict[str, Any]]) -> dict[str, Any]:
     return web
 
 
-def web_env(web: dict[str, Any]) -> dict[str, Any]:
-    (container,) = web["spec"]["template"]["spec"]["containers"]
-    return {e["name"]: e.get("value") for e in container["env"]}
+@dataclass(frozen=True)
+class PostgresCell:
+    """What the Postgres cell's checks read from its render and its overlay."""
+
+    template: dict[str, Any]  # the web Deployment's pod template
+    env: dict[str, Any]  # the web container's
+    cpu: float  # the web container's request
+    hpa: dict[str, Any]
+    pods: int  # the HPA's maxReplicas
+    pod_figure: int  # a web pod's connections
+    workers: dict[str, Any]  # the workers StatefulSet
+    overlay: dict[str, Any]  # values-cell-postgres.yaml
+
+
+def postgres_cell(docs: list[dict[str, Any]]) -> PostgresCell:
+    template = web_deployment(docs)["spec"]["template"]
+    (container,) = template["spec"]["containers"]
+    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
+    (workers,) = [d for d in docs if d["kind"] == "StatefulSet"]
+    return PostgresCell(
+        template=template,
+        env={e["name"]: e.get("value") for e in container["env"]},
+        cpu=float(container["resources"]["requests"]["cpu"]),
+        hpa=hpa,
+        pods=hpa["maxReplicas"],
+        pod_figure=int(template["metadata"]["annotations"][FIGURE]),
+        workers=workers,
+        overlay=yaml.safe_load(POSTGRES_CELL_FILE.read_text()),
+    )
+
+
+def gib(quantity: str) -> int:
+    """A size written as whole Gi or Ti, in GiB."""
+    number, unit = quantity[:-2], quantity[-2:]
+    assert unit in GIB and number.isdigit(), f"{quantity!r} is not a whole Gi or Ti size"
+    return int(number) * GIB[unit]
 
 
 def check_postgres_cell_routes(docs: list[dict[str, Any]]) -> None:
@@ -250,25 +286,19 @@ def check_postgres_cell_routes(docs: list[dict[str, Any]]) -> None:
     assert backends == {service["metadata"]["name"]}, backends
 
 
-def check_postgres_cell_sizes(docs: list[dict[str, Any]]) -> None:
+def check_postgres_cell_sizes(cell: PostgresCell) -> None:
     """Each web process at most RHO busy, with enough pods for the peak and no more; 7
     connections a process and a budget of 1.25 x processes x 7 + 50; a web pod's cache on
     its node; and the prices file's web and volume inputs are what the render provisions."""
-    web = web_deployment(docs)
-    env = web_env(web)
-    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
-    processes = int(env["LOOM_WEB_WORKERS"])
-    (container,) = web["spec"]["template"]["spec"]["containers"]
-    cpu = float(container["resources"]["requests"]["cpu"])
-    (metric,) = hpa["metrics"]
-    rho = metric["resource"]["target"]["averageUtilization"] / 100 * cpu / processes
+    processes = int(cell.env["LOOM_WEB_WORKERS"])
+    (metric,) = cell.hpa["metrics"]
+    rho = metric["resource"]["target"]["averageUtilization"] / 100 * cell.cpu / processes
     assert rho <= RHO, f"each web process runs {rho:.3f} busy, past {RHO}"
-    pods = hpa["maxReplicas"]
+    pods = cell.pods
     assert pods * processes >= PEAK_PROCESSES > (pods - 1) * processes, (pods, processes)
-    pod_figure = int(web["spec"]["template"]["metadata"]["annotations"][FIGURE])
-    assert pod_figure == processes * PROCESS_CONNECTIONS, pod_figure
+    assert cell.pod_figure == processes * PROCESS_CONNECTIONS, cell.pod_figure
     sizes = [
-        int(env[n])
+        int(cell.env[n])
         for n in (
             "LOOM_PG_POOL_MAX_SIZE",
             "LOOM_PG_DEDICATED_MAX_SESSIONS",
@@ -276,33 +306,28 @@ def check_postgres_cell_sizes(docs: list[dict[str, Any]]) -> None:
         )
     ]
     assert sizes == [2, 1, 1], sizes
-    budget = yaml.safe_load(POSTGRES_CELL_FILE.read_text())["postgres"]["connectionBudget"]
+    budget = cell.overlay["postgres"]["connectionBudget"]
     assert budget == math.ceil(1.25 * pods * processes * PROCESS_CONNECTIONS + 50), budget
-    volumes = {v["name"]: v for v in web["spec"]["template"]["spec"]["volumes"]}
+    volumes = {v["name"]: v for v in cell.template["spec"]["volumes"]}
     assert "emptyDir" in volumes["cache"], volumes["cache"]
-    cell = json.loads(COST_PRICES.read_text())["cell"]
-    assert cell["web_processes"][1] == PEAK_PROCESSES, cell["web_processes"]
-    assert cell["web_vcpu_a_process"] == cpu / processes, cell["web_vcpu_a_process"]
-    (workers,) = [d["spec"] for d in docs if d["kind"] == "StatefulSet"]
+    prices = json.loads(COST_PRICES.read_text())["cell"]
+    assert prices["web_processes"][1] == PEAK_PROCESSES, prices["web_processes"]
+    assert prices["web_vcpu_a_process"] == cell.cpu / processes, prices["web_vcpu_a_process"]
+    workers = cell.workers["spec"]
     (claim,) = workers["volumeClaimTemplates"]
-    claim_gib = int(claim["spec"]["resources"]["requests"]["storage"].removesuffix("Ti")) * 1024
-    assert cell["volume_gib"] == workers["replicas"] * claim_gib, cell["volume_gib"]
+    claim_gib = gib(claim["spec"]["resources"]["requests"]["storage"])
+    assert prices["volume_gib"] == workers["replicas"] * claim_gib, prices["volume_gib"]
 
 
-def check_postgres_cell_budget(docs: list[dict[str, Any]]) -> None:
+def check_postgres_cell_budget(cell: PostgresCell) -> None:
     """The budget holds a rollout as the gate counts it (the pods, the surge beside them and
     as many old pods still exiting), and the chart refuses one connection less, a surge of
     25%, and a publish one pod past the most the budget holds."""
-    web = web_deployment(docs)
-    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
-    pods = hpa["maxReplicas"]
-    pod_figure = int(web["spec"]["template"]["metadata"]["annotations"][FIGURE])
-    (workers_set,) = [d for d in docs if d["kind"] == "StatefulSet"]
-    workers = int(workers_set["metadata"]["annotations"][FIGURE])
+    pods, pod_figure = cell.pods, cell.pod_figure
+    workers = int(cell.workers["metadata"]["annotations"][FIGURE])
     job = PROCESS_CONNECTIONS - TENANT_RESERVE
-    overlay = yaml.safe_load(POSTGRES_CELL_FILE.read_text())
-    budget = overlay["postgres"]["connectionBudget"]
-    share = int(overlay["strategy"]["rollingUpdate"]["maxSurge"].rstrip("%"))
+    budget = cell.overlay["postgres"]["connectionBudget"]
+    share = int(cell.overlay["strategy"]["rollingUpdate"]["maxSurge"].rstrip("%"))
     surge = math.ceil(share * pods / 100)
     need = (pods + 2 * surge) * pod_figure + workers + job + OPERATOR_RESERVE
     assert need <= budget, (need, budget)
@@ -359,8 +384,9 @@ def main() -> None:
         docs = render(*overlays, *sets(bucket_set(), *EVERYTHING, *extra))
         check_only_web_pods_clone_no_mirror(docs, what)
         check_cell_settings(overlays)
-    cell = render(*POSTGRES_CELL, *sets(bucket_set()))
-    check_postgres_cell_routes(cell)
+    docs = render(*POSTGRES_CELL, *sets(bucket_set()))
+    check_postgres_cell_routes(docs)
+    cell = postgres_cell(docs)
     check_postgres_cell_sizes(cell)
     check_postgres_cell_budget(cell)
     check_no_web_sizing(CELL, "cell")

@@ -31,8 +31,7 @@ def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
     the caps server/core/pg.py keeps: its pool with the tenant reserve's connections, and
     its short, long and proof sessions. They add up to 7, the chart's figure a process."""
     overlays = helm_cell_values.POSTGRES_CELL
-    web = helm_cell_values.web_deployment(render(*overlays, *sets(helm_cell_values.bucket_set())))
-    env = helm_cell_values.web_env(web)
+    cell = helm_cell_values.postgres_cell(render(*overlays, *sets(helm_cell_values.bucket_set())))
     path = tmp_path / "loom.yaml"
     path.write_text(helm_cell_values.cell_settings_file(overlays))
     values = read_settings_file(str(path), set(Settings.model_fields))
@@ -41,7 +40,7 @@ def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
         "LOOM_PG_DEDICATED_MAX_SESSIONS",
         "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS",
     ):
-        values[name.removeprefix("LOOM_").lower()] = int(env[name])
+        values[name.removeprefix("LOOM_").lower()] = int(cell.env[name])
     loaded = Settings.model_validate(values)
     for field in (
         "pg_pool_max_size",
@@ -53,9 +52,8 @@ def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
     monkeypatch.setattr(retirement.get_gate(), "role", "server")
     reading = pg.pool_reading()
     connections = reading["max"] + sum(c["max"] for c in reading["dedicated"].values())
-    figure = int(web["spec"]["template"]["metadata"]["annotations"][helm_cell_values.FIGURE])
     assert connections == helm_cell_values.PROCESS_CONNECTIONS == 7
-    assert figure == connections * int(env["LOOM_WEB_WORKERS"])
+    assert cell.pod_figure == connections * int(cell.env["LOOM_WEB_WORKERS"])
 
 
 @pytest.mark.parametrize(
