@@ -65,7 +65,8 @@ def test_off_bodies_carry_only_the_mark() -> None:
 
 
 def test_the_plugin_begins_a_run_with_its_presence_off() -> None:
-    # The server publishes a run whose begin names no presence choice.
+    # The plugin names its choice on every begin: a begin that names none keeps the
+    # stored one, so a retried begin would keep whatever an earlier one chose.
     for key in ("run.begin", "run.begin.off"):
         assert _wire()["requests"][key]["presence"] == "off"
 

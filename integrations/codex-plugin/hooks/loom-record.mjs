@@ -399,7 +399,7 @@ async function hook(script, event, client) {
         ? noteSignal(event, payload, { turns: true })
         : due && claimSend(payload.session_id, { turns: true })
       : null;
-  if (signal) job = JSON.stringify({ ...JSON.parse(job), loom_run_signal: snapshotOf(signal) });
+  if (signal) job = JSON.stringify({ ...sent, loom_run_signal: snapshotOf(signal) });
   // An event recorded only for the run's turn and wait that changed neither
   // (a permission notification after the PermissionRequest that noted it)
   // leaves its one recorder nothing to send.

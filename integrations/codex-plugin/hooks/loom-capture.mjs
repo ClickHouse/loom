@@ -425,11 +425,12 @@ async function main() {
   const payload = await readStdinJson();
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
+  const { off } = offView(payload);
   // The run's live state first, also off the record, where only the wait it
   // clears or the turn it reopens is sent (lib/run-progress.mjs).
   if (afterTool && planeEnabled("ledger") && runLedgerEnabled()) {
     try {
-      await afterToolProgress(resolvedEvent, payload);
+      await afterToolProgress(resolvedEvent, payload, { off });
     } catch {
       /* a lost report heals at the next one */
     }
@@ -437,7 +438,7 @@ async function main() {
   if (resolvedEvent === "SessionEnd") removeFile(codeStashPath(payload.session_id));
   // Off the record: no observation, no crystallize, no stash, no count, and
   // no post of the code hook's events, which wait for the idle sweep.
-  if (offView(payload).off) {
+  if (off) {
     scheduleExit(0);
     return;
   }

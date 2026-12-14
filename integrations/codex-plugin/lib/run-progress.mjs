@@ -75,6 +75,8 @@ const SUBCOMMAND_PROGRAMS = new Set([
   "uv",
   "yarn",
 ]);
+// Programs whose `run` starts the program named next (`uv run pytest`).
+const RUN_LAUNCHERS = new Set(["poetry", "uv"]);
 const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WORD_RE = /^[a-z][a-z0-9:-]*$/;
 const PYTHON_RE = /^python[0-9.]*$/;
@@ -104,8 +106,8 @@ export function readProgressMarker(sessionId, { tmp = os.tmpdir() } = {}) {
 /** How `event` changes the marker `marker` (the stored one), or null when it
  *  does not. `turns`: the host reports turns; elsewhere `turn_open` is never
  *  written. Claude Code asks an AskUserQuestion through its permission prompt:
- *  the question's PreToolUse is followed by a PermissionRequest of the same
- *  tool, which keeps the question's wait, and by a `permission_prompt`
+ *  the question's PreToolUse notes the wait, a PermissionRequest of the same
+ *  tool follows, which adds nothing to it, and then a `permission_prompt`
  *  notification. That notification names no tool, so it adds nothing to a
  *  wait already noted; it stands in for a prompt no PermissionRequest
  *  announced (the sandbox's network prompt). In auto mode a choice the mode
@@ -117,8 +119,10 @@ export function signalPatch(event, payload, { turns, marker = {} }) {
   const asked = () => ({ waiting: "asked_in_session", ...turn(true) });
   if (event === "UserPromptSubmit") return { ...turn(true), waiting: "" };
   if (event === "Stop" || event === "Interrupt") return { ...turn(false), waiting: "" };
-  if (event === "PermissionRequest")
-    return payload.tool_name === "AskUserQuestion" ? asked() : { waiting: "permission" };
+  if (event === "PermissionRequest") {
+    if (payload.tool_name !== "AskUserQuestion") return { waiting: "permission" };
+    return marker.waiting === "asked_in_session" ? null : asked();
+  }
   if (event === "Notification") {
     if (payload.notification_type === "permission_prompt") return marker.waiting ? null : { waiting: "permission" };
     if (payload.notification_type === "agent_needs_input") {
@@ -219,11 +223,12 @@ export function lastActionOf(payload, { root = "" } = {}) {
     // variable assignments before its program are skipped.
     const parts = splitOutsideQuotes(commandText(payload.tool_input), LIST_SEPARATORS).filter((p) => p.trim());
     const words = shellWords(parts.at(-1) || "");
+    const name = (i) => path.basename(words[i] || "");
     let at = words.findIndex((w) => !ASSIGNMENT_RE.test(w));
-    // `python -m pytest` runs pytest.
-    if (PYTHON_RE.test(path.basename(words[at] || "")) && words[at + 1] === "-m" && WORD_RE.test(words[at + 2] || ""))
-      at += 2;
-    const program = at < 0 ? "" : path.basename(words[at]);
+    // `uv run pytest`, `poetry run pytest` and `python -m pytest` run pytest.
+    if (RUN_LAUNCHERS.has(name(at)) && words[at + 1] === "run" && WORD_RE.test(words[at + 2] || "")) at += 2;
+    if (PYTHON_RE.test(name(at)) && words[at + 1] === "-m" && WORD_RE.test(words[at + 2] || "")) at += 2;
+    const program = name(at);
     const sub = SUBCOMMAND_PROGRAMS.has(program) && WORD_RE.test(words[at + 1] || "") ? ` ${words[at + 1]}` : "";
     action = program ? `ran ${program}${sub}` : "ran a command";
   } else if (tool === "Read") {
@@ -289,18 +294,21 @@ export async function sendProgress(body, { token, serverUrl, wait = false, timeo
 
 /** After a tool call: the run's report, when one is due. A Claude Code copy
  *  sends the snapshot its launcher stamped (none: the launcher decided no
- *  report was due); a Codex hook decides and stamps here. Nothing before the
- *  run's begin answered. */
-export async function afterToolProgress(event, payload, { env = process.env, now = Date.now() } = {}) {
+ *  report was due); a Codex hook decides and stamps here, reading the run's
+ *  state only for a report that is due. Nothing before the run's begin
+ *  answered. `off`: whether the session is off the record, as the caller read it. */
+export async function afterToolProgress(
+  event,
+  payload,
+  { env = process.env, now = Date.now(), off = offView(payload, { env }).off } = {},
+) {
   const sid = payload.session_id;
-  if (!sid || !readRunState(sid).begun) return;
-  const off = offView(payload, { env }).off;
+  if (!sid) return;
   const turns = reportsTurns(process.argv, env);
-  const marker = !process.argv[4]
-    ? progressDue(event, payload, { env, now, off, turns })
-      ? claimSend(sid, { turns, now })
-      : null
-    : jobSignal(payload);
+  const inHook = !process.argv[4];
+  if (inHook && !progressDue(event, payload, { env, now, off, turns })) return;
+  if (!readRunState(sid).begun) return;
+  const marker = inHook ? claimSend(sid, { turns, now }) : jobSignal(payload);
   if (!marker) return;
   const token = resolveToken();
   if (!token) return;
@@ -313,9 +321,11 @@ export async function afterToolProgress(event, payload, { env = process.env, now
 }
 
 /** The context line that gives a Codex agent its session's run id: Codex's
- *  MCP connection names no session, so the agent passes the id itself. */
+ *  MCP connection names no session, so the agent passes the id itself to the
+ *  run's own ops. Another op reads a `run_id` as a filter or a scope, not as
+ *  the session's run, so the line names only these. */
 export function codexRunLine(runId) {
-  return `# Loom: this session's run id is ${runId}; pass it as run_id when a Loom op asks for one.`;
+  return `# Loom: this session's run id is ${runId}; pass it as run_id to run.complete and run.progress.`;
 }
 
 /** Remove the session's live-state files at its end. */

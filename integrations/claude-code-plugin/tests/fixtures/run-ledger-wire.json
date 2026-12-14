@@ -79,7 +79,7 @@
       "waiting": "",
       "signal_seq": 1765700060001,
       "turn_open": true,
-      "last_action": "ran uv run"
+      "last_action": "ran pytest"
     },
     "run.progress.wait": {
       "org": "acme",

@@ -2361,6 +2361,30 @@ test("a Stop, an interrupt and an idle prompt close the turn, and a Stop says wh
   }
 });
 
+test("a question's permission prompt adds nothing to the wait its PreToolUse noted, and starts no copy", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const hookEnv = env(box, loom.url, dyingCopy(box));
+    const question = { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which parser?" }] } };
+    const asked = await runLauncher(["PreToolUse"], hookEnv, payload("PreToolUse", box, question));
+    assert.deepEqual(asked, { code: 0, stdout: "", stderr: "" });
+    const noted = JSON.parse(fs.readFileSync(jobOf(box, "PreToolUse"), "utf8")).loom_run_signal;
+    assert.equal(noted.waiting, "asked_in_session");
+    for (const left of handedOff(box)) fs.rmSync(path.join(box.tmp, left));
+    const before = fs.readFileSync(markerFile(box));
+    const prompt = await runLauncher(["PermissionRequest"], hookEnv, payload("PermissionRequest", box, question));
+    assert.deepEqual(prompt, { code: 0, stdout: "", stderr: "" });
+    assert.deepEqual(handedOff(box), []);
+    assert.deepEqual(fs.readFileSync(markerFile(box)), before);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("an off session reports only its turn and wait", async () => {
   const box = sandbox();
   offRecord(box);

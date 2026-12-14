@@ -83,6 +83,8 @@ test("a question asked in the session stays one through the permission prompt Cl
   const asked = { waiting: "asked_in_session", turn_open: true };
   const cc = (name) => hookPayload("claude-code", name);
   assert.deepEqual(signalPatch("PreToolUse", cc("ask-user-question"), { turns: true }), asked);
+  assert.equal(signalPatch("PermissionRequest", cc("permission-request-ask"), { turns: true, marker: asked }), null);
+  // A question whose PreToolUse noted nothing (a hook that ran late or not at all).
   assert.deepEqual(signalPatch("PermissionRequest", cc("permission-request-ask"), { turns: true }), asked);
   const notification = cc("notification-permission");
   assert.equal(signalPatch("Notification", notification, { turns: true, marker: asked }), null);
@@ -216,9 +218,15 @@ test("the last action names a program, a tool or a path, never an argument", () 
   assert.equal(ran("make"), "ran make");
   assert.equal(ran("python3 -m pytest -q tests/test_app.py"), "ran pytest");
   assert.equal(ran("python3 manage.py migrate"), "ran python3");
+  // A launcher's `run` names the program it starts.
+  assert.equal(ran("poetry run pytest -x"), "ran pytest");
+  assert.equal(ran("uv run python -m pytest tests"), "ran pytest");
+  assert.equal(ran("uv run make check"), "ran make check");
+  assert.equal(ran("uv run --with rich pytest"), "ran uv run");
+  assert.equal(ran("uv sync"), "ran uv sync");
   assert.equal(ran(""), "ran a command");
   // Codex's shell tool, an argv list.
-  assert.equal(act("exec_command", { cmd: "uv run pytest tests" }), "ran uv run");
+  assert.equal(act("exec_command", { cmd: "uv run pytest tests" }), "ran pytest");
   assert.equal(act("shell", { command: ["bash", "-lc", "ls -la"] }), "ran ls");
   const secrets = [
     `curl -H "Authorization: Bearer ghp_${"a".repeat(36)}" https://api.github.com`,
@@ -340,6 +348,6 @@ test("the bodies the wire fixture records are the ones the plugin builds", () =>
 test("Codex's agent is told its run's id", () => {
   assert.equal(
     codexRunLine("cx-019a"),
-    "# Loom: this session's run id is cx-019a; pass it as run_id when a Loom op asks for one.",
+    "# Loom: this session's run id is cx-019a; pass it as run_id to run.complete and run.progress.",
   );
 });

@@ -133,7 +133,7 @@ async function main() {
       : sw.kind && !sw.rest
         ? null
         : keepRunBegin(payload, () => scope, { view });
-    if (kept?.attempted && kept.body && !kept.refused && !(await begin(kept))) {
+    if (kept?.attempted && kept.body && !kept.refused && !(await begin(kept, payload, view, opts))) {
       scheduleExit(0);
       return;
     }
@@ -141,29 +141,6 @@ async function main() {
     if (readRunState(sessionId).begun) await sendProgress(progress({ last_action: "prompt" }), opts);
     scheduleExit(0);
     return;
-  }
-
-  /** Ask the begin `kept` holds, the checkout's facts added unless the session is
-   *  off; false when a later hook has written the run state meanwhile. */
-  async function begin(kept) {
-    // Awaited: the server may answer another id than the derived one, and later hooks use it.
-    const { at } = kept;
-    const facts = view.off ? null : checkoutFacts(payload.cwd);
-    const body = { ...markedBegin(kept.body, view), ...facts };
-    const res = await postBoundedResult("run.begin", body, opts);
-    // A SessionEnd or a later prompt that came before the answer has written its own
-    // state: marked begun now, a run SessionEnd closed would keep a resumed session's
-    // next prompt from opening one.
-    if (readRunState(sessionId).at !== at) return false;
-    const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
-    // 408, 429 and a 2xx with no usable id may still have opened the run.
-    const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
-    // The begin's HEAD is where the session's commits start.
-    if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
-    else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
-    else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
-    else writeJsonFile(sp, { refused: true, at: Date.now() });
-    return true;
   }
 
   // Each report needs the run's begin answered: one before it sends nothing,
@@ -175,8 +152,12 @@ async function main() {
       await sendProgress(progress(fields), opts);
     } else {
       // A wait or an interrupt: under Codex the hook posts and exits inside the
-      // event's budget; in a Claude Code copy nothing waits on it.
-      await sendProgress(progress({}), { ...opts, timeoutMs: Math.min(700, opts.timeoutMs), wait: true });
+      // event's budget; a Claude Code copy, which nothing waits on, takes the
+      // hooks' own bound.
+      await sendProgress(
+        progress({}),
+        inHook ? { ...opts, timeoutMs: Math.min(700, opts.timeoutMs), wait: true } : opts,
+      );
     }
     return scheduleExit(0);
   }
@@ -241,6 +222,32 @@ async function main() {
     return scheduleExit(0, 0);
   }
   scheduleExit(0);
+}
+
+/** Ask the begin `kept` holds for the session of `payload`, the checkout's facts
+ *  added unless the session is off (`view`); false when a later hook has written
+ *  the run state meanwhile. */
+async function begin(kept, payload, view, opts) {
+  // Awaited: the server may answer another id than the derived one, and later hooks use it.
+  const sessionId = payload.session_id;
+  const sp = sessionStatePath("run", sessionId);
+  const { at } = kept;
+  const facts = view.off ? null : checkoutFacts(payload.cwd);
+  const body = { ...markedBegin(kept.body, view), ...facts };
+  const res = await postBoundedResult("run.begin", body, opts);
+  // A SessionEnd or a later prompt that came before the answer has written its own
+  // state: marked begun now, a run SessionEnd closed would keep a resumed session's
+  // next prompt from opening one.
+  if (readRunState(sessionId).at !== at) return false;
+  const runId = res.status >= 200 && res.status < 300 && res.body ? res.body.run_id : "";
+  // 408, 429 and a 2xx with no usable id may still have opened the run.
+  const transient = res.status === 408 || res.status === 429 || res.status >= 500 || res.status < 300;
+  // The begin's HEAD is where the session's commits start.
+  if (typeof runId === "string" && runId) writeRunBegun(sessionId, runId, { startHead: facts?.head_sha });
+  else if (transient) writeJsonFile(sp, { attempted: true, body, at: Date.now() });
+  else if (kept.retry) writeJsonFile(sp, { refused: true, attempted: true, body, at: Date.now() });
+  else writeJsonFile(sp, { refused: true, at: Date.now() });
+  return true;
 }
 
 /** `{doing}` with the first sentence of the reply that ended the turn, where the

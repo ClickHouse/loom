@@ -268,15 +268,18 @@ detached (`lib/flush-job.mjs` holds its job shapes and delivery policy).
 
 ### Host events
 
-The run's live state reads events the hosts added late. Each payload under
-`tests/fixtures/hook-payloads/claude-code/` was captured from Claude Code
-2.1.346; the Codex ones follow Codex's published input schemas.
+The run's live state reads events the hosts added late. The Claude Code and
+Codex payloads under `tests/fixtures/hook-payloads/` were captured from Claude
+Code 2.1.346 and Codex 0.177.4, then scrubbed of ids and paths.
 
 - **Which hosts accept them.** Claude Code runs a PermissionRequest hook
   from 2.0.45 and an Interrupt hook from 2.1.335; an older build warns about
   an event key it does not know and ignores it. Codex runs PermissionRequest
-  from 0.122.0 and Interrupt from 0.150.0; an older build ignores an event
-  key it does not know (only the file's top level is strict).
+  from 0.122.0 and Interrupt from 0.150.0. Its `hooks.json` parser refuses an
+  unknown key at the file's top level only: under `hooks` it skips an event
+  it does not know. Codex reads a plugin's hooks from 0.126.0, so every build
+  that reads this file knows PermissionRequest, and Codex 0.149.0 loads it
+  with its `Interrupt` key and runs every other hook.
 - **The order of a wait under Claude Code.** A permission prompt is a
   PermissionRequest, then a `permission_prompt` notification that names no
   tool. A question the agent asks with AskUserQuestion goes through the same
@@ -285,19 +288,22 @@ The run's live state reads events the hosts added late. Each payload under
   the mode leaves to the person raises no PermissionRequest, only an
   `agent_needs_input` notification. An `idle_prompt` notification follows a
   turn that ended; it closes a turn no Stop or interrupt closed.
+- **A wait under Codex.** A command that needs the person's approval raises
+  a PermissionRequest that names the shell tool `Bash`, with the command and
+  the agent's justification as `tool_input`.
 - **Interrupt.** Claude Code's carries `reason`: `stop` for an interrupt
   typed by the person, `permission_denied` for a refused prompt. Codex's
-  carries `turn_id` and `model`.
+  carries `turn_id` and `model`, and no reason.
 - **Stop.** Both hosts' payloads carry `last_assistant_message`, which
   `doing` reads before the transcript.
 - **What Codex says of a shell call.** A shell command Codex runs carries
-  `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, and `CODEX_SANDBOX` and
-  `CODEX_SANDBOX_NETWORK_DISABLED` only under a sandbox. Its PostToolUse
-  `tool_response` for a shell call is the command's output text, with no
-  `is_error` and no exit code, also when the command failed. No hook field
-  or variable tells `codex exec` from an interactive session:
-  `permission_mode` names the approval policy only (`bypassPermissions` for
-  `never`).
+  `CODEX_THREAD_ID` and `CODEX_SESSION_ID`, both the hooks' `session_id`,
+  and `CODEX_CI=1`, which Codex sets for every command. Its PostToolUse
+  names the tool `Bash`, and its `tool_response` is the command's output
+  text, with no `is_error` and no exit code, also when the command failed.
+  No hook field or variable tells `codex exec` from an interactive session:
+  `permission_mode` names the approval policy only (`default` for
+  `on-request`, `bypassPermissions` for `never`).
 
 ## Modes
 
