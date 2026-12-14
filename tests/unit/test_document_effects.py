@@ -243,7 +243,7 @@ async def test_a_wave_asks_once_whether_the_writer_reads_a_code_namespace(
 
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(anchoring, "plan_revision", revision)
-    settings_type = type(document_effects.settings)
+    settings_type = type(code_readers.settings)
     monkeypatch.setattr(settings_type, "auth_actually_required", lambda self: False)
     await document_effects.after_publish_many([_ctx(i) for i in range(3)])
     assert asked == ["acme-billing"]
@@ -276,7 +276,7 @@ async def test_a_write_with_no_principal_on_an_authenticated_deployment_reads_as
         return _plan_of(row.source_uri)
 
     monkeypatch.setattr(anchoring, "plan_revision", revision)
-    settings_type = type(document_effects.settings)
+    settings_type = type(code_readers.settings)
     monkeypatch.setattr(settings_type, "auth_actually_required", lambda self: True)
     await document_effects.after_publish(_ctx(0))
     monkeypatch.setattr(settings_type, "auth_actually_required", lambda self: False)

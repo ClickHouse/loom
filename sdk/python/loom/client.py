@@ -1733,6 +1733,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.delete", body, **options),
         )
 
+    async def draft_decide(
+        self, body: _ops.KnowledgeDraftDecideBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeDraftDecideOutput:
+        """`knowledge.draft_decide`."""
+        return cast(
+            "_ops.KnowledgeDraftDecideOutput",
+            await self._agent.call("knowledge.draft_decide", body, **options),
+        )
+
     async def formats(
         self, body: _ops.KnowledgeFormatsBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeFormatsOutput:

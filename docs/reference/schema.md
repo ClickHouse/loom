@@ -234,6 +234,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `derived_facts` | `MergeTree` | `(org, namespace, subject, predicate, category)` | `toYYYYMM(created_at)` |  |  |
 | `document_anchors` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, source_uri, anchor_key)` |  |  | 3 skip index (bloom_filter) |
 | `document_blobs` | `ReplacingMergeTree(created_at)` | `(org, namespace, sha256)` |  |  |  |
+| `document_drafts` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, draft_id)` |  |  | 1 skip index (bloom_filter) |
 | `document_link_targets` | `ReplacingMergeTree(version)` | `(org, target_namespace, target_key, kind, namespace, source_uri, edge_id)` |  |  |  |
 | `document_links` | `ReplacingMergeTree(version)` | `(org, namespace, source_uri, kind, edge_id)` |  |  |  |
 | `document_mark_events` | `MergeTree` | `(org, repo_id, day, namespace, source_uri, mark_id)` | `toYYYYMM(day)` | `day + toIntervalDay(400)` |  |

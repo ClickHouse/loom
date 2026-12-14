@@ -21,6 +21,7 @@ and a pass that starts its walk over instead of at its cursor.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -213,6 +214,7 @@ def test_the_pass_counts_what_it_read_purged_and_kept(
         "stopped": "",
         "swept": True,
         "tombstones": 0,
+        "drafts": 0,
     }
 
 
@@ -373,6 +375,8 @@ class _Table:
             return [dict(zip(names, k, strict=True)) for k in after[: params["batch"]]]
         if sql.startswith("SELECT DISTINCT org FROM loom.documents"):
             return []  # no org has a document-derived row to purge
+        if sql.startswith("SELECT DISTINCT org FROM loom.document_drafts"):
+            return []  # no org has a draft to expire
         assert "FROM loom.documents FINAL" in sql
         return [{"source_uri": uri} for uri in params["uris"]]
 
@@ -601,3 +605,50 @@ def test_the_worker_is_always_registered_and_hourly() -> None:
     row = next(w for w in registry._WORKERS if w.name == worker.WORKER)
     assert row.enabled is None and row.runs_under is None
     assert worker.WORKER in registry.ORG_FREE_WORKERS
+
+
+# ------------------------------------------------- the expiry of old drafts
+
+
+class _HeldCursor:
+    """The drafts leg's cursor, kept in memory."""
+
+    def __init__(self) -> None:
+        self.value: dict[str, Any] = {}
+
+    async def read(self) -> dict[str, Any]:
+        return self.value
+
+    async def write(self, value: dict[str, Any]) -> None:
+        self.value = value
+
+    async def clear(self) -> None:
+        self.value = {}
+
+
+async def test_the_draft_expiry_goes_on_from_the_org_after_the_last_one_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pass cut at its deadline leaves the last org it finished as its cursor; the next
+    starts after it, and one that finishes the last org has the next start over, so no
+    org's old drafts wait for good behind the orgs before it."""
+    cursor = _HeldCursor()
+    expired: list[str] = []
+
+    async def orgs(*, ch: Any = None) -> list[str]:
+        return ["a", "b", "c"]
+
+    async def expire(org: str, *, now: datetime, ch: Any = None) -> int:
+        expired.append(org)
+        await asyncio.sleep(0.02)  # past the first pass's deadline
+        return 1
+
+    monkeypatch.setattr(worker, "_DRAFTS_CURSOR", cursor)
+    monkeypatch.setattr(worker.drafts_store, "orgs", orgs)
+    monkeypatch.setattr(worker.drafts, "expire", expire)
+    cut = await worker.expire_drafts(object(), now=NOW, until=time.monotonic() + 0.01)
+    assert (cut, expired, cursor.value) == (1, ["a"], {"after": "a"})
+    rest = await worker.expire_drafts(object(), now=NOW, until=time.monotonic() + 60)
+    assert (rest, expired, cursor.value) == (2, ["a", "b", "c"], {})
+    await worker.expire_drafts(object(), now=NOW, until=time.monotonic() + 0.01)
+    assert expired[-1] == "a"

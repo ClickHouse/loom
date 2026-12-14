@@ -267,6 +267,25 @@ class DocumentLockedError(LoomServerError):
     status_code = 423
 
 
+class DraftLimitError(LoomServerError):
+    """409 — an agent's text write under Agent drafts that would hold one draft too many:
+    20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in
+    the namespace (`reason: namespace_drafts_max`). Nothing was stored: ask the user to
+    review the waiting drafts before writing more."""
+
+    code = "DRAFT_LIMIT"
+    status_code = 409
+
+
+class DraftOutdatedError(LoomServerError):
+    """409 — a person's publish of a document draft that a newer revision overtook, or
+    whose document was deleted, after the draft was made. The draft is now `outdated`:
+    reject it, or ask its author for a new draft."""
+
+    code = "DRAFT_OUTDATED"
+    status_code = 409
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or
@@ -330,7 +349,10 @@ class PreconditionFailedError(LoomServerError):
     `reaffirm` without `successor_key`.
     `knowledge.update_metadata` answers it for `protected: true` on a repository's
     document (`reason: "mirrored_from_repository"`, with `repo` and `repo_path`): it is
-    read-only in Loom already; protect the file in the repository. Any other op that
+    read-only in Loom already; protect the file in the repository.
+    `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
+    a draft already decided the other way, and with `reason: "draft_live"` for a draft
+    whose text the live revision already holds: reject it with a note. Any other op that
     answers it names the precondition in its own description, and the message says which
     one failed."""
 

@@ -400,6 +400,16 @@ module ClickHouse
       CODE = "DIRECTORY_RECONCILING"
     end
 
+    # `DRAFT_LIMIT`: HTTP 409. 409 — an agent's text write under Agent drafts that would hold one draft too many: 20 waiting drafts per author in a namespace (`reason: author_drafts_max`) or 100 in the namespace (`reason…
+    class DraftLimit < Error
+      CODE = "DRAFT_LIMIT"
+    end
+
+    # `DRAFT_OUTDATED`: HTTP 409. 409 — a person's publish of a document draft that a newer revision overtook, or whose document was deleted, after the draft was made.
+    class DraftOutdated < Error
+      CODE = "DRAFT_OUTDATED"
+    end
+
     # `DUPLICATE_FIELD`: Server code
     class DuplicateField < Error
       CODE = "DUPLICATE_FIELD"
@@ -1331,6 +1341,8 @@ module ClickHouse
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
       "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
+      "DRAFT_LIMIT" => DraftLimit,
+      "DRAFT_OUTDATED" => DraftOutdated,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,
       "EMBEDDING_KEY_CONFLICT" => EmbeddingKeyConflict,

@@ -6,9 +6,10 @@ A defect these fail on: an agent token or an MCP call protecting or unprotecting
 document, protection turned on before every replica runs the migration that adds it, a
 repository's document protected in Loom, a removal by someone who neither set it nor
 administers the namespace, a removal refused as theirs when its setter or admin check
-could not be read, a removal answered as an outage because an earlier read failed, a call
-that sends the stored state rewriting the row, a stored change without its audit row, or
-a route whose row drops the protection of the row it replaces."""
+could not be read, a removal answered as an outage because an earlier read failed, a
+refusal that names an erased protector, a call that sends the stored state rewriting the
+row, a stored change without its audit row, or a route whose row drops the protection of
+the row it replaces."""
 
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ from server.core.errors import (
     PreconditionFailedError,
 )
 from server.core.pg_lease import PublicationPending
+from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import document_rules, protection
 from server.knowledge.app import writes as kh
@@ -219,6 +221,15 @@ async def test_a_failed_read_earlier_in_the_request_leaves_the_setter_check_its_
     with pytest.raises(AuthInsufficientError) as refused:
         await _fields(False, _doc(protected_by=OTHER))
     assert refused.value.extra["reason"] == "protection_owner"
+
+
+async def test_a_protection_whose_protector_was_erased_names_only_the_admins(
+    server: dict[str, Any],
+) -> None:
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _fields(False, _doc(protected_by=ERASED))
+    assert refused.value.extra == {"reason": "protection_owner", "can_remove": [f"admins of {NS}"]}
+    assert refused.value.message == "Only an admin of docs can remove this protection; ask them."
 
 
 async def test_the_single_user_removes_any_protection(

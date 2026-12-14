@@ -2528,6 +2528,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("knowledge.grep", true, true, &["namespace", "org"], &[]),
     ("knowledge.covering", true, true, &["namespace", "org"], &[]),
     (
+        "knowledge.draft_decide",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "memory.user_corrections.list",
         true,
         true,
@@ -3592,6 +3599,8 @@ pub enum KnowledgeAddOutputOutcome {
     Deleted,
     #[serde(rename = "updated")]
     Updated,
+    #[serde(rename = "draft")]
+    Draft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3621,6 +3630,32 @@ pub struct MarkRef {
     pub cause: MarkRefCause,
     #[serde(default = "default_mark_ref_parts")]
     pub parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LastDecisionOutState {
+    #[serde(rename = "outdated")]
+    Outdated,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LastDecisionOut {
+    pub draft_id: String,
+    pub state: LastDecisionOutState,
+    #[serde(default = "default_last_decision_out_note")]
+    pub note: String,
+    #[serde(default = "default_last_decision_out_decided_by")]
+    pub decided_by: String,
+    #[serde(default = "default_last_decision_out_decided_at")]
+    pub decided_at: Option<String>,
+    #[serde(default = "default_last_decision_out_published_revision")]
+    pub published_revision: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3745,6 +3780,12 @@ pub struct KnowledgeAddOutput {
     pub marks_open: Vec<MarkRef>,
     #[serde(default = "default_knowledge_add_output_note")]
     pub note: String,
+    #[serde(default = "default_knowledge_add_output_draft_id")]
+    pub draft_id: String,
+    #[serde(default = "default_knowledge_add_output_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_knowledge_add_output_last_decision")]
+    pub last_decision: Option<LastDecisionOut>,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub embedding_model: String,
@@ -3898,6 +3939,18 @@ pub struct KnowledgeAddInput {
         deserialize_with = "present_nullable"
     )]
     pub replaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub change_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_draft_sha256: Option<Option<String>>,
 }
 impl KnowledgeAddInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -3921,6 +3974,8 @@ impl KnowledgeAddInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            change_note: None,
+            expected_draft_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -4017,6 +4072,18 @@ impl KnowledgeAddInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
+        self.change_note = Some(change_note.into());
+        self
+    }
+    pub fn expected_draft_sha256(mut self, expected_draft_sha256: impl Into<String>) -> Self {
+        self.expected_draft_sha256 = Some(Some(expected_draft_sha256.into()));
+        self
+    }
+    pub fn expected_draft_sha256_null(mut self) -> Self {
+        self.expected_draft_sha256 = Some(None);
         self
     }
     pub async fn send(
@@ -4408,6 +4475,61 @@ pub struct ReplacesOut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DraftOutAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DraftOutState {
+    #[serde(rename = "open")]
+    Open,
+    #[serde(rename = "outdated")]
+    Outdated,
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DraftOut {
+    pub draft_id: String,
+    pub namespace: String,
+    pub source_uri: String,
+    pub title: String,
+    pub author: String,
+    pub author_kind: DraftOutAuthorKind,
+    pub session_id: String,
+    pub base_revision: Integer,
+    pub content_sha256: String,
+    #[serde(default = "default_draft_out_change_note")]
+    pub change_note: String,
+    pub state: DraftOutState,
+    #[serde(default = "default_draft_out_note")]
+    pub note: String,
+    #[serde(default = "default_draft_out_decided_by")]
+    pub decided_by: String,
+    #[serde(default = "default_draft_out_decided_channel")]
+    pub decided_channel: String,
+    #[serde(default = "default_draft_out_decided_at")]
+    pub decided_at: Option<String>,
+    #[serde(default = "default_draft_out_published_revision")]
+    pub published_revision: Integer,
+    #[serde(default = "default_draft_out_bytes")]
+    pub bytes: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default = "default_draft_out_content")]
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeGetOutputAsRecorded {
     #[serde(rename = "")]
     Empty,
@@ -4680,6 +4802,16 @@ pub struct KnowledgeGetOutput {
     pub protected_at: Option<String>,
     #[serde(default = "default_knowledge_get_output_protected_prefix")]
     pub protected_prefix: Option<String>,
+    #[serde(default = "default_knowledge_get_output_change_note")]
+    pub change_note: Option<String>,
+    #[serde(default = "default_knowledge_get_output_published_by")]
+    pub published_by: Option<String>,
+    #[serde(default = "default_knowledge_get_output_your_draft")]
+    pub your_draft: Option<DraftOut>,
+    #[serde(default = "default_knowledge_get_output_draft")]
+    pub draft: Option<DraftOut>,
+    #[serde(default = "default_knowledge_get_output_drafts")]
+    pub drafts: Option<Vec<DraftOut>>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -4717,6 +4849,13 @@ impl LineRange {
             end: end.into(),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeGetInputDraft {
+    #[serde(rename = "mine")]
+    Mine,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4765,6 +4904,18 @@ pub struct KnowledgeGetInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub draft: Option<Option<KnowledgeGetInputDraft>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub draft_id: Option<Option<String>>,
 }
 impl KnowledgeGetInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -4777,6 +4928,8 @@ impl KnowledgeGetInput {
             revision: None,
             lines: None,
             include_hidden: None,
+            draft: None,
+            draft_id: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -4817,6 +4970,22 @@ impl KnowledgeGetInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn draft(mut self, draft: KnowledgeGetInputDraft) -> Self {
+        self.draft = Some(Some(draft));
+        self
+    }
+    pub fn draft_null(mut self) -> Self {
+        self.draft = Some(None);
+        self
+    }
+    pub fn draft_id(mut self, draft_id: impl Into<String>) -> Self {
+        self.draft_id = Some(Some(draft_id.into()));
+        self
+    }
+    pub fn draft_id_null(mut self) -> Self {
+        self.draft_id = Some(None);
         self
     }
     pub async fn send(
@@ -32043,6 +32212,8 @@ pub enum KnowledgeBulkEntryOutcomeOutcome {
     Conflict,
     #[serde(rename = "refused")]
     Refused,
+    #[serde(rename = "draft")]
+    Draft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32070,6 +32241,10 @@ pub struct KnowledgeBulkEntryOutcome {
     pub current: Option<DocumentCurrent>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_refused")]
     pub refused: Option<KnowledgeEntryRefusal>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_draft_id")]
+    pub draft_id: String,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_content_sha256")]
+    pub content_sha256: String,
     #[serde(default = "default_knowledge_bulk_entry_outcome_anchor_warnings")]
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_properties_skipped")]
@@ -32159,6 +32334,18 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_nullable"
     )]
     pub replaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub change_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_draft_sha256: Option<Option<String>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -32174,6 +32361,8 @@ impl KnowledgeBulkEntry {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            change_note: None,
+            expected_draft_sha256: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -32230,6 +32419,18 @@ impl KnowledgeBulkEntry {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
+        self.change_note = Some(change_note.into());
+        self
+    }
+    pub fn expected_draft_sha256(mut self, expected_draft_sha256: impl Into<String>) -> Self {
+        self.expected_draft_sha256 = Some(Some(expected_draft_sha256.into()));
+        self
+    }
+    pub fn expected_draft_sha256_null(mut self) -> Self {
+        self.expected_draft_sha256 = Some(None);
         self
     }
 }
@@ -34711,6 +34912,135 @@ impl KnowledgeDeleteInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeDraftDecideOutputOutcome {
+    #[serde(rename = "published")]
+    Published,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeDraftDecideOutput {
+    pub outcome: KnowledgeDraftDecideOutputOutcome,
+    pub revision: Integer,
+    pub draft: DraftOut,
+    #[serde(default = "default_knowledge_draft_decide_output_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_draft_decide_output_outdated_drafts")]
+    pub outdated_drafts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeDraftDecideInputDecision {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "reject")]
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeDraftDecideInputClientChannel {
+    #[serde(rename = "dashboard")]
+    Dashboard,
+    #[serde(rename = "cli")]
+    Cli,
+    #[serde(rename = "cli_unattended")]
+    CliUnattended,
+    #[serde(rename = "http")]
+    Http,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeDraftDecideInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub source_uri: String,
+    pub draft_id: String,
+    pub decision: KnowledgeDraftDecideInputDecision,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub approved_sha256: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client_channel: Option<KnowledgeDraftDecideInputClientChannel>,
+}
+impl KnowledgeDraftDecideInput {
+    pub fn new(
+        source_uri: impl Into<String>,
+        draft_id: impl Into<String>,
+        decision: KnowledgeDraftDecideInputDecision,
+    ) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            source_uri: source_uri.into(),
+            draft_id: draft_id.into(),
+            decision,
+            approved_sha256: None,
+            note: None,
+            client_channel: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn approved_sha256(mut self, approved_sha256: impl Into<String>) -> Self {
+        self.approved_sha256 = Some(approved_sha256.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub fn client_channel(
+        mut self,
+        client_channel: KnowledgeDraftDecideInputClientChannel,
+    ) -> Self {
+        self.client_channel = Some(client_channel);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeDraftDecideOutput>, crate::CallFailure> {
+        client.call("knowledge.draft_decide", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeFormat {
@@ -36647,6 +36977,8 @@ pub struct KnowledgeListOutput {
     pub prefixes: Vec<DirectoryPrefix>,
     #[serde(default = "default_knowledge_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_knowledge_list_output_drafts")]
+    pub drafts: Vec<DraftOut>,
     #[serde(default = "default_knowledge_list_output_checked")]
     pub checked: Vec<CheckStateOut>,
     #[serde(default = "default_knowledge_list_output_mine_note")]
@@ -36781,6 +37113,18 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub has_open_draft: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub my_drafts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub stale: Option<bool>,
     #[serde(
         default,
@@ -36832,6 +37176,8 @@ impl KnowledgeListInput {
             cursor: None,
             delimiter: None,
             fields: None,
+            has_open_draft: None,
+            my_drafts: None,
             stale: None,
             repo: None,
             mine: None,
@@ -36928,6 +37274,14 @@ impl KnowledgeListInput {
     }
     pub fn fields_null(mut self) -> Self {
         self.fields = Some(None);
+        self
+    }
+    pub fn has_open_draft(mut self, has_open_draft: bool) -> Self {
+        self.has_open_draft = Some(has_open_draft);
+        self
+    }
+    pub fn my_drafts(mut self, my_drafts: bool) -> Self {
+        self.my_drafts = Some(my_drafts);
         self
     }
     pub fn stale(mut self, stale: bool) -> Self {
@@ -45622,6 +45976,8 @@ pub enum KnowledgeUpsertOutputOutcome {
     Deleted,
     #[serde(rename = "updated")]
     Updated,
+    #[serde(rename = "draft")]
+    Draft,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45643,6 +45999,12 @@ pub struct KnowledgeUpsertOutput {
     pub marks_open: Vec<MarkRef>,
     #[serde(default = "default_knowledge_upsert_output_note")]
     pub note: String,
+    #[serde(default = "default_knowledge_upsert_output_draft_id")]
+    pub draft_id: String,
+    #[serde(default = "default_knowledge_upsert_output_content_sha256")]
+    pub content_sha256: String,
+    #[serde(default = "default_knowledge_upsert_output_last_decision")]
+    pub last_decision: Option<LastDecisionOut>,
     pub doc_id: String,
     pub chunks_created: Integer,
     pub chunks_superseded: Integer,
@@ -45771,6 +46133,18 @@ pub struct KnowledgeUpsertInput {
         deserialize_with = "present_nullable"
     )]
     pub replaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub change_note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expected_draft_sha256: Option<Option<String>>,
 }
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -45794,6 +46168,8 @@ impl KnowledgeUpsertInput {
             expected_revision: None,
             derived_from: None,
             replaces: None,
+            change_note: None,
+            expected_draft_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -45890,6 +46266,18 @@ impl KnowledgeUpsertInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn change_note(mut self, change_note: impl Into<String>) -> Self {
+        self.change_note = Some(change_note.into());
+        self
+    }
+    pub fn expected_draft_sha256(mut self, expected_draft_sha256: impl Into<String>) -> Self {
+        self.expected_draft_sha256 = Some(Some(expected_draft_sha256.into()));
+        self
+    }
+    pub fn expected_draft_sha256_null(mut self) -> Self {
+        self.expected_draft_sha256 = Some(None);
         self
     }
     pub async fn send(
@@ -67565,6 +67953,15 @@ pub struct ProtectedPrefixOut {
     pub set_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DocumentRulesOutDocumentReview {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "agent_drafts")]
+    AgentDrafts,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DocumentRulesOut {
@@ -67583,6 +67980,12 @@ pub struct DocumentRulesOut {
     pub auto_anchors_set_at: Option<String>,
     #[serde(default = "default_document_rules_out_protected_prefixes")]
     pub protected_prefixes: Vec<ProtectedPrefixOut>,
+    #[serde(default = "default_document_rules_out_document_review")]
+    pub document_review: DocumentRulesOutDocumentReview,
+    #[serde(default = "default_document_rules_out_review_set_by")]
+    pub review_set_by: String,
+    #[serde(default = "default_document_rules_out_review_set_at")]
+    pub review_set_at: Option<String>,
     #[serde(default = "default_document_rules_out_updated_by")]
     pub updated_by: String,
     #[serde(default = "default_document_rules_out_updated_at")]
@@ -69414,6 +69817,15 @@ pub enum NamespaceRegisterInputCapturedConflictPolicy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum NamespaceRegisterInputDocumentReview {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "agent_drafts")]
+    AgentDrafts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NamespaceRegisterInputProposalPolicyMode {
     #[serde(rename = "manual")]
     Manual,
@@ -69725,6 +70137,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub document_review: Option<Option<NamespaceRegisterInputDocumentReview>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub proposal_policy: Option<Option<NamespaceRegisterInputProposalPolicy>>,
     #[serde(
         default,
@@ -69783,6 +70201,7 @@ impl NamespaceRegisterInput {
             document_repo: None,
             document_auto_anchors: None,
             protected_prefixes: None,
+            document_review: None,
             proposal_policy: None,
             code_change_policy: None,
             curator_mode: None,
@@ -70046,6 +70465,17 @@ impl NamespaceRegisterInput {
     }
     pub fn protected_prefixes_null(mut self) -> Self {
         self.protected_prefixes = Some(None);
+        self
+    }
+    pub fn document_review(
+        mut self,
+        document_review: NamespaceRegisterInputDocumentReview,
+    ) -> Self {
+        self.document_review = Some(Some(document_review));
+        self
+    }
+    pub fn document_review_null(mut self) -> Self {
+        self.document_review = Some(None);
         self
     }
     pub fn proposal_policy(
@@ -89122,6 +89552,27 @@ fn default_knowledge_add_output_marks_open() -> Vec<MarkRef> {
 fn default_knowledge_add_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_add_output_draft_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_add_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_last_decision_out_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_last_decision_out_decided_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_last_decision_out_decided_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_last_decision_out_published_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_add_output_last_decision() -> Option<LastDecisionOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_add_output_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -89396,6 +89847,45 @@ fn default_knowledge_get_output_protected_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_protected_prefix() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_change_note() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_published_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_out_change_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_out_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_out_decided_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_out_decided_channel() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_draft_out_decided_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_draft_out_published_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_out_bytes() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_draft_out_content() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_your_draft() -> Option<DraftOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_draft() -> Option<DraftOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_drafts() -> Option<Vec<DraftOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
@@ -94050,6 +94540,12 @@ fn default_knowledge_entry_refusal_declared() -> String {
 fn default_knowledge_bulk_entry_outcome_refused() -> Option<KnowledgeEntryRefusal> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_draft_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -94549,6 +95045,12 @@ fn default_knowledge_delete_output_marks_cleared() -> Vec<MarkRef> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_delete_output_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_draft_decide_output_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_draft_decide_output_outdated_drafts() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_format_extensions() -> Vec<String> {
@@ -95088,6 +95590,9 @@ fn default_knowledge_list_output_prefixes() -> Vec<DirectoryPrefix> {
 }
 fn default_knowledge_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_list_output_drafts() -> Vec<DraftOut> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_list_output_checked() -> Vec<CheckStateOut> {
     serde_json::from_str("[]").expect("schema default")
@@ -96404,6 +96909,15 @@ fn default_knowledge_upsert_output_marks_open() -> Vec<MarkRef> {
 }
 fn default_knowledge_upsert_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_draft_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_content_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_upsert_output_last_decision() -> Option<LastDecisionOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_upsert_output_duplicate_of_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -99786,6 +100300,15 @@ fn default_document_rules_out_auto_anchors_set_at() -> Option<String> {
 }
 fn default_document_rules_out_protected_prefixes() -> Vec<ProtectedPrefixOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_document_rules_out_document_review() -> DocumentRulesOutDocumentReview {
+    serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_document_rules_out_review_set_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_review_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_document_rules_out_updated_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

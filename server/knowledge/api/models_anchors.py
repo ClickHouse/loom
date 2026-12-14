@@ -120,9 +120,61 @@ class DocumentRulesOut(BaseModel):
     auto_anchors_set_at: datetime | None = None
     # The prefixes under which an agent's document act is refused (FR-48).
     protected_prefixes: list[ProtectedPrefixOut] = []
+    # Whether agents' text writes to the published documents here are held as drafts for
+    # a person: 'off' or 'agent_drafts'.
+    document_review: Literal["off", "agent_drafts"] = "off"
+    # Who last set `document_review`, and when (UTC).
+    review_set_by: str = ""
+    review_set_at: datetime | None = None
     # Who last changed the rules, and when (UTC).
     updated_by: str = ""
     updated_at: datetime | None = None
+
+
+class DraftOut(BaseModel):
+    """A draft of a document: an agent's edit held for a person under Agent drafts."""
+
+    draft_id: str
+    namespace: str
+    source_uri: str
+    title: str
+    # Who wrote the draft: `process:...` an agent, `human:...` a person.
+    author: str
+    author_kind: Literal["person", "agent"]
+    session_id: str
+    # The revision the draft builds on; 0 for a document no write numbered.
+    base_revision: int
+    # Send as approved_sha256 to publish it, or as expected_draft_sha256 to build on it.
+    content_sha256: str
+    change_note: str = ""
+    # open: waiting for review; outdated: a newer revision was published (or the document
+    # deleted) after it was made; published; rejected.
+    state: Literal["open", "outdated", "published", "rejected"]
+    # The decision note, or what outdated the draft ("revision 7 was published").
+    note: str = ""
+    decided_by: str = ""
+    decided_channel: str = ""
+    decided_at: datetime | None = None
+    # The revision publishing the draft made; 0 until then.
+    published_revision: int = 0
+    # The size of the draft's text in bytes.
+    bytes: int = 0
+    created_at: datetime
+    updated_at: datetime
+    # The draft's text: only with knowledge.get `draft_id`, or `draft: "mine"`.
+    content: str | None = None
+
+
+class LastDecisionOut(BaseModel):
+    """What became of your last draft of this document in the last 30 days."""
+
+    draft_id: str
+    state: Literal["outdated", "published", "rejected"]
+    # The decision note, or what outdated the draft.
+    note: str = ""
+    decided_by: str = ""
+    decided_at: datetime | None = None
+    published_revision: int = 0
 
 
 class PlaceOut(BaseModel):

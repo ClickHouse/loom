@@ -1,6 +1,6 @@
 """The review half of a namespace's document rules, as `loom.document_rules` stores it:
-its protected prefixes, each with the person who set it and when. Pure: the rules
-module of the app reads and writes the row."""
+its protected prefixes, each with the person who set it and when, and whether Agent drafts
+holds there. Pure: the rules module of the app reads and writes the row."""
 
 from __future__ import annotations
 
@@ -20,10 +20,13 @@ class StoredPrefix(TypedDict):
     set_at: datetime
 
 
-def review_rules_of(stored: Iterable[StoredPrefix]) -> ReviewRules:
-    """The review rules a rules row's `protected_prefixes` hold."""
+def review_rules_of(stored: Iterable[StoredPrefix], document_review: str = "off") -> ReviewRules:
+    """The review rules a rules row's `protected_prefixes` and `document_review` hold."""
     return ReviewRules(
-        tuple(ProtectedPrefix(p["prefix"], p["set_by"], p["set_at"]) for p in stored)
+        document_review=document_review,
+        protected_prefixes=tuple(
+            ProtectedPrefix(p["prefix"], p["set_by"], p["set_at"]) for p in stored
+        ),
     )
 
 

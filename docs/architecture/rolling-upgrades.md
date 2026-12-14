@@ -5665,6 +5665,28 @@ full stop covers it.
      already removed. A rollback leaves the table, which N-1 ignores, and the names N
      stored as written, which N-1 reads through the identity as N does.
 
+291. **Agent drafts and the change note** (`loom.document_rules.document_review`,
+     `review_set_by`, `review_set_at` and `review_channel`;
+     `loom.documents.change_note` and `published_by`; `loom.document_drafts`; migrations
+     `241_document_review_policy.sql` and `242_document_drafts.sql`): turning Agent
+     drafts on is gated. N's `namespace.register` `document_review: "agent_drafts"`
+     answers 503 `rollout_incomplete` until every live replica runs migration 241
+     (`machines.fleet_at`), since N-1 publishes an agent's write; turning it off is not
+     gated. N-1 names `document_review`, `change_note`, `expected_draft_sha256`, the
+     `knowledge.get` `draft` and `draft_id` and the `knowledge.list` `has_open_draft`
+     and `my_drafts` in `ignored_args` and drops a bulk entry's; `APPLIED_FIELDS` names
+     them, so the SDKs raise `NotAppliedError`. `knowledge.draft_decide` is unknown to
+     N-1 (404). N-1 writes no drafts effect: the drafts a revision it publishes
+     overtakes read `outdated` everywhere, since every reader derives a draft's state
+     from the live head, and the next claimed act on the document stores it. A text
+     write by N-1 carries the previous revision's `change_note` and `published_by`
+     through `rmt_carry` until N's next text write. N's write answers carry `draft_id`,
+     `content_sha256` and `last_decision`, its `knowledge.get` `your_draft`, `draft`,
+     `drafts`, `change_note` and `published_by`, its `knowledge.list` `drafts`; N-1
+     serves none of them. A rollback leaves the drafts stored and serves none of them,
+     and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
+     before rolling back ([upgrades](../operations/upgrades.md)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

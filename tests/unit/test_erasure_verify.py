@@ -233,6 +233,8 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
         # the links of the user's documents and those naming them
         "loom.document_links",
         "loom.document_link_targets",
+        # the drafts the user wrote, decided or authorized
+        "loom.document_drafts",
     } <= set(out)
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
