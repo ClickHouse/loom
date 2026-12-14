@@ -2209,6 +2209,13 @@ The task inbox workers and what run.complete does to a run's rows.
 | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` | `'keep' \| 'demote' \| 'expire'` | `'keep'` |  | What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything a run wrote when the server closes it: an MCP session's implicit run, and a run closed as idle. |
 | `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` | `int` | `7` |  | Days until expiry for `memory_run_complete_retain = expire`. |
 
+### Run coordination
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_RUN_STUCK_IDLE_SECONDS` | `int` | `1800` | live | Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off. |
+| `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run. |
+
 ## Tracker
 
 The tracker plane: records, duplicate checks, bisect.

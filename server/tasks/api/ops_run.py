@@ -14,6 +14,8 @@ from server.tasks.api.models_run import (
     RunGradeOutput,
     RunListInput,
     RunListOutput,
+    RunProgressInput,
+    RunProgressOutput,
     RunRelianceInput,
     RunRelianceOutput,
     RunRetractCreditInput,
@@ -28,6 +30,7 @@ from server.tasks.app.run import (
     handle_run_reliance,
     handle_run_retract_credit,
 )
+from server.tasks.app.run_progress import handle_run_progress
 
 run_begin = Operation(
     name="run.begin",
@@ -51,6 +54,20 @@ run_complete = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=True,
+)
+
+run_progress = Operation(
+    name="run.progress",
+    maturity="experimental",
+    # Hooks send the reply's first sentence and the commands they chose, as run.begin does.
+    session_content=True,
+    input_model=RunProgressInput,
+    output_model=RunProgressOutput,
+    handler=handle_run_progress,
+    # Omitted fields keep; a replay writes the same values.
+    idempotent=True,
+    required_role=Role.WRITER,
+    audit=False,
 )
 
 run_get = Operation(
@@ -111,6 +128,7 @@ run_retract_credit = Operation(
 OPERATIONS: list[Operation] = [
     run_begin,
     run_complete,
+    run_progress,
     run_get,
     run_reliance,
     run_list,

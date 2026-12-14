@@ -38,6 +38,8 @@ class _FakeCH:
 
     async def query_one(self, sql, params=None):
         self.calls.append(("one", sql, params or {}))
+        if "FROM loom.run_state" in sql:
+            return None  # the scripts hold run rows; no run has live state
         return self.one.pop(0) if self.one else None
 
     async def query_all(self, sql, params=None):
@@ -142,7 +144,8 @@ def test_begin_with_the_run_sentinel_gets_a_server_made_id(env) -> None:
     )
     assert len(out.run_id) == 32 and out.run_id != "-"
     assert fake.inserted[0][1][0]["run_id"] == out.run_id
-    assert fake.calls == []  # nothing claimed, no prior row read
+    # Nothing claimed, no prior run row read, and a new run reads no live state.
+    assert fake.calls == []
 
 
 def test_the_begin_hint_names_the_run_on_writes_and_the_header_on_reads(env) -> None:
@@ -860,6 +863,21 @@ def test_a_failed_decision_read_answers_none_and_says_so(env, monkeypatch) -> No
     out = _get_with(env, _run_row(summary='{"done":"x","dropped":[]}'), cost=0.0)
     assert out.found and out.decisions == [] and out.summary is not None
     assert noted == [("run_get", "decisions_failed")]
+
+
+def test_a_failed_live_state_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> None:
+        raise RuntimeError("run_state unreadable")
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert out.found and out.state is None and out.own is False
+    assert noted == [("run_get", "state_failed")]
 
 
 def test_get_missing_run(env) -> None:

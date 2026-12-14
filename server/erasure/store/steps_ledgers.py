@@ -1243,6 +1243,40 @@ async def _delete_run_claims(
     )
 
 
+# What Loom keeps about runs beside their run row. Each row carries the run's identity
+# tuple and its person in `actor`; a plugin run's `user_id` is '-', so the `actor` arm of
+# `CODE_CALLER` is what finds a person's rows.
+_RUN_LEDGER_TABLES = ("loom.run_state",)
+
+
+async def delete_run_ledger_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await _delete_many(_RUN_LEDGER_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_run_ledger_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The rows of the user's runs: those filed under the user id and those whose person
+    is one of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+
+
+async def delete_run_ledger_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The rows of one session's runs."""
+    return await _delete_many(
+        _RUN_LEDGER_TABLES,
+        org,
+        session_pred("session_id"),
+        {"ns": namespace, "sid": session_id},
+        ch,
+    )
+
+
 async def delete_agent_runs_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

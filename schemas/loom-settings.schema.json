@@ -7448,6 +7448,20 @@
           "type": "integer",
           "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
         },
+        "run_stuck_fail_streak": {
+          "default": 3,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run."
+        },
+        "run_stuck_idle_seconds": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off."
+        },
         "runtime_dir": {
           "default": "",
           "type": "string",

@@ -1,0 +1,295 @@
+# Run coordination
+
+A run's live state is what its client reports while the run works: the repository,
+branch and head it works on, whether a turn is open, a prompt waiting on the person,
+what it is doing and when it last did anything. `loom.run_state` holds it, one row a run
+begun with `run.begin`. Readers of the run's namespace read it with `run.get`, which
+computes a state label from it, and nothing outside the namespace reads it. This page
+describes the table, the version rule every write follows, how a call names its run,
+how the state is computed, the erasure of the rows and how two builds serve the table
+side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state).
+
+## Tables
+
+| Table            | Holds                                                                                               | Key                        | Why this key                                                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run_state` | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing | `(org, namespace, run_id)` | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix |
+
+The table is a `ReplacingMergeTree(version)` (`schemas/migrations/233_run_state.sql`).
+It has no partition: a partition on a time column would split the versions of one run,
+whose `updated_at` moves with every report. Its granules hold 256 rows, not 8192: every
+report and every begin reads one run by its whole key under `FINAL`, which reads one
+granule of each part. Over 100,000 rows in five parts, a point read read 1,487 rows and
+59 KB at 256 against 54,894 rows and 2.25 MB at 8192
+(`bench/run_coordination_seed.py --point-reads`). Rows expire 30 days after their last write,
+and no read relies on the expiry: a read of one run is a point read by its key, takes the
+run's status from its run row, and leaves to `state_of` how recent its reports are. A bloom
+index on `repo_id` lets a read across namespaces find the runs of one repository under
+`FINAL`. Engine, TTL and erasure are listed with the other run tables in
+[storage layout](storage-layout.md#runs-tasks-and-leases).
+
+`repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
+`server/code/domain/index/remote.py`), the id the coding plugins compute from the
+`origin` remote. It exists whether or not the repository is in the code index; a run
+that names only `owner/name` or a code namespace gets the id the code registry holds for
+it (`server/tasks/app/repo_ref.py`, `resolve`), and a known id gets the registry's
+`owner/name`. Both come only from a repository whose trunk code namespace the writer may
+read (`readable_repo_namespace` in `server/code/app/repo_scope.py`): any other answers as
+one the registry does not hold, so a reference never confirms that a restricted
+repository exists or names its owner.
+
+Small enumerations (`status`, `presence`, `waiting`) are `LowCardinality(String)` checked
+by the wire models, not `Enum8`: a later value needs no `ALTER`, and a reader maps a
+stored value it does not know to its safe default, `''` for `waiting` and `off` for
+`presence` (`known_waiting` and `known_presence` in `server/tasks/domain/run_states.py`).
+`client` is `LowCardinality(String)` too, and free-form: the begin's `environment`, else
+its `consumer`, cut to 64 characters.
+
+## Live state
+
+Three writers write the row, each a whole row with every column:
+
+- `run.begin` (`write_begin_state` in `server/tasks/app/run_progress.py`), concurrently
+  with the run row's insert. It carries the reported fields of the stored row, so a
+  retried begin does not reset a live run, and the first begin's principal stays the
+  run's `actor`. Another writer whose begin reaches the run (a run filed under no user is
+  any writer's to re-open) opens it again but sets none of its state: the repository,
+  branch, commits, task, client and `presence` stay as the run's person left them, as a
+  report from that writer would be refused. A begin that opens a new run row reads no
+  state row: none belongs to it, and its clock version stands above any row an erased
+  run left behind. A failed write fails the begin: the begin is idempotent and its
+  clients send it again, while a begin that answered success without the row would leave
+  the run without its repository and presence choice for its whole life. A begin that
+  sends no `presence` keeps the stored choice, so a retry never turns presence on, and a
+  run no begin chose for stores `off`: a client that never asked its person, such as a
+  coding-agent plugin without the presence notice, publishes nothing. The Python SDK's
+  `RunClient.begin` and `RunScope` send `on` unless told otherwise. A begin sets the
+  repository only while the run has no repository id, as a report does: a reference
+  that resolves to less, such as an `owner/name` while the code registry cannot be
+  read, never erases a known one.
+- `run.progress` (`handle_run_progress`): the reported fields over the stored row
+  (`merge_progress` in `server/tasks/domain/run_states.py`), accepted on an active run
+  from the run's own person in any of their spellings, or from any writer for a service
+  run (`state_writer_ok`).
+- The close (`write_close_state`), called by `run.complete` and by the idle close of
+  `server/tasks/app/run.py` (`_complete`): the closed status, no open turn and no wait.
+  The idle close leaves a row written inside the idle window it judged the run in: a
+  begin or a report that landed after the sweep read the run row keeps the run's state
+  open. A failed write is noted (`run_state: close_unwritten`) and the close stands: by
+  then the close has credited the run's usage, which a retry would count again, and
+  every reader takes the status from the run row.
+
+An MCP session's run and a curator's (`is_reserved_run_id` in
+`server/tasks/domain/session_runs.py`) get no row.
+
+A begin or a report that names a Loom task id (a UUID) also stores the task's inbox in
+`task_inbox` when the writer may read the task (`task_inbox_of`), so a later read of the
+task is a read by its whole key `(org, inbox, task_id)`. A begin or a report reads the
+task only when the run's `task_id` changes, never on a retry or a poll. A begin reads
+it, and resolves a repository the run does not have yet, concurrently, after the stored
+row and outside its sequential scope; a begin that opens a new run row reads no stored
+row, so it starts them at once. Any other `task_id` stores `''`.
+
+Free text is cleaned before it is stored: `clean` in `server/tasks/domain/run_text.py`
+drops control characters, replaces every credential-shaped span with `[redacted]`
+(`mask_high` in `server/memory/domain/sensitivity.py`) and then cuts to the field's
+limit, so a cut never leaves half a credential. `masked` in `server/tasks/app/run_text.py`
+then stores a text (`doing`, `last_action`) that a blacklist pattern of the namespace
+matches as `''`, counts the hit and names the field in the answer's `skipped`. The names a
+run reports (`branch`, `task_id`, and the `owner/name` a repository reference spells) go
+through `clean` alone: an emptied branch or task would leave a run nobody can place. The
+run row's own texts go through `masked_texts`, which stores them as `masked` does and
+names nothing: each requirement's text a `run.begin` sends, the `done` and `dropped`
+texts of a `run.complete` summary, and the items a session brief adds to the summary
+(`_begin_texts`, `_close_summary` and `fill_summary_from_brief` in
+`server/tasks/app/run.py`); a `dropped` item so emptied is left out.
+
+### The version rule
+
+Every write reads the row it builds on under `own_write_reads()` (`server/core/ch.py`)
+and inserts with an explicit version (`insert_state` in
+`server/tasks/store/run_state.py` refuses a row without one, since the column's default
+is ClickHouse's own clock). A begin that opens a new run row has no row to build on and
+reads none:
+
+| Writer                              | Version                                                 |
+| ----------------------------------- | ------------------------------------------------------- |
+| `run.begin`                         | `max(clock_ns, stored.version + 2 + MAX_SIGNAL_GAP)`    |
+| `run.complete`                      | `max(clock_ns, stored.version + 2 + MAX_SIGNAL_GAP)`    |
+| the idle close                      | `stored.version + 1`, from the `run_state` row it read  |
+| `run.progress`                      | `stored.version + 1 + gap`, the gap `<= MAX_SIGNAL_GAP` |
+| `run.progress` on a run with no row | `1`, over a seeded row at 0 with no signal              |
+
+A read that a write is based on must be sequentially consistent: a plain read after a
+write can land on a replica that has not fetched the newest part, and a version computed
+from the older row is not above the stored one, so `FINAL` would drop the write without
+an error. The scope costs two Keeper transactions a point read on a replicated table
+(`ProfileEvents['ZooKeeperTransactions']` of the statement in `system.query_log`), so a
+report makes four.
+
+`run.progress` draws a rate-limit bucket of its own (`run.progress` in
+`server/core/ratelimit.py`): by default 50 reports a second for a namespace and 150 for
+an org, so reports never spend the `default` bucket a run's begin and close draw from.
+A report costs ClickHouse about 16 ms of CPU, 15 of them the two `FINAL` point reads
+(8 ms the live state's, 7 the run row's). On one 32-core host running ClickHouse with every
+table replicated and its own Keeper, the server and the load, 250 reports a second
+answered at p99 361 ms. At 500 a second ClickHouse took about 18 of the cores, its
+statements slowed from p50 17 ms to 72 ms, and the server answered 503 `OVERLOADED` as its
+connection pool ran out (`bench/run_coordination_seed.py --progress-rate`): that rate needs
+ClickHouse CPU beyond such a host, which a second server on it does not add.
+
+A begin or a client's close takes one version above the most a report computed from the
+row it read, or from an older one, can take (`lifecycle_version` in
+`server/tasks/domain/run_states.py`), so under `FINAL` the lifecycle row stands whatever
+the insert order: a late report cannot open a closed run again or close an open one. The
+clock alone would not give this: a re-begin carries the run's stored `signal_seq`, so
+the first report after a re-begin of a run idle for a week moves its version the week's
+gap, about 0.6 seconds of the nanosecond clock, past the begin's, and a close within that
+time would sit below the report. Lifecycle writes more than the cap apart, about 2.6
+seconds, take the clock.
+
+`turn_open` and `waiting` follow the client's `signal_seq`, not the arrival order. The
+client stamps each turn or wait change with a number that grows within the run
+(milliseconds since the epoch); a value with an older `signal_seq` than the stored one is
+not applied, and the stored `signal_seq` is the larger of the two. The gap
+(`signal_gap`) is the growth of the stored `signal_seq`, capped at 30 days, the table's
+TTL: two reports computed from the same row then take different versions, and the newer
+signal wins under `FINAL`. The last tool of a turn and the turn's end race this way: the
+tool's report stamped 99 and the reply's stamped 100 leave the turn closed in either
+order, also when the session resumes after a night idle. Two reports whose signals are
+both 30 days or more past the stored one both take the cap and tie. The cap also bounds
+how far a report reaches past the row it read, which a begin or a client's close stands
+above. Two reports with the same signal, or none, tie as well: the one inserted last
+stands and the other's fields are lost. A client that stamps each turn or wait value
+with a new signal, as the Python SDK's run scope does, loses only a `doing` or
+`last_action` that way and sends it again with the next report; a turn or wait value
+sent without a signal applies in arrival order.
+
+Before the run's first signal is stored there is no stored `signal_seq` to grow from, so
+the gap is 0: two reports computed from that row take one version, and the one inserted
+last stands whatever its signal, its turn and wait values with it. A client therefore
+sends its first turn or wait report alone and sends the next once it has answered. The
+Python SDK's run scope does: `RunScope.progress` waits for the report the scope sent on
+entry while that report is in flight.
+
+### Status comes from the run row
+
+`run_state.status` is copied from the `agent_runs` row the writer read, and every read
+takes the status of the run row, never the copy: a build that predates the table closes
+runs without writing it. A run row with no live-state row (begun by such a build, or
+before the migration) gets one from its first `run.progress`
+(`_seed` in `server/tasks/app/run_progress.py`): `presence` `off`, since the run's client
+never chose, the run's `environment` as its client, and the caller's principal as its
+`actor`, since the run row holds none. The first writer of the namespace that reports
+the run's state owns it from then on. The seeded row starts at version 0 with no
+signal, since the run row read carries neither, so the report writes it at 1 (the gap is
+0 before a run's first signal): any begin or close takes the clock and stands above it.
+
+## How a call names its run
+
+`run.progress` acts on the run its `run_id` names in the call's namespace (`resolve_run`
+in `server/tasks/app/run_resolve.py`). A `run_id` of `-` or blank is refused (422): the
+`X-Loom-Run-Id` header labels a call's ledger rows and never names the run a report
+writes. The run row is read with sequential consistency, so a run begun a moment ago on
+another replica is found, and the live-state row is read beside it under the same scope.
+
+A run id is an address, and every run the caller cannot reach answers 404 with one
+message, never 403, so an answer never confirms that such a run exists:
+
+- no run of that id in the call's namespace (the transport admitted the caller there as
+  a writer, so a run of another namespace is one of these);
+- a run outside a narrowed token's read scope (`_run_in_scope` in
+  `server/tasks/app/run.py`);
+- an MCP session's run or a curator's (`is_reserved_run_id`), which the server opens
+  and which has no live state; their ids are refused before any read
+  (`refuse_reserved`).
+
+## States
+
+`state_of` in `server/tasks/domain/run_states.py` computes the label, its reason and
+since when, at read time; it is never stored. The first rule that holds wins:
+
+| Rule                                                                               | State, reason                       | Since                                    |
+| ---------------------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------- |
+| the run row is `completed`, `failed` or `cancelled`                                | that status, twice                  | the close                                |
+| the run has an open question                                                       | `waiting_on_person`, `question`     | the oldest open question                 |
+| the run's task is blocked on a person                                              | `waiting_on_person`, `task_blocked` | when it was blocked                      |
+| `waiting` is `permission` or `asked_in_session`                                    | `waiting_on_person`, that wait      | when the wait started                    |
+| the run never reported (`live_signal_at` null)                                     | `unknown`, `no_live_signal`         | the run's start                          |
+| one check's latest `settings.run_stuck_fail_streak` results failed                 | `stuck`, `repeated_failure`         | that streak's first failure              |
+| `turn_open` is false                                                               | `waiting_on_person`, `turn_ended`   | the turn's end                           |
+| `turn_open` is true and nothing was reported for `settings.run_stuck_idle_seconds` | `stuck`, `idle`                     | when that window passed                  |
+| otherwise                                                                          | `working`, `''`                     | the last turn change or the first report |
+
+`run.get` (`state_view`) passes no check summaries and no waits, so the question, blocked
+task and failing-check rules never match there. A null `turn_open` (a client that cannot
+tell when a turn ends) never reads `turn_ended` or `idle`, and a run that never reported
+reads `unknown` however old it is, never `stuck`. Either setting at 0 turns its rule off.
+The flag is advisory: Loom never stops, reassigns or messages a run.
+
+## Erasure
+
+The rows carry the run's identity tuple, copied from its `agent_runs` row, and the run's
+person in `actor`. The step `run_ledger.delete` (`server/erasure/store/steps_ledgers.py`,
+over `_RUN_LEDGER_TABLES`) deletes them in each scope:
+
+- **Namespace:** every row of the namespace.
+- **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
+  user id or whose `actor` is one of the user's spellings. A coding plugin's run carries
+  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicate
+  `RUN_STATE_CALLER_UP_TO` bounds it by `updated_at`, so a person who keeps running
+  agents still passes the residue census.
+- **Session:** the rows of the session (`SESSION_TABLES` in
+  `server/erasure/domain/scopes.py`).
+
+The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
+`server/erasure/store/mutations.py`): a person's rows sit among every other run's.
+
+## Rolling upgrades
+
+- [A run's live state is written by N only](rolling-upgrades.md#the-rules)
+
+## Invariants
+
+- A run's free text (`doing`, `last_action`) is read only by readers of the run's
+  namespace, through `run.get`.
+- A run in a namespace the caller cannot read, outside a narrowed token's scope, or
+  opened by the server itself answers as missing (404), never 403.
+- Every `run_state` write reads the row it builds on under `own_write_reads()` and takes
+  its version by the version rule; no write takes the column's default.
+- No run coordination statement reads `loom.agent_events`.
+- Every read of `loom.run_state` filters a sort-key prefix under `FINAL` and carries a
+  `LIMIT`; a list of `(namespace, run_id)` pairs is bound a slice at a time
+  (`query_all_sliced` in `server/core/repo_base.py`).
+- Every free-text field (`doing`, `last_action`, a requirement's text, a summary's texts)
+  is bounded on the wire, masked on the server and checked against the namespace's
+  blacklist; every name a run reports (`branch`, `task_id`, a repository's `owner/name`)
+  is bounded and masked.
+- A repository reference resolves through the code registry only for a repository the
+  writer may read.
+
+## Source entry points
+
+- `schemas/migrations/233_run_state.sql` — the table.
+- `server/tasks/store/run_state.py` — `fetch_state`, `states_of`, `insert_state`.
+- `server/tasks/domain/run_states.py` — `state_of`, `merge_progress`, `signal_gap`,
+  `state_writer_ok`.
+- `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
+  `write_close_state`, `state_view`, `task_inbox_of`.
+- `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on.
+- `server/tasks/domain/repo_ref.py`, `server/tasks/app/repo_ref.py` — the repository
+  reference.
+- `server/tasks/domain/run_text.py`, `server/tasks/app/run_text.py` — `clean`, `masked`,
+  `masked_texts`.
+- `server/erasure/store/steps_ledgers.py` — `delete_run_ledger_by_namespace`,
+  `delete_run_ledger_by_user`, `delete_run_ledger_by_session`.
+
+## Related
+
+- [Runs](../features/runs.md) — the run ledger from the caller's side, and its
+  [live state](../features/runs.md#live-state).
+- [Tasks and decisions](../features/tasks-and-decisions.md)
+- [Storage layout](storage-layout.md#runs-tasks-and-leases)
+- [Rolling upgrades](rolling-upgrades.md)
+- [Security](security.md)

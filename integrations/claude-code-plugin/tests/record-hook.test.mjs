@@ -2011,7 +2011,7 @@ test("an off-record with rest tells the model it took effect, and sends only the
   }
 });
 
-test("an off-record whose switch could not be written sends nothing typed after it", {
+test("an off-record whose switch could not be written blocks the prompt typed after it", {
   skip: process.platform === "win32" || process.getuid?.() === 0,
 }, async () => {
   const box = sandbox();
@@ -2029,16 +2029,10 @@ test("an off-record whose switch could not be written sends nothing typed after 
       payload("UserPromptSubmit", box, { prompt: "loom: off-record\nOFF-SECRET is in config.py" }),
     );
     assert.equal(r.code, 0, r.stderr);
-    const double = confirmationText("T-DOUBLE");
-    const answer = JSON.parse(r.stdout);
-    assert.equal(answer.systemMessage, double);
-    assert.equal(answer.hookSpecificOutput.additionalContext, double, "no lookup ran");
+    // The session reads on at the prompt's later events, so the prompt does not run.
+    assert.deepEqual(JSON.parse(r.stdout), { decision: "block", reason: confirmationText("T-DOUBLE") });
     await new Promise((done) => setTimeout(done, 500));
-    onlyMarks(loom);
-    assert.deepEqual(
-      loom.bodies.filter((b) => b.raw.includes("OFF-SECRET")).map((b) => b.op),
-      [],
-    );
+    assert.deepEqual(loom.ops, [], "no lookup and no run");
   } finally {
     for (const dir of [sessions, box.tmp]) fs.chmodSync(dir, 0o700);
     await loom.close();

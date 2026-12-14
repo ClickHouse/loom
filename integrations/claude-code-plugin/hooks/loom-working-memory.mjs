@@ -38,7 +38,7 @@ import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
 import { noteLineSpans, offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
+import { TAIL_BYTES, fileSize, parseLines, readAllLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 import {
   buildSessionState,
@@ -103,7 +103,14 @@ async function main() {
   // here too: this hook reads only the transcript's ends and the journal's
   // last rows, so once later turns push the line out of them, only the span
   // still says the session went off. One that cannot be kept writes no note.
-  const prompts = personTurns(objs);
+  let prompts = personTurns(objs);
+  // The ends leave out a long transcript's middle, where an `on-record` may
+  // end such a line: its span is read from the whole transcript, up to
+  // MAX_WHOLE_BYTES, and stays open past that.
+  if (unrecordedLines(prompts, view).length && fileSize(transcript) > HEAD_BYTES + TAIL_BYTES) {
+    const whole = readAllLines(transcript);
+    if (whole.length) prompts = personTurns(whole);
+  }
   let noted = noteLineSpans(sessionId, prompts, view);
   noted = noteLineSpans(sessionId, journal, noted);
   if (noted.everOff || [prompts, journal].some((turns) => unrecordedLines(turns, noted).length)) {

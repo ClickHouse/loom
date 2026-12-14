@@ -1546,6 +1546,18 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
 
 
+async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The run's live-state reads: one run's row, as run.progress and run.get read it
+    (their handlers stop at a missing run row), and the rows of several runs, with and
+    without the liveness window."""
+    from server.tasks.store import run_state
+
+    await run_state.fetch_state(ch, ORG, NS, "r1")
+    pairs = [(NS, "r1"), ("team", "r2")]
+    await run_state.states_of(ch, ORG, pairs)
+    await run_state.states_of(ch, ORG, pairs, live_within_s=3600)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2787,6 +2799,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
+    out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",
