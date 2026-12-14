@@ -1021,7 +1021,14 @@ def render(
     return "\n".join(out)
 
 
-def run(args: argparse.Namespace, base_url: str | None) -> str:
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom curator <action>`: prints its text; a request that fails raises, as
+    every command's does."""
+    print(_printed(args, base_url))
+    return 0
+
+
+def _printed(args: argparse.Namespace, base_url: str | None) -> str:
     """What `loom curator status`, `loom curator opinions`, `loom curator mode` and
     `loom curator reminders` print."""
     import asyncio

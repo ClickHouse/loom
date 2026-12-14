@@ -82,6 +82,7 @@ READS: dict[str, frozenset[str]] = {
             "publications_owed",
             "reconcile_page",
             "reconcile_rows",
+            "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
             "shared_document_exists",
@@ -161,6 +162,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
+            "carry_sticky",
             "check_storable",
             "drop_committed",
             "excluded_sql",
@@ -278,9 +280,11 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_pass._cited_names": "writer",
     # the anchor reconcile re-parses stored documents to keep their derived rows current;
     # a focus from an erasure names only documents with a live head
+    "knowledge.app.anchor_reconcile._focused": "writer",
     "knowledge.app.anchor_reconcile._live": "erasure",
     "knowledge.app.anchor_reconcile._org": "writer",
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
+    "knowledge.app.anchor_reconcile._scope_page": "writer",
     "knowledge.app.anchor_reconcile._wave": "writer",
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_gate.admit": "writer",
@@ -315,6 +319,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_claims.heads_under_claim": "writer",
+    "knowledge.app.source_retag._retag_one": "retirement and sync",
+    "knowledge.app.source_retag.retag_repository": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",

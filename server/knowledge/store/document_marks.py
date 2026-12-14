@@ -11,7 +11,7 @@ of its documents. The erasure statements live in
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
@@ -30,6 +30,8 @@ _DOCUMENT_EPISODES = (
     f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
     " AND source_uri = {uri:String}"
 )
+_NAMESPACES_PAGE = 1_000  # not a setting: namespaces one candidate read pages
+_REPO_OPEN_PAGE = 10_000  # not a setting: documents one page of a repository's open marks names
 
 
 class DocIdentity(NamedTuple):
@@ -299,12 +301,15 @@ def mark_of(row: Mapping[str, Any]) -> Mark:
     )
 
 
-async def open_of_documents(
+def identity_of(row: Mapping[str, Any]) -> DocIdentity:
+    return DocIdentity(str(row["agent"]), str(row["user_id"]), str(row["session_id"]))
+
+
+async def open_rows_of_documents(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
-) -> dict[tuple[str, str], list[Mark]]:
-    """(namespace, source_uri) -> the open marks of each of `docs`: point ranges of the
-    open table's key, which holds only open marks and young tombstones, the documents
-    bound a slice at a time."""
+) -> list[OpenMarkRow]:
+    """The open rows of `docs`: point ranges of the open table's key, which holds only
+    open marks and young tombstones, the documents bound a slice at a time."""
     wanted = sorted(set(docs))
     rows = await query_all_sliced(
         ch or _default_client(),
@@ -314,9 +319,16 @@ async def open_of_documents(
         {"org": org, "docs": wanted, "limit": _OPEN_PER_DOCUMENT * len(wanted)},
         "docs",
     )
+    return [cast(OpenMarkRow, r) for r in rows]
+
+
+async def open_of_documents(
+    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], list[Mark]]:
+    """(namespace, source_uri) -> the open marks of each of `docs`."""
     out: dict[tuple[str, str], list[Mark]] = defaultdict(list)
-    for r in rows:
-        out[(str(r["namespace"]), str(r["source_uri"]))].append(mark_of(r))
+    for r in await open_rows_of_documents(org, docs, ch=ch):
+        out[(r["namespace"], r["source_uri"])].append(mark_of(r))
     return dict(out)
 
 
@@ -337,6 +349,62 @@ async def open_key_versions(
         "keys",
     )
     return {tuple(str(r[c]) for c in OPEN_KEY[1:]): int(r["version"]) for r in rows}
+
+
+async def open_key_pages(
+    org: str, repo_id: str, *, ch: _CHClient | None = None
+) -> AsyncIterator[list[tuple[str, str]]]:
+    """The documents with an open mark in `repo_id`, in key order, at most
+    _REPO_OPEN_PAGE a page: the namespaces that may hold one, then the keys of their open
+    marks in it."""
+    client = ch or _default_client()
+    namespaces = await _repo_namespaces(client, org, repo_id)
+    if not namespaces:
+        return
+    after = ("", "")
+    while True:
+        rows = await client.query_all(
+            f"SELECT DISTINCT namespace, source_uri FROM {OPEN} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {nss:Array(String)} AND tombstoned_at IS NULL"
+            " AND has(repo_ids, {repo:String})"
+            " AND (namespace, source_uri) > ({ns:String}, {uri:String})"
+            " ORDER BY namespace, source_uri LIMIT {n:UInt32}",
+            {
+                "org": org,
+                "nss": namespaces,
+                "repo": repo_id,
+                "ns": after[0],
+                "uri": after[1],
+                "n": _REPO_OPEN_PAGE,
+            },
+        )
+        page = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+        if page:
+            yield page
+        if len(page) < _REPO_OPEN_PAGE:
+            return
+        after = page[-1]
+
+
+async def _repo_namespaces(client: _CHClient, org: str, repo_id: str) -> list[str]:
+    """The namespaces that may hold an open mark in `repo_id`: a superset read without
+    FINAL, a page of _NAMESPACES_PAGE at a time."""
+    namespaces: list[str] = []
+    while True:
+        page = await client.query_all(
+            f"SELECT DISTINCT namespace FROM {OPEN} WHERE org = {{org:String}}"
+            " AND has(repo_ids, {repo:String}) AND tombstoned_at IS NULL"
+            " AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
+            {
+                "org": org,
+                "repo": repo_id,
+                "after": namespaces[-1] if namespaces else "",
+                "n": _NAMESPACES_PAGE,
+            },
+        )
+        namespaces += [str(r["namespace"]) for r in page]
+        if len(page) < _NAMESPACES_PAGE:
+            return namespaces
 
 
 async def closed_by_delete(

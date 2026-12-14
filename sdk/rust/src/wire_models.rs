@@ -17111,6 +17111,24 @@ impl CodeRepoSetAccessInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetDocumentsOutputBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetDocumentsOutputPreviousBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoSetDocumentsOutput {
@@ -17127,6 +17145,27 @@ pub struct CodeRepoSetDocumentsOutput {
     pub previous_paths: Vec<String>,
     #[serde(default = "default_code_repo_set_documents_output_previous_link_template")]
     pub previous_link_template: String,
+    #[serde(default = "default_code_repo_set_documents_output_auto_anchors")]
+    pub auto_anchors: bool,
+    #[serde(default = "default_code_repo_set_documents_output_previous_auto_anchors")]
+    pub previous_auto_anchors: bool,
+    #[serde(default = "default_code_repo_set_documents_output_auto_anchor_exclude")]
+    pub auto_anchor_exclude: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_previous_auto_anchor_exclude")]
+    pub previous_auto_anchor_exclude: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_body_marks")]
+    pub body_marks: CodeRepoSetDocumentsOutputBodyMarks,
+    #[serde(default = "default_code_repo_set_documents_output_previous_body_marks")]
+    pub previous_body_marks: CodeRepoSetDocumentsOutputPreviousBodyMarks,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoSetDocumentsInputBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -17157,6 +17196,24 @@ pub struct CodeRepoSetDocumentsInput {
         deserialize_with = "present_value"
     )]
     pub link_template: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub auto_anchors: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub auto_anchor_exclude: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub body_marks: Option<Option<CodeRepoSetDocumentsInputBodyMarks>>,
 }
 impl CodeRepoSetDocumentsInput {
     pub fn new(enabled: bool) -> Self {
@@ -17166,6 +17223,9 @@ impl CodeRepoSetDocumentsInput {
             enabled,
             paths: None,
             link_template: None,
+            auto_anchors: None,
+            auto_anchor_exclude: None,
+            body_marks: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -17182,6 +17242,35 @@ impl CodeRepoSetDocumentsInput {
     }
     pub fn link_template(mut self, link_template: impl Into<String>) -> Self {
         self.link_template = Some(link_template.into());
+        self
+    }
+    pub fn auto_anchors(mut self, auto_anchors: bool) -> Self {
+        self.auto_anchors = Some(Some(auto_anchors));
+        self
+    }
+    pub fn auto_anchors_null(mut self) -> Self {
+        self.auto_anchors = Some(None);
+        self
+    }
+    pub fn auto_anchor_exclude(
+        mut self,
+        auto_anchor_exclude: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.auto_anchor_exclude = Some(Some(
+            auto_anchor_exclude.into_iter().map(Into::into).collect(),
+        ));
+        self
+    }
+    pub fn auto_anchor_exclude_null(mut self) -> Self {
+        self.auto_anchor_exclude = Some(None);
+        self
+    }
+    pub fn body_marks(mut self, body_marks: CodeRepoSetDocumentsInputBodyMarks) -> Self {
+        self.body_marks = Some(Some(body_marks));
+        self
+    }
+    pub fn body_marks_null(mut self) -> Self {
+        self.body_marks = Some(None);
         self
     }
     pub async fn send(
@@ -17436,6 +17525,15 @@ impl CodeRepoGroupSetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRepoDocumentsBodyMarks {
+    #[serde(rename = "demote")]
+    Demote,
+    #[serde(rename = "label")]
+    Label,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeRepoDocuments {
@@ -17453,6 +17551,12 @@ pub struct CodeRepoDocuments {
     pub head: String,
     #[serde(default = "default_code_repo_documents_left_out")]
     pub left_out: Integer,
+    #[serde(default = "default_code_repo_documents_auto_anchors")]
+    pub auto_anchors: bool,
+    #[serde(default = "default_code_repo_documents_auto_anchor_exclude")]
+    pub auto_anchor_exclude: Vec<String>,
+    #[serde(default = "default_code_repo_documents_body_marks")]
+    pub body_marks: CodeRepoDocumentsBodyMarks,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34694,6 +34798,61 @@ pub enum KnowledgeOutlineOutputScopeVia {
     Default,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AutomaticOutOffBy0 {
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "excluded_path")]
+    ExcludedPath,
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AutomaticOutOffBy1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AutomaticOutOffBy {
+    Variant0(AutomaticOutOffBy0),
+    Variant1(AutomaticOutOffBy1),
+}
+impl<'de> Deserialize<'de> for AutomaticOutOffBy {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<AutomaticOutOffBy0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<AutomaticOutOffBy1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for AutomaticOutOffBy",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AutomaticOut {
+    pub allowed: bool,
+    #[serde(default = "default_automatic_out_off_by")]
+    pub off_by: AutomaticOutOffBy,
+    #[serde(default = "default_automatic_out_excluded_by")]
+    pub excluded_by: String,
+    #[serde(default = "default_automatic_out_off_sections")]
+    pub off_sections: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeOutlineOutput {
@@ -34721,6 +34880,8 @@ pub struct KnowledgeOutlineOutput {
     pub repositories: Vec<String>,
     #[serde(default = "default_knowledge_outline_output_anchors_current")]
     pub anchors_current: bool,
+    #[serde(default = "default_knowledge_outline_output_automatic")]
+    pub automatic: Option<AutomaticOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -37700,6 +37861,8 @@ pub struct KnowledgeSourceAddOutput {
     pub dry_run: bool,
     #[serde(default = "default_knowledge_source_add_output_access_rule")]
     pub access_rule: Option<KnowledgeSourceAccessRule>,
+    #[serde(default = "default_knowledge_source_add_output_repo")]
+    pub repo: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37826,6 +37989,12 @@ pub struct KnowledgeSourceAddInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub repo: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub dry_run: Option<bool>,
 }
 impl KnowledgeSourceAddInput {
@@ -37843,6 +38012,7 @@ impl KnowledgeSourceAddInput {
             crawl_options: None,
             credential: None,
             mine_decisions: None,
+            repo: None,
             dry_run: None,
         }
     }
@@ -37907,6 +38077,10 @@ impl KnowledgeSourceAddInput {
     }
     pub fn mine_decisions(mut self, mine_decisions: bool) -> Self {
         self.mine_decisions = Some(mine_decisions);
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(repo.into());
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -38257,6 +38431,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_inspect_output_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_repo")]
+    pub repo: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_inspect_output_assignment")]
@@ -38352,6 +38528,8 @@ pub struct KnowledgeSourceEntry {
     pub uri_prefix: String,
     #[serde(default = "default_knowledge_source_entry_mine_decisions")]
     pub mine_decisions: bool,
+    #[serde(default = "default_knowledge_source_entry_repo")]
+    pub repo: String,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_entry_excluded")]
@@ -39082,6 +39260,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub added: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_removed")]
     pub removed: Vec<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_knowledge_source_update_output_repo")]
+    pub repo: String,
     #[serde(default = "default_knowledge_source_update_output_probe")]
     pub probe: KnowledgeSourceProbe,
     #[serde(default = "default_knowledge_source_update_output_copies")]
@@ -39156,6 +39336,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub paused: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub repo: Option<Option<String>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -39171,6 +39357,7 @@ impl KnowledgeSourceUpdateInput {
             include: None,
             mine_decisions: None,
             paused: None,
+            repo: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -39233,6 +39420,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn paused_null(mut self) -> Self {
         self.paused = Some(None);
+        self
+    }
+    pub fn repo(mut self, repo: impl Into<String>) -> Self {
+        self.repo = Some(Some(repo.into()));
+        self
+    }
+    pub fn repo_null(mut self) -> Self {
+        self.repo = Some(None);
         self
     }
     pub async fn send(
@@ -42554,6 +42749,8 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub description: String,
     #[serde(default = "default_knowledge_update_metadata_output_tags")]
     pub tags: Vec<String>,
+    #[serde(default = "default_knowledge_update_metadata_output_auto_anchors")]
+    pub auto_anchors: bool,
     #[serde(default = "default_knowledge_update_metadata_output_chunks_reindexed")]
     pub chunks_reindexed: Integer,
 }
@@ -42595,6 +42792,12 @@ pub struct KnowledgeUpdateMetadataInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub auto_anchors: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reindex: Option<bool>,
@@ -42614,6 +42817,7 @@ impl KnowledgeUpdateMetadataInput {
             title: None,
             description: None,
             tags: None,
+            auto_anchors: None,
             reindex: None,
             expected_revision: None,
         }
@@ -42648,6 +42852,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn tags_null(mut self) -> Self {
         self.tags = Some(None);
+        self
+    }
+    pub fn auto_anchors(mut self, auto_anchors: bool) -> Self {
+        self.auto_anchors = Some(Some(auto_anchors));
+        self
+    }
+    pub fn auto_anchors_null(mut self) -> Self {
+        self.auto_anchors = Some(None);
         self
     }
     pub fn reindex(mut self, reindex: bool) -> Self {
@@ -44311,6 +44523,10 @@ pub struct ApplyRow {
     pub verified: bool,
     #[serde(default = "default_apply_row_has_files")]
     pub has_files: bool,
+    #[serde(default = "default_apply_row_confidence")]
+    pub confidence: Option<f64>,
+    #[serde(default = "default_apply_row_confidence_after")]
+    pub confidence_after: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64204,6 +64420,28 @@ pub enum NamespaceGetOutputClassification {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DocumentRulesOut {
+    pub namespace: String,
+    #[serde(default = "default_document_rules_out_document_repo")]
+    pub document_repo: String,
+    #[serde(default = "default_document_rules_out_document_repo_name")]
+    pub document_repo_name: String,
+    #[serde(default = "default_document_rules_out_document_repo_ref")]
+    pub document_repo_ref: String,
+    #[serde(default = "default_document_rules_out_document_auto_anchors")]
+    pub document_auto_anchors: bool,
+    #[serde(default = "default_document_rules_out_auto_anchors_set_by")]
+    pub auto_anchors_set_by: String,
+    #[serde(default = "default_document_rules_out_auto_anchors_set_at")]
+    pub auto_anchors_set_at: Option<String>,
+    #[serde(default = "default_document_rules_out_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_document_rules_out_updated_at")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct NamespaceGetOutput {
     pub found: bool,
     pub namespace: String,
@@ -64287,6 +64525,8 @@ pub struct NamespaceGetOutput {
     pub guide_revision: Option<Integer>,
     #[serde(default = "default_namespace_get_output_guide_summary")]
     pub guide_summary: Option<String>,
+    #[serde(default = "default_namespace_get_output_document_rules")]
+    pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -65660,6 +65900,8 @@ pub struct NamespaceRegisterOutput {
     pub retention_applies_by: Option<String>,
     #[serde(default = "default_namespace_register_output_review_policy")]
     pub review_policy: String,
+    #[serde(default = "default_namespace_register_output_document_rules")]
+    pub document_rules: Option<DocumentRulesOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -66314,6 +66556,18 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub document_repo: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub document_auto_anchors: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub proposal_policy: Option<Option<NamespaceRegisterInputProposalPolicy>>,
     #[serde(
         default,
@@ -66369,6 +66623,8 @@ impl NamespaceRegisterInput {
             default_conflict_policy: None,
             captured_conflict_policy: None,
             captured_conflict_confidence: None,
+            document_repo: None,
+            document_auto_anchors: None,
             proposal_policy: None,
             code_change_policy: None,
             curator_mode: None,
@@ -66603,6 +66859,22 @@ impl NamespaceRegisterInput {
     }
     pub fn captured_conflict_confidence(mut self, captured_conflict_confidence: f64) -> Self {
         self.captured_conflict_confidence = Some(captured_conflict_confidence);
+        self
+    }
+    pub fn document_repo(mut self, document_repo: impl Into<String>) -> Self {
+        self.document_repo = Some(Some(document_repo.into()));
+        self
+    }
+    pub fn document_repo_null(mut self) -> Self {
+        self.document_repo = Some(None);
+        self
+    }
+    pub fn document_auto_anchors(mut self, document_auto_anchors: bool) -> Self {
+        self.document_auto_anchors = Some(Some(document_auto_anchors));
+        self
+    }
+    pub fn document_auto_anchors_null(mut self) -> Self {
+        self.document_auto_anchors = Some(None);
         self
     }
     pub fn proposal_policy(
@@ -87598,6 +87870,25 @@ fn default_code_repo_set_documents_output_previous_paths() -> Vec<String> {
 fn default_code_repo_set_documents_output_previous_link_template() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_code_repo_set_documents_output_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_code_repo_set_documents_output_auto_anchor_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_auto_anchor_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_body_marks() -> CodeRepoSetDocumentsOutputBodyMarks {
+    serde_json::from_str("\"demote\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_body_marks(
+) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
+    serde_json::from_str("\"demote\"").expect("schema default")
+}
 fn default_code_repo_set_source_output_tracker_namespaces() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -87657,6 +87948,15 @@ fn default_code_repo_documents_head() -> String {
 }
 fn default_code_repo_documents_left_out() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_documents_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_code_repo_documents_auto_anchor_exclude() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_documents_body_marks() -> CodeRepoDocumentsBodyMarks {
+    serde_json::from_str("\"demote\"").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
@@ -90185,6 +90485,18 @@ fn default_knowledge_outline_output_repositories() -> Vec<String> {
 fn default_knowledge_outline_output_anchors_current() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_automatic_out_off_by() -> AutomaticOutOffBy {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_automatic_out_excluded_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_automatic_out_off_sections() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_automatic() -> Option<AutomaticOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -90461,6 +90773,9 @@ fn default_knowledge_source_access_rule_limits() -> Vec<String> {
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_add_output_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_check_output_reachable() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
@@ -90665,6 +90980,9 @@ fn default_knowledge_source_inspect_output_uri_prefix() -> String {
 fn default_knowledge_source_inspect_output_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_worker_interval_seconds() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -90775,6 +91093,9 @@ fn default_knowledge_source_entry_uri_prefix() -> String {
 }
 fn default_knowledge_source_entry_mine_decisions() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
@@ -90900,6 +91221,9 @@ fn default_knowledge_source_update_output_added() -> Vec<std::collections::HashM
 fn default_knowledge_source_update_output_removed() -> Vec<std::collections::HashMap<String, Value>>
 {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_update_output_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
     serde_json::from_str(
@@ -91276,6 +91600,9 @@ fn default_knowledge_update_metadata_output_description() -> String {
 fn default_knowledge_update_metadata_output_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_update_metadata_output_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -91612,6 +91939,12 @@ fn default_apply_row_verified() -> bool {
 }
 fn default_apply_row_has_files() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_apply_row_confidence() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_apply_row_confidence_after() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_apply_output_rows() -> Vec<ApplyRow> {
     serde_json::from_str("[]").expect("schema default")
@@ -94499,6 +94832,33 @@ fn default_namespace_get_output_guide_revision() -> Option<Integer> {
 fn default_namespace_get_output_guide_summary() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_document_rules_out_document_repo() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_repo_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_repo_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_document_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_document_rules_out_auto_anchors_set_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_auto_anchors_set_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_rules_out_updated_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_document_rules_out_updated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_document_rules() -> Option<DocumentRulesOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -94687,6 +95047,9 @@ fn default_namespace_register_output_retention_applies_by() -> Option<String> {
 }
 fn default_namespace_register_output_review_policy() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
+}
+fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")

@@ -1029,6 +1029,177 @@ async def test_label_and_demote_write_version_rows_and_mirror(
     assert reemits[-1] == ("a", {"confidence": 0.4})
 
 
+# ------------------------------------------------- a demote row's confidence
+
+
+def _demotion(
+    target: dict[str, Any], demote: dict[str, Any], *, dry_run: bool = True
+) -> MemoryApplyInput:
+    return MemoryApplyInput(
+        **_ID, target=target, action="demote", reason="aging", demote=demote, dry_run=dry_run
+    )
+
+
+def _confidences(out: Any) -> list[tuple[str, float | None, float | None]]:
+    return [(r.status, r.confidence, r.confidence_after) for r in out.rows]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("demote", "after"),
+    [
+        ({"confidence_factor": 0.5}, 0.4),
+        ({"confidence_delta": -0.3}, 0.5),
+        ({"confidence_delta": -0.9}, 0.05),  # the default floor
+        ({"confidence_factor": 0.5, "floor": 0.6}, 0.6),
+        ({"confidence_delta": 0.5}, 1.0),
+    ],
+)
+async def test_a_demote_dry_run_row_carries_the_confidence_before_and_after(
+    monkeypatch: pytest.MonkeyPatch, demote: dict[str, Any], after: float
+) -> None:
+    """A preview says what the demotion does to each row: the head's confidence and the
+    clamped result, computed without a write. A row that says only `would_apply` fails."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    out = await handle_memory_apply(_demotion({"keys": ["a"]}, demote))
+    assert _confidences(out) == [("would_apply", 0.8, after)]
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_a_head_read_as_a_float32_answers_four_decimals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The column is a Float32, so a head written at 0.8 is read as 0.800000011920929: the
+    row answers the four decimals a demotion writes, not the widened value."""
+    from server.core.numbers import float32
+
+    stored = float32(0.8)
+    assert stored != 0.8
+    _stub(monkeypatch, {"a": _row("a", confidence=stored)}, _CH())
+    out = await handle_memory_apply(_demotion({"keys": ["a"]}, {"confidence_factor": 0.5}))
+    assert _confidences(out) == [("would_apply", 0.8, 0.4)]
+
+
+@pytest.mark.asyncio
+async def test_an_applied_demote_row_carries_the_confidence_it_replaced_and_the_one_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    out = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(out) == [("applied", 0.8, 0.4)]
+    (written,) = _memory_rows(ch)
+    assert written["confidence"] == 0.4
+
+
+@pytest.mark.asyncio
+async def test_a_demote_that_changes_nothing_answers_equal_confidences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head at the floor: the preview answers `would_apply` and the enforcing call
+    `noop`, both with the same value twice, and nothing is written. Equal values are not
+    a status: a head stored with more than four decimals is written at four, and that
+    row answers `applied` with one value twice."""
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", confidence=0.05)}, ch)
+    preview = await handle_memory_apply(_demotion({"keys": ["a"]}, {"confidence_factor": 0.5}))
+    assert _confidences(preview) == [("would_apply", 0.05, 0.05)]
+    enforced = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(enforced) == [("noop", 0.05, 0.05)]
+    assert ch.inserts == []
+
+    ch = _CH()
+    _stub(monkeypatch, {"a": _row("a", confidence=0.33333)}, ch)
+    rounded = await handle_memory_apply(
+        _demotion(_rows("a"), {"confidence_delta": 0.0}, dry_run=False)
+    )
+    assert _confidences(rounded) == [("applied", 0.3333, 0.3333)]
+    (written,) = _memory_rows(ch)
+    assert written["confidence"] == 0.3333
+
+
+@pytest.mark.asyncio
+async def test_a_refused_or_failed_demote_row_carries_no_confidence(
+    monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> None:
+    """A row the demotion does not reach states no confidence: one a lock refuses, one
+    named at another version, one with no live head, one whose head moved during the
+    call and one whose write failed. A `no_delete` lock does not refuse a demotion, so
+    that row carries both values."""
+    half = {"confidence_factor": 0.5}
+    locked = {"a": _row("a", lock_mode="read_only", lock_reason="hold")}
+    ch = _CH()
+    _stub(monkeypatch, locked, ch)
+    by_keys = await handle_memory_apply(_demotion({"keys": ["a"]}, half))
+    by_rows = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(by_keys) == _confidences(by_rows) == [("refused", None, None)]
+
+    _stub(monkeypatch, {"a": _row("a")}, ch)
+    at_another_version = await handle_memory_apply(_enforce("demote", version=99))
+    assert at_another_version.rows[0].detail == ROW_CHANGED_SINCE_PREVIEW_DETAIL
+    assert _confidences(at_another_version) == [("refused", None, None)]
+    no_live_head = await handle_memory_apply(_demotion(_rows("elsewhere"), half, dry_run=False))
+    assert no_live_head.rows[0].detail == NO_LIVE_HEAD_DETAIL
+    assert _confidences(no_live_head) == [("refused", None, None)]
+
+    _later_head(monkeypatch, ch, _row("a", version=200, value="edited since"))
+    moved = await handle_memory_apply(_enforce("demote"))
+    assert moved.rows[0].detail == ROW_CHANGED_DETAIL
+    assert _confidences(moved) == [("refused", None, None)]
+    assert ch.inserts == []
+
+    class _Failing(_CH):
+        async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+            raise RuntimeError("Code: 62. the insert did not land")
+
+    _stub(monkeypatch, {"a": _row("a")}, _Failing())
+    failed = await handle_memory_apply(_enforce("demote"))
+    assert _confidences(failed) == [("failed", None, None)]
+    memory_insert_keeper.advance(1000)  # an unanswered insert keeps its fence until then
+
+    _stub(monkeypatch, {"a": _row("a", lock_mode="no_delete", lock_reason="audit")}, _CH())
+    kept = await handle_memory_apply(_demotion({"keys": ["a"]}, half))
+    assert _confidences(kept) == [("would_apply", 0.8, 0.4)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["delete", "expire", "lock", "label"])
+async def test_rows_of_another_action_carry_no_confidence(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Only a demotion changes a confidence: a row of any other action states neither
+    value, and the answer still holds both keys."""
+    _stub(monkeypatch, {"a": _row("a")}, _CH())
+    out = await handle_memory_apply(
+        MemoryApplyInput(
+            **_ID, target={"keys": ["a"]}, action=action, reason="r", **_ACTIONS[action]
+        )
+    )
+    assert _confidences(out) == [("would_apply", None, None)]
+    dumped = out.rows[0].model_dump()
+    assert (dumped["confidence"], dumped["confidence_after"]) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_result_keeps_a_demote_rows_confidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The result an MCP call returns drops diagnostic keys by name and null values at
+    every depth: the two numbers stay on the row that states them, and a refused row
+    carries neither key."""
+    from server.transport.lean_results import lean
+
+    rows = {"a": _row("a"), "c": _row("c", lock_mode="read_only", lock_reason="hold")}
+    _stub(monkeypatch, rows, _CH())
+    out = await handle_memory_apply(_demotion({"keys": ["a", "c"]}, {"confidence_factor": 0.5}))
+    would_apply, refused = lean(out.model_dump(mode="json"), top=True)["rows"]
+    assert (would_apply["status"], refused["status"]) == ("would_apply", "refused")
+    assert (would_apply["confidence"], would_apply["confidence_after"]) == (0.8, 0.4)
+    assert "confidence" not in refused and "confidence_after" not in refused
+
+
 # ------------------------------------------------- the rows a preview showed
 
 
@@ -1281,6 +1452,8 @@ async def test_a_row_with_no_live_head_is_refused_as_not_found_and_not_matched(
         "pinned": False,
         "verified": False,
         "has_files": False,
+        "confidence": None,
+        "confidence_after": None,
     }
     assert missing.detail == NO_LIVE_HEAD_DETAIL
     assert found.status == ("would_apply" if dry_run else "noop")

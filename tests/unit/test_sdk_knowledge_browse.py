@@ -7,11 +7,13 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 import pytest
 from loom import Agent, NotAppliedError
+from loom.errors import PastTimeNotAnswered
 
 FOUND = {"found": True, "source_uri": "a.md", "content": "two", "line_count": 3}
 
@@ -69,3 +71,36 @@ def test_get_sends_lines_and_raises_when_ignored() -> None:
             lambda a: a.knowledge.get("a.md", lines=(1, 5)),
         )
     assert (raised.value.fields, raised.value.stored) == (("lines",), False)
+
+
+def test_get_sends_a_record_time_or_a_revision_and_returns_the_whole_answer() -> None:
+    """Fails when `get` drops a time field, sends one a caller did not give, hands back
+    None for a past-time answer that says what it covers, or returns today's document
+    from a server that did not read the field."""
+    covered = {**FOUND, "as_recorded": "exact", "history_coverage": {"complete": True}}
+    at = datetime(2024, 3, 1, 9, 0, tzinfo=timezone(timedelta(hours=2)))
+    out, body = _call(covered, lambda a: a.knowledge.get("a.md", known_as_of=at))
+    assert (body["known_as_of"], out) == ("2024-03-01T09:00:00+02:00", covered)
+    _, body = _call(covered, lambda a: a.knowledge.get("a.md", known_as_of="2024-03-01T00:00:00Z"))
+    assert body["known_as_of"] == "2024-03-01T00:00:00Z" and "revision" not in body
+    _, body = _call(covered, lambda a: a.knowledge.get("a.md", revision=2))
+    assert body["revision"] == 2 and "known_as_of" not in body
+    _, plain = _call(FOUND, lambda a: a.knowledge.get("a.md"))
+    assert not {"known_as_of", "revision"} & set(plain)
+    absent = {"found": False, "source_uri": "b.md", "history_coverage": {"complete": False}}
+    out, _ = _call(absent, lambda a: a.knowledge.get("b.md", revision=2))
+    assert out == absent
+    with pytest.raises(PastTimeNotAnswered) as raised:
+        _call(FOUND, lambda a: a.knowledge.get("a.md", revision=2))
+    assert raised.value.fields == ("revision",)
+
+
+def test_list_sends_tags_none_only_when_given() -> None:
+    """Fails when `list` drops the excluded tags, or sends the key on a call that
+    names none, which a server that predates it would report as ignored."""
+    _, body = _call({"rows": []}, lambda a: a.knowledge.list(tags_none=["draft", "Old"]))
+    assert body["tags_none"] == ["draft", "Old"]
+    _, plain = _call({"rows": []}, lambda a: a.knowledge.list())
+    assert "tags_none" not in plain
+    _, empty = _call({"rows": []}, lambda a: a.knowledge.list(tags_none=[]))
+    assert "tags_none" not in empty

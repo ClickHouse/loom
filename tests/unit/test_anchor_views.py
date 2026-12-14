@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -18,7 +20,12 @@ from server.knowledge.app import anchor_views, anchoring, code_readers, document
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.domain import anchor_grammar
-from server.knowledge.domain.anchor_grammar import EXPLICIT_ANCHORS_MAX, AnchorRules, AnchorWarning
+from server.knowledge.domain.anchor_grammar import (
+    EXPLICIT_ANCHORS_MAX,
+    AnchorRules,
+    AnchorWarning,
+    anchor_key,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
@@ -61,10 +68,20 @@ def _recorded(text: str = TEXT) -> DocumentAnchors:
         tags=[],
         trunk_repo=BILLING.repo_id,
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     rec = anchoring.record_of(
-        doc, parsed, AnchorRules(), [UNRESOLVED], writer="ada", at=T0, rec=None
+        doc,
+        parsed,
+        AnchorRules(),
+        [UNRESOLVED],
+        writer="ada",
+        at=T0,
+        rec=None,
+        auto_anchors=anchoring.automatic_allowed(parsed),
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)
@@ -104,8 +121,12 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     async def reach(org: str, namespace: str, role: object) -> bool:
         return namespace in readable
 
+    async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorRules:
+        return AnchorRules()
+
     monkeypatch.setattr(code_readers, "row_reach", reach)
     monkeypatch.setattr(anchor_views, "repositories_by_id", lambda org: {BILLING.repo_id: BILLING})
+    monkeypatch.setattr(anchor_views, "rules_now", rules_now)
     return readable
 
 
@@ -249,7 +270,9 @@ def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
 def test_tombstoned_rows_are_never_served() -> None:
     live = _row("a1", DOCUMENT_KEY, "glob", "src/**")
     dead = _row("a2", DOCUMENT_KEY, "glob", "lib/**", tombstoned_at=T0)
-    (served,) = anchor_views.served([live, dead], SectionLookup([]), readable=set())
+    (served,) = anchor_views.served(
+        [live, dead], SectionLookup([]), readable=set(), auto_seen=False
+    )
     assert (served.anchor_key, served.coverage_only) == ("a1", "glob")
 
 
@@ -259,13 +282,13 @@ def test_anchors_are_served_in_text_order_whatever_order_the_store_keeps() -> No
     found = _recorded()
     assert found.record is not None
     where = SectionLookup(from_record(found.record["sections"]))
-    served = anchor_views.served(found.rows[::-1], where, readable=set())
+    served = anchor_views.served(found.rows[::-1], where, readable=set(), auto_seen=False)
     assert [(a.section, a.declared) for a in served] == [
         ("", "src/billing.py"),
         ("Billing", "#charge"),
         ("Billing", "#gone_away"),
     ]
-    assert anchor_views.served(found.rows, where, readable=set()) == served
+    assert anchor_views.served(found.rows, where, readable=set(), auto_seen=False) == served
 
 
 async def test_an_outline_of_many_sections_is_served_in_linear_time(reads: set[str]) -> None:
@@ -340,3 +363,144 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
     assert asked == [(heads, True)]
     named = await listed(["title", "anchor_warnings"])
     assert [r["anchor_warnings"] for r in named] == [2, 0]
+
+
+async def test_a_marker_above_the_first_heading_turns_the_whole_document_off(
+    reads: set[str],
+) -> None:
+    reads.add(BILLING.code_namespace)
+    text = TEXT.replace("# Guide", "<!-- loom:auto-anchors off -->\n\n# Guide")
+    found = _recorded(text)
+    assert found.record["auto_anchors"] == 0
+    out = await _outline(found, _doc(text))
+    assert out.automatic is not None
+    assert (out.automatic.allowed, out.automatic.off_by, out.automatic.off_sections) == (
+        False,
+        "",
+        [""],
+    )
+
+
+async def test_a_file_anchor_in_a_section_a_marker_turns_off_reads_auto_off(
+    reads: set[str],
+) -> None:
+    reads.add(BILLING.code_namespace)
+    text = (
+        "# Guide\n\n## Billing\n\n<!-- loom:covers src/billing.py -->\n\nIt pays.\n\n"
+        "## Refunds\n\n<!-- loom:auto-anchors off -->\n<!-- loom:covers src/refund.py -->\n\n"
+        "It refunds.\n"
+    )
+    out = await _outline(_recorded(text), _doc(text))
+    coverage = {a.declared: a.coverage_only for e in out.sections for a in e.anchors}
+    assert coverage == {"src/billing.py": "file_no_names", "src/refund.py": "auto_off"}
+    assert out.automatic is not None and out.automatic.off_sections == ["Refunds"]
+
+
+async def test_marker_sections_are_read_from_the_text_when_the_record_trails_it(
+    reads: set[str],
+) -> None:
+    """The marker sits where the record's next section started: the record's offsets
+    would place it there."""
+    reads.add(BILLING.code_namespace)
+    now = _doc(TEXT.replace("Intro.\n\n", "Intro.\n\n<!-- loom:auto-anchors off -->\n\n"))
+    out = await _outline(_recorded(), now)
+    assert out.anchors_current is False
+    assert out.automatic is not None and out.automatic.off_sections == ["Guide"]
+
+
+async def test_an_unknown_scope_repository_answers_as_one_the_caller_cannot_read(
+    reads: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scope repository the registry lacks counts as one the caller does not read: the
+    outline of a scope with it equals the one with a repository the caller cannot read,
+    so it tells neither apart, and serves no automatic block."""
+    private = Repository("abcdef0123", "acme/private", "acme-private")
+    reads.add(BILLING.code_namespace)
+    found = _recorded()
+    assert found.record is not None
+    rec = cast(
+        document_parses.ParseRow,
+        {**found.record, "repo_ids": [BILLING.repo_id, private.repo_id]},
+    )
+    scoped = DocumentAnchors(rec, found.rows)
+    unknown = await _outline(scoped)
+    monkeypatch.setattr(
+        anchor_views,
+        "repositories_by_id",
+        lambda org: {BILLING.repo_id: BILLING, private.repo_id: private},
+    )
+    unreadable = await _outline(scoped)
+    assert unknown.model_dump() == unreadable.model_dump()
+    assert unknown.automatic is None and unknown.repositories == ["acme/billing"]
+
+
+# what a reader's write leaves beside the explicit rows where automatic anchors are on
+BOUNDS = [
+    AnchorWarning("limit_exceeded", "", "automatic", "Billing", "automatic:16/17"),
+    AnchorWarning("limit_exceeded", detail="anchor_rows:4000"),
+]
+
+
+def _with_derived(found: DocumentAnchors) -> DocumentAnchors:
+    """`found` with an automatic anchor and a per-section row of the document-level file
+    anchor in Billing, and the bounds such rows meet."""
+    assert found.record is not None
+    billing = next(
+        s.key for s in from_record(found.record["sections"]) if s.path[-1:] == ("Billing",)
+    )
+    automatic = _row(anchor_key(billing, "automatic", "refund"), billing, "symbol", "refund")
+    companion = _row(
+        anchor_key(billing, "frontmatter", "src/billing.py"), billing, "file", "src/billing.py"
+    )
+    warnings = [UNRESOLVED, *BOUNDS]
+    rec = cast(
+        document_parses.ParseRow,
+        {**found.record, "anchor_warnings": json.dumps([w.as_json() for w in warnings])},
+    )
+    rows = [{**automatic, "channel": "automatic"}, {**companion, "channel": "frontmatter"}]
+    return DocumentAnchors(rec, [*found.rows, *cast(list[AnchorRow], rows)])
+
+
+async def test_derived_rows_and_their_bounds_go_only_to_a_reader_of_the_scope(
+    reads: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such rows exist only where automatic anchors are on: anyone else is served the
+    outline of the same record without them, which is also the outline of a scope whose
+    repository the registry lacks. A reader is served them."""
+    found = _recorded()
+    derived = _with_derived(found)
+    hidden = await _outline(derived)
+    assert hidden.model_dump() == (await _outline(found)).model_dump()
+    with monkeypatch.context() as m:
+        m.setattr(anchor_views, "repositories_by_id", lambda org: {})
+        assert (await _outline(derived)).model_dump() == hidden.model_dump()
+    reads.add(BILLING.code_namespace)
+    shown = await _outline(derived)
+    billing = next(e for e in shown.sections if e.title == "Billing")
+    assert {(a.channel, a.declared) for a in billing.anchors} >= {
+        ("automatic", "refund"),
+        ("frontmatter", "src/billing.py"),
+    }
+    assert [w.model_dump() for w in shown.anchor_warnings] == [
+        w.as_json() for w in [UNRESOLVED, *BOUNDS]
+    ]
+
+
+async def test_a_list_row_counts_the_bounds_of_derived_rows_only_for_a_reader_of_the_scope(
+    reads: set[str],
+) -> None:
+    """The count is of the warnings the document's outline serves the caller; a bound of
+    the explicit anchors is served to everyone."""
+    key = ("docs", "doc://guide.md")
+    explicit = AnchorWarning("limit_exceeded", detail="explicit_anchors:500")
+    stored = [json.dumps(w.as_json()) for w in [explicit, *BOUNDS]]
+
+    async def counted(repo_ids: list[str]) -> int:
+        bounds = document_parses.Bounds(stored, repo_ids)
+        parsed = document_parses.PageParses(anchor_warnings={key: 4}, bounds={key: bounds})
+        return (await anchor_views.warning_counts("acme", parsed)).anchor_warnings[key]
+
+    assert await counted([BILLING.repo_id]) == 2
+    reads.add(BILLING.code_namespace)
+    assert await counted([BILLING.repo_id]) == 4
+    assert await counted([BILLING.repo_id, "0a1b2c3d4e"]) == 2  # one the registry lacks

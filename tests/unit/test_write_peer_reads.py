@@ -291,10 +291,34 @@ async def test_the_postgres_gap_reach_resolves_from_the_calls_namespace_row(monk
     monkeypatch.setattr("server.memory.app.namespace_types.get_type_config", type_config)
     state = _BulkWriteState(namespace_row={"conflict_threshold": 0.7})
     row = {"org": "o", "namespace": "n", "memory_type": "semantic", "memory_key": "k"}
-    state.embedding_rows = [{**row, "embedding": [0.1, 0.2]}]
-    ((mt, key, _vector, reach),) = await bulk_set._reach_of(state)
+    state.embedding_rows = [{**row, "embedding": [0.1, 0.2], "tags": [], "session_id": "-"}]
+    ((mt, key, _vector, reach, _scope),) = await bulk_set._reach_of(state)
     assert (mt, key) == ("semantic", "k")
     assert state.floors["semantic"] == (0.7, reach)
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_entry_is_judged_at_the_gap_in_its_own_scope_key() -> None:
+    """Each entry carries its row's scope key to the gap check, which pairs it only with
+    gap rows of that key: a session's or a branch's entry is not judged as one that holds
+    everywhere."""
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    state = _BulkWriteState()
+    state.floors = {"semantic": (0.8, 0.2)}
+    row = {"org": "o", "namespace": "n", "memory_type": "semantic", "session_id": "s"}
+    state.embedding_rows = [
+        {**row, "memory_key": key, "tags": tags, "embedding": [0.6, 0.8]}
+        for key, tags in [
+            ("a", []),
+            ("b", ["scope:session"]),
+            ("c", ["scope:branch", "repo:r", "branch:main"]),
+        ]
+    ]
+    scopes = [e.scope for e in await bulk_set._reach_of(state)]
+    assert scopes == [EVERYWHERE_KEY, ("session", "s"), ("branch", "r", "main")]
 
 
 @pytest.mark.asyncio

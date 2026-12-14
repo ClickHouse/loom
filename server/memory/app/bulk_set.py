@@ -482,6 +482,8 @@ async def _bulk_verdicts(
         floors=state.floors,
         ns_row=state.namespace_row,
     )
+    for v in verdicts.values():
+        state.peer_ids |= v.read_ids
     clock.mark("verdicts")
     plan = _apply_verdicts(state, emb_idx_of, verdicts)
     state.key_of = {
@@ -491,7 +493,7 @@ async def _bulk_verdicts(
 
 
 def _apply_verdicts(
-    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, Any]
+    state: _BulkWriteState, emb_idx_of: list[int], verdicts: dict[int, ConflictResult]
 ) -> BulkVerdictPlan:
     """Replay the batch now that the verdicts are known (a row an earlier entry's landed
     pin or a lock refuses, or one its key already holds, is dropped), fold the verdicts into the
@@ -876,16 +878,20 @@ async def _commit_batch(
     ]
     recheck = _fresh_append_head if state.strict_append else _batch_recheck(state)
     entries = await _reach_of(state)
+    first = state.memory_rows[0]
+    writer = str(first["user_id"])
     if not entries:
         # No verdict to keep: only the heads and the policy the guards ran under, so a
         # batch of unsearchable rows, or only definitions, never waits on search.
-        generations = pg_memory.policy_part(state.generations, state.memory_rows[0]["org"])
+        generations = pg_memory.policy_part(state.generations, first["org"])
         admission = Admission(generations=generations, recheck=recheck)
     else:
         admission = Admission(
             generations=dict(state.generations),
             recheck=recheck,
-            gap_check=pg_admission.batch_gap_check(entries),
+            gap_check=pg_admission.batch_gap_check(
+                entries, peer_ids=state.peer_ids, user_id=writer
+            ),
         )
     state.retry.start()
     while True:
@@ -899,13 +905,14 @@ async def _commit_batch(
                 raise  # out of rounds, or a linked peer erased: back to the verdicts
             pg_admission.restart_on_policy(moved.generations)
             # Not cleared on this process's vectors: measure the gap on ClickHouse's.
-            first = state.memory_rows[0]
             clear = await pg_admission.gap_is_clear(
                 captured=admission.generations,
                 moved=moved.generations,
                 org=first["org"],
                 namespace=first["namespace"],
                 entries=entries,
+                peer_ids=state.peer_ids,
+                user_id=writer,
             )
             if clear is None:
                 raise
@@ -915,10 +922,10 @@ async def _commit_batch(
     return committed
 
 
-async def _reach_of(state: _BulkWriteState) -> list[tuple[str, str, list[float], float]]:
-    """Each embedded entry's (type, key, vector, how far its conflict check reaches),
-    the reach the verdict phase read for its type, else read here; none for a definition,
-    whose verdict reads no peer."""
+async def _reach_of(state: _BulkWriteState) -> list[pg_admission.BatchEntry]:
+    """Each embedded entry's (type, key, vector, how far its conflict check reaches,
+    scope key), the reach the verdict phase read for its type, else read here; none for
+    a definition, whose verdict reads no peer."""
     from server.memory.app.conflicts import resolve_conflict_floor
 
     out = []
@@ -930,7 +937,15 @@ async def _reach_of(state: _BulkWriteState) -> list[tuple[str, str, list[float],
             state.floors[mt] = await resolve_conflict_floor(
                 str(r["org"]), str(r["namespace"]), mt, ns_row=state.namespace_row
             )
-        out.append((mt, str(r["memory_key"]), list(r["embedding"]), state.floors[mt][1]))
+        out.append(
+            pg_admission.BatchEntry(
+                memory_type=mt,
+                memory_key=str(r["memory_key"]),
+                vector=list(r["embedding"]),
+                reach=state.floors[mt][1],
+                scope=fact_scope.scope_key(r["tags"], str(r["session_id"])),
+            )
+        )
     return out
 
 
@@ -1958,7 +1973,7 @@ async def _bulk_conflict_verdicts(
     floors: dict[str, tuple[float, float]],
     cap: int | None = None,
     ns_row: Mapping[str, Any] | None,
-) -> dict[int, Any]:
+) -> dict[int, ConflictResult]:
     """check_on_commit for every searchable entry but a definition, which is clear without
     a check, concurrency-bounded. Keys are indexes into memory_rows; values are
     ConflictResults. A bulk past the cap (`cap`, else bulk_conflict_check_max_entries)
@@ -1979,7 +1994,7 @@ async def _bulk_conflict_verdicts(
     if not cap:
         return {}  # nothing checked: `unchecked` stays 0 (`apply_bulk_verdicts`)
     sem = asyncio.Semaphore(int(_settings.bulk_conflict_check_concurrency))
-    out: dict[int, Any] = {}
+    out: dict[int, ConflictResult] = {}
     # A definition is clear without a check (`check_on_commit`), so it takes no place
     # under the cap.
     pairs = []

@@ -16,8 +16,10 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast, get_args
 
+from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
+from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
 from server.knowledge.domain.section_split import EMPTY_BODY_SHA256
 from server.knowledge.domain.sections import DocSection
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
@@ -63,8 +65,7 @@ CLOSE_ORDER: tuple[CloseHow, ...] = (
     "rebuilt",
     "source_dropped",
 )
-BodyMarks = Mapping[str, Literal["demote", "label"]]  # repo_id -> that repository's option
-BODY_MARKS_DEFAULT: Literal["demote", "label"] = "demote"
+BodyMarks = Mapping[str, BodyMarksOption]  # repo_id -> that repository's option
 # the namespace episode ids are derived in (uuid5); never changed: ids would stop matching
 MARK_NAMESPACE = uuid.UUID("e2268817-d1f8-47b4-a36d-7df66c829863")
 
@@ -200,6 +201,11 @@ def write_channel(actor: str) -> ClientChannel | Literal[""]:
     """The channel a write's closes record: `worker` for a worker's write, else '' (no
     client channel is told apart yet)."""
     return "worker" if actor_kind(actor) == "worker" else ""
+
+
+def stored_channel(text: str) -> ClientChannel | Literal[""]:
+    """A channel read back from a row: '' for a value this build does not know."""
+    return cast(ClientChannel, text) if text in get_args(ClientChannel) else ""
 
 
 def closer_of(actor: str) -> Closer:
