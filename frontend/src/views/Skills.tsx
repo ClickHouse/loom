@@ -62,6 +62,8 @@ import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { focusViewHeading, readBackLabel } from "../lib/place";
 import { setViewParam, urlParam, useIdentity, useStore } from "../lib/state";
+import { RUNS_SERVED_THIS } from "../lib/runsWords";
+import { PageLink } from "../components/PageLink";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useOpReason } from "../lib/useOpReason";
@@ -1128,6 +1130,19 @@ function SkillPage({ address }: { address: string }) {
                     onRetry={() => setUsageReads((n) => n + 1)}
                   />
                 </Suspense>
+                {/* The Runs page lists the header's namespace, where the name is another skill. */}
+                {namespace === identity.namespace && (
+                  <div className="mt-2">
+                    <PageLink
+                      view="runs"
+                      query={{ served_kind: "skill", served_key: detail.name }}
+                      namespace={namespace}
+                      mono={false}
+                    >
+                      {RUNS_SERVED_THIS}
+                    </PageLink>
+                  </div>
+                )}
               </Tabs.Content>
             )}
             {served && (

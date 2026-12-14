@@ -9,7 +9,7 @@ import hashlib
 import logging
 import posixpath
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -18,11 +18,11 @@ from server.code.app.index.ingest_headers import forget_headers, include_candida
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
     CODE_ISLAND_LANGS,
-    LANE_UNIT_LANGS,
     TS_LANGS,
-    _lane_module,
 )
 from server.code.app.index.untrusted_files import PACKAGE_JSON_MAX_BYTES
+from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
+from server.code.domain.extract.lane_units import lane_module as _lane_module
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
 from server.core.ttl_cache import TtlCache
@@ -37,6 +37,16 @@ logger = logging.getLogger("loom.code_index.ingest")
 _PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Layout] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s, name="code.py_layout"
 )
+
+
+def layout_manifests(paths: Iterable[str]) -> list[str]:
+    """The manifests among `paths` a Python layout reads: the shallow ones first, the
+    repository's own before a fixture package's, at most `MAX_MANIFESTS`. A rename plan
+    reads the ones the ingest read, so its import roots are the ingest's."""
+    from server.code.domain.extract import py_layouts as pl
+
+    manifests = (p for p in paths if pl.is_manifest_path(p))
+    return sorted(manifests, key=lambda p: (p.count("/"), p))[: pl.MAX_MANIFESTS]
 
 
 async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Layout:
@@ -54,10 +64,7 @@ async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> La
         return hit
 
     async def _read() -> Layout:
-        manifests = sorted(
-            (p for p in present if pl.is_manifest_path(p)), key=lambda p: (p.count("/"), p)
-        )[: pl.MAX_MANIFESTS]
-        texts = {p: await _package_json_text(repo, org, ns, p) for p in manifests}
+        texts = {p: await _package_json_text(repo, org, ns, p) for p in layout_manifests(present)}
         # off the event loop: the manifests are repository text, up to their cap each; the
         # live set is copied here, since `_live_paths` adds to it while the thread reads
         layout = await asyncio.to_thread(

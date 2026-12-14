@@ -89,10 +89,36 @@ def test_reversed_verb_flips_the_edge_direction() -> None:
 
 def test_defaults_read_as_before() -> None:
     fake = _FakeCH()
-    out = _link(fake, relation="driven_by", label="GDPR")
+    out = _link(fake, relation="related", label="GDPR")
     row = fake.rows[0]
     assert row["explanation"] == "" and row["evidence"] == [] and row["confidence"] == 1.0
-    assert row["run_id"] == "-" and out.relation == "derived_from"
+    assert row["run_id"] == "-" and out.relation == "related_to"
+    assert out.watches_upstream is False and out.notes_settled == []
+
+
+def test_bare_from_is_its_own_verb_and_raises_no_note() -> None:
+    # Only verbs that say "rests on" fold onto the watched derived_from.
+    fake = _FakeCH()
+    out = _link(fake, relation="from")
+    assert out.relation == "from" and out.watches_upstream is False
+
+
+@pytest.mark.parametrize(
+    ("kw", "field", "reason"),
+    [
+        ({"reaffirm": True, "tombstone": True}, "tombstone", "field_not_allowed"),
+        ({"successor_key": "c"}, "successor_key", "field_not_allowed"),
+        ({"reaffirm": True, "successor_key": "b"}, "successor_key", "field_invalid"),
+    ],
+)
+def test_reaffirm_field_refusals_write_nothing(kw, field, reason) -> None:
+    from server.core.errors import ValidationError
+
+    fake = _FakeCH()
+    with pytest.raises(ValidationError) as e:
+        _link(fake, relation="depends_on", **kw)
+    assert e.value.extra["field"] == field and e.value.extra["reason"] == reason
+    assert fake.rows == []
 
 
 def _memory(mid: str):

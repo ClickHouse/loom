@@ -136,8 +136,8 @@ When the marks cannot be read, the search still answers, every hit's code reads
 
 `knowledge.list` with `stale: true` lists only the documents with an open mark: a
 section whose code changed, moved or went, or whose source changed. It combines with the
-namespace, tag, date, `property_equals`, `uri_prefix` and `include_superseded` filters,
-in every order, and not with `delimiter`.
+namespace, tag, date, `property_equals`, `exclude_replaced`, `uri_prefix` and
+`include_superseded` filters, in every order, and not with `delimiter`.
 
 ```bash
 loom call knowledge.list namespace=<ns> stale:=true order=stale_since
@@ -296,14 +296,15 @@ declaration changes. The answer carries `confirm_results`, one per entry in orde
 
 The confirm is all or nothing:
 
-| Case                                             | Answer                                                                                                                                                                                                                |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The code changed again since the commit you sent | `outcome: "conflict"`, the entry's `latest_commit`, and a `note`: `Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first.` Nothing of the call is stored, the title or tags it sends included. |
-| An agent sends no `note`                         | 422 `VALIDATION_FAILED`, reason `note_required`                                                                                                                                                                       |
-| An address names no single section               | 422, reason `section_unknown` with the entry's `index`                                                                                                                                                                |
-| `seen_commit` is not 7 to 40 hex characters      | 422, reason `seen_commit_required` with the entry's `index`                                                                                                                                                           |
-| You cannot read a repository of the mark         | 403 `AUTH_INSUFFICIENT`, reason `cannot_read_change`, naming no repository; someone who can read the change must check the section                                                                                    |
-| A grant could not be read                        | 503 `BACKEND_UNAVAILABLE`; nothing is stored                                                                                                                                                                          |
+| Case                                                                       | Answer                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The code changed again since the commit you sent                           | `outcome: "conflict"`, the entry's `latest_commit`, and a `note`: `Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first.` Nothing of the call is stored, the title or tags it sends included. |
+| An agent sends no `note`                                                   | 422 `VALIDATION_FAILED`, reason `note_required`                                                                                                                                                                       |
+| An address names no single section                                         | 422, reason `section_unknown` with the entry's `index`                                                                                                                                                                |
+| `seen_commit` is not 7 to 40 hex characters                                | 422, reason `seen_commit_required` with the entry's `index`                                                                                                                                                           |
+| An entry names more than one of `seen_commit`, `seen_source` and `mark_id` | 422, reason `forms_combined` with the entry's `index`                                                                                                                                                                 |
+| You cannot read a repository of the mark                                   | 403 `AUTH_INSUFFICIENT`, reason `cannot_read_change`, naming no repository; someone who can read the change must check the section                                                                                    |
+| A grant could not be read                                                  | 503 `BACKEND_UNAVAILABLE`; nothing is stored                                                                                                                                                                          |
 
 On a conflict, an entry whose mark would have closed answers `skipped`: its mark stays
 open, so send it again with the entry you read again. An entry whose section has no open
@@ -329,13 +330,17 @@ loom docs confirm docs/auth.md --repo widgets --section 'Token validation' \
   --seen a1b2c3d4e5f6 --note "validate() still rejects expired tokens"
 loom docs confirm --row 3 --note "only its logging changed"
 loom docs confirm --commit a1b2c3d4e5f6 --moved --repo widgets --note "a rename only"
+loom docs confirm knowledge:support/kb/customer-faq.md --document \
+  --seen-revision knowledge:support/kb/refunds.md@4 --note "the FAQ quotes no refund window"
 ```
 
 `stale` lists the marked sections of a repository's documents, or of `--namespace`'s:
 a header with each repository's check state (and how many commits your local trunk is
 ahead of what Loom checked), the count by class, then one numbered row a section with
 its class, the served note, who made the change, and the confirm line to run once you
-have read it. A confirm line names the document by its full address
+have read it. A page built from other documents gets one row for its sources, at the
+document level, and a confirm line naming each changed source at its revision now. A
+confirm line names the document, and each source, by its full address
 (`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
 it runs as printed from any directory. A caller known to hold only `viewer` on the
 document's namespace gets a line naming who can confirm in its place.
@@ -345,19 +350,21 @@ Markdown files also says what your copy of the section means
 `fixed in your checkout`, with `clears when your change reaches trunk; don't confirm` in
 place of the confirm line, or `your checkout predates <commit>`.
 `--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
-by the commit that marked them, and `--refresh` asks Loom to check the repository now
-(its hint shows only for a writer or admin of it; a refused refresh still lists). The
+by the commit that marked them (a page's sources under `built from`), and `--refresh`
+asks Loom to check the repository now (its hint shows only for a writer or admin of it;
+a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read.
 
-`confirm` takes one of three forms, each with a `--note`:
+`confirm` takes one of four forms, each with a `--note`:
 
-| Form                                                        | Confirms                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                     |
-| `--row <n>`                                                 | row `n` of the saved listing, refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing |
-| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit |
+| Form                                                        | Confirms                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                                                                  |
+| `<document> --document --seen-revision <source>@<n> ...`    | a page built from other documents: each changed source at the revision you read (`knowledge:<namespace>/<uri>@<n>`, or a source_uri in the page's namespace; `@<n>:deleted` for a deleted source's last revision), then `--mark <mark_id>` once for sources no longer available, or `--mark` alone |
+| `--row <n>`                                                 | row `n` of the saved listing (a page's row sends the sources listed), refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing      |
+| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit                                              |
 
 `--commit` lists the sections before it writes and leaves out documents you are known
 not to be able to write. A write records the client `cli` from a terminal and
@@ -457,6 +464,162 @@ details are redacted as on every read.
 
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
+
+## Built from
+
+A page made from other documents, such as a summary or an FAQ, names them in
+`derived_from` on `knowledge.add`, `knowledge.upsert` or a `knowledge.bulk_add` entry: up
+to 50 sources, each with the revision the text was made from. `namespace` names a source
+in another namespace you can read (`@me` for your personal one); omitted, the page's own.
+
+```json
+{
+  "source_uri": "kb/customer-faq.md",
+  "content": "# Customer FAQ\n…",
+  "expected_revision": 0,
+  "derived_from": [
+    { "source_uri": "kb/refunds.md", "revision": 3 },
+    { "namespace": "support", "source_uri": "kb/shipping.md", "revision": 1 }
+  ]
+}
+```
+
+Sending the field replaces the stored list and stores the text as `derived`; omitting it
+keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
+that is named at a revision above its live one, the page itself or one named twice is
+refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+(`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
+older than the live one is accepted, and the page is marked at once.
+
+The recipe for a page Loom keeps fresh:
+
+1. `knowledge.synthesize` over the sources. Each of its `cited_chunks` carries the
+   `revision` it was read at; a chunk written before revisions were recorded reads 0, so
+   read that source's `revision` with `knowledge.get`.
+2. `knowledge.upsert` of the answer with `derived_from` and `expected_revision: 0`, which
+   stores the page only when nothing is live at its address.
+3. When a source gets a revision with another title or text, or is deleted, the page is
+   marked: a document-level mark with `cause: "source"`, one part per changed source.
+   The write marks it in the same call when it can; when more than 100 pages are built
+   from the source, or another write holds the page, and after an erasure, the reconcile
+   pass marks it shortly after. A reindex that keeps the title and text raises nothing.
+   A title edit through `knowledge.update_metadata` keeps the revision and raises
+   nothing by itself; the source's next revision, the edit's own `reindex: true`
+   included, marks the page.
+4. Rebuild: synthesize again and upsert over the page's `revision`, naming each source's
+   new revision. The source's part closes `rebuilt` and the answer lists it in
+   `marks_cleared`. Sent with the text the page already holds, the call answers
+   `outcome: "unchanged"`, stores no revision, and still applies the list, unless it
+   changes the page's class (the first list sent to a page stored without one, or `[]`
+   to a `derived` page), which stores a revision. Without `expected_revision`, a rebuild
+   whose page another write changed in the meantime answers 409; send it again.
+
+A read of the page says what changed. `knowledge.get` answers `derived_from`, each source
+with its `state` (`live`, `revised`, `deleted`, `gone` when no longer available,
+`returned` when back to the text used), the `revision` used and `revision_now`. A search
+hit carries the changed ones in `derived_from_changes`, and its note reads:
+
+```text
+built from kb/refunds.md, now revision 4, was 3: check it before relying on this page
+```
+
+The hit's `use_guidance.freshness.source` reads `changed` while a source is revised or
+back, `missing` while one is deleted or gone, and `unchanged` once none is marked; for a
+synced copy it is the worse of that and the copy's own state.
+
+A source you cannot read is named by its state alone (`readable: false`, no address,
+title or revisions), and its note says only that a source you cannot read changed.
+`knowledge.inspect` with `source_uri` answers both directions: `derived_from`, and
+`derived_into`, the live pages you can read built from the document (at most 100,
+`derived_into_more` when there are more).
+
+When the page still holds, confirm a source instead of rebuilding:
+`knowledge.update_metadata` with `confirm` entries that name `seen_source`, the source and
+the revision you read (its `revision_now`; for a deleted source its last revision and
+`deleted: true`):
+
+```json
+{
+  "source_uri": "kb/customer-faq.md",
+  "confirm": [{ "section": "", "seen_source": { "source_uri": "kb/refunds.md", "revision": 4 } }],
+  "note": "the FAQ quotes no refund window"
+}
+```
+
+The part closes `confirmed` and the page counts that revision as the one it was built
+from. Any other revision is a conflict and nothing of the call is stored; the entry's
+`revision_now` and `deleted` say where the source is. A source you cannot read answers
+403 `cannot_read_change` before any part is looked up. A part whose source is no longer
+available names none: close it with `mark_id`, the mark's id, after the `seen_source`
+entries of the same call (422 `mark_names_sources` while a part still names a source).
+Each entry names one of `seen_commit`, `seen_source` and `mark_id`: an entry with two
+answers 422 `forms_combined` with its `index`, and nothing of the call is stored. From a
+terminal, `loom docs stale` lists the page and prints the `loom docs confirm` line that
+sends these entries
+([from a terminal](#from-a-terminal-loom-docs-stale-and-confirm)).
+
+Erasing a source's namespace or user scrubs the address from every page that names it:
+no row keeps the address, the page reads the source `gone`, and the reconcile pass that
+follows marks it.
+
+## Replaces and renames
+
+A document that supersedes others names them in `replaces` on `knowledge.add`,
+`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to 10
+addresses. A plain `source_uri` names a document in the same namespace;
+`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
+to write. A repository's own document may name another file of its repository by its path,
+relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
+frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
+or as one comma-separated value:
+
+```markdown
+---
+replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
+---
+```
+
+Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
+every link it declared. A link declared in both places is kept while either declares it.
+An entry that names a missing document, one in a namespace you cannot write, a malformed
+address, the document itself or the same address twice is refused with one 422, reason
+`replaces_unknown`, whose text names only the entry (`replaces[1]`,
+`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
+stored and the answer's `link_warnings` says why the entry is not linked, each with its
+`message`:
+
+```text
+Stored; supersedes: docs/old.md is not linked: it names no document you can write.
+```
+
+A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
+next save from a person or an agent, whose write grant can be checked.
+
+When a link is made, every open mark of the replaced document closes as `replaced`, in the
+writer's name, and in its history (`knowledge.inspect`) the close's `replaced_by` names the
+replacing document as you may know of it. While a live document replaces it, no new mark
+opens on it. The replaced document stays live and searchable, and a read says what
+replaces it:
+
+- A search hit carries `replaced_by` (`readable`, and for a document you can read its
+  `namespace`, `source_uri` and `title`), ranks below its peers as a stale section does,
+  and its note and `use_guidance` say to read the other document:
+
+  ```text
+  (replaced by [docs/billing.md] Billing: read that one instead)
+  ```
+
+- `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
+  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+- A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
+  out.
+
+To rename a document, write it at the new address with `replaces` naming the old one, then
+delete the old one. A get of the old address then answers `found: false` with
+`replaced_by`, and `loom docs cat` of it names the new address. The link stays through
+the new document's later saves while they still declare it. A replacer you cannot read
+is named by `readable: false` alone. Deleting the replacer ends its links, and the
+replaced document reads as before.
 
 ## Repository documents are edited in their file
 
@@ -650,8 +813,18 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
   came back and whose change the caller reads, where n counts the sections the caller may
   write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
-  **Stewardship…**. A server that ignores a filter, on any page, or refuses the order lists
-  nothing and says `This server does not support <field>; nothing was listed.`
+  **Stewardship…**. Once a loaded row has a [frontmatter
+  property](knowledge.md#frontmatter-properties) or a replacement, property filters and
+  **Hide replaced** show too: a filter picks a key of the loaded rows' properties
+  and the value it must equal, typed or picked from the values the loaded rows hold for that
+  key (up to four, sent as `property_equals`), and **Hide replaced** sends
+  `exclude_replaced: true`. The first property filter turns **Hide replaced** on, and it
+  stays a switch the person can turn off. A server that ignores a filter, on any page, or
+  refuses the order lists nothing and says
+  `This server does not support <field>; nothing was listed.`
+- **Replaced by.** A row, and the header of its document, that a live document replaces
+  says **Replaced by** with the replacement's title, which opens it, or **Replaced by a
+  document you can't read**, naming nothing.
 - **Callouts.** A document with an open mark opens on its extracted text, with one
   callout directly above the first line of each marked section (the document level above
   the text). A document with no stored file shows that text in place of the file. Above
@@ -664,18 +837,23 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
   ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each
-  missing anchor offers **Update or remove the anchor** with its declaration. A link with
-  `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that mark's callout.
+  missing anchor offers **Update or remove the anchor** with its declaration. A page built
+  from other documents has one callout for the document level, with the server's note on
+  its sources and **View source**, which opens its first changed source the caller reads.
+  A link with `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that
+  mark's callout.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
   with `confirm` at the mark's `latest_commit`, the revision read and
-  `client_channel: "dashboard"`. When the section's code changed again, the dialog shows
-  the server's note and **Reload the document**; when the document was written after the
-  revision read, it says what is live now and offers **Reload**, as a Library write does.
-  When every open part is missing or unresolved, **Ignore the missing anchors** takes its
-  place and lists the anchors it mutes. A caller who cannot read the change sees the
-  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
-  disabled with the writer role they need.
+  `client_channel: "dashboard"`. For a built-from mark it sends one `seen_source` entry
+  per open source at its `revision_now` (with `deleted` for a deleted one), then the
+  mark's `mark_id` when a source is no longer available. When the section's code changed
+  again, the dialog shows the server's note and **Reload the document**; when the
+  document was written after the revision read, it says what is live now and offers
+  **Reload**, as a Library write does. When every open part is missing or unresolved,
+  **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
+  who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
+  of the namespace sees these controls disabled with the writer role they need.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
@@ -687,11 +865,29 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
   read and reads the outline again; a document written since says what is live now and
   offers **Reload**. A known viewer sees it disabled with the writer role they need.
-  **Stale history** lists every episode: when it opened and closed, how, and who closed it
-  ("Dana (person, via CLI)"); only an open episode carries a trust word. A history the
-  server did not serve is said to be unread, never shown as empty.
-- **Writes.** After a text write through **Add document**, the anchor warnings the write
-  answered are shown as served.
+  **Built from** lists each source with the revision used and its state (**Current**,
+  **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
+  source the caller cannot read as **A source you can't read** with no name, and opens a
+  source in the Library. **Built into**, read when it first opens (`knowledge.inspect`),
+  lists the pages built from the document that the caller reads, with **and more** past
+  the first hundred, or says they could not be read. **Stale history** lists every
+  episode: its anchors, or the sources the caller reads for a page built from others,
+  when it opened and closed, how, and who closed it ("Dana (person, via CLI)"); only an
+  open episode carries a trust word. A history the server did not serve is said to be
+  unread, never shown as empty. Built into and Stale history opened together share one
+  `knowledge.inspect` read. **Properties** lists the frontmatter properties
+  `knowledge.get` serves; a copy of a source serves none and shows no panel.
+- **Replaces….** The document view's **Replaces…** lists what the document's frontmatter
+  declares it replaces, read-only, and edits the list its `replaces` field holds: a
+  document of the namespace picked by its address, or any address typed as
+  `knowledge:<namespace>/<address>`, up to ten. A listed document a rename deleted is
+  marked **deleted**. Save sends `replaces`, stored only over the revision read; an entry
+  the server refuses is marked in the list. A list holding a document the person cannot
+  read is shown read-only and not saved, as sending it without that document would end
+  its link.
+- **Writes.** After a text write through **Add document**, the anchor warnings and the
+  link warnings the write answered are shown as served, and so are the frontmatter values
+  not served as properties.
 
 ### Elsewhere in the dashboard
 
@@ -739,6 +935,84 @@ and name cannot have them on and shows neither. A namespace's settings hold **Au
 anchors** and **Documents here describe repository** for its own documents, with the
 chosen repository's exclusions shown read-only.
 
+## The document check
+
+`knowledge.inspect` checks a namespace's documents for anchors and links that lead
+nowhere, sections repeated across documents, and documents and sections too large to
+read in one go. Each check is a finding in `findings`, after the chunk checks, a clean
+one at `info` with count 0, and each place it found is in `sections`: the document, the
+section's address (`"(preamble)"` above the first heading, `""` for the whole document),
+a `detail` and, for a link, its `line`.
+
+| Code                      | Finds                                                                                                                                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchor_broken`           | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
+| `anchor_invalid`          | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
+| `document_link_broken`    | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
+| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `anchor_precision_low`    | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+| `near_duplicate_sections` | Sections of different documents whose stored embeddings are near-identical (at or above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or whose text is the same. Sections under 400 characters are not compared.      |
+| `document_over_budget`    | A document written as text, or a repository's document, larger than `document_budget_bytes` (32768 by default) in UTF-8 bytes. Ingested files and synced pages are not measured.                                                                |
+| `section_over_budget`     | A section of such a document larger than `section_budget_bytes` (8192 by default) in UTF-8 bytes.                                                                                                                                               |
+
+A link or a size is checked from the record a write or the anchor worker stores for the
+document's text: a document whose record is older than the links or the sizes (written by
+an earlier release) or behind its text is counted in `skipped` as not checked, never as
+clean, and so are the links of a document past its first 500 and, for `anchor_broken` and
+`anchor_precision_low`, the repositories past the first 200 by id that the documents are
+scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
+is not checked: an agent is never shown it. A detail names an anchor as declared and its
+state, never a code path, commit or author.
+
+`finding: <code>` reports that one check alone, with `sample_limit` places a page;
+`next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a
+document whose address is too long for a cursor, which `skipped` names), and passing it
+as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
+with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
+code that is not one of the eight, `field_combination` for a cursor without `finding`).
+With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
+judged.
+
+Each repository in `repositories` carries `precision`: the closed code marks of the last
+30 days by channel, state, change kind, definition kind and who closed them, each with
+the closes by a text change and by a confirm and the ratio of the two (null under 10),
+apart from text changes that changed no visible word, marks whose code returned and
+other closes; the confirms by a person and by an agent; and the marks open for longer
+than the window, which never close and so are never judged.
+
+The dashboard's document card lists the checks under **Anchors and links**, each place
+by document and section.
+
+### Near duplicates and size budgets
+
+`near_duplicate_sections` lists its sections by group: each `sections` entry carries the
+`group` it belongs to, and its `detail` names the section of another document it repeats,
+with the cosine of the two (``near-identical to `b.md` › Setup (cosine 0.97)``) or
+``the same text as `b.md` › Setup``. A page never splits a group. Text found in 5 or
+more documents is shared boilerplate, such as a license footer: its group is listed
+once, its places carry `boilerplate: true`, and the finding does not count it. The rule
+reads the chunks' stored embeddings and calls no model; chunks embedded by another model
+than the server's are not compared, and `skipped` says how many documents hold some.
+Chunks of a passage the original hid ([hidden text](./knowledge.md#hidden-text)) are not
+compared either, nor counted in a section's 400 characters. Sections count as the same
+text when their stored text matches, hidden passages included.
+The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
+`finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
+the documents left out. A report of one document lists only that document's sections.
+`skipped` also says when more than 2,000 sections were candidates or more than 10,000
+texts are each in several documents; the count is then a floor.
+
+`document_budget_bytes` (1024 to 16777216) and `section_budget_bytes` (256 to 4194304) set
+the budgets for one call. A section's size is its body, from after its heading line to the
+next heading.
+
+Two switches keep a document out of these three checks, never out of the anchor and link
+checks:
+
+- `knowledge.update_metadata` with `check: false`, which holds across later writes,
+  mirror passes and syncs until `check: true`; the answer echoes `check`.
+- `loom-check: false` in the document's frontmatter.
+
 ## Related
 
 - [Code anchors](./knowledge.md#code-anchors): declaring anchors and what a write answers.
@@ -746,3 +1020,7 @@ chosen repository's exclusions shown read-only.
 - [Unified search](./unified-search.md#loom_search): the knowledge section of `loom_search`.
 - [Living documents architecture](../architecture/living-documents.md#reads-notes-ranking-and-privacy):
   the reads, the redaction point and the review of write routes.
+- [Built from, architecture](../architecture/living-documents.md#built-from): the edge
+  tables, the write effects and the links pass.
+- [The document check, architecture](../architecture/living-documents.md#the-document-check):
+  what each rule reads, paging and flag precision.

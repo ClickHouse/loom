@@ -322,11 +322,12 @@ def summarize() -> dict[str, Any]:
 
 
 def _summarize() -> dict[str, Any]:
-    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module, parse_file
+    from server.code.app.index.ingest_parse import parse_file
     from server.code.domain.extract import py_layouts as pl
     from server.code.domain.extract.chunker import chunk_file
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
-    from server.code.domain.extract.lane_units import bind_lane_sites
+    from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, bind_lane_sites
+    from server.code.domain.extract.lane_units import lane_module as _lane_module
     from server.code.domain.extract.lang_gotemplate import (
         chart_dependency_candidates,
         is_chart_manifest,
@@ -688,7 +689,8 @@ def _summarize() -> dict[str, Any]:
 def _resolves_imports(lang: str) -> bool:
     """A `LANE_UNIT_LANGS` lane whose imports name repository files (`resolve_imports`), as
     `ingest._resolve_lane_includes` settles them."""
-    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
+    from server.code.domain.extract.lane_units import LANE_UNIT_LANGS
+    from server.code.domain.extract.lane_units import lane_module as _lane_module
 
     return lang in LANE_UNIT_LANGS and hasattr(_lane_module(lang), "resolve_imports")
 

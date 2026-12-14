@@ -76,7 +76,11 @@ erasure_list = Operation(
     handler=handle_erasure_list,
     idempotent=True,
     required_role=Role.VIEWER,
-    skip_namespace_authz=True,  # handler scopes by caller role
+    # The op lists the erasures of every namespace the caller reads, so the transport has
+    # no one namespace to check: the handler scopes the read by the caller's role and
+    # namespaces. A token scoped to namespaces passes the gate on its best role in the org.
+    skip_namespace_authz=True,
+    row_scoped=True,
     audit=False,
 )
 

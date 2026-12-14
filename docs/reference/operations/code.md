@@ -293,7 +293,7 @@ Which merged PRs last touched these lines, between release A and B?
 
 ## `code.calibrate`
 
-Derive this namespace's calibration from the authored probe corpus and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
+Derive this namespace's calibration and persist it: the code-specific abstention thresholds and the confident-hit cosine at the top of the `retrieval_confidence` scale.
 
 `POST /v1/code.calibrate` · not served over MCP · role `admin` · write · audited
 
@@ -307,12 +307,14 @@ Derive this namespace's calibration from the authored probe corpus and persist i
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02. |
-| `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05. |
-| `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine: where `code.search`'s `retrieval_confidence` reads 1.0. |
+| `noise_floor` | `float` | Cosine below which a hit is noise: the distractors' 90th percentile plus 0.02, or 0.05 under the abstain threshold when that is capped. |
+| `abstain_threshold` | `float` | Cosine below which the search abstains: `noise_floor` plus 0.05, or the probes' 10th-percentile question-to-answer cosine when that is lower, unless the distractors' 90th percentile reaches the probes' 75th. |
+| `rerank_skip_above` | `float` | Cosine of a confident hit, the probes' 75th-percentile question-to-answer cosine and at least 0.01 over `noise_floor`: where `code.search`'s `retrieval_confidence` reads 1.0. |
 | `embedder_model` | `str` | The embedding model the probes ran against; the calibration applies to it. |
-| `positives` | `int` | Query/positive pairs read from the probe corpus. |
-| `distractors` | `int` | Query/distractor pairs read from the probe corpus. |
+| `positives` | `int` | Query/positive pairs the thresholds were derived from. |
+| `distractors` | `int` | Query/distractor pairs the thresholds were derived from. |
+| `probe_source` | `Literal['namespace', 'fixture'] \| None` | Where the probes came from: `namespace` (its own documented functions) or `fixture` (the fixed corpus). |
+| `strata` | `int \| None` | Language-and-directory strata the namespace probes were drawn from; 0 for the fixture. |
 
 ## `code.callees`
 
@@ -1406,6 +1408,51 @@ Operator repair: move the git watermark (e.g. back N commits after a bad pass, o
 | `previous_head` | `str` | The fast-tier watermark before the move; '' when it was unset. |
 | `new_head` | `str` | The watermark now set; the ingest worker re-walks from it. |
 
+## `code.rename_plan`
+
+Rename a symbol: a git-apply diff of every reference the index binds, plus what it could not bind.
+
+`POST /v1/code.rename_plan` · MCP `loom_code_rename_plan` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | `''` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | `''` | The namespace the op reads or writes. |
+| `agent` | `str` | `'-'` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
+| `name` | `str` | `''` | Definition name, or path:line of its own line. |
+| `symbol_id` | `str` | `''` | an index symbol id; wins over name |
+| `new_name` | `str` | required | The definition's new name; a name its language or scope does not allow is refused. |
+| `changed_paths` | `list[str]` | *(computed)* | Paths you changed since as_of; never edited. |
+| `include_mentions` | `bool` | `False` | List the comments, strings and other files that name the definition. |
+| `offset` | `int` | `0` | next_offset of the previous page. |
+| `format` | `Literal['json', 'patch']` | `'json'` | `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `verdict` | `Literal['complete', 'review_unresolved', 'capped', 'invalid_identifier', 'shadowing', 'ambiguous', 'unavailable']` |  |
+| `epistemic` | `Literal['exact', 'lower_bound']` |  |
+| `causes` | `list[str]` |  |
+| `next_steps` | `dict[str, str]` |  |
+| `as_of` | `str` |  |
+| `target` | `RenameTarget \| None` |  |
+| `files_count` | `int` |  |
+| `edits_count` | `int` |  |
+| `unresolved_count` | `int` |  |
+| `mentions_count` | `int` |  |
+| `unresolved` | `list[RenameUnresolved]` | complete on page 1, empty on later pages |
+| `mentions` | `list[str]` | page 1 with include_mentions |
+| `candidates` | `list[RenameCandidate]` | ambiguous only |
+| `files` | `list[RenameFile]` | this page's files |
+| `diff` | `str` |  |
+| `next_offset` | `int \| None` |  |
+| `plan_id` | `str` |  |
+| `trace_run_id` | `str` |  |
+| `patch_command` | `str` |  |
+| `apply` | `str` |  |
+| `local_check` | `str` |  |
+
 ## `code.repo.add`
 
 Add a repository's branch as a new read-only index.
@@ -1706,10 +1753,11 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `merge_sha` | `str` | `''` | The PR's merge commit (hex, up to 40 chars); '' = find it by `pr_number`. |
 | `sections` | `list[Literal['paths', 'symbols', 'tests', 'settings', 'history', 'blame', 'qa', 'risk', 'do_not_flag', 'rationale']]` | *(computed)* | Serve only these of the tier's sections; empty = every section the tier carries. |
 | `tier` | `Literal['trivial', 'standard', 'full']` | `'standard'` | Which sections: trivial (paths, symbols), standard (+ tests, settings, history, risk, rationale) or full (+ blame, qa). |
-| `token_budget` | `int` | `0` | Estimated-token cap on served sections; 0 (default) is unlimited. |
+| `token_budget` | `int` | `0` | Estimated-token cap on served sections, the reading order's steps included; 0 (default) is unlimited. |
 | `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default), and whether a stored brief of an older payload version is rebuilt: a read that does not store serves it as stored. |
 | `open` | `bool` | `False` | The PR is OPEN — brief its head (`refs/pull/N/head` on the mirror) diffed against its merge-base with the indexed branch, with the post-image overlay on the impact read (added functions are seeds). |
 | `history_at_merge` | `bool` | `False` | Build an unstored brief whose `history` reads the record as it stood at the PR's merge in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside the indexed head; false by default, not with `open`. |
+| `order` | `Literal['stored', 'reading']` | `'stored'` | `stored` (default) serves the symbols section as built; `reading` adds its rows as `sections.symbols.steps` in call order, then the PR's test files, each file's first step with up to 3 decisions and 3 conventions. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1735,6 +1783,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
 | `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+| `order` | `Literal['stored', 'reading']` | The order the symbols section was served in: `reading` when the request asked for it and the section was served (its `steps`), else `stored`, which is left off the wire. |
 
 ## `code.scip_ingest`
 

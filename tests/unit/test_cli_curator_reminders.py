@@ -156,8 +156,8 @@ def test_the_help_says_what_the_inbox_receives_and_who_reads_it(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Fails when an admin who names the inbox from the terminal is not told that its
-    readers see which accounts should act, or reads the reminder as part of the
-    curator's pass."""
+    readers see which accounts should act, reads the reminder as part of the
+    curator's pass, or is not told how the reminder is read and closed."""
     with pytest.raises(SystemExit) as shown:
         cli.main(["curator", "reminders", "--help"])
     assert shown.value.code == 0
@@ -166,6 +166,8 @@ def test_the_help_says_what_the_inbox_receives_and_who_reads_it(
     assert "The inbox receives the namespace's weekly reminder" in said
     assert "everyone who reads that inbox reads the reminder" in said
     assert "does not depend on the curator's mode" in said
+    # The reminder is a task: the help names the commands that read and close it.
+    assert "loom tasks show" in said and "loom tasks dismiss" in said
     # The group's line in `loom --help` names the command.
     with pytest.raises(SystemExit):
         cli.main(["--help"])

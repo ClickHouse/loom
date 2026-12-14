@@ -333,6 +333,36 @@ async def test_tombstoned_target_returns_found_false(
 
 
 @pytest.mark.asyncio
+async def test_a_moved_row_answers_its_trace_without_the_move_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory-only row a move wrote serves the trace its writer stored, which a write
+    accepts back."""
+    from server.memory.api.models_graph import MemoryLineageInput
+    from server.memory.app.dedup import handle_memory_lineage
+    from server.memory.domain.delete_marks import caller_trace, move_trace
+    from server.memory.store import shared as shared_repo
+
+    async def fake_fetch_shared(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(shared_repo, "fetch_shared", fake_fetch_shared)
+    moved = move_trace("observed://runbook", str(uuid.uuid4()), "facts/old")
+    _stub_memory_tag_lookup(
+        monkeypatch,
+        row={"tags": [], "created_at": datetime(2026, 5, 18), "source_trace": moved},
+    )
+
+    out = await handle_memory_lineage(
+        MemoryLineageInput(
+            org="clickhouse", namespace="finance", agent="reviewer", memory_key="facts/new"
+        )
+    )
+    assert out.found is True
+    assert caller_trace(out.source_trace) == "observed://runbook"
+
+
+@pytest.mark.asyncio
 async def test_malformed_supporter_tuples_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

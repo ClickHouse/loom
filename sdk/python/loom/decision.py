@@ -41,6 +41,7 @@ class DecisionClient:
         decision_maker: str = "",
         caused_by: Sequence[str] | None = None,
         influenced_by: Sequence[str] | None = None,
+        depends_on: Sequence[str] | None = None,
         tags: Sequence[str] | None = None,
         run_id: str | None = None,
         session_id: str | None = None,
@@ -50,8 +51,16 @@ class DecisionClient:
         source_resource_id: str = "",
         source_class: SourceClass | None = None,
     ) -> dict[str, Any]:
-        """Returns {memory_key, record_id, superseded_prior, edges_written, next}.
+        """Returns {memory_key, record_id, superseded_prior, edges_written,
+        depends_on_linked, depends_on_unknown, upstream_not_live, watches_upstream,
+        notes_settled, next}.
 
+        `caused_by` and `influenced_by`: what prompted or shaped the decision; never
+        flagged. `depends_on`: memory keys of facts that must stay true for the decision
+        to hold; each becomes a `depends_on` edge, and when one of those memories
+        changes, reads of the decision say so. Naming a key again writes its edge again,
+        which settles its note for every row at the decision's key (listed in
+        `notes_settled`). Check `depends_on_unknown` for typos.
         `stage`: "proposed" for an option put forward and not yet chosen or built;
         its statement reads "Proposed ..." instead of "Decided ...".
         `files`: the repo files this decision governs; `memory.for_file` serves it
@@ -74,6 +83,8 @@ class DecisionClient:
             "influenced_by": list(influenced_by or []),
             "tags": list(tags or []),
         }
+        if depends_on:
+            payload["depends_on"] = list(depends_on)
         if stage != "decided":
             payload["stage"] = stage
         if run_id or current_run_id():

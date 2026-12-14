@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -10,8 +11,10 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.app.identity import search_names as real_search_names
 from server.memory.domain.search_types import SearchHit
 from tests.unit._memory_search_pkg import patch_handler_name
+from tests.unit.memory_search_fakes import pass_names_through
 
 
 class _FakeEmbedder:
@@ -65,7 +68,6 @@ def search_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
     import server.memory.app.embedder_calibration as ec
-    import server.memory.app.entity_resolution as er
     import server.memory.app.rerank as rerank_mod
     import server.memory.app.retrieval as msearch
     import server.memory.app.search_llm as sllm
@@ -136,12 +138,7 @@ def search_env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(sllm, "judge_results_iteratively", fake_judge)
 
-    async def fake_lookup(
-        ch: Any, *, org: str, namespaces: list[str], entity_texts: list[str]
-    ) -> list[str]:
-        return list(entity_texts)
-
-    monkeypatch.setattr(er, "lookup_canonical_entities", fake_lookup)
+    pass_names_through(monkeypatch)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _FakeLLM())
     monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda *a, **k: _FakeLLM())
     return env
@@ -896,20 +893,40 @@ async def test_the_standard_budget_still_asks_the_llm_for_a_count_intent(
 
 
 def _canonical_recorder(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
-    # Recording canonical-lookup stub; prefixes 'C:' to mark the resolved set.
-    import server.memory.app.entity_resolution as er
+    # Recording identity-read stub; prefixes 'C:' to mark the names a namespace binds.
+    from server.memory.app import identity as identity_app
 
     calls: list[dict] = []
 
-    async def fake_lookup(
-        ch: Any, *, org: str, namespaces: list[str], entity_texts: list[str]
-    ) -> list[str]:
+    async def fake_names(
+        org: str,
+        namespaces: list[str],
+        asked: list[str],
+        *,
+        extracted: Sequence[str] = (),
+        op: str,
+        ch: Any = None,
+    ) -> tuple[dict, dict]:
         calls.append(
-            {"org": org, "namespaces": list(namespaces), "entity_texts": list(entity_texts)}
+            {
+                "org": org,
+                "namespaces": list(namespaces),
+                "asked": list(asked),
+                "extracted": list(extracted),
+            }
         )
-        return [f"C:{e}" for e in entity_texts]
+        named = [*asked, *extracted]
+        return (
+            {
+                ns: identity_app.EntityIdentity(
+                    org, ns, asked=tuple(asked), extracted=tuple(extracted)
+                )
+                for ns in namespaces
+            },
+            {ns: [f"C:{e}" for e in named] for ns in namespaces},
+        )
 
-    monkeypatch.setattr(er, "lookup_canonical_entities", fake_lookup)
+    monkeypatch.setattr(identity_app, "search_names", fake_names)
     return calls
 
 
@@ -925,7 +942,7 @@ async def test_canonical_lookup_serial_default_path(
         top_k=1,
     )
     assert len(calls) == 1
-    assert calls[0]["entity_texts"] == ["Acme", "Bowie"]
+    assert calls[0]["asked"] == ["Acme", "Bowie"]
     assert calls[0]["namespaces"] == ["ns"]
     assert search_env.search_queries[0].entity_filter == ["C:Acme", "C:Bowie"]
 
@@ -943,7 +960,7 @@ async def test_canonical_lookup_parallel_path_returns_identical_set(
         top_k=1,
     )
     assert len(calls) == 1
-    assert calls[0]["entity_texts"] == ["Acme", "Bowie"]
+    assert calls[0]["asked"] == ["Acme", "Bowie"]
     assert calls[0]["namespaces"] == ["ns"]
     assert search_env.search_queries[0].entity_filter == ["C:Acme", "C:Bowie"]
 
@@ -951,14 +968,16 @@ async def test_canonical_lookup_parallel_path_returns_identical_set(
 async def test_canonical_lookup_fail_open_identical_both_paths(
     search_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import server.memory.app.entity_resolution as er
+    """A failed identity read binds the asked names as written, on both paths."""
+    from server.memory.app import identity as identity_app
+    from tests.unit.ch_fake import RecordingCH
 
-    async def boom(
-        ch: Any, *, org: str, namespaces: list[str], entity_texts: list[str]
-    ) -> list[str]:
-        raise RuntimeError("canonical backend down")
+    def down(_sql: str, _params: dict) -> list[dict]:
+        raise RuntimeError("identity backend down")
 
-    monkeypatch.setattr(er, "lookup_canonical_entities", boom)
+    ch = RecordingCH(strict=False).on("entity_canonical_map", down).on("memory_embeddings", down)
+    monkeypatch.setattr(identity_app, "get_client", lambda: ch)
+    monkeypatch.setattr(identity_app, "search_names", real_search_names)
 
     search_env.hits = [_svc_hit("a", sim=0.80, rank=1.0)]
     await _run(search_env, query="what is my favorite color", entity_filter=["Acme"], top_k=1)
@@ -974,9 +993,8 @@ async def test_canonical_lookup_fail_open_identical_both_paths(
     )
     parallel_filter = list(search_env.search_queries[-1].entity_filter)
 
-    assert serial_filter == ["Acme"]
-    assert parallel_filter == ["Acme"]
-    assert serial_filter == parallel_filter
+    assert serial_filter == ["acme"]
+    assert parallel_filter == ["acme"]
 
 
 async def test_canonical_lookup_empty_filter_skips_lookup_both_paths(

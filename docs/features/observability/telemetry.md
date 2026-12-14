@@ -649,7 +649,8 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.hidden_passages_marked`        | counter   | hidden passages document writes stored as an ingest, a source sync or an instance import marked them (not those a write of the same text keeps), by `reason` and `excluded` (false for a hidden slide or sheet, which reads serve labelled)                                                 |
 | `loom.knowledge.hidden_reads`                  | counter   | reads that served hidden passages to a person who asked with `include_hidden`, by `op`                                                                                                                                                                                                      |
 | `loom.knowledge.hidden_spans_stale`            | counter   | reads whose stored hidden spans did not verify against the text they read, by `op`: the stored text was served, or the file hook printed its pointer; it stays 0 unless an older build wrote other text over the spans or parsed the text with its passages in                              |
-| `loom.knowledge.person_only_refusals`          | counter   | person-only acts refused, by `act` (`include_hidden`) and `why`: `agent`, or `mcp` for a call not over HTTP                                                                                                                                                                                 |
+| `loom.knowledge.person_only_refusals`          | counter   | person-only acts refused, by `act` (`include_hidden`, `hidden_visible`) and `why`: `agent`, or `mcp` for a call not over HTTP                                                                                                                                                               |
+| `loom.knowledge.hidden_recheck`                | counter   | hidden-text recheck runs (`knowledge.ingest recheck_hidden`), by `outcome`: `checked` (no chunk written), `reflagged` (chunks copied or cut again), `text_changed`, `conflict`, `failed`, `cancelled`, `retried` (the job runs again) or `published` (the row landed, a later step failed)  |
 | `loom.memory.attribute_tagged`                 | counter   | rows labelled `attribute:<class>` at write time                                                                                                                                                                                                                                             |
 | `loom.policy.decisions`                        | counter   | history-policy gate decisions                                                                                                                                                                                                                                                               |
 | `loom.procedure.runs`, `loom.procedure.evolve` | counter   | procedure runs by outcome; `procedure.evolve` results                                                                                                                                                                                                                                       |
@@ -657,6 +658,12 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 `loom drops --namespace NS [--hours 24]` prints the drop counts by stage and reason. An
 extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's `pipeline_errors`.
+
+### Run coordination
+
+| Metric                    | Type    | Meaning                                                                                                                                                                          |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
 
 ### Backlogs and process state
 

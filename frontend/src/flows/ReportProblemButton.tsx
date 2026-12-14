@@ -9,14 +9,16 @@ const ReportProblemDialog = lazy(() =>
   import("./ReportProblemDialog").then((m) => ({ default: m.ReportProblemDialog })),
 );
 
-/** "Report a problem…" on one row of a list: it opens the report dialog for the row's item.
- *  It stays in view for a person who cannot write the namespace that holds the item,
- *  unavailable with the role a report needs there. `onClosed` hears the dialog close, for a
- *  list that shows the item's reports. */
+/** "Report a problem…" beside an item: it opens the report dialog for that item. It stays
+ *  in view for a person who cannot write the namespace that holds the item, unavailable
+ *  with the role a report needs there. `onClosed` hears the dialog close, for a list that
+ *  shows the item's reports. `label` is the button's text where the host reports something
+ *  narrower than the item, such as one result of its schema check. */
 export function ReportProblemButton({
   onClosed,
+  label = "Report a problem…",
   ...report
-}: Omit<ReportProblemProps, "onClose"> & { onClosed?: () => void }) {
+}: Omit<ReportProblemProps, "onClose"> & { onClosed?: () => void; label?: string }) {
   const { target } = report;
   const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
   const [open, setOpen] = useState(false);
@@ -24,7 +26,7 @@ export function ReportProblemButton({
     <>
       <Unavailable reason={reason}>
         <Button type="empty" htmlType="button" onClick={() => setOpen(true)}>
-          Report a problem…
+          {label}
           <span className="sr-only">{`: ${report.name ?? (target.kind === "document" ? target.uri : target.key)}`}</span>
         </Button>
       </Unavailable>

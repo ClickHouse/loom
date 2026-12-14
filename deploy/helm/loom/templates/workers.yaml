@@ -71,7 +71,7 @@ spec:
         {{- with include "loom.publishedToken" . }}
         loom.clickhouse.com/published: {{ . | quote }}
         {{- end }}
-        {{- if not .Values.secrets.existingSecret }}
+        {{- if not (include "loom.existingSecret" .) }}
         checksum/secret: {{ include "loom.secretChecksum" . }}
         {{- end }}
         checksum/settings-file: {{ include "loom.settingsFileChecksum" . }}

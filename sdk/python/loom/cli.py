@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks | git-hook | runs`:
+stewardship | tasks | git-hook | runs | guardrails`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -123,6 +123,11 @@ figures, its grade and, with `--served`, what it was served, `loom runs grade` r
 whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
 memory credit (`loom runs --help`).
 
+`loom guardrails rules show` prints the extraction rules an org or a namespace runs
+under, `loom guardrails rules set` and `clear` change them, and `loom guardrails
+never-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never
+saves (`loom guardrails --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -184,6 +189,7 @@ from loom import (
     cli_docs,
     cli_fields,
     cli_git_hook,
+    cli_guardrails,
     cli_history,
     cli_instructions,
     cli_learnings,
@@ -249,6 +255,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("tasks", cli_tasks),
     ("git-hook", cli_git_hook),
     ("runs", cli_runs),
+    ("guardrails", cli_guardrails),
 )
 
 COMMANDS = (

@@ -433,6 +433,26 @@ def test_gemini_settings_naming_the_source_skip_gemini(
         assert (repo / "GEMINI.md").read_text() == f"{BLOCK}\n"
 
 
+@pytest.mark.parametrize(
+    ("entry", "skipped"),
+    [("docs/rules.md", True), ("./docs//rules.md", True), ("rules.md", False)],
+    ids=["path", "unnormalized", "file-name"],
+)
+def test_gemini_settings_naming_a_source_in_a_folder_skip_gemini(
+    repo: Path, capsys: pytest.CaptureFixture[str], entry: str, skipped: bool
+) -> None:
+    """Gemini CLI joins each `context.fileName` entry to every folder from the session's up
+    to the repository root, so an entry holding a folder names that file from the root, and
+    a bare file name does not name the file in a folder."""
+    _write(repo, "docs/rules.md", SOURCE)
+    _write(repo, ".gemini/settings.json", json.dumps({"context": {"fileName": [entry]}}))
+    code, out, _ = _sync(capsys, "--source", "docs/rules.md", "--client", "gemini", "--apply")
+    assert code == 0
+    skip = "GEMINI.md: skipped, .gemini/settings.json names docs/rules.md in context.fileName"
+    assert (out.splitlines()[0] == skip) is skipped
+    assert (repo / "GEMINI.md").exists() is not skipped
+
+
 # Each `"` opens a string whose escaped quotes never close it.
 @pytest.mark.parametrize("unit", ["/* ", '\\"'], ids=["comment", "string"])
 def test_gemini_settings_with_unclosed_openers_are_read_in_linear_time(unit: str) -> None:

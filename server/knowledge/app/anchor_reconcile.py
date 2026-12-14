@@ -32,12 +32,13 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
-from server.knowledge.app import anchoring, mark_writes
+from server.knowledge.app import anchoring, link_effects, link_pass, link_targets, mark_writes
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.app.anchoring import RevisionPlan, WaveReads
 from server.knowledge.app.document_effects import WAVE_MAX
-from server.knowledge.domain import anchor_grammar
+from server.knowledge.domain import anchor_grammar, marks
 from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.marks import iso, parsed_at
 from server.knowledge.store import document_parses, documents
 from server.knowledge.store.document_marks import DocIdentity
@@ -93,7 +94,8 @@ async def focus(
         await _focus_item(org, "r", {"repo_id": repo_id, "after": None})
     keys = sorted(set(documents))
     if live_only:
-        keys = await _live(org, keys)
+        live = await link_targets.document_heads(org, keys)
+        keys = [k for k in keys if k in live]
     for i in range(0, len(keys), FOCUS_DOCS_MAX):
         await _focus_item(org, "d", {"docs": [list(k) for k in keys[i : i + FOCUS_DOCS_MAX]]})
 
@@ -101,14 +103,6 @@ async def focus(
 async def _focus_item(org: str, kind: str, value: dict[str, Any]) -> None:
     item = f"{FOCUS_PREFIX}{org}/{kind}/{uuid.uuid4().hex}"
     await Cursor[dict[str, Any]](item, {}, namespace=CURSOR_NS).write(value)
-
-
-async def _live(org: str, keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for ns, uris in _by_namespace(keys).items():
-        heads = await documents.document_heads(org, ns, uris)
-        out += [(ns, u) for u in uris if u in heads]
-    return out
 
 
 def _by_namespace(keys: Sequence[tuple[str, str]]) -> dict[str, list[str]]:
@@ -203,9 +197,10 @@ async def _org(org: str, result: AnchorPassResult, *, until: float) -> bool:
 
 
 async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
-    """Serve the org's focus items until `until`: a documents item whole, a namespace or
-    repository item one page. An item of a kind this build does not know is left to the
-    build that wrote it. False when `until` came first."""
+    """Serve the org's focus items until `until`: a documents item whole, its documents'
+    edges and the pages built from them observed too; a namespace or repository item one
+    page. An item of a kind this build does not know is left to the build that wrote it.
+    False when `until` came first."""
     items = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/", namespace=CURSOR_NS)
     for name, raw in sorted(items.items()):
         if time.monotonic() >= until:
@@ -214,6 +209,7 @@ async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
         if "docs" in item:
             keys = [(str(ns), str(uri)) for ns, uri in item["docs"]]
             await _reconcile_rows(org, await documents.reconcile_rows(org, keys), result)
+            await link_pass.observe_documents(org, keys, result)
             await code.delete_worker_cursors([name], namespace=CURSOR_NS)
         elif "namespace" in item or "repo_id" in item:
             await _scope_page(org, name, item, result)
@@ -351,8 +347,7 @@ async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) ->
             [_plan(row, at, wave) for row in rows],
             return_exceptions=True,
         )
-        ok: list[RevisionPlan] = []
-        reparsed = 0
+        ok: list[tuple[DocumentRow, RevisionPlan]] = []
         for row, p in zip(rows, plans, strict=True):
             if isinstance(p, asyncio.CancelledError):
                 raise p  # cancellation stops the wave
@@ -361,15 +356,76 @@ async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) ->
                     f"reconcile {org}/{row.namespace}/{row.source_uri}: {p}", p, f"{org}:reconcile"
                 )
                 continue
-            ok.append(p)
-            if row.superseded_at is None:
-                reparsed += 1
-            else:
-                result.gone += 1
-        await anchoring.write_plans(ok)
+            ok.append((row, p))
+        links = await _links(org, ok, wave, at, result)
+        if links is None:
+            return 0  # the records stay behind: the next cycle parses them again
+        written = [p.with_link_warnings(_warnings(links, row)) for row, p in ok]
+        await anchoring.write_plans(written, links=links.to_plan())
+    await _replaced_effects(org, links, result)
+    reparsed = sum(row.superseded_at is None for row, _ in ok)
     result.reparsed += reparsed
-    result.cleared += sum(sum(p.marks.cleared.values()) for p in ok)
+    result.gone += len(ok) - reparsed
+    result.cleared += sum(sum(p.marks.cleared.values()) for _, p in ok)
     return reparsed
+
+
+def _item(row: DocumentRow, p: RevisionPlan) -> link_effects.LinkItem:
+    """A re-parse as `plan_links` sees it: its frontmatter replaces, or a deleted
+    document's end of its replaces, in its writer's name through the worker."""
+    key = (row.namespace, row.source_uri)
+    live = row if row.superseded_at is None else None
+    return link_effects.LinkItem(
+        key,
+        row,
+        live,
+        None,
+        row.actor,
+        "worker",
+        fm_links=p.fm_links,
+        previous_fm_links=p.previous_fm_links,
+        older_record=p.older_record,
+    )
+
+
+async def _links(
+    org: str,
+    ok: Sequence[tuple[DocumentRow, RevisionPlan]],
+    wave: WaveReads,
+    at: datetime,
+    result: AnchorPassResult,
+) -> link_effects.LinkWave | None:
+    """The wave's replaces edges, planned under its claims over the open marks `wave`
+    read; None after a failure."""
+    links = link_effects.LinkWave(org, at)
+    try:
+        items = [_item(row, p) for row, p in ok]
+        await link_effects.plan_links(links, items, wave.marks_of(org))
+    except Exception as e:  # noqa: BLE001 — one wave's links must not stop the reconcile
+        result.failed(f"reconcile {org} links: {caller_text(e)}", e, f"{org}:reconcile")
+        return None
+    return links
+
+
+def _warnings(links: link_effects.LinkWave, row: DocumentRow) -> list[LinkWarning]:
+    outcome = links.outcomes.get((row.namespace, row.source_uri))
+    return outcome.link_warnings if outcome is not None else []
+
+
+async def _replaced_effects(
+    org: str, links: link_effects.LinkWave, result: AnchorPassResult
+) -> None:
+    """The marks of the documents the wave's new replaces edges name, closed in claim
+    waves of their own."""
+    if not links.effects:
+        return
+    try:
+        r = await link_effects.write_effects(org, links.effects, actor=marks.WORKER_ACTOR)
+    except Exception as e:  # noqa: BLE001 — the links leg closes them later
+        result.failed(f"reconcile {org} replaced: {caller_text(e)}", e, f"{org}:reconcile")
+        return
+    result.replaced_closed += r.closed
+    result.links_busy += r.busy
 
 
 async def _plan(row: DocumentRow, at: datetime, wave: WaveReads) -> RevisionPlan:

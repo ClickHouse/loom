@@ -1233,7 +1233,8 @@ def _hidden_text_problems(st: HealthState) -> list[Problem]:
             "Documents it extracts count as not checked, and text hidden in them reaches "
             "agents.",
             "Deploy an extractor that declares hidden_text in GET /v1/capabilities (the "
-            "reference extractor does), then ingest the documents it extracted again.",
+            "reference extractor does), then run `loom docs recheck-hidden --org <org> --apply` to "
+            "check the documents it extracted.",
             source="settings",
         )
     ]

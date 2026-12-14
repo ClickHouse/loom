@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
 from server.knowledge.domain.marks import CloseHow, PartState
 
@@ -122,6 +123,16 @@ class PlaceOut(BaseModel):
     end_line: int = 0
 
 
+class ReplacedByOut(BaseModel):
+    """The document that replaces this one, as you may know of it."""
+
+    # Whether you can read it; false leaves out its namespace, address and title.
+    readable: bool
+    namespace: str = ""
+    source_uri: str = ""
+    title: str = ""
+
+
 class CloseOut(BaseModel):
     """How a mark or one of its parts closed."""
 
@@ -144,10 +155,100 @@ class CloseOut(BaseModel):
     # for a caller who cannot read the repository.
     commit: str = ""
     commit_author: str = ""
+    # For `replaced`: the document whose replaces link closed it (its title '' once it is
+    # deleted); null for another close, and once erasure removed the link.
+    replaced_by: ReplacedByOut | None = None
+
+
+class DerivedFromOut(BaseModel):
+    """One document a page was built from, as you may know of it."""
+
+    # Whether you can read this source; false leaves out its namespace, address, title and
+    # revisions.
+    readable: bool
+    # live (holds the text used), revised (a newer revision changed it), deleted, gone (no
+    # longer available), returned (back to the text used; the mark stays open).
+    state: Literal["live", "revised", "deleted", "gone", "returned"]
+    namespace: str = ""
+    source_uri: str = ""
+    title: str = ""
+    # The revision the page was built from.
+    revision: int = 0
+    # The source's revision now (revised, returned), or its last revision (deleted); 0
+    # otherwise.
+    revision_now: int = 0
+
+
+class DerivedIntoOut(BaseModel):
+    """One live document built from this one that you can read."""
+
+    namespace: str
+    source_uri: str
+    title: str
+    # The revision of this document the dependant was built from.
+    revision: int
+    state: Literal["live", "revised", "deleted"]
+
+
+class ReplacesOut(BaseModel):
+    """One document this one replaces, as you may know of it."""
+
+    # Whether you can read it; false leaves out its namespace, address and title.
+    readable: bool
+    # Where the link is declared: the `replaces` field of a write, or the frontmatter's
+    # `replaces` or `supersedes` key.
+    declared_by: Literal["field", "frontmatter"]
+    namespace: str = ""
+    source_uri: str = ""
+    title: str = ""
+    # Whether the replaced document is still live (false after a rename deleted it).
+    live: bool = False
+
+
+class LinkWarningOut(BaseModel):
+    """A frontmatter `replaces` or `supersedes` entry that was stored but not linked."""
+
+    # replaces_unknown (no document you can write; detail `unverified` when a sync or a
+    # worker wrote it and the next save by a person or an agent links it), bad_syntax
+    # (not a document address; detail says why) or limit_exceeded (detail: how many were
+    # declared).
+    code: Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
+    # The frontmatter key that declared it.
+    key: Literal["replaces", "supersedes"]
+    # The entry as written; '' for limit_exceeded.
+    declared: str
+    detail: str = ""
+    # The sentence to show.
+    message: str
+
+
+class DerivedFromIn(BaseModel):
+    """One source document a page is built from."""
+
+    # The source's namespace or collection; omitted = this write's namespace.
+    namespace: str | None = Field(default=None, max_length=NAMESPACE_MAX_LEN)
+    # The source document's address.
+    source_uri: str = Field(min_length=1, max_length=2048)
+    # The source revision this page was built from (knowledge.get `revision`, or synthesize
+    # `cited_chunks[].revision`).
+    revision: int = Field(ge=1)
+
+
+class SeenSource(BaseModel):
+    """The revision of a changed source you read before confirming a page built from it."""
+
+    # The source's namespace; omitted = the page's namespace.
+    namespace: str | None = Field(default=None, max_length=NAMESPACE_MAX_LEN)
+    source_uri: str = Field(min_length=1, max_length=2048)
+    # The source's revision you read: its live revision, or its last one when deleted.
+    revision: int = Field(ge=0)
+    # True when the source was deleted and `revision` is its last revision.
+    deleted: bool = False
 
 
 class PartOut(BaseModel):
-    """One anchor of a code mark. `key` is opaque: it matches a part across reads."""
+    """One anchor of a code mark, or one source of a built-from mark. `key` is opaque: it
+    matches a part across reads."""
 
     key: str
     kind: Literal["symbol", "file", "glob", "derived_from"]
@@ -179,6 +280,8 @@ class PartOut(BaseModel):
     returned_at: datetime | None = None
     # How this anchor's part closed, while the mark itself may stay open; null when open.
     closed: CloseOut | None = None
+    # A built-from part: the source as you may know of it; null for a code part.
+    source: DerivedFromOut | None = None
 
 
 class MarkOut(BaseModel):
@@ -264,14 +367,23 @@ class CheckStateOut(BaseModel):
 
 
 class ConfirmIn(BaseModel):
-    """One section to confirm still holds after its code changed."""
+    """One section to confirm still holds after its code changed, or one source of a page
+    built from other documents after that source changed."""
 
     # The section to confirm: its heading text when unique, else the heading path joined
-    # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level.
+    # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level
+    # (always "" with seen_source or mark_id).
     section: str = Field(max_length=1024)
     # The mark's latest commit as you read it (full sha or 7+ hex characters); the confirm
     # is refused as a conflict when the code changed again since.
     seen_commit: str = Field(default="", max_length=40)
+    # A built-from page: the changed source and the revision of it you read; the confirm is
+    # refused as a conflict when the source changed again since.
+    seen_source: SeenSource | None = None
+    # A built-from page: the mark whose parts naming no source (a source no longer
+    # available) to close; send it after the seen_source entries of the same mark. An entry
+    # names one of seen_commit, seen_source and mark_id (422 forms_combined otherwise).
+    mark_id: str = Field(default="", max_length=36)
 
 
 class MarkRef(BaseModel):
@@ -301,3 +413,7 @@ class ConfirmResultOut(BaseModel):
     latest_commit: str = ""
     # The mark's worst state.
     state: str = ""
+    # On a built-from conflict: the source's revision now (its last one when deleted) and
+    # whether it was deleted; read it, then confirm with them.
+    revision_now: int = 0
+    deleted: bool = False

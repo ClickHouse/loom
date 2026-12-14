@@ -253,6 +253,11 @@ process.
   `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
   `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
   blocks named.
+- **Pages built from other documents.** `knowledge.add` and `knowledge.upsert` take
+  `derived_from=`, sent only when given (`[]` ends every link); a `knowledge.bulk_add`
+  entry carries it as a key, and an answer without `sources_linked` raises
+  `NotAppliedError`. A `SearchHit` carries the page's changed sources in
+  `derived_from_changes` ([built from](../features/living-documents.md#built-from)).
 - **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
   `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
   its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of
@@ -355,7 +360,11 @@ What an agent framework holds between turns:
   key or a hit (a mapping with `memory_key` and `version`). The first version recorded
   for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
   sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
-  no version, and leaves the field out when no key has one.
+  no version, and leaves the field out when no key has one. On entry the scope also
+  sends a `run.progress` that opens the run's turn, beside the block, so the run reads
+  `working` until it goes idle; the scope's `progress(...)` reports more and, while
+  that entry report is in flight, waits for it. In a `SyncAgent` scope, the scope's
+  `progress`, `note`, `append_note` and `trace` block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
   ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a

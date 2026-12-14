@@ -68,7 +68,9 @@ def world(monkeypatch):
         events.append("prepare")
         return plan
 
-    async def inspect(_input):
+    async def inspect(_input, *, checks):
+        # A namespace of copies served per reader runs no document check.
+        assert checks is not plan.marked
         events.append("ordinary")
         return report
 

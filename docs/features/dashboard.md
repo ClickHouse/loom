@@ -1231,26 +1231,33 @@ are not available, with no action.
 
 ### The Library
 
-The Library (`/library`) holds knowledge documents. There you add (a file, which is
-uploaded for the server's extractor, badged beforehand with the format
-`knowledge.formats` says it is read as, and whose ingest is followed to the revision it
-publishes, with **Stop ingestion** while it runs, `knowledge.ingest_cancel`; several
-files at once, picked or dropped, each its own document followed in a list with **Retry
-failed** and **Stop** ([many files](knowledge.md#many-files-from-the-dashboard)); a
-folder, which becomes a collection with its folders nested inside it (on My files or a
-namespace, the person picks a top-level collection or files kept with their folder
-paths) ([a folder](knowledge.md#a-folder-from-the-dashboard)); or pasted text), preview,
-download, edit metadata, move (**Move to…** on a row or a selection, `knowledge.move`,
-to a collection the person adds to, My files or the namespace at the top: [moving
-documents](knowledge.md#moving-documents); beside the tree, a row dragged onto a place,
-with the selection when it is in one, opens **Move to…** set to that place, and only the
-places **Move to…** lists take the drop), delete (the notice it raises carries **Undo**,
-`knowledge.restore`, which restores the document's last deleted revision, whichever
-delete retired it; a bulk delete's notice has none), review the typed tables a
-document's file became from its preview's **Tables** and approve their column types
-(`knowledge.dataset_get`, `knowledge.dataset_approve`), and find a passage inside the
-documents (**Find a passage**, `knowledge.search`; each hit is cited by its revision and
-place, in lines, a key, pages or slides, or rows, and opens its document).
+The Library (`/library`) holds knowledge documents. There a person can:
+
+- add a file, which is uploaded for the server's extractor, badged beforehand with the
+  format `knowledge.formats` says it is read as, and whose ingest is followed to the
+  revision it publishes, with **Stop ingestion** (`knowledge.ingest_cancel`) while it
+  runs;
+- add several files at once, picked or dropped, each its own document followed in a list
+  with **Retry failed** and **Stop** ([many
+  files](knowledge.md#many-files-from-the-dashboard));
+- add a folder, which becomes a collection with its folders nested inside it; on My
+  files or a namespace, the person picks a top-level collection or files kept with their
+  folder paths ([a folder](knowledge.md#a-folder-from-the-dashboard));
+- add pasted text;
+- preview and download a document and edit its metadata;
+- move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
+  collection the person adds to, My files or the namespace at the top ([moving
+  documents](knowledge.md#moving-documents)); beside the tree, a row dragged onto a
+  place, with the selection when it is in one, opens **Move to…** set to that place, and
+  only the places **Move to…** lists take the drop;
+- delete documents: the notice a delete raises carries **Undo** (`knowledge.restore`),
+  which restores the document's last deleted revision, whichever delete retired it; a
+  bulk delete's notice has none;
+- review the typed tables a document's file became from its preview's **Tables** and
+  approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
+- find a passage inside the documents with **Find a passage** (`knowledge.search`): each
+  hit is cited by its revision and place, in lines, a key, pages or slides, or rows, and
+  opens its document.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can
@@ -1326,19 +1333,20 @@ and **All documents** say nothing of it.
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
-who**, the same dialog with its controls unavailable. Its menu holds **Budget…**; its
-admins move it under another collection or to the top (`collection.move`; beside the
-tree, dragging it onto a collection it may go inside, or onto **Drop here for the top
-level**, opens that move set to it) and delete it, which erases what it holds
-(`collection.delete`); **New collection** creates one from a title, inside the one shown
-when the person writes there; the server derives its address, and a title already used
-inside the same collection (at the top level, one of the person's own) opens that one
-(with **Choose the address myself**, the title is kept as given) ([names and
-titles](../architecture/sharing.md)). The header's **New** adds to the header's
-namespace, so while the Library shows a collection, or a namespace that holds no
-documents, it offers no **Document**: the Library's own **Add document** adds where the
-Library shows. The select finds a collection by its title, address or description as you
-type.
+who**, the same dialog with its controls unavailable. Besides **Take it up**, the
+collection's menu holds **Budget…**, unavailable below admin, and for its admins
+**Move…** and **Delete collection**: they move it under another collection or to the top
+(`collection.move`; beside the tree, dragging it onto a collection it may go inside, or
+onto **Drop here for the top level**, opens that move set to it) and delete it, which
+erases what it holds (`collection.delete`). **New collection** creates one from a title,
+inside the one shown when the person writes there; the server derives its address, and a
+title already used inside the same collection (at the top level, one of the person's
+own) opens that one (with **Choose the address myself**, the title is kept as given)
+([names and titles](../architecture/sharing.md)). The header's **New** adds to the
+header's namespace, so while the Library shows a collection, or a namespace that holds
+no documents, it offers no **Document**: the Library's own **Add document** adds where
+the Library shows. The select finds a collection by its title, address or description as
+you type.
 
 **Sources**, in the header's actions and counting them (its icon alone on a phone),
 opens the document sources of the shared namespace or collection in view below the
@@ -1347,8 +1355,24 @@ who changes them.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Mine to act on** filters, and a marked document opens on its text with a
-callout above each marked section ([living documents in the
+callout above each marked section. A row a live document replaces names it (**Replaced
+by …**), property filters and **Hide replaced** narrow the list (`property_equals`,
+`exclude_replaced`), and the document view adds the **Built from**, **Built into** and
+**Properties** panels and **Replaces…**, which sets the documents it replaces
+(`knowledge.update_metadata`) ([living documents in the
 dashboard](living-documents.md#library)).
+
+A document whose original hid text carries a **Hidden text** badge (**New hidden text**
+when a passage arrived after a person's review), one whose extraction did not check for
+it **Not checked for hidden text**, and **Holds hidden text** beside the sort lists only
+those holding it (`knowledge.list holds_hidden_text`; a server a release behind lists
+every document, and the page drops the filter and says so). Its preview reads the
+passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
+one with where it sits in the original, and, for someone who can write there, **Show to
+agents** or **Hide from agents** beside each, **Show all to agents** and **Reset**
+(`knowledge.update_metadata hidden_visible`; a choice a server a release behind ignored
+is said not to be available); the text shows each passage dimmed, struck through while
+agents do not read it ([hidden text](knowledge.md#hidden-text)).
 
 See [knowledge](knowledge.md).
 
@@ -1988,65 +2012,77 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-The Review queue's tabs hold conflicts (pairs of memories that disagree, each with a
-suggested decision on request, except a sensitive one), learnings proposed for
-promotion, memories Loom retired on its own (Auto-resolved, each with an Undo),
-exceptions (the pairs of memories, and of definitions, that an admin allowed to coexist,
-each with whether it applies only to the text it was allowed for or to any text),
-proposals (facts on trial, each opened from its key and accepted or rejected;
-`/admin/review_queue?tab=proposals&key=<key>` opens one), the skill drafts that wait for
-review (Skills, for an admin: each opens the skill's page on its changes, where it is
-published or sent back), duplicate memories and documents with the namespace-wide
-repairs and, for one agent, its near-duplicates (**Preview merges** asks the model for
-the merged text of each cluster and writes nothing; **Merge selected** then merges the
-ticked clusters as previewed, with no model call, and a cluster whose memories changed
-since the preview is skipped until it is previewed again), the namespace's definitions
-(Definitions: for every role, the names whose definitions differ, those that need review
-before those marked as alternatives or allowed, each with its definitions side by side
-and the team, product or period each applies to with the reason given, which a writer
-declares in a dialog, and **Scope not valid** on a definition whose stored scope the
-read does not accept; `/admin/review_queue?tab=definitions&term=<name>` filters them to
-the one name, with **Clear the name filter** above the list; for an admin, **Allow
-both** on a name whose two definitions disagree, which records with a reason that both
-apply and holds until either is edited, after which the name reads **Changed since it
-was allowed**, and the shared definitions: whether each is governed, why a lapsed one
-lapsed and what brings it back, and the names another definition serves), who answers
-for each shared memory and document (Stewardship: for every role, each item's steward,
-the state of its review, its last and next review and what keeps the steward from
-acting, with the namespace's counts and filters for the caller's own items, for items
-with a problem and by state; `/admin/review_queue?tab=stewardship&target_kind=<memory or
-document>&target_key=<key>&target_agent=<agent>` lists that item first and marks it
-**Selected**, or says that the item is not under stewardship any more; a writer who is
-signed in as a person records a review from the row, in a dialog that shows the whole
-content and records only the hash of the text shown, for a document says what the review
-covers and what the extraction did not read, and for a correction request asks what is
-wrong and files it as a report on the content read before it records the review; an
-admin names the first steward and the review interval from a memory's More menu or a
-document's row menu in the Library, changes or removes a steward and ends stewardship
-from the row, and names the fallback steward; under it the **Weekly reminder** line
-shows the task inbox the namespace's [weekly
-reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may change
-the namespace's settings picks one of the namespace's inboxes or turns the reminder
-off), the [schema checks](../architecture/schema-checks.md#the-schema-checks-tab)
-attached in the namespace (Schema checks: for every role, each check's item, source,
-state and newest result, with the namespace's count for each state; a state's chip
-filters the list, and `/admin/review_queue?tab=schema_checks&check_state=<states joined
-by commas>` opens it filtered; a row opens its document or its memory with the Schema
-check section open, and an admin detaches a check whose item is gone from its row), the
-problem reports filed about the namespace's knowledge (Reports: every report for an
-admin, and for anyone else the reports they filed, filtered by state, kind and item; a
-row opens the report, where an admin takes, releases, asks for evidence on, resolves,
-dismisses or reopens it and links a related report, and its reporter adds evidence when
-asked), what the namespace needs from a person (Curator: the proposal queue in counts,
-the items under stewardship in counts with the weekly reminder's inbox and newest task,
-the facts to look at again, the startup budget, and the facts to pin or unpin), and the
-recorded investigations of doubtful shared knowledge (Corrections: every correction for
-an admin, and for anyone else their own, filtered to those whose plan awaits review or
-that stopped; a row opens the correction with its inputs, its stages, what each stage
-inspected and what it cost, and its opener or an admin cancels an open one; a
-correction's change plan shows each change beside its citations, an admin who did not
-prepare it accepts it, and its opener or an admin rejects it;
-`/admin/review_queue?tab=corrections&correction=<id>` opens one).
+The Review queue's tabs, in tab-bar order:
+
+- **Conflicts**: pairs of memories that disagree, each with a suggested decision on
+  request, except a sensitive one.
+- **Learnings**: learnings proposed for promotion. The tab shows when the page's check
+  finds one waiting for review.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo. The tab shows
+  when the page's check finds a retirement from the last 30 days or, with a notice
+  saying why, when the caller's role, once the dashboard's read of it has answered or
+  failed, is not known to reach viewer.
+- **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
+  coexist, each with whether it applies only to the text it was allowed for or to any
+  text. The tab shows when the page's check finds an exception.
+- **Proposals**: facts on trial, each accepted or rejected.
+- **Skills**: for an admin, the skill drafts that wait for review.
+- **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
+  for one agent, its near-duplicates. **Preview merges** asks the model for the merged
+  text of each cluster and writes nothing. **Merge selected** then merges the ticked
+  clusters as previewed, with no model call, and a cluster whose memories changed since
+  the preview is skipped until it is previewed again.
+- **Definitions**: the namespace's definitions. For every role, it lists the names whose
+  definitions differ, those that need review before those marked as alternatives or
+  allowed. Each name shows its definitions side by side, each with the team, product or
+  period it applies to and the reason given, which a writer declares in a dialog, and
+  **Scope not valid** on a definition whose stored scope the read does not accept.
+  `/admin/review_queue?tab=definitions&term=<name>` filters the names whose definitions
+  differ to that name, with **Clear the name filter** above that list. For an admin,
+  **Allow both** on a name whose two definitions disagree records with a reason that
+  both apply; this holds until either is edited, after which the name reads **Changed
+  since it was allowed**. An admin also sees the shared definitions: whether each is
+  governed, why a lapsed one lapsed and what brings it back, and the names another
+  definition serves.
+- **Stewardship**: who answers for each shared memory and document. For every role, it
+  shows each item's steward, the state of its review, its last and next review and what
+  keeps the steward from acting, with the namespace's counts and filters for the
+  caller's own items, for items with a problem and by state.
+  `/admin/review_queue?tab=stewardship&target_kind=<memory or document>&target_key=<key>&target_agent=<agent>`
+  lists that item first and marks it **Selected**, or says that the item is not under
+  stewardship any more. A writer who is signed in as a person records a review from the
+  row, in a dialog that shows the whole content and records only the hash of the text
+  shown; for a document, the dialog says what the review covers and what the extraction
+  did not read, and for a correction request it asks what is wrong and files it as a
+  report on the content read before it records the review. An admin names the first
+  steward and the review interval from a memory's More menu or a document's row menu in
+  the Library, changes or removes a steward and ends stewardship from the row, and names
+  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  the task inbox the namespace's [weekly
+  reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
+  change the namespace's settings picks one of the namespace's inboxes or turns the
+  reminder off.
+- **Schema checks**: the [schema
+  checks](../architecture/schema-checks.md#the-schema-checks-tab) attached in the
+  namespace. For every role, it shows each check's item, source, state and newest
+  result, with the namespace's count for each state. A state's chip filters the list,
+  and `/admin/review_queue?tab=schema_checks&check_state=<states joined by commas>`
+  opens it filtered. A row opens its document or its memory with the Schema check
+  section open, and an admin detaches a check whose item is gone from its row.
+- **Reports**: the problem reports filed about the namespace's knowledge.
+- **Curator**: what the namespace needs from a person.
+- **Corrections**: the recorded investigations of doubtful shared knowledge.
+
+The Learnings, Auto-resolved and Exceptions checks read only what the caller may read.
+A token narrowed to one session, or to its own user without a pin, is refused the
+Auto-resolved check, which hides the tab; any other token pinned to one user
+(`read_user_id`) sees only that user's retirements among the namespace's 50 newest
+retirement records, so an older one leaves the tab hidden. The three checks run each time the page
+loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
+Exceptions check runs again after an allow decision (**Allow both**, or **Both still
+hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
+stays until the next check. The later paragraphs of this section describe the Skills,
+Reports, Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records

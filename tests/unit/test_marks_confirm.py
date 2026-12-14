@@ -4,10 +4,11 @@ in one wave; any refusal or conflict writes nothing. The stores and the grant re
 in-memory fakes.
 
 A defect these fail on: a confirm over a newer change of the code, another entry of
-that call answered as cleared, an agent's confirm without a reason, a reader of the
-document confirming a change they cannot read (or one told which repository it is in),
-a grant that could not be read taken as a refusal or a grant, a missing anchor
-re-anchored instead of muted, or a channel the transport contradicts."""
+that call answered as cleared, an agent's confirm without a reason, an entry of two
+forms of which one is dropped, a reader of the document confirming a change they cannot
+read (or one told which repository it is in), a grant that could not be read taken as a
+refusal or a grant, a missing anchor re-anchored instead of muted, or a channel the
+transport contradicts."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from typing import Any
 import pytest
 
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
+from server.knowledge.api.models_anchors import SeenSource
 from server.knowledge.app import client_channel, marks_confirm
 from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.app.marks_confirm import ConfirmEntry, ConfirmPlan
@@ -37,6 +39,7 @@ LATEST = "a1b2c3d4e5f6" + "f" * 28
 OLDER = "0123456789ab" + "c" * 28
 PERSON, AGENT = "human:ada", "process:ci-bot"
 NOTE = "verify still checks the token first"
+SEEN = SeenSource(source_uri="kb/refunds.md", revision=4)
 
 
 def _doc() -> DocumentRow:
@@ -328,6 +331,32 @@ async def test_an_address_no_single_section_has_is_refused_with_its_index(world:
         await _confirm(("Auth", LATEST), ("Setup", LATEST))
     assert (e.value.extra["reason"], e.value.extra["index"]) == ("section_unknown", 1)
     assert 'confirm[1]: no single section of doc://auth.md is addressed as "Setup"' in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        ConfirmEntry(1, "", LATEST, SEEN),
+        ConfirmEntry(1, "", "", SEEN, "m1"),
+        ConfirmEntry(1, "", LATEST, mark_id="m1"),
+    ],
+)
+async def test_an_entry_naming_two_forms_is_refused_with_its_index(
+    world: _World, entry: ConfirmEntry
+) -> None:
+    """Fails when one form of the entry is applied and the other dropped unsaid."""
+    world.marks = [_mark()]
+    with pytest.raises(ValidationError) as e:
+        await marks_confirm.plan_confirm(
+            _doc(),
+            [ConfirmEntry(0, "Auth", LATEST), entry],
+            note=NOTE,
+            actor=PERSON,
+            channel="http",
+            at=NOW,
+        )
+    assert (e.value.extra["reason"], e.value.extra["index"]) == ("forms_combined", 1)
+    assert str(e.value).startswith("confirm[1]: send one of seen_commit, seen_source and mark_id")
 
 
 @pytest.mark.parametrize("seen", ["", "abc12", "zzzzzzz", "a" * 41])

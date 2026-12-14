@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { PAGE_OP_MIN_ROLE, ROLE_LOADING, callReason, codeMember, needsLine, roleGap } from "./callReason";
 import { OP_MIN_ROLE } from "./canCall";
+import { generatedOpsText } from "../test/opNames";
 
 const row = (role: MyNamespaceEntry["role"], status: MyNamespaceEntry["status"] = "active"): MyNamespaceEntry => ({
   namespace: "team",
@@ -191,13 +192,9 @@ describe("PAGE_OP_MIN_ROLE", () => {
   });
 
   // The page ops' roles, mirrored from the registry the transport gates on, as canCall.ts's are.
-  const generated = new URL("../../../sdk/typescript/src/generated/ops.ts", import.meta.url).pathname;
-
   it("every entry matches sdk/typescript/src/generated/ops.ts", async () => {
-    type Fs = { existsSync(p: string): boolean; readFileSync(p: string, enc: "utf8"): string };
-    const fs = (await import(/* @vite-ignore */ "node:" + "fs")) as Fs;
-    if (!fs.existsSync(generated)) return; // a frontend-only checkout has no SDK tree
-    const text = fs.readFileSync(generated, "utf8");
+    const text = await generatedOpsText();
+    if (text === null) return; // a frontend-only checkout has no SDK tree
     for (const [op, min] of Object.entries(PAGE_OP_MIN_ROLE)) {
       const m = new RegExp(`\\{ name: "${op.replace(".", "\\.")}",[^\\n]*? role: "([a-z_]+)"`).exec(text);
       expect(m?.[1], `${op} minimum role drifted from the registry`).toBe(min);

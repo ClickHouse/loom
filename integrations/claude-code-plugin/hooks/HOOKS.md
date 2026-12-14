@@ -138,6 +138,11 @@ is JSON on stdin.
 - **Hooks do not retry.** A write that must land (conversation turns, a
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
+- **Conversation turns land in transcript order.** The server stamps a turn
+  when its `conversation.append` arrives, so the flusher sends a Stop's turns
+  one at a time, starts none after four request bounds, and stops at the
+  first that fails; turns sent side by side could store a reply before its
+  own prompt.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -158,9 +163,10 @@ user-only `loom-switch` skill) to keep the rest of the session out of Loom,
 `loom: on-record` to resume, `loom: no-recall` to answer one prompt without
 recall or file context, and `loom: help`. Under Claude Code `loom-record`
 applies the switch before anything else reads the session and blocks a
-prompt that is only a switch with the person's answer; under Codex and the
-generic wiring `loom-session-switch` does, first at each prompt, and tells
-the agent to reply with the answer (`lib/session-switches.mjs`).
+prompt that is only a switch, or whose `off-record` could be kept nowhere,
+with the person's answer; under Codex and the generic wiring
+`loom-session-switch` does, first at each prompt, and tells the agent to
+reply with the answer (`lib/session-switches.mjs`).
 
 - **State.** One record per session under `~/.loom/state/sessions/`
   (`lib/session-lineage.mjs`, `lib/durable-state.mjs`): the off spans
@@ -191,7 +197,9 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   as a span), no compaction summary written over a span, no switch line. A
   session that ever went off writes no working-memory note, sends no brief
   window that touches a span and no repository rows at its end, and its runs
-  keep the mark.
+  keep the mark. The working-memory hook keeps an `off-record` line no span
+  accounts for, in the transcript or the turn journal, as a span too, and
+  writes no note while one cannot be kept.
 - **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
   tool calls get no file context or shunt until the next prompt; a first
   prompt's recall is not spent. Typed alone, it covers the next prompt.
@@ -1718,10 +1726,12 @@ they had already run; none had the flag on its first <program> run.` The
   `loom:` switch to the session record. Codex cannot block a prompt, so the
   answer goes to the agent as context: the agent's line, then "Reply with
   this line, word for word, and nothing else" (a prompt that is only a
-  switch) or "Start your reply with this line" (one with more text), then
-  the person's line. While a session is off, every other prompt tells the
-  agent not to call the Loom tools: Codex runs the tool hold only once it is
-  trusted, and the generic wiring has none.
+  switch), "Do not carry out the user's prompt" before that (an
+  `off-record` that could be kept nowhere) or "Start your reply with this
+  line" (one with more text), then the person's line. While a session is
+  off, every other prompt tells the agent not to call the Loom tools: Codex
+  runs the tool hold only once it is trusted, and the generic wiring has
+  none.
 - **loom-tool-hold.** Claude Code and Codex: denies a Loom MCP tool call
   while the session is off the record, or no session record can be read,
   with "Off the record: not sent to Loom. …". Under Codex the status check
@@ -1866,9 +1876,11 @@ section.`` The words claim no more than the match: what the file
     command (`checkoutPython`), and the command is at most 200 characters.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
-    for that only when there is a line to send. The file then stays
-    unasked, so its next change after a prompt that takes that back gets
-    the line.
+    for that only when there is a line to send. The prompt is read without
+    the client blocks that open it, such as an IDE's open-file block, and a
+    shell line typed at the prompt, its output or a background task's
+    notice is not a prompt. The file then stays unasked, so its next change
+    after a prompt that takes that back gets the line.
 
   **A pytest command is the checkout's.** `pytest <path>` is printed as
   `<python> -m pytest <options> <path>`, each part read from the file
@@ -2780,13 +2792,17 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   git call. The row that decides is the last prompt, tool result or reply
   row of the main thread. Passed over are rows of other types, sidechain
   rows, user rows the client injected (`isMeta`), a compaction's summary, a
-  user row whose text opens with `<` (a client tag: a local command with or
-  without arguments, its output, a shell line typed at the prompt; a prompt
-  that begins with markup is passed over with them) and the
-  client's report of a failed request (`isApiErrorMessage`), after which no
-  Stop runs. The turn is open when that row is a tool call, the text before
-  one, a tool result, a prompt, or a reply with no text; it is finished
-  when the row's message stopped with `end_turn`, or the row has text and
+  user row with nothing past the client blocks that open a prompt (a local
+  command's output, a shell line typed at the prompt) or whose text after
+  them opens with `<` (a local command's echo, with or without arguments; a
+  prompt that begins with markup is passed over with it), and the client's
+  report of a failed request (`isApiErrorMessage`), after which no Stop
+  runs. A prompt typed after an IDE's open-file or selection block counts:
+  the block is left out, as conversation capture, session memory, the
+  session brief and the test gate leave it out of the prompt they read.
+  The turn is open when that row is a tool call, the text before one, a
+  tool result, a prompt, or a reply with no text; it is finished when the
+  row's message stopped with `end_turn`, or the row has text and
   no tool call and its message did not stop for one. The row must also be
   recent: its `timestamp` within 15 minutes before the hook runs
   (`OPEN_TURN_WINDOW_MS` in `lib/working-memory.mjs`; a row with no
@@ -2806,7 +2822,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   session's unless its checkout is on another branch than the note names. With
   `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
-  scratchpad block.
+  scratchpad block. No note is written for a session that ever went off the
+  record. An `off-record` line no span accounts for, in the transcript rows it
+  reads (the first 256 KiB and the last MiB) or the turn journal's last 400
+  rows, is kept as a span first, so the session stays noteless once later
+  turns push the line out of what the hook reads; where the span cannot be
+  written, no note is written either.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
   the next Stop. In a checkout with a remote each append carries
@@ -2934,7 +2955,8 @@ own session and no inherited stdio, so neither the hook's exit nor the
 client's ends it, and the client has nothing to cancel: `run.complete`, the
 `observe.crystallize` that starts the server's extraction, and the flushers
 that carry the last turns, session memory and the brief finish after the
-client has exited, each inside the hooks' own request bound. Run in the
+client has exited, each request inside the hooks' own bound; a flusher
+starts a batch's turns for up to four bounds, one at a time. Run in the
 hook, they would be cancelled, and the session's close lost, whenever the
 server took longer than the budget to answer.
 

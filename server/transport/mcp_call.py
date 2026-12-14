@@ -725,7 +725,7 @@ async def _resolve_connection_tool(
     refused = _assistant_refusal(req_id, name, auth)
     if refused is not None:
         return refused
-    # The roster carries the plane searches the other listings hide in favour of
+    # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
     tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
     if not isinstance(tool, dict):

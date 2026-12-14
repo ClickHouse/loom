@@ -68,7 +68,7 @@ const CODEX_TOKEN_ENV = "LOOM_API_KEY";
 // Codex cuts an MCP tool's output to the model's default budget unless the tool's table
 // sets `output_token_limit`; these tools' replies run to about 17,000 estimated tokens
 // (server/code/domain/units.py LARGE_REPLY_TOOLS).
-const CODEX_LARGE_REPLY_TOOLS = ["loom_code_read", "loom_op"];
+const CODEX_LARGE_REPLY_TOOLS = ["loom_code_read", "loom_code_rename_plan", "loom_op"];
 const CODEX_OUTPUT_TOKEN_LIMIT = 25000;
 
 /** Append `?toolset=<tier>` to an MCP URL unless it already names one. */

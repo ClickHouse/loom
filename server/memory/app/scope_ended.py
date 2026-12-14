@@ -184,11 +184,12 @@ def _ended_at(runs: Sequence[tuple[str, SessionRuns]], now: datetime) -> datetim
 def _goal(runs: Sequence[tuple[str, SessionRuns]], session: str, lineage: str) -> str:
     """The goal a label may show for a row of `session` in `lineage`, which has `runs`:
     the newest run's of that session, else of the lineage's first session, when that run
-    is on the record and its user is in the caller's read scope; "" otherwise."""
+    is on the record and its user is in the caller's read scope; "" otherwise. `runs` is
+    keyed by lowercased session, and a `lineage:` tag keeps the case it was written in."""
     held = dict(runs)
-    if (sid := fact_scope.ascii_lower(session)) not in held:
-        sid = session = lineage
-    run = held.get(sid)
+    if fact_scope.ascii_lower(session) not in held:
+        session = lineage
+    run = held.get(fact_scope.ascii_lower(session))
     if run is None or run.off_record:
         return ""
     return run.goal if row_in_read_scope(request_scope(), run.run_user, session) else ""

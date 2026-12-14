@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import identity as identity_app
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.embed import _bounded_embed
@@ -23,6 +24,7 @@ from server.memory.app.search.evidence import (
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
+from server.memory.domain.graph_quality import entity_spellings
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -44,24 +46,27 @@ def _read_identity(input: Any) -> dict[str, Any]:
     }
 
 
-async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
-    """`term` through the namespace's canonical map for the derived aggregate;
-    None when there is no term or the lookup fails (the term counts unexpanded)."""
-    if not term:
-        return None
-    from server.memory.app.entity_resolution import lookup_canonical_entities
+async def _canonical_terms(input: Any, terms: list[str | None]) -> list[list[str] | None]:
+    """Each term's cluster in the namespace's identity for the derived aggregate, as the
+    search legs bind it, from one identity read: None when there is no term or it has no
+    name (a failed identity read counts the term as written); empty when a person hides
+    it, so nothing counts under it."""
+    asked = [t for t in terms if t]
+    if not asked:
+        return [None] * len(terms)
+    identity, names = await identity_app.term_names(
+        input.org, input.namespace, asked, op="memory.search"
+    )
 
-    try:
-        out = await lookup_canonical_entities(
-            get_client(), org=input.org, namespaces=[input.namespace], entity_texts=[term]
-        )
-        return out or None
-    except VectorInputTooLargeError:
-        raise
-    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
-        degradations.partial("memory.search", "aggregate_unexpanded", e)
-        log.warning("derived canonical expand failed (non-fatal): %s", e)
-        return None
+    def one(term: str | None) -> list[str] | None:
+        if not term:
+            return None
+        spelled = entity_spellings(term)
+        if spelled and identity.hidden(spelled[0]):
+            return []
+        return names[term] or None
+
+    return [one(t) for t in terms]
 
 
 async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[str] | None:
@@ -101,38 +106,41 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                 pred = intent.get("predicate") or None
                 cat = intent.get("category") or None
                 obj = intent.get("object") or None
-                # Expand each dimension SEPARATELY through the canonical
-                # map — a combined call returns a flat union that would
-                # cross-contaminate the per-dimension IN-lists. The
-                # self-canonical "user" subject needs no lookup. The
-                # predicate is expanded once for both reads below: a failed
-                # expansion is not cached, so each read would ask again.
-                cat_expanded, obj_expanded, subj_expanded, verbs = await asyncio.gather(
-                    _canonical_terms(input, cat),
-                    _canonical_terms(input, obj),
-                    _canonical_terms(input, subj if subj != "user" else None),
+                # Each dimension binds its own term's cluster, so the per-dimension
+                # IN-lists do not mix; one identity read serves the three. The
+                # self-canonical "user" subject needs no lookup. The predicate is
+                # expanded once for both reads below: a failed expansion is not
+                # cached, so each read would ask again.
+                (cat_expanded, obj_expanded, subj_expanded), verbs = await asyncio.gather(
+                    _canonical_terms(input, [cat, obj, subj if subj != "user" else None]),
                     _predicate_verbs(ctx, pred),
                 )
-                agg = await fetch_derived_aggregate(
-                    get_client(),
-                    org=input.org,
-                    namespace=input.namespace,
-                    subject=subj,
-                    predicate=pred,
-                    category=cat,
-                    object_like=obj,
-                    subject_canonical_expanded=subj_expanded,
-                    category_canonical_expanded=cat_expanded,
-                    object_canonical_expanded=obj_expanded,
-                    verbs=verbs,
-                    **_read_identity(input),
+                # A term a person hides is no entity: nothing counts under it.
+                hidden_term = [] in (cat_expanded, obj_expanded, subj_expanded)
+                agg = (
+                    None
+                    if hidden_term
+                    else await fetch_derived_aggregate(
+                        get_client(),
+                        org=input.org,
+                        namespace=input.namespace,
+                        subject=subj,
+                        predicate=pred,
+                        category=cat,
+                        object_like=obj,
+                        subject_canonical_expanded=subj_expanded,
+                        category_canonical_expanded=cat_expanded,
+                        object_canonical_expanded=obj_expanded,
+                        verbs=verbs,
+                        **_read_identity(input),
+                    )
                 )
                 # The canonical map may not carry the category surface; if
                 # the category filter matched nothing, broaden to
                 # predicate-only once rather than abstain. Flagged so the
                 # reader can hedge.
                 broadened = False
-                if agg is None and cat:
+                if agg is None and cat and not hidden_term:
                     agg = await fetch_derived_aggregate(
                         get_client(),
                         org=input.org,

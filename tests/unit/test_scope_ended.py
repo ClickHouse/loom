@@ -779,6 +779,15 @@ async def test_goal_hidden_outside_read_scope(
     assert later.fact_scope_label == mine.fact_scope_label
 
 
+async def test_goal_of_a_mixed_case_lineage(world: World) -> None:
+    """memory.set stores a `lineage:` tag as sent, and the runs are keyed by lowercased
+    session: a later session of a mixed-case lineage shows its first session's goal."""
+    world.runs["s-first"] = _run(2)
+    later = _hit("later", ["scope:session", "lineage:S-First"], "s-next", "2026-12-12T08:00:00")
+    await _mark([later])
+    assert later.fact_scope_label == '(applies to: session of 12 Dec, "fix flaky test")'
+
+
 # Where `mark_ended` may run: the explicit reads only.
 _MARK_CALLERS = {
     "server/memory/app/query.py",

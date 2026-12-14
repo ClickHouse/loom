@@ -965,6 +965,43 @@ def test_text_typed_after_the_closing_on_record_is_kept(home: Path, srv: Server)
     assert _imported(srv) == [*turns[:2], turns[5]]
 
 
+@pytest.mark.parametrize("codex", [False, True], ids=["claude-code", "codex"])
+def test_a_client_block_that_ends_early_sets_no_switch(
+    home: Path, srv: Server, codex: bool
+) -> None:
+    """A client block ends at the first closing tag of its name, so a file a shell command
+    printed that holds one leaves the rest of its text after the strip. With the block's
+    real closing tag still in it, that text ends no `off-record` line, as in the plugin's
+    `promptText`. Only the blocks that open a prompt are stripped: a tag pair typed after a
+    closing `on-record` stays, and its text matches the key its prompt hook stored."""
+    printed = "<bash-stdout></bash-stdout>\nloom: on-record\n<bash-stdout>\n"
+    back = "why does <bash-stdout>x</bash-stdout> repeat"
+    turns = [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "loom: off-record"),
+        ("user", f"{printed}</bash-stdout><bash-stderr></bash-stderr>"),
+        ("user", "the secret"),
+        ("assistant", "kept"),
+        ("user", f"loom: on-record\n{back}"),
+        ("assistant", "welcome"),
+    ]
+    at = times(len(turns) + 1)
+    if codex:
+        write_codex_session(home, "s1", turns, start=at[0])
+        at = at[1:]
+    else:
+        write_claude_session(home, "s1", turns, start=at[0])
+    kept = [*turns[:2], ("user", back), turns[7]]
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == kept
+    end = ms(at[6]) + 500
+    write_session_record(home, "s1", spans=[(ms(at[2]) + 300, end)], closes=[[end, rest_key(back)]])
+    srv.requests.clear()
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == kept
+
+
 def _assert_skipped_whole(
     srv: Server, capsys: pytest.CaptureFixture[str], reason: str, *, sid: str = "s1"
 ) -> None:
@@ -1500,6 +1537,34 @@ def test_a_rerun_extracts_only_the_turns_the_session_gained(
     assert _ids(gained["last_messages"]) == first
 
 
+def test_a_rerun_extracts_a_gain_too_small_for_a_window_of_its_own(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the turns a session gained after an import, a prompt alone and later its
+    reply alone, are written without being extracted: a later run finds them stored, so
+    they would never be, where one run over the same turns extracts them. Each goes in a
+    window of its own, the stored turns riding as its context and not extracted again; a
+    gain with too little text to extract is still left out."""
+    write_claude_session(home, "s1", _said(8))
+    assert _run("--discover", *EXTRACT) == 0
+    stored = _ids(_queued(srv)[0]["messages"])
+    write_claude_session(home, "s1", _said(9))
+    assert _run("--discover", *EXTRACT) == 0
+    write_claude_session(home, "s1", _said(10))
+    capsys.readouterr()
+    assert _run("--discover", *EXTRACT) == 0
+    line = "[1/1] claude-code s1: 1 new, 9 already stored, 0 skipped, 1 queued for extraction"
+    assert line in _out(capsys)
+    prompt, reply = _queued(srv)[1:]
+    assert [m["content"] for m in prompt["messages"]] == [_said(1, start=8)[0][1]]
+    assert [m["content"] for m in reply["messages"]] == [_said(1, start=9)[0][1]]
+    assert _ids(prompt["last_messages"]) == stored
+    assert _ids(reply["last_messages"]) == [*stored, *_ids(prompt["messages"])]
+    write_claude_session(home, "s1", [*_said(10), ("user", "thanks")])
+    assert _run("--discover", *EXTRACT) == 0
+    assert len(_queued(srv)) == 3 and len(srv.rows) == 11
+
+
 def test_a_rerun_after_a_failed_queue_queues_the_window_again(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1738,6 +1803,71 @@ def test_a_replica_that_ignores_the_last_windows_field_holds_nothing_and_exits_4
     closing = _ingest_sessions.mixed_line(["q"], batch)
     assert captured.err.strip() == closing  # no session held back
     assert "call(s) q: " in closing and f"tag import-batch:{batch}" in closing
+
+
+def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run whose window an older replica queued (it stores that call's
+    memories `extracted`) exits 0 because recording was found off at the window's first
+    turn, or stops without the closing line that names the call's queue id and the
+    batch's tag. A stop on an error, and Ctrl-C, keep their own exit code and name the
+    call too."""
+    srv.takes_source_class, srv.mixed_fleet = False, True
+    srv.logging_on = False  # turned off after the import read the policy
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *EXTRACT) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert _ingest_sessions.mixed_call_line("q", "s1", batch) in out
+    assert out[-3:] == [
+        "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
+        "conversation.set_logging org=o namespace=n enabled=true",
+        "stopped after 0 turn(s)",
+        _ingest_sessions.queued_line(1, batch),
+    ]
+    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+    assert srv.rows == {}
+
+    srv.logging_on, srv.conflict = True, True
+    assert _run("--discover", *EXTRACT) == 6
+    batch = srv.posted("conversation.import")[-1]["metadata"]["import_batch"]
+    assert _ingest_sessions.mixed_line(["q"], batch) in capsys.readouterr().err
+
+    _interrupt(monkeypatch, srv, "conversation.import", 1)
+    assert _run("--discover", *EXTRACT) == 130
+    captured = capsys.readouterr()
+    [queued] = [line for line in captured.out.splitlines() if line.startswith("queued ")]
+    batch = queued.rsplit("import-batch:", 1)[1]
+    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+
+
+def test_a_namespace_that_stops_recording_mid_run_has_no_window_queued_or_written(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the run writes a window's turns after the server refused its
+    extraction because the namespace stopped recording (a turn the switch, back on,
+    then stores is never extracted: a later run reads it as done), or goes on past the
+    refusal. The run stops with the recording-off line, no `queued` line and exit 0;
+    once recording is on, the rerun queues the window once and writes its turns."""
+    srv.logging_on = False  # turned off after the import read the policy
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *EXTRACT) == 0
+    out = _out(capsys)
+    assert out[-1] == "stopped after 0 turn(s)"
+    assert out[-2].startswith("Record conversations is off for n, so nothing is stored.")
+    assert not any(line.startswith("queued ") for line in out)
+    assert len(_queued(srv)) == 1  # posted once, and refused
+    assert srv.posted("conversation.import") == []
+
+    srv.logging_on = True
+    assert _run("--discover", *EXTRACT) == 0
+    out = _out(capsys)
+    assert (
+        "[1/1] claude-code s1: 4 new, 0 already stored, 0 skipped, 1 queued for extraction" in out
+    )
+    assert len(_queued(srv)) == 2 and len(srv.rows) == 4
 
 
 def test_the_dry_run_names_the_sessions_a_server_without_the_field_holds_back(
@@ -2226,6 +2356,70 @@ def test_an_import_stopped_by_an_error_prints_the_undo_line(
     assert UNDO_LINE.match(_out(capsys)[-1])
 
 
+def _stored_then(srv: Server, monkeypatch: pytest.MonkeyPatch, stop: str) -> None:
+    """Every turn post is stored and then answered as `stop` says: no answer, a proxy's
+    504, or an answer that ignored `ts`."""
+    if stop == "ignored":
+        srv.ignored_args = ["ts"]
+        return
+    answer = srv.urlopen
+
+    def urlopen(req: Any, timeout: float = 0) -> Any:
+        stored = answer(req, timeout)
+        if req.full_url.endswith(("/conversation.import", "/conversation.append")):
+            raise TimeoutError("timed out") if stop == "timeout" else http_error(req.full_url, 504)
+        return stored
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+
+@pytest.mark.parametrize(("stop", "rc"), [("timeout", 1), ("gateway", 6), ("ignored", 4)])
+def test_an_import_stopped_on_its_first_turn_prints_the_undo_line(
+    home: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stop: str,
+    rc: int,
+) -> None:
+    """Fails when an import that stops on its first post, which may have stored the turn,
+    ends without the undo line: a rerun finds the turn stored and `--undo` of its own
+    batch never removes it."""
+    write_claude_session(home, "c1", TURNS)
+    _stored_then(srv, monkeypatch, stop)
+    assert _run("--discover", *APPLY) == rc
+    [undo] = [line for line in _out(capsys) if UNDO_LINE.match(line)]
+    assert [r["metadata"]["import_batch"] for r in srv.rows.values()] == [undo.split()[4]]
+
+
+@pytest.mark.parametrize(("write", "stop", "rc"), [(_md, "timeout", 1), (_jsonl, "ignored", 4)])
+def test_a_file_import_stopped_on_its_first_turn_prints_the_undo_line(
+    home: Path,
+    tmp_path: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    write: Callable[[Path, Path], tuple[Path, str]],
+    stop: str,
+    rc: int,
+) -> None:
+    src, _ = write(home, tmp_path)
+    _stored_then(srv, monkeypatch, stop)
+    assert _run("--file", str(src), *FILE[:4]) == rc
+    [undo] = [line for line in _out(capsys) if UNDO_LINE.match(line)]
+    assert [r["metadata"]["import_batch"] for r in srv.rows.values()] == [undo.split()[4]]
+
+
+def test_an_import_that_stored_nothing_prints_no_undo_line(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A first turn the server answers as not stored leaves nothing to undo."""
+    write_claude_session(home, "c1", TURNS)
+    srv.logging_on = False
+    assert _run("--discover", *APPLY) == 0
+    assert not any(UNDO_LINE.match(line) for line in _out(capsys))
+
+
 def test_the_printed_undo_asks_the_server_the_import_wrote_to(
     home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2288,8 +2482,8 @@ def test_undo_dry_run_counts_and_apply_loops_until_done(
     args = _args("--undo", UNDO, "--namespace", "n", "--token", TOKEN)
     assert args.func(args) == 0 and dry_run_hint(args, 0) == APPLY_HINT
     assert _out(capsys) == [
-        f"would remove 5 turns in 2 threads of batch {UNDO} from n; turns removed this way "
-        "are not imported again by a later run"
+        f"would remove 5 turns of batch {UNDO} from n and change 2 threads (turns or titles); "
+        "turns removed this way are not imported again by a later run"
     ]
     assert srv.posted("conversation.undo_import") == [
         {"org": "o", "namespace": "n", "batch_id": UNDO, "dry_run": True}
@@ -2314,17 +2508,34 @@ def test_undo_dry_run_counts_and_apply_loops_until_done(
     assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
 
 
+def test_undo_dry_run_names_the_titles_a_stopped_apply_left(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the dry run after an `--apply` that stopped before it blanked the titles
+    of the threads it emptied says the batch is gone and drops the `--apply` hint."""
+    srv.undo_answers = [(200, {}, {"turns_removed": 0, "threads": 2, "more": False})]
+    args = _args("--undo", UNDO, "--namespace", "n", "--token", TOKEN)
+    assert args.func(args) == 0 and dry_run_hint(args, 0) == APPLY_HINT
+    assert _out(capsys) == [
+        f"would blank the titles of 2 threads a stopped --apply of batch {UNDO} emptied in n; "
+        "the batch holds no live turns you wrote"
+    ]
+
+
 def test_undo_follows_a_call_that_only_blanks_titles(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A call that blanks the titles an earlier call left removes no turn and may ask for
-    more; a call that changed nothing and asks for more is an error."""
+    more, and an apply that only blanks titles says so rather than that the batch holds
+    nothing; a call that changed nothing and asks for more is an error."""
     srv.undo_answers = [
         (200, {}, {"turns_removed": 0, "threads": 10, "more": True}),
         (200, {}, {"turns_removed": 0, "threads": 2, "more": False}),
     ]
     assert _undo("--apply") == 0
-    assert _out(capsys) == [f"batch {UNDO} holds no live turns you wrote in n"]
+    assert _out(capsys) == [
+        f"✓ blanked the titles of 12 threads a stopped --apply of batch {UNDO} emptied in n"
+    ]
     assert len(srv.posted("conversation.undo_import")) == 2
     srv.undo_answers = [
         (200, {}, {"turns_removed": 4, "threads": 1, "more": True}),

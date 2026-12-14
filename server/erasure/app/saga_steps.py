@@ -158,6 +158,14 @@ async def _step_delete_code_search_trace_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_run_ledger_by_user(org: str, user_id: str) -> int:
+    """The rows of the user's runs: those filed under the user id, and those whose person
+    is one of the user's spellings (`CODE_CALLER`)."""
+    return await ledger_steps.delete_run_ledger_by_user(
+        org, user_id, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     """The reports the user filed, and the user's name on the reports they took."""
     return await ledger_steps.delete_knowledge_reports_by_user(
@@ -192,12 +200,13 @@ async def _step_delete_code_links_by_ns(org: str, namespace: _NS) -> int:
 
 
 async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
-    """The parse records, anchors and marks of the documents the user wrote, by whole key,
-    under any spelling the directory ties to the user, with the user's name blanked where
-    a namespace's anchor rules or a repository's documents options record them as a
-    setter; the anchor reconcile then parses the documents still live again, so another
-    writer's anchors and marks come back from the text. The rows deleted, not those
-    rewritten."""
+    """The parse records, anchors, marks and links of the documents the user wrote, by
+    whole key, under any spelling the directory ties to the user, and the links naming
+    the user's documents, with the user's name blanked where a namespace's anchor rules
+    or a repository's documents options record them as a setter; the anchor reconcile
+    then parses the documents still live again, so another writer's anchors and marks
+    come back from the text, and observes the pages built from the user's documents,
+    which find them gone. The rows deleted, not those rewritten."""
     from server.knowledge.app import anchor_reconcile
 
     deleted, documents = await living_steps.delete_by_user(
@@ -208,8 +217,14 @@ async def _step_delete_living_documents_by_user(org: str, user_id: str) -> int:
 
 
 async def _step_delete_living_documents_by_ns(org: str, namespace: _NS) -> int:
-    """The namespace's parse records, anchors, marks and anchor rules."""
-    return await living_steps.delete_by_namespace(org, namespace)
+    """The namespace's parse records, anchors, marks, anchor rules and links, and the
+    links naming its documents; the anchor reconcile then observes the pages of other
+    namespaces built from them, which find them gone."""
+    from server.knowledge.app import anchor_reconcile
+
+    deleted, scrubbed = await living_steps.delete_by_namespace(org, namespace)
+    await anchor_reconcile.focus(org, documents=sorted(scrubbed), live_only=True)
+    return deleted
 
 
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
@@ -633,6 +648,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_suites.delete", ledger_steps.delete_knowledge_suites_by_namespace),
     ("tasks.delete", ledger_steps.delete_tasks_by_namespace),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_namespace),
+    ("run_ledger.delete", ledger_steps.delete_run_ledger_by_namespace),
     ("curation.tombstone", ledger_steps.delete_curation_by_namespace),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_namespace),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_namespace),
@@ -655,6 +671,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
     ("agent_runs.delete", ledger_steps.delete_agent_runs_by_user),
+    ("run_ledger.delete", _step_delete_run_ledger_by_user),
     ("learnings_queue.delete", ledger_steps.delete_learnings_queue_by_user),
     ("consolidation_runs.delete", ledger_steps.delete_consolidation_runs_by_user),
     ("projection_failures.delete", ledger_steps.delete_projection_failures_by_user),
@@ -668,7 +685,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 
 
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
-PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete"})
+PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete"})
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -701,6 +718,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # What a removed delivery sent may have landed after the refusal step read history.
     ("memory.refusals.delivered", refusal_steps.capture_delivered_by_user),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_user),
+    # The jobs carrying the user's content, before any ClickHouse step: it waits out the
+    # leases of the runs it fences.
+    ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
@@ -805,6 +825,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # Before `pg_knowledge.delete` removes the account rows that name the tokens.
     ("worker_credentials.revoke", _step_revoke_worker_credentials_by_ns),
     ("pg_knowledge.delete", pg_steps.delete_pg_knowledge_by_namespace),
+    ("pg_cell_jobs.delete", pg_steps.delete_pg_cell_jobs_by_namespace),
     ("query_history_sources.delete", ledger_steps.delete_query_history_by_namespace),
     ("memory.tombstone", memory_steps.delete_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.delete_embeddings_by_namespace),
@@ -871,5 +892,6 @@ async def _step_drop_transfers_of_session(org: str, namespace: str, session_id: 
 SESSION_STEPS: tuple[SessionStep, ...] = (
     ("conversations.tombstone", ledger_steps.delete_conversations_by_session),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_session),
+    ("run_ledger.delete", ledger_steps.delete_run_ledger_by_session),
     ("instance_transfers.drop", _step_drop_transfers_of_session),
 )
