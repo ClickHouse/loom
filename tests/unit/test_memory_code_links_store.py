@@ -253,13 +253,15 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "memory_key": "k",
     }
     ch = _CH({"UNION DISTINCT": [[key]], "FROM loom.memory FINAL": [[key]]})
-    idents, heads = await store.backfill_page(("o", "n", "a", "-", "-", "j"), 50, ["code-a"], ch=ch)
+    cursor = ("o", "n", "a", "-", "-", "j")
+    idents, heads = await store.backfill_page(cursor, 50, ["code-a"], ch=ch)
     assert idents == [("o", "n", "a", "-", "-", "k")] and heads == [key]
     sql, params = ch.sql[0]
     assert (params["cns"], params["lim"]) == (["code-a"], 50)
-    # the cursor bound column by column, which loom.memory's primary index can use
-    assert "org >= {a0:String} AND (org > {a0:String} OR (namespace >= {a1:String}" in sql
-    assert "memory_key > {a5:String}" in sql and params["a5"] == "j"
+    # Each leg gives the primary index a strict cursor bound on the sort key.
+    assert sql.count("org > {a0:String} OR (org = {a0:String} AND (namespace > {a1:String}") == 2
+    assert sql.count("memory_key > {a5:String}") == 2
+    assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
     )
