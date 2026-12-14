@@ -5276,7 +5276,8 @@ full stop covers it.
      `freshness.source` `unchanged` and no built-from note, though its `derived_from`
      lists those sources `revised` or `deleted`. N-1 refuses a confirm entry that
      names `seen_source` or `mark_id` (it reads one with no `seen_commit`) and stores
-     nothing. N serves `derived_from` on `knowledge.get` and `knowledge.inspect`,
+     nothing, so `loom docs confirm --seen-revision` or `--mark` exits 2 with that
+     refusal. N serves `derived_from` on `knowledge.get` and `knowledge.inspect`,
      `derived_into` on `knowledge.inspect`, `derived_from_changes` on a hit, and a
      built-from state in `freshness.source`; N-1 serves none of them. The `links` cursor
      under the `code_doc_anchors` state namespace of `loom.code_index_state` is N's

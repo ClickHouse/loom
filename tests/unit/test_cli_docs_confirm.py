@@ -1,5 +1,6 @@
 """`loom docs confirm` over a scripted server: what was read is required and sent as
-given, never filled from a fresh read; `--row` refuses a listing from another server or
+given, never filled from a fresh read, for a page built from other documents each source
+at the revision named and the mark of sources no longer available; `--row` refuses a listing from another server or
 org, a mark that changed or closed since and one whose change the caller cannot read;
 `--commit` confirms only the sections the commit moved, changed in bodies or changed in code
 now back as the text describes it (named by the reverted commit, not the revert), at most
@@ -66,7 +67,9 @@ def test_section_without_seen_is_a_usage_error(
     code, out, err = docs(capsys, "confirm", "guide.md", "--section", "Refunds", "--note", "x")
     assert (code, out) == (2, "")
     assert err == (
-        "loom docs confirm: name what you read: --seen <commit>, the commit of the change\n"
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, or --document "
+        "with --seen-revision <source>@<n> (and --mark <mark_id> for a source no longer "
+        "available) for a built-from mark\n"
     )
     assert server.bodies == {}
 
@@ -122,6 +125,118 @@ def test_the_seen_commit_is_sent_as_given_never_read_fresh(
     (body,) = server.sent("knowledge.update_metadata")
     assert body["confirm"] == [{"section": "Refunds", "seen_commit": "c0ffee1"}]
     assert (body["note"], body["expected_revision"]) == ("still true", 3)
+
+
+def _confirmed_page(*results: str) -> dict[str, Any]:
+    """A built-from confirm's answer: the mark cleared, one result an entry."""
+    refs = [{"mark_id": "s1", "section": "", "cause": "source", "parts": []}]
+    answered = [{"index": i, "section": "", "result": r} for i, r in enumerate(results)]
+    return {"outcome": "updated", "marks_cleared": refs, "confirm_results": answered}
+
+
+def test_seen_revision_forms(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """A knowledge address names the source's namespace, any other source is a source_uri
+    in the page's namespace (null) ending at the last `@`; `:deleted` sends a deleted
+    source's last revision; a mark follows the sources, last."""
+    server = wired(
+        ScriptedServer(
+            knowledge_get=[_read()],
+            knowledge_update_metadata=[_confirmed_page("cleared", "cleared", "cleared", "cleared")],
+        )
+    )
+    args = ["knowledge:team/faq.md", "--document", "--note", "the FAQ quotes no window"]
+    seen = ["knowledge:ns/a.md@4", "a@b.md@4", "knowledge:ns/old.md@9:deleted"]
+    for value in seen:
+        args += ["--seen-revision", value]
+    assert docs(capsys, "confirm", *args, "--mark", "m") == (
+        0,
+        "confirmed [faq.md] (whole document)\n",
+        "",
+    )
+    (body,) = server.sent("knowledge.update_metadata")
+    assert (body["namespace"], body["source_uri"], body["expected_revision"]) == (
+        "team",
+        "faq.md",
+        3,
+    )
+    assert body["confirm"] == [
+        {
+            "section": "",
+            "seen_source": {
+                "namespace": "ns",
+                "source_uri": "a.md",
+                "revision": 4,
+                "deleted": False,
+            },
+        },
+        {
+            "section": "",
+            "seen_source": {
+                "namespace": None,
+                "source_uri": "a@b.md",
+                "revision": 4,
+                "deleted": False,
+            },
+        },
+        {
+            "section": "",
+            "seen_source": {
+                "namespace": "ns",
+                "source_uri": "old.md",
+                "revision": 9,
+                "deleted": True,
+            },
+        },
+        {"section": "", "mark_id": "m"},
+    ]
+
+
+SEEN_USAGE = (
+    "loom docs confirm: name what you read: --seen <commit> for a code mark, or --document with "
+    "--seen-revision <source>@<n> (and --mark <mark_id> for a source no longer available) for a "
+    "built-from mark\n"
+)
+BAD_SEEN_REVISION = (
+    "loom docs confirm: --seen-revision takes <source>@<revision>, or "
+    "<source>@<revision>:deleted for a deleted source's last revision\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("args", "err"),
+    [
+        (["--section", "Refunds", "--seen-revision", "a.md@4"], SEEN_USAGE),
+        (["--document", "--seen", "a1b2c3d", "--seen-revision", "a.md@4"], SEEN_USAGE),
+        (["--document", "--seen", "a1b2c3d", "--mark", "m"], SEEN_USAGE),
+        (["--document", "--mark", "m", "--mark", "n"], SEEN_USAGE),
+        (["--document"], SEEN_USAGE),
+        (["--document", "--seen-revision", "a.md@0"], BAD_SEEN_REVISION),
+        (["--document", "--seen-revision", "a.md"], BAD_SEEN_REVISION),
+        (["--document", "--seen-revision", "a.md@4:gone"], BAD_SEEN_REVISION),
+    ],
+)
+def test_seen_revision_usage_errors(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str], err: str
+) -> None:
+    server = wired(ScriptedServer())
+    assert docs(capsys, "confirm", "knowledge:team/faq.md", *args, "--note", "x") == (2, "", err)
+    assert server.bodies == {}
+
+
+def test_a_built_from_conflict_prints_the_served_note(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    moved_on = "Not confirmed: kb/refunds.md is now at revision 5. Read that revision first."
+    result = {"index": 0, "section": "", "result": "conflict", "revision_now": 5}
+    conflict = {
+        "outcome": "conflict",
+        "conflict": True,
+        "note": moved_on,
+        "confirm_results": [result],
+    }
+    wired(ScriptedServer(knowledge_get=[_read()], knowledge_update_metadata=[conflict]))
+    args = ["knowledge:team/faq.md", "--document", "--seen-revision", "kb/refunds.md@4"]
+    assert docs(capsys, "confirm", *args, "--note", "x") == (1, moved_on + "\n", "")
 
 
 def test_no_terminal_sends_cli_unattended(
@@ -185,6 +300,8 @@ def _save(tmp_path: Path, *, server: str = BASE_URL, org: str = "acme", **row: A
         "trust": "code_moved",
         "mark_id": "m1",
         "seen_commit": COMMIT,
+        "seen_sources": [],
+        "unavailable": False,
         "changed_at": "2026-12-01T10:00:00Z",
         **row,
     }
@@ -209,6 +326,48 @@ def test_row_confirms_the_listed_section_with_what_was_listed(
     (body,) = server.sent("knowledge.update_metadata")
     assert (body["namespace"], body["source_uri"]) == ("team", "guide.md")
     assert body["confirm"] == [{"section": "Refunds", "seen_commit": COMMIT}]
+
+
+def test_row_confirms_a_built_from_row(
+    wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """One seen_source entry a listed source, then the mark when a source was no longer
+    available."""
+    listed = [
+        {"namespace": "kb", "source_uri": "refunds.md", "revision": 4, "deleted": False},
+        {"namespace": "kb", "source_uri": "old.md", "revision": 7, "deleted": True},
+    ]
+    _save(
+        tmp_path,
+        source_uri="faq.md",
+        location="[faq.md] (whole document)",
+        section="",
+        cause="source",
+        trust="possibly_stale",
+        mark_id="s1",
+        seen_commit="",
+        seen_sources=listed,
+        unavailable=True,
+    )
+    built = _mark("", mark_id="s1", cause="source", latest_commit="")
+    server = wired(
+        ScriptedServer(
+            knowledge_get=[_read(built)],
+            knowledge_update_metadata=[_confirmed_page("cleared", "cleared", "cleared")],
+        )
+    )
+    assert docs(capsys, "confirm", "--row", "1", "--note", "x") == (
+        0,
+        "confirmed [faq.md] (whole document)\n",
+        "",
+    )
+    (body,) = server.sent("knowledge.update_metadata")
+    assert (body["source_uri"], body["expected_revision"]) == ("faq.md", 3)
+    assert body["confirm"] == [
+        {"section": "", "seen_source": listed[0]},
+        {"section": "", "seen_source": listed[1]},
+        {"section": "", "mark_id": "s1"},
+    ]
 
 
 @pytest.mark.parametrize("saved", [{"server": "http://other.invalid"}, {"org": "other"}, {"n": 2}])

@@ -330,13 +330,17 @@ loom docs confirm docs/auth.md --repo widgets --section 'Token validation' \
   --seen a1b2c3d4e5f6 --note "validate() still rejects expired tokens"
 loom docs confirm --row 3 --note "only its logging changed"
 loom docs confirm --commit a1b2c3d4e5f6 --moved --repo widgets --note "a rename only"
+loom docs confirm knowledge:support/kb/customer-faq.md --document \
+  --seen-revision knowledge:support/kb/refunds.md@4 --note "the FAQ quotes no refund window"
 ```
 
 `stale` lists the marked sections of a repository's documents, or of `--namespace`'s:
 a header with each repository's check state (and how many commits your local trunk is
 ahead of what Loom checked), the count by class, then one numbered row a section with
 its class, the served note, who made the change, and the confirm line to run once you
-have read it. A confirm line names the document by its full address
+have read it. A page built from other documents gets one row for its sources, at the
+document level, and a confirm line naming each changed source at its revision now. A
+confirm line names the document, and each source, by its full address
 (`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
 it runs as printed from any directory. A caller known to hold only `viewer` on the
 document's namespace gets a line naming who can confirm in its place.
@@ -346,19 +350,21 @@ Markdown files also says what your copy of the section means
 `fixed in your checkout`, with `clears when your change reaches trunk; don't confirm` in
 place of the confirm line, or `your checkout predates <commit>`.
 `--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
-by the commit that marked them, and `--refresh` asks Loom to check the repository now
-(its hint shows only for a writer or admin of it; a refused refresh still lists). The
+by the commit that marked them (a page's sources under `built from`), and `--refresh`
+asks Loom to check the repository now (its hint shows only for a writer or admin of it;
+a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read.
 
-`confirm` takes one of three forms, each with a `--note`:
+`confirm` takes one of four forms, each with a `--note`:
 
-| Form                                                        | Confirms                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                     |
-| `--row <n>`                                                 | row `n` of the saved listing, refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing |
-| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit |
+| Form                                                        | Confirms                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                                                                  |
+| `<document> --document --seen-revision <source>@<n> ...`    | a page built from other documents: each changed source at the revision you read (`knowledge:<namespace>/<uri>@<n>`, or a source_uri in the page's namespace; `@<n>:deleted` for a deleted source's last revision), then `--mark <mark_id>` once for sources no longer available, or `--mark` alone |
+| `--row <n>`                                                 | row `n` of the saved listing (a page's row sends the sources listed), refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing      |
+| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit                                              |
 
 `--commit` lists the sections before it writes and leaves out documents you are known
 not to be able to write. A write records the client `cli` from a terminal and
@@ -547,7 +553,10 @@ from. Any other revision is a conflict and nothing of the call is stored; the en
 available names none: close it with `mark_id`, the mark's id, after the `seen_source`
 entries of the same call (422 `mark_names_sources` while a part still names a source).
 Each entry names one of `seen_commit`, `seen_source` and `mark_id`: an entry with two
-answers 422 `forms_combined` with its `index`, and nothing of the call is stored.
+answers 422 `forms_combined` with its `index`, and nothing of the call is stored. From a
+terminal, `loom docs stale` lists the page and prints the `loom docs confirm` line that
+sends these entries
+([from a terminal](#from-a-terminal-loom-docs-stale-and-confirm)).
 
 Erasing a source's namespace or user scrubs the address from every page that names it:
 no row keeps the address, the page reads the source `gone`, and the reconcile pass that
