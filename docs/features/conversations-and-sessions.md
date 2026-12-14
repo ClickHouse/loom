@@ -464,6 +464,10 @@ the same way; decisions, dead ends and done items accumulate. Every revision is 
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
 `if_revision` refuses a save (409) when the stored revision is another one.
 
+**A run's summary.** A save that names a `run_id` fills that run's change summary when
+the run has none, from the done items and dead ends the save added
+([change summary and requirements](runs.md#change-summary-and-requirements)).
+
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
 session end with zero model tokens on the client, and the session-start primer names
 the saved briefs only with `LOOM_SESSION_BRIEF_PRIMER=on`. Loading one happens when the

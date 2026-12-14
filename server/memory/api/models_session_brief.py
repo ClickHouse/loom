@@ -39,6 +39,10 @@ class SessionBriefSaveInput(_Identity):
     """Revise (or start) one brief. Give `events` (what happened since the
     last save) or `sections` (a brief you wrote yourself), or both."""
 
+    # The run the session works under, in this namespace: when it has no change summary,
+    # the done items and dead ends this save adds to the brief become its summary. Empty
+    # or "-" names none.
+    run_id: str = Field(default="", max_length=128, json_schema_extra=MCP_HIDDEN)
     # The brief's address in the namespace. Empty = `auto/<project>/<branch>`
     # (every session on the same line of work revises the same brief), or
     # `session/<session_id>` when neither is known.

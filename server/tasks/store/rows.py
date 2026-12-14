@@ -245,5 +245,9 @@ class RunLedgerRow(TypedDict, total=False):
     budget_seconds: int
     # The version named beside each key of `memories_used`; empty when none was named.
     used_versions: list[int]
+    # The change summary as JSON (`done`, `dropped`); '' when the run has none.
+    summary: str
+    # The requirements run.begin was given, as a JSON list of `{id, text}`.
+    requirements: str
     # Set only by a session run's first begin; every other write takes the server's clock.
     version: int

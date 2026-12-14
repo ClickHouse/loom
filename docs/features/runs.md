@@ -24,6 +24,9 @@ A run row lives in `loom.agent_runs`. Most of what `run.get` shows is derived at
 | `observations`                     | derived           | episodic rows from `observe.record` tagged with the `run_id`                                                                                            |
 | `turns`, `cost_usd`                | derived           | the session's turns in `loom.agent_turn_usage` made while the run was open (written by the Claude Code plugin, or by an agent with `cost.record_turns`) |
 | `budget_usd`, `budget_seconds`     | stored            | `run.begin` (0 = no budget)                                                                                                                             |
+| `requirements`                     | stored            | `run.begin`: what the run must achieve ([change summary and requirements](#change-summary-and-requirements))                                            |
+| `summary`                          | stored            | `run.complete`, or a session brief saved under the run: what the run did and dropped                                                                    |
+| `decisions`                        | derived           | decision records that carry the run's `run_id` (`decision.record`)                                                                                      |
 | `elapsed_seconds`, `over_budget`   | derived           | from the run's start to its close (or now), on the server's clock, and `cost_usd`, against the budget                                                   |
 
 `recalled` is `-1` when `LOOM_SEARCH_TRACE_LOG_ENABLED` is off and no `recalled_keys` were sent.
@@ -123,6 +126,43 @@ Limits:
   session's turns, keeps its time budget, and says so in its `next`. That is the only way a budget is removed.
   When `run.begin` answered with a different `run_id` than the one sent, re-send that `run_id`, or the same
   `session_id`; otherwise the retry opens a new run.
+
+## Change summary and requirements
+
+A run keeps two short texts beside its goal: what it did and set out to do but dropped
+(its change summary), and what its caller asked of it (its requirements). Both are stored
+on the run's row as JSON and read back by `run.get`.
+
+**Summary.** `run.complete` takes `summary` as `{"done": "…", "dropped": ["…"]}`: `done`
+up to 800 characters, `dropped` up to 5 items of up to 200 characters each. A close that
+sends no `summary` keeps the stored one, and a close that sends an empty one clears it.
+
+**A summary from a session brief.** `session.brief_save` takes `run_id`, a field not
+listed over MCP. When that run, in the brief's namespace, has no summary, the save
+fills it from what it added to the brief: the new done items joined with "; " and cut to
+800 characters, and the new dead ends (5 at most, each cut to 200 characters). Only the
+save's own additions count, because a brief keyed by project and branch also holds the
+work of earlier sessions on that line. The fill writes one version above the row it read,
+so a `run.complete` that lands at the same moment keeps the summary it sent or kept. A
+run that already has a summary, a run the caller's token does not reach and a save that
+adds no done item or dead end are left alone. With conversation recording off the save
+stores nothing and fills nothing. A fill that fails never fails the save: the answer
+lists `session_brief: run_summary_failed` in `degraded`.
+
+**Requirements.** `run.begin` takes up to 20 `requirements`, each `{"id": "…", "text": "…"}`:
+an `id` of 1 to 40 characters from letters, digits and `._:-`, unique in the run (a
+repeated id is refused with 422), and a `text` of up to 300 characters. A `run.begin`
+sent again without `requirements` keeps the stored ones, and one with others replaces
+them; no call clears them. The field is not listed over MCP: a run's caller sets them,
+not the agent it runs.
+
+**Reading.** `run.get` answers `summary` (null when the run has none), `requirements` in
+the order given, each with `covered: false`, as no check is recorded against a
+requirement, and `decisions`: the decisions recorded with the run's `run_id`, newest
+first, at most 50. A decision record names its run only in its fields, so finding a
+run's decisions reads every active decision record of the namespace; a value that does
+not parse reads as none, and a decision read that fails leaves `decisions` empty and
+lists `run_get: decisions_failed` in `degraded`.
 
 ## Recalled is not relied on
 
@@ -1326,17 +1366,17 @@ for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
 ## Operations
 
-| Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
-| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                      |
-| `run.get`                                                              | viewer | One run with its live derivations.                                                                                                                                                                                                                                                                                                                                                     |
-| `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                     |
-| [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                      |
-| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                       |
-| `run.compare_revisions`                                                | viewer | Two revisions of one item compared by the runs each was served: the runs by grade, the pass share with its 95% Wilson interval, the durations and the values of the run rows ([comparing two revisions](#comparing-two-revisions)). Experimental.                                                                                                                                      |
-| `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
-| `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
+| Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `run.begin`                                                            | writer | Open a run: `goal` (required), `user_request`, `expected_outcome`, `run_id` (empty or `-`: minted), `session_id`, `role`, `model`, `metadata`, `requirements`. Re-sending the same `run_id` replaces the row and keeps its `metadata.session_run`, or names the calling MCP session's run when sent from another; a supplied id [the server reserves](#ids-the-server-reserves) gets an id of its own. |
+| `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                           |
+| `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements and the decisions recorded under it.                                                                                                                                                                                                                                                                                                  |
+| `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                     |
+| [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                                      |
+| [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                                       |
+| `run.compare_revisions`                                                | viewer | Two revisions of one item compared by the runs each was served: the runs by grade, the pass share with its 95% Wilson interval, the durations and the values of the run rows ([comparing two revisions](#comparing-two-revisions)). Experimental.                                                                                                                                                      |
+| `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                                |
+| `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                                             |
 
 `run.list` pages with `order_by` (start time, duration or memories relied on, each
 ascending or descending; `started_desc`, newest first, by default) and `offset` (at most

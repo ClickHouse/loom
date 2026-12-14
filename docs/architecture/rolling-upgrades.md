@@ -5086,6 +5086,22 @@ full stop covers it.
      shown lives in the plugin's own session state (`doc-context`), so a rollback of
      either side leaves nothing behind.
 
+262. **A run row N-1 writes again stores no summary or requirements** (migration
+     `226_agent_runs_summary.sql`): nothing is gated. N-1 serves a `run.begin` that
+     carries `requirements` and a `run.complete` that carries `summary`: it stores
+     neither and names the field in `ignored_args`. It serves a `session.brief_save`
+     that carries `run_id` the same way: it stores the brief, names the field and fills
+     no summary. The run ledger is rewritten whole on a grade, a `run.begin` sent again,
+     a close and the idle close, and N-1 writes the row without the two columns, so after
+     any N-1 write they read `''` and `[]` (rule 217). The next brief save under the run
+     on N fills the summary again, and a `run.begin` sent again to N with the
+     requirements stores them; otherwise the requirements of a run N-1 rewrote stay
+     lost. N reads a stored value that does not parse as none. Erasure is unchanged:
+     `agent_runs.delete` removes the row with both columns. A rollback leaves the
+     columns, which N-1 neither reads nor writes.
+     `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
+     them; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

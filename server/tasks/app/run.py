@@ -44,6 +44,7 @@ from server.memory.app import run_feedback, run_retention
 from server.observability.run_context import current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.tasks.api.models_run import (
+    Requirement,
     RunBeginInput,
     RunBeginOutput,
     RunCompleteInput,
@@ -63,10 +64,11 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served
+from server.tasks.app import run_as_served, run_progress
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
+from server.tasks.domain.run_summary import brief_summary, requirements_json, summary_json
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -193,6 +195,37 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
         "grade_ref": str(e.get("grade_ref") or ""),
         "graded_at": e.get("graded_at"),
     }
+
+
+def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
+    """The summary and requirements a begin writes: the summary the run's row holds, and
+    the requirements sent, else the stored ones (a begin that sends none clears none)."""
+    return {
+        "summary": str(prior.get("summary") or ""),
+        "requirements": (
+            requirements_json(r.model_dump() for r in input.requirements)
+            if input.requirements
+            else str(prior.get("requirements") or "[]")
+        ),
+    }
+
+
+def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
+    """The summary a close writes: the one sent, else the one the run's row holds (a
+    session brief saved under the run may have filled it)."""
+    if input.summary is None:
+        return str(existing.get("summary") or "")
+    return summary_json(input.summary.model_dump())
+
+
+def _repeated_requirement(requirements: Sequence[Requirement]) -> str:
+    """The first requirement id given twice, or ''."""
+    seen: set[str] = set()
+    for requirement in requirements:
+        if requirement.id in seen:
+            return requirement.id
+        seen.add(requirement.id)
+    return ""
 
 
 def _row_to_model(r: RunLedgerRow) -> RunRow:
@@ -558,6 +591,8 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     user's begin can take the id before a row holds it. Without a claim (no
     Keeper, or Keeper failed) a narrowed caller keeps a supplied id only for a
     run of its own that already exists; a new one gets a server-made id."""
+    if repeated := _repeated_requirement(input.requirements):
+        raise ValidationError(f"requirement ids must be unique: {repeated}")
     ch = get_client()
     supplied = (input.run_id or "").strip()
     if named(supplied) is None:
@@ -635,6 +670,7 @@ async def _open_run(
         "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
+        **_begin_texts(input, prior),
     }
     if version is not None:
         row["version"] = version
@@ -894,6 +930,7 @@ async def _complete(
             "used_versions": credit.used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
+            "summary": _close_summary(input, existing),
         }
     )
     if version is not None:
@@ -1225,6 +1262,28 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     )
 
 
+async def fill_summary_from_brief(
+    org: str, namespace: str, run_id: str, done: Sequence[str], dropped: Sequence[str]
+) -> bool:
+    """Give the run `run_id` the summary a session brief saved under it gives (`done`
+    joined, `dropped`, each cut to a summary's bounds) when the run has none; True when
+    it wrote one. Another user's run, and a curator row, are left as a missing one is.
+    The row is written one version above the one read, never at the clock, so a close
+    that landed meanwhile stands with the summary it wrote or kept."""
+    summary = summary_json(brief_summary(done, dropped))
+    if not summary or is_curator_run_id(run_id):
+        return False
+    ch = get_client()
+    with sequential_reads():
+        row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
+    if row is None or row.get("summary") or not _run_in_scope(row):
+        return False
+    filled = RunLedgerRow(**row)
+    filled.update({"summary": summary, "version": int(row["version"]) + 1})
+    await runs_store.insert_runs(ch, [filled])
+    return True
+
+
 async def run_exists(org: str, namespace: str, run_id: str) -> bool:
     """Whether the namespace holds the run `run.get` would answer for, read without
     serving it."""
@@ -1427,6 +1486,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         turns, unpriced, cost = await runs_store.run_cost(
             ch, input.org, input.namespace, run.session_id, since, until
         )
+    story = await run_progress.run_story(existing, input)
     return RunGetOutput(
         found=True,
         run=run,
@@ -1444,6 +1504,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
             cost_usd=cost,
             elapsed_seconds=elapsed,
         ),
+        **story,
     )
 
 
