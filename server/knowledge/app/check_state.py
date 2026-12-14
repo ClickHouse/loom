@@ -15,7 +15,9 @@ from server.knowledge.domain import anchor_check
 from server.knowledge.domain.anchor_check import CHECKED_MARK, PASS_KEY, CheckState, PassDetail
 from server.settings import settings
 
-CHECK_STATE_TTL_S = 60  # not a setting: one worker interval, the most a state can trail
+# Not a setting: a cached state trails what the worker last recorded by at most this
+# minute, one pass at the anchor worker's default interval.
+CHECK_STATE_TTL_S = 60
 _KEYS = ("git_head", CHECKED_MARK, PASS_KEY, repo_documents.STATE_KEY)
 _STATES: TtlCache[tuple[str, str], CheckState] = TtlCache(
     CHECK_STATE_TTL_S, name="knowledge.anchor_check_states", maxsize=4096

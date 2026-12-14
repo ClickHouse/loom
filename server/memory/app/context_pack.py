@@ -1700,9 +1700,8 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    # The section serves each passage's use guidance: a worker copy's says whether its
-    # source is syncing.
-    return await collect(request, plan, st.input.agent, keep=not_noise(), source_states=True)
+    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`).
+    return await collect(request, plan, st.input.agent, keep=not_noise())
 
 
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
@@ -2203,8 +2202,9 @@ class CheckedPack:
         return tuple(proofs)
 
     async def _marked(self, hits: list[_SearchHit]) -> list[_SearchHit]:
-        """The passages with what their sections' marks say: use guidance by the code each
-        section describes, and those a mark ranks lower led by its note and moved down."""
+        """The passages with what their documents say: use guidance by the code each
+        section describes and whether a worker copy's source is syncing, and those a mark
+        ranks lower led by its note and moved down."""
         from server.knowledge.app import hit_marks
 
         return await hit_marks.mark_passages(self._prefix.input.org, hits, op="context.pack")

@@ -13,7 +13,7 @@ from typing import cast
 from server.core import request_work
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import marks_read
+from server.knowledge.app import marks_read, synced_from
 from server.knowledge.app.code_readers import repo_display_names
 from server.knowledge.app.hit_documents import page_rows, stored_at
 from server.knowledge.app.marks_read import EMPTY_VIEW, Key, SectionView, ServedDocumentMarks
@@ -171,8 +171,10 @@ def apply(
 
 async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_SearchHit]:
     """`apply` for hits a surface serves as text, whose documents no pass read (`op`, as
-    `context.pack`): their documents and marks read here, the hits in relevance order. A
-    failed read serves every hit's code as unknown."""
+    `context.pack`): their documents and marks read here, and from the same rows whether
+    a worker copy's source is syncing (`synced_from.source_states`); the hits in
+    relevance order. A failed document read serves every hit's code and every copy's
+    source as unknown."""
     if not hits:
         return hits
     try:
@@ -183,6 +185,9 @@ async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_S
         degradations.partial(op, "marks_unread", error_summary(e))
         rows, page = [], ServedPage.unread(org)
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
+    states = await synced_from.source_states(org, hits, found)
+    for hit in hits:
+        hit._source_state = states.get(stored_at(hit), "")
     return apply(hits, found, page, order="relevance")
 
 

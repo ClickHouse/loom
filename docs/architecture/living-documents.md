@@ -733,11 +733,12 @@ ClickHouse and bounded by the code namespaces round one named), whether the call
 each of those code namespaces (`CodeReaders.reads_many`, one authorization check per
 code namespace) and the repositories' check states (`check_state.check_states`, cached a
 minute). Search runs both rounds beside its own document read (`hit_documents.fill`),
-and `knowledge.get` starts the first beside its row read. A page with no open mark and
-no anchored document reads nothing past round one. A get's answer names no tracking
-section, so its read (`tracking=False`) skips the tracking read, a FINAL read of the
-anchors table, and its round two reads only for the repositories its open code marks
-name: a document with none has no round two.
+`context.pack` beside the read of its passages' documents (`hit_marks.mark_passages`),
+whose rows also give a worker copy's source state, and `knowledge.get` starts the first
+beside its row read. A page with no open mark and no anchored document reads nothing past
+round one. A get's answer names no tracking section, so its read (`tracking=False`) skips
+the tracking read, a FINAL read of the anchors table, and its round two reads only for the
+repositories its open code marks name: a document with none has no round two.
 `tests/integration/test_hit_marks_latency.py` holds a get of a marked document to the
 get's 30 ms p99 budget. A failed read degrades (`knowledge.search marks_unread`) and
 serves every hit's code as `unknown`, never fresh.

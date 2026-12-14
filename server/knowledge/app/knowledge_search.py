@@ -104,8 +104,6 @@ class _SearchRenderer:
     vector: vector_index_read.Report = dataclasses.field(default_factory=vector_index_read.Report)
     # The pages the search's lexical legs returned, recorded the same way.
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
-    # `SearchRequest.source_states`.
-    source_states: bool = False
 
     async def render(
         self,
@@ -152,10 +150,6 @@ class _SearchRenderer:
                 hit_documents.fill(self.input.org, top),
                 hit_marks.read(self.input.org, top, op="knowledge.search"),
             )
-        elif self.source_states:
-            states = await hit_documents.source_states(self.input.org, top)
-            for hit in top:
-                hit._source_state = states.get(hit_documents.stored_at(hit), "")
         if proofs is not None:
             await proofs.check()
         if marked is not None:
@@ -284,9 +278,6 @@ class SearchRequest:
     document_fields: bool = True
     # The position the request's `cursor` names; None for a first page.
     after: Position | None = None
-    # With `document_fields` off, whether the page still reads its worker copies' source
-    # state: for a caller that serves its hits' use guidance and none of their fields.
-    source_states: bool = False
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -537,7 +528,6 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         dropped.ordinary,
         vector,
         lexical,
-        source_states=request.source_states,
     )
     lost = False
     try:
