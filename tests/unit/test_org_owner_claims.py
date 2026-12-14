@@ -940,8 +940,8 @@ async def test_an_idp_redeem_racing_a_jit_sign_in_spends_nothing_and_its_retry_b
 
     walk = jit.free_name
 
-    async def _jit_lands_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
-        found, name = await walk(org, ident, base, **kw)
+    async def _jit_lands_after_the_walk(org: str, ident: str, base: str) -> Any:
+        found, name = await walk(org, ident, base)
         identities.add(org, f"{base}-0a1b2c3d", ident)  # a random name, not the walked one
         return found, name
 
@@ -1039,8 +1039,8 @@ async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
 
     walk = jit.free_name
 
-    async def _taken_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
-        found, name = await walk(org, ident, base, **kw)
+    async def _taken_after_the_walk(org: str, ident: str, base: str) -> Any:
+        found, name = await walk(org, ident, base)
         if taken_by == "data":
             names.taken.add((org, name))
         else:
