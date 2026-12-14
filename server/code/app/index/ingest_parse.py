@@ -4,7 +4,6 @@ language's islands, or a line-window lane) and the facts that ride its symbols."
 from __future__ import annotations
 
 import functools
-import importlib
 import logging
 from typing import Any
 
@@ -521,35 +520,6 @@ _LANE_INCLUDE_LANGS: frozenset[str] = frozenset(
 # The languages a parser reads, which `code.coverage` reports at the `fast` tier; a lane joins
 # it by joining `_PARSERS`.
 FAST_TIER_LANGS: frozenset[str] = frozenset(_PARSERS)
-
-# The lanes cut on their symbol spans and bound by their reference sites (`lane_units`), by
-# their module under `server.code.domain.extract`: those without a grammar, and the grammar
-# lanes that stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP)
-_LANE_MODULES: dict[str, str] = {
-    "csharp": "lang_csharp",
-    "gotemplate": "lang_gotemplate",
-    "graphql": "lang_graphql",
-    "hcl": "lang_hcl",
-    "jsonnet": "lang_jsonnet",
-    "k8s": "lang_k8s",
-    "kotlin": "lang_kotlin",
-    "lua": "lang_lua",
-    "php": "lang_php",
-    "proto": "lang_proto",
-    "ruby": "lang_ruby",
-    "swift": "lang_swift",
-    "thrift": "lang_thrift",
-}
-LANE_UNIT_LANGS: frozenset[str] = frozenset(_LANE_MODULES)
-
-
-def _lane_module(lang: str) -> Any:
-    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
-    `SITE_RULES`, `CHUNK_OPTIONS`, `TOP_LEVEL_UNIT` for a lane whose top-level code binds
-    from the file, `wanted_paths` / `resolve_imports` for a lane with imports, and `facets`
-    for one with facet rows. A language outside `LANE_UNIT_LANGS` raises `KeyError`; every
-    caller checks `lang in LANE_UNIT_LANGS` first."""
-    return importlib.import_module(f"server.code.domain.extract.{_LANE_MODULES[lang]}")
 
 
 def _shell_islands_on() -> bool:
