@@ -635,9 +635,12 @@ merges into another row writes nothing. The key is then deleted when the answer 
 other row's key and that key is not in the batch. It is kept when the other key is in the
 batch, since that key's own undo takes the text away; when the answer names no key, since
 the row is then outside the caller's read scope; and when Loom refuses the earlier text
-(`422` `forgotten`), as it does once the batch's other key holding it is deleted. Without
-`--apply` each restore is sent with `dry_run`, so the listing reads the answers `--apply`
-reads, for Loom as it is before any key is undone.
+(`422` `forgotten`), as it does once the batch's other key holding it is deleted. A pin
+on the key, or on a row close to the earlier text, also keeps it: a write that does not pin
+never replaces either, and Loom answers `conflict_verdict: rejected` to a `dry_run` and
+`409` `PINNED_CONFLICT` to the write. Without `--apply` each restore is sent with
+`dry_run`, so the listing reads the answers `--apply` reads, for Loom as it is before any
+key is undone.
 
 ## Transcript import
 

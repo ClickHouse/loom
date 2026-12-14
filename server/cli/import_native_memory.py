@@ -89,6 +89,8 @@ DUPLICATE = "stored in Loom as a duplicate"
 CHANGED_MEANWHILE = "changed in Loom during the import; run it again"
 NO_HASH = "Loom served no content hash for the key, so a write could overwrite it; not written"
 OUT_OF_SCOPE = "held by a row outside your read scope, which your recall does not return"
+# A write that does not pin never replaces a pinned key, nor a text close to a pinned row.
+PINNED_REFUSAL = "Loom refuses its earlier text: this key, or a row close to that text, is pinned"
 # The row key `read_hashes` notes a failed hash read under.
 _UNHASHED: Final = "unhashed"
 # A deletion makes Loom refuse the deleted text, under any key and inside a longer one.
@@ -943,9 +945,9 @@ def _versions(call: OpCaller, ident: dict[str, Any], tag: str) -> list[dict[str,
 def _undo_row(
     call: OpCaller, t: _Target, row: dict[str, Any], batch: str, keys: set[str], apply: bool
 ) -> tuple[str, str]:
-    """One row of the batch, whose `keys` are all the batch's rows: (removed | withdrawn |
-    restored | kept | failed, detail). Without `apply` the restore is a `dry_run`, so the
-    answer is what `apply` does to Loom as it is now."""
+    """One row of the batch: (removed | withdrawn | restored | kept | failed, detail).
+    `keys`: the keys of every row of the batch. Without `apply` the restore is a
+    `dry_run`, so the answer is what `apply` does to Loom as it is now."""
     ident = {
         "org": t.org,
         "namespace": t.namespace,
@@ -987,9 +989,15 @@ def _undo_row(
                 "dry_run": not apply,
             },
         )
+        detail = out.get("detail")
+        code = detail.get("code") if isinstance(detail, dict) else ""
+        # A dry run answers a pin's refusal as a verdict, the write as a 409.
+        if out.get("conflict_verdict") == "rejected" or (
+            status == 409 and code == "PINNED_CONFLICT"
+        ):
+            return "kept", PINNED_REFUSAL
         if status == 409:
             return "kept", "changed since the import"
-        detail = out.get("detail")
         if status == 422 and isinstance(detail, dict) and detail.get("reason") == "forgotten":
             return "kept", "its earlier text was deleted in Loom, which refuses it"
         if status != 200:
@@ -997,8 +1005,8 @@ def _undo_row(
         if out.get("conflict_verdict") != "merge":
             return "restored", f"(version {prior.get('version')})"
         # A merge writes nothing: another row holds the earlier text. The import's version
-        # goes only when the caller's recall returns that row, which the answer then names,
-        # and the undo leaves it in place: a key of the batch loses that text to its own undo.
+        # goes only when that row is named (the caller reads it) and is outside the batch,
+        # whose own undo removes or replaces it.
         key = str(out.get("merged_into_key") or "")
         if not key:
             return "kept", f"its earlier text is {OUT_OF_SCOPE}"

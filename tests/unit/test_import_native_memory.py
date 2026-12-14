@@ -88,7 +88,8 @@ class Loom:
     -> answers before the real one), `busy` (op -> the `retry_after_s` of each 429 it
     answers first), `runs` ((namespace, session) -> run.list runs), `run_list_429`
     (run.list's 429s first), `down` (no answer), `on_run_list` (called per run.list),
-    `high` (keys whose hash memory.list withholds, as for a `high` row)."""
+    `high` (keys whose hash memory.list withholds, as for a `high` row). A version put
+    with `pinned=True` is a pinned key."""
 
     def __init__(self) -> None:
         self.heads: dict[str, list[dict[str, Any]]] = {}
@@ -222,6 +223,12 @@ class Loom:
             want not in ("", "absent") and (not present or head["content_sha256"] != want)  # type: ignore[index]
         ):
             return 409, {"code": "PRECONDITION_FAILED", "message": "if_match_sha256 differs"}
+        if present and head and head.get("pinned") and b["value"] != head["value"]:
+            # A write that does not pin never replaces a pinned key; a dry run answers so.
+            if b.get("dry_run"):
+                why = f"verdict=rejected: {key!r} is pinned; change it with memory.update."
+                return 200, {"dry_run": True, "conflict_verdict": "rejected", "next": why}
+            return 409, {"code": "PINNED_CONFLICT", "message": f"{key!r} is pinned"}
         if b.get("dry_run"):
             verdict = "update" if present else "new"
             return 200, {"dry_run": True, "conflict_verdict": verdict, **self.probe.get(key, {})}
@@ -1122,6 +1129,39 @@ def test_undo_keeps_a_revision_whose_earlier_text_the_import_also_wrote(
     assert f"  removed    {env.key(moved)}\n" in out and total in out
     assert [b["memory_key"] for b in env.loom.posted("memory.delete_version")] == [env.key(moved)]
     assert env.loom.live() == {env.key(revised): "second"}
+
+
+@pytest.mark.parametrize("pinned", ["key", "peer"])
+def test_undo_keeps_a_revision_a_pin_refuses_to_restore(
+    env: Env, capsys: pytest.CaptureFixture[str], pinned: str
+) -> None:
+    """Fails when the undo dry run lists `restored` for a revised key whose restore Loom
+    refuses for a pin, which `--apply` keeps: the key pinned since the import (a pin is a
+    version with the same text and tags), or a pinned row close to its earlier text. Both
+    runs list the key `kept` with the same detail, and neither deletes it."""
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    if pinned == "key":
+        env.loom.put(env.key("a"), "second", env.loom.head(env.key("a"))["tags"], pinned=True)
+    else:
+        why = "verdict=rejected: 'team/first' is pinned and close to this value."
+        env.loom.scripted[("memory.set", env.key("a"))] = [
+            (200, {"dry_run": True, "conflict_verdict": "rejected", "next": why}),
+            (409, {"code": "PINNED_CONFLICT", "message": "write conflicts with a pinned memory"}),
+        ]
+    line = f"  kept       {env.key('a')} — {inm.PINNED_REFUSAL}\n"
+    total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    for argv in ((), ("--apply",)):
+        assert undo(batch, *argv) == 0
+        out = out_of(capsys)
+        assert line in out and total in out
+        assert env.loom.posted("memory.set")[-1]["dry_run"] == (not argv)
+    assert env.loom.posted("memory.delete_version") == []
+    assert env.loom.live() == {env.key("a"): "second"}
 
 
 def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:

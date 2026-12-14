@@ -161,10 +161,11 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
 value back, and a key changed in Loom since is kept. A revised key is deleted instead
 when its earlier value was redacted, or when Loom holds that value under another key,
-which the undo names. It is kept when only a memory outside your read scope holds that
-value, when Loom refuses that value because it was deleted, or when the same import wrote
-that value under another key, whose own undo takes it away. Without `--apply` it only
-lists them, asking Loom what each would do; with `--apply` it removes them:
+which the undo names. It is kept when Loom refuses that value, because it was deleted or
+because the key or a memory close to the value is pinned; when only a memory outside your
+read scope holds that value; or when the same import wrote that value under another key,
+whose own undo takes it away. Without `--apply` it only lists them, asking Loom what each
+would do; with `--apply` it removes them:
 
 ```console
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
