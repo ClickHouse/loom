@@ -459,7 +459,9 @@ def test_a_schema_without_the_credits_table_still_credits(events) -> None:
     assert len(events) == 1
 
 
-def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monkeypatch) -> None:
+def test_a_full_page_moves_the_watermark_to_the_second_before_its_last_write(
+    events, monkeypatch
+) -> None:
     monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
     ch = StubCH()
     ch.query_one_returns.append(None)
@@ -471,9 +473,51 @@ def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monk
     ch.query_all_returns.append(rows)
     ch.query_all_returns.append(_id_rows("k1", "k2"))
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
-    assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4) - timedelta(
+    # The last write's second may hold more pairs than the page took.
+    assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4, seconds=1)
+
+
+# Fails when the full page's hold is measured from its last write: a page whose writes
+# all fall within one lag window after the watermark would hold it there, and every later
+# pass would read the same page.
+def test_a_full_page_within_one_lag_window_still_moves_the_watermark(events, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
+    ch = StubCH()
+    ch.query_one_returns.append(None)  # cold start: a day back
+    start = T0 - timedelta(days=1)
+    rows = [_acted_row("k1"), _acted_row("k2")]
+    rows[0]["first_write"] = (start + timedelta(seconds=10)).replace(tzinfo=None)
+    rows[1]["first_write"] = (start + timedelta(seconds=20)).replace(tzinfo=None)
+    ch.query_all_returns.append(rows)
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == start + timedelta(seconds=19)
+    # A page of writes newer than the lag window moves it no further than the lag.
+    late = [_acted_row("k3"), _acted_row("k4")]
+    late[0]["first_write"] = (T0 - timedelta(seconds=30)).replace(tzinfo=None)
+    late[1]["first_write"] = (T0 - timedelta(seconds=10)).replace(tzinfo=None)
+    ch.query_all_returns.append(late)
+    ch.query_all_returns.append(_id_rows("k3", "k4"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == T0 - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
     )
+
+
+# Fails without the one-second cut: a page filled by the second after the watermark would
+# keep the watermark where it is, and every later pass would read the same page.
+def test_a_full_page_within_one_second_moves_the_watermark_past_it(events, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
+    ch = StubCH()
+    ch.query_one_returns.append(None)  # cold start: a day back
+    second = T0 - timedelta(days=1) + timedelta(seconds=1)
+    rows = [_acted_row("k1"), _acted_row("k2")]
+    for r in rows:
+        r["first_write"] = second.replace(tzinfo=None)
+    ch.query_all_returns.append(rows)
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == second
 
 
 # The fold's cut statement over no totals.

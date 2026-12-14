@@ -3974,8 +3974,9 @@ class MemorySettings(BaseModel):
     # Seconds before the first retry of an empty retrieval block
     # (`memory_retrieval_empty_block_retries`); each later one waits one more step of it.
     memory_retrieval_empty_block_retry_sleep_s: float = Field(default=0.2, ge=0)
-    # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
-    # watermark holds until a pass drains below it.
+    # Most exposure rows one usage-fold pass reads to credit acted-on memories; a full
+    # page moves the watermark to the second before its last write, or to the write
+    # lag behind the pass clock when that is earlier.
     memory_usage_fold_acted_max_rows_per_pass: int = Field(default=5000, ge=1)
 
     # ===== MemoryAsk ==============================================================

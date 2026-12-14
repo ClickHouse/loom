@@ -1002,12 +1002,19 @@ async def acted_pass(
         )
     full = len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass
     if full:
-        # A full page: hold the watermark at the last write credited so the
-        # next pass continues from there (the remembered pairs stop the
-        # overlap from double-crediting).
+        # A full page holds every pair written before its last write's second; that
+        # second's pairs may be cut by the limit, and a write inside the lag window may
+        # not be read yet. The watermark moves to the earlier of the two, so a page whose
+        # writes all fall within one lag window still moves it (the remembered pairs stop
+        # the overlap from double-crediting).
         last_write = max((_utc(r.get("first_write")) for r in rows), default=since)
-        new_wm = last_write - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
-        _acted_watermark = new_wm if new_wm > since else since
+        cut = last_write - timedelta(seconds=1)
+        if cut <= since:
+            # One second holds more pairs than a page: its rest goes uncredited rather
+            # than every later pass reading the same page.
+            cut = last_write
+        lagged = now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
+        _acted_watermark = max(since, min(cut, lagged))
     else:
         _acted_watermark = max(since, now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS))
     _acted_recent = seen_now
