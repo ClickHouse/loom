@@ -77,10 +77,11 @@ async def keep_served_chunks[H: _Ranked](org: str, hits: list[H]) -> tuple[list[
     """The ranked hits a search serves, in order, and how many stale ones were left out
     (`keep_served`). Under the Postgres authority it keeps one hit per chunk, the best
     ranked: a source with no head serves every version ClickHouse holds. A hit ranked
-    without its row (`ChunkHit.unread`) holds no revision yet, so it is kept and takes
-    no chunk's place: the hits of its chunk ranked after it stay until its row is read
-    and the rule judges the page again. Under the ClickHouse authority an address
-    serves one version, so its chunks are one each already."""
+    without its row (`ChunkHit.unread`) holds no revision yet, so it takes no chunk's
+    place: the hits of its chunk ranked after it stay until its row is read and the
+    rule judges the page again. A read hit of its chunk ranked before it still leaves
+    it out. Under the ClickHouse authority an address serves one version, so its
+    chunks are one each already."""
     kept, dropped = await keep_served(org, hits)
     if not pg.enabled():
         return kept, dropped
