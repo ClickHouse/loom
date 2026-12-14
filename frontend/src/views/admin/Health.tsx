@@ -407,8 +407,8 @@ const WORKER_HEADERS = [
  *  the `last_outcome` of an older pass of that process, which is not its last pass.
  *  `asSent` is a stored detail that is no JSON object. */
 function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?: string } {
-  // The registry keeps the outcome of its last pass that succeeded: after a failed pass it
-  // is an older pass's.
+  // After a failed pass the registry's outcome is an older pass's, or on a private source the
+  // code the row's error line says.
   if (w.source === "registry") return w.last_error ? {} : { outcome: w.last_outcome };
   if (w.source !== "store" || !w.detail) return {};
   try {
@@ -442,7 +442,7 @@ function OffBadge({ w }: { w: WorkerRow }) {
 /**
  * Behind "Details", what the row's last pass counted: why the worker is off, for one that
  * is; the pass's counts and its outcome; the counts the server answers for the worker,
- * named as the newest stored pass's on a row that is not that pass. It draws nothing for a
+ * named as the newest stored pass's on a row not read from the store. It draws nothing for a
  * row with no pass and for a pass with nothing to list.
  */
 function WorkerDetails({ w }: { w: WorkerRow }) {
