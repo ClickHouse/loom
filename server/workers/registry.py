@@ -1050,7 +1050,7 @@ def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> 
 
 # Each worker that takes no org's item, and why.
 ORG_FREE_WORKERS: dict[str, str] = {
-    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "keeper_sweep": "deletes the KeeperMap keys and lease rows a dead process held",
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",

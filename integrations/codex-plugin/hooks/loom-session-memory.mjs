@@ -83,7 +83,7 @@ import { testReportOn } from "../lib/test-report.mjs";
 import { editedFiles } from "../lib/working-memory.mjs";
 import { readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
 import { captureDeclaration } from "../lib/user-corrections.mjs";
-import { keptObjs, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
+import { keptObjs, keptTurns, noteLineSpans, offView, personTurns } from "../lib/session-switches.mjs";
 import { completeLines, fileSize, parseLines, readRange, readTail } from "../lib/transcript.mjs";
 import { readCursor, readJsonFile, removeFile, sessionStatePath, writeCursor } from "../lib/tmp-state.mjs";
 import { journalTurns, readJournal, rowsSince } from "../lib/turn-journal.mjs";
@@ -122,8 +122,8 @@ function windowSince(transcript, sessionId, from, view) {
   if (readsAsTranscript(objs)) {
     return {
       turns: transcriptTurns(keptObjs(objs, view)),
-      // The turns a switch line is looked for in: the person's rows only.
-      all: transcriptTurns(objs.filter(personRow)),
+      // The person's prompts a switch line is looked for in, read as `keptObjs` reads them.
+      all: personTurns(objs),
       next: fresh[fresh.length - 1].end,
       session: () => {
         const prior = start > floor ? keptObjs(parsed(rows(floor, start, floor > 0)), view) : [];

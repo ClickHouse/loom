@@ -195,7 +195,9 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   as a span), no compaction summary written over a span, no switch line. A
   session that ever went off writes no working-memory note, sends no brief
   window that touches a span and no repository rows at its end, and its runs
-  keep the mark.
+  keep the mark. The working-memory hook keeps an `off-record` line no span
+  accounts for, in the transcript or the turn journal, as a span too, and
+  writes no note while one cannot be kept.
 - **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
   tool calls get no file context or shunt until the next prompt; a first
   prompt's recall is not spent. Typed alone, it covers the next prompt.
@@ -2810,7 +2812,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   session's unless its checkout is on another branch than the note names. With
   `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
-  scratchpad block.
+  scratchpad block. No note is written for a session that ever went off the
+  record. An `off-record` line no span accounts for, in the transcript rows it
+  reads (the first 256 KiB and the last MiB) or the turn journal's last 400
+  rows, is kept as a span first, so the session stays noteless once later
+  turns push the line out of what the hook reads; where the span cannot be
+  written, no note is written either.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
   the next Stop. In a checkout with a remote each append carries

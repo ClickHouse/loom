@@ -35,7 +35,15 @@ import {
 } from "../lib/loom-client.mjs";
 import { appendInOrder, dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { isSwitchRow, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
+import {
+  isSwitchRow,
+  keptTurns,
+  noteLineSpans,
+  offView,
+  parseSwitch,
+  personRow,
+  promptText,
+} from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 import { fileSize, readLinesFrom } from "../lib/transcript.mjs";
 import { appendTurn, journalCursorPath, readJournal, readJournalCursor, rowsSince } from "../lib/turn-journal.mjs";
@@ -72,6 +80,11 @@ function turnFrom(obj) {
       const image = toolImageTurn(msg.content);
       return image && { ...image, ...at };
     }
+    // A switch row keeps its text blocks without the client blocks that open
+    // them (`promptText`), as `keptObjs` reads it: the text after the switch
+    // stays as typed, so it matches the key the prompt hook stored.
+    const typed = promptText(msg.content);
+    if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
     const content = contentText(msg.content).trim();
     // Skip empties and system-injected/meta turns (<command…>, <system…>).
     if (!content || content.startsWith("<")) return null;
