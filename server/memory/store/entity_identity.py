@@ -18,14 +18,12 @@ from typing import Any, Final
 
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient
+from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.trust import fold_principal
 from server.memory.store.graph_support import read_once_sql
 
 DECISIONS = "loom.entity_decisions"
 MAP = "loom.entity_canonical_map"
-# The decisions a person makes; `upgrade_separated` and `pass_summary` rows are the
-# one-time pass's and change no read.
-PERSON_KINDS: Final = ("same", "different", "not_entity")
 # not a setting: confirmed members one head answers; one more than a read uses marks it capped
 MEMBERS_CAP: Final = 257
 # not a setting: candidate rows one head reads from the projection before confirming them
@@ -64,8 +62,6 @@ def decision_rows(
     reason: str = "",
     gate_reason: str = "",
     agent: str = "-",
-    user_id: str = "-",
-    session_id: str = "-",
     actor: str,
     source_class: str,
     decided_at: datetime,
@@ -78,7 +74,9 @@ def decision_rows(
     when `other` is empty or the same name), and the name '' for a `pass_summary`. A
     revoke builds them again with `revoked_at` set and a later `version`. `actor` and
     `revoked_by` are stored case-folded, the form a user erasure matches
-    (`server.erasure.store.predicates.label_actors`)."""
+    (`server.erasure.store.predicates.label_actors`). They are the only people a decision
+    names: `user_id` and `session_id` are '-' on every row, so neither a user nor a
+    session erasure has a decision row to find by them."""
     names = (
         ("",) if kind == "pass_summary" else tuple(dict.fromkeys(n for n in (entity, other) if n))
     )
@@ -93,8 +91,8 @@ def decision_rows(
         "reason": reason,
         "gate_reason": gate_reason,
         "agent": agent,
-        "user_id": user_id,
-        "session_id": session_id,
+        "user_id": "-",
+        "session_id": "-",
         "actor": fold_principal(actor),
         "source_class": source_class,
         "decided_at": decided_at,
@@ -111,10 +109,6 @@ _COLUMNS = (
     "actor, decided_at"
 )
 _DETAIL = ", gate_reason, reason, revoked_by, revoke_reason"
-
-
-def _decision(row: dict[str, Any]) -> DecisionRow:
-    return DecisionRow(**row)
 
 
 async def decisions_naming(
@@ -149,7 +143,7 @@ async def decisions_naming(
             "include_revoked": int(include_revoked),
         },
     )
-    return [_decision(r) for r in rows]
+    return [DecisionRow(**r) for r in rows]
 
 
 async def namespace_decisions(ch: _CHClient, *, org: str, namespace: str) -> list[DecisionRow]:
@@ -165,7 +159,7 @@ async def namespace_decisions(ch: _CHClient, *, org: str, namespace: str) -> lis
         """,
         params={"org": org, "ns": namespace, "kinds": list(PERSON_KINDS)},
     )
-    return [_decision(r) for r in rows]
+    return [DecisionRow(**r) for r in rows]
 
 
 async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRow | None:
@@ -181,7 +175,7 @@ async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRo
         """,
         params={"org": org, "ns": namespace},
     )
-    return _decision(row) if row else None
+    return DecisionRow(**row) if row else None
 
 
 # The members of each head from `by_canonical`, read once: no FINAL, so a mention appears
@@ -266,7 +260,7 @@ async def members_page(
         params={"org": org, "ns": namespace, "head": head, "after": after, "limit": limit},
     )
     members = [str(r["mention_text"]) for r in rows if r["held"]]
-    return members, str(rows[-1]["mention_text"]) if len(rows) >= limit else ""
+    return members, str(rows[-1]["mention_text"]) if rows and len(rows) >= limit else ""
 
 
 async def insert_map_rows(ch: _CHClient, rows: list[dict[str, Any]]) -> None:

@@ -27,6 +27,7 @@ from server.core.shielded import in_thread
 from server.erasure.domain.ledger_sql import LIVE_SESSION_ROWS
 from server.identity.domain.instance_map import org_refusal, quoted
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.domain.entity_identity import PERSON_KINDS
 from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 from server.memory.domain.trust import subject_of
 
@@ -336,8 +337,8 @@ async def _identity_sections(
         ch,
         "entity_decisions",
         f"SELECT * FROM loom.entity_decisions FINAL WHERE {in_orgs} "
-        "AND kind IN ('same', 'different', 'not_entity')",
-        p,
+        "AND kind IN {kinds:Array(String)}",
+        {**p, "kinds": list(PERSON_KINDS)},
         written("actor", "revoked_by"),
     )
     await _table(

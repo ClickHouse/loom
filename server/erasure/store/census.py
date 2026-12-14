@@ -342,12 +342,14 @@ _CENSUS: tuple[Substrate, ...] = (
     # Identity decisions: names, reasons and the principals that made and revoked them.
     # A namespace erasure deletes them; a user's replaces the user as either principal,
     # empties their words, and the decision stays as it is in force. The one-time pass's
-    # entries the user's names alone gave are `entity_names.prune`'s, checked by it.
+    # entries the user's names alone gave are `entity_names.prune`'s, checked by it. A
+    # decision made after the scrub is counted on any replica.
     Substrate(
         "loom.entity_decisions",
         DECISION_PERSON,
         "entity_decisions.delete",
         "entity_decisions.scrub",
+        sequential=True,
     ),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(

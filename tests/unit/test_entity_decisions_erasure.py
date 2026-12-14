@@ -47,8 +47,9 @@ def test_the_rows_write_every_column_once_per_name() -> None:
     rows = _decision("00000000-0000-0000-0000-000000000001", "human:Ana", revoked_by="Human:BO")
     assert [r["name"] for r in rows] == ["Ada", "A. Lovelace"]
     assert all(set(r) == columns for r in rows)
-    # stored as a user erasure matches them
+    # stored as a user erasure matches them, and the only people a row names
     assert {(r["actor"], r["revoked_by"]) for r in rows} == {("human:ana", "human:bo")}
+    assert {(r["user_id"], r["session_id"]) for r in rows} == {("-", "-")}
     assert [r["name"] for r in _decision("d", "human:a", other="Ada")] == ["Ada"]
     summary = entity_identity.decision_rows(
         org="o",

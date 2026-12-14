@@ -28,6 +28,7 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
     count_then_mutate,
     current_saga,
@@ -64,6 +65,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
+from server.memory.domain.entity_identity import PERSON_KINDS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -529,10 +531,13 @@ async def delete_entity_decisions_by_namespace(
 # user's rows while they still exist: the step runs before `graph_links.delete` and
 # `memory.retire`. Every other name, and so another writer's join, stays.
 # ---------------------------------------------------------------------------
-_PERSON_KINDS = "('same', 'different', 'not_entity')"
 # A row the user wrote, or a summary of the user's memories wrote, in a table that
 # carries the writer and `(namespace, memory_id)`: the graph link tables and loom.memory.
 _USER_ROWS = f"({UID} OR {USER_SUMMARY_IDS})"
+# A row that holds a name for someone else: not the user's, and not written by a user
+# whose erasure will still run (`erasing`, the user among them). Two users erased at once
+# would otherwise each count the other's rows, and keep a name only they held for good.
+_OTHERS_ROWS = f"NOT (user_id IN {{erasing:Array(String)}} OR {USER_SUMMARY_IDS})"
 # Every name the user's rows hold, per namespace: every version, no FINAL.
 _USER_NAMES = f"""
     SELECT toString(namespace) AS ns, toString(name) AS name FROM (
@@ -553,35 +558,36 @@ _USER_NAMES = f"""
     """
 _CANDIDATES = "{cands:Array(Tuple(String, String))}"
 # Of the candidates, those another holder names: a person decision (in force or revoked),
-# or a link or type row no row of the user wrote. Each read is bounded by the candidates,
+# or another's link or type row (`_OTHERS_ROWS`). Each read is bounded by the candidates,
 # through the sort key or a projection or skip index on the name column.
 _HELD_BY_LINKS = f"""
     SELECT toString(namespace) AS ns, toString(name) AS name FROM (
         SELECT namespace, name FROM {_DECISIONS}
         WHERE org = {{org:String}} AND (namespace, name) IN {_CANDIDATES}
-          AND kind IN {_PERSON_KINDS}
+          AND kind IN {{kinds:Array(String)}}
         UNION ALL SELECT namespace, entity FROM loom.entity_type_rows
-        WHERE org = {{org:String}} AND (namespace, entity) IN {_CANDIDATES} AND NOT {_USER_ROWS}
+        WHERE org = {{org:String}} AND (namespace, entity) IN {_CANDIDATES} AND {_OTHERS_ROWS}
         UNION ALL SELECT namespace, entity_a FROM loom.entity_edge_rows
-        WHERE org = {{org:String}} AND (namespace, entity_a) IN {_CANDIDATES} AND NOT {_USER_ROWS}
+        WHERE org = {{org:String}} AND (namespace, entity_a) IN {_CANDIDATES} AND {_OTHERS_ROWS}
         UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
-        WHERE org = {{org:String}} AND (namespace, entity_b) IN {_CANDIDATES} AND NOT {_USER_ROWS}
+        WHERE org = {{org:String}} AND (namespace, entity_b) IN {_CANDIDATES} AND {_OTHERS_ROWS}
         UNION ALL SELECT namespace, subject FROM loom.entity_triple_rows
-        WHERE org = {{org:String}} AND (namespace, subject) IN {_CANDIDATES} AND NOT {_USER_ROWS}
+        WHERE org = {{org:String}} AND (namespace, subject) IN {_CANDIDATES} AND {_OTHERS_ROWS}
         UNION ALL SELECT namespace, object FROM loom.entity_triple_rows
-        WHERE org = {{org:String}} AND (namespace, object) IN {_CANDIDATES} AND NOT {_USER_ROWS})
+        WHERE org = {{org:String}} AND (namespace, object) IN {_CANDIDATES} AND {_OTHERS_ROWS})
     GROUP BY ns, name
     """
-# Last, of one namespace's candidates no cheaper holder names, those another memory row
-# holds, any version. `arrayExists` tests a set, where `hasAny` costs time linear in the
-# list for every row and the `entities` bloom index prunes nothing at this size.
+# Last, of the candidates no cheaper holder names, those another's memory row holds, any
+# version, read in the candidates' namespaces. `arrayExists` tests a set, where `hasAny`
+# costs time linear in the list for every row and the `entities` bloom index prunes
+# nothing at this size.
 _HELD_BY_MEMORY = f"""
-    SELECT name FROM (
-        SELECT arrayJoin(entities) AS name FROM loom.memory
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND arrayExists(e -> e IN {{names:Array(String)}}, entities) AND NOT {_USER_ROWS})
-    WHERE name IN {{names:Array(String)}}
-    GROUP BY name
+    SELECT ns, name FROM (
+        SELECT toString(namespace) AS ns, arrayJoin(entities) AS name FROM loom.memory
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND arrayExists(e -> (namespace, e) IN {_CANDIDATES}, entities) AND {_OTHERS_ROWS})
+    WHERE (ns, name) IN {_CANDIDATES}
+    GROUP BY ns, name
     """
 _GONE = "{gone:Array(Tuple(String, String))}"
 # A mention whose newest row points at a gone name, and that is not gone itself, keeps a
@@ -620,14 +626,19 @@ async def prune_entity_names_by_user(org: str, user_id: str, *, ch: _CHClient | 
     names (`G`), removed from the alias map and from the one-time pass's entries: a
     mention pointing at one of them is mapped as itself first, then every row naming one
     is deleted, every version, and counted again raw. Bounded by the user's names, so a
-    name another writer's row holds, and that writer's joins, stay. Returns the rows
-    deleted."""
+    name another writer's row holds, and that writer's joins, stay; a row of a user whose
+    erasure will still run holds no name. Returns the rows deleted."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "uid": user_id}
+    user: dict[str, Any] = {"org": org, "uid": user_id}
+    holders = {
+        **user,
+        "erasing": sorted({user_id, *await open_user_erasures(org, ch=ch)}),
+        "kinds": list(PERSON_KINDS),
+    }
     # Names are compared to every row of the org: the DDL class's deadline, as a delete's.
     with statement_timeout(class_timeout_s("ddl")):
-        rows = await ch.query_all(_USER_NAMES, params=params)
-        gone = sorted(await _not_held(ch, params, {(r["ns"], r["name"]) for r in rows}))
+        rows = await ch.query_all(_USER_NAMES, params=user)
+        gone = sorted(await _not_held(ch, holders, {(r["ns"], r["name"]) for r in rows}))
     for ns, group in groupby(gone, key=lambda g: g[0]):
         for names in chunks([n for _, n in group]):
             await ch.execute(_KEEP_MEMBERS, params={"org": org, "ns": ns, "names": names})
@@ -645,16 +656,16 @@ async def prune_entity_names_by_user(org: str, user_id: str, *, ch: _CHClient | 
 async def _not_held(
     ch: _CHClient, params: dict[str, Any], candidates: set[tuple[str, str]]
 ) -> set[tuple[str, str]]:
-    """The candidates no other holder names: the cheap holders first, in chunks of
-    candidates, then `loom.memory` per namespace for the rest."""
+    """The candidates no other holder names: the cheap holders first, then `loom.memory`
+    for the rest, each one statement per chunk of candidates."""
     left = set(candidates)
-    for part in chunks(sorted(candidates)):
+    for part in chunks(sorted(left)):
         rows = await ch.query_all(_HELD_BY_LINKS, params={**params, "cands": part})
         left -= {(str(r["ns"]), str(r["name"])) for r in rows}
-    for ns, group in groupby(sorted(left), key=lambda g: g[0]):
-        for names in chunks([n for _, n in group]):
-            rows = await ch.query_all(_HELD_BY_MEMORY, params={**params, "ns": ns, "names": names})
-            left -= {(ns, str(r["name"])) for r in rows}
+    for part in chunks(sorted(left)):
+        nss = sorted({ns for ns, _ in part})
+        rows = await ch.query_all(_HELD_BY_MEMORY, params={**params, "cands": part, "nss": nss})
+        left -= {(str(r["ns"]), str(r["name"])) for r in rows}
     return left
 
 

@@ -87,9 +87,19 @@ async def _mapped(ch: Any, org: str) -> dict[str, str]:
     return {r["mention_text"]: r["canonical_text"] for r in rows}
 
 
-async def _prune(org: str, ch: Any) -> int:
+async def _prune(org: str, ch: Any, user_id: str = "alice") -> int:
     with erasure_mutations.step_scope("entity_names.prune"):
-        return await memory_steps.prune_entity_names_by_user(org, "alice", ch=ch)
+        return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
+
+
+async def _erasing(ch: Any, org: str, user_id: str) -> None:
+    """A user erasure the ledger holds as running."""
+    now = datetime.now(UTC)
+    row = {"id": str(uuid.uuid4()), "org": org, "scope_type": "user_id", "scope_value": user_id}
+    row |= {"requester": "test", "status": "in_progress", "version": 1}
+    await ch.insert(
+        "loom.erasure_requests", [row | {"requested_at": now, "last_checkpoint_at": now}]
+    )
 
 
 async def test_prune(ch: Any, ch_client: Any) -> None:
@@ -127,6 +137,29 @@ async def test_other_writer_join_survives(ch: Any, ch_client: Any) -> None:
     await _prune(org, ch)
     mapped = await _mapped(ch, org)
     assert mapped["ada"] == "ada lovelace" and mapped["ada lovelace"] == "ada lovelace"
+
+
+async def test_users_erased_at_once_keep_no_name_only_they_shared(ch: Any, ch_client: Any) -> None:
+    """alice's prune runs while carol, whose erasure also runs, still has a memory and a
+    link naming `ada lovelace`: neither counts, so the name goes, and carol's prune then
+    finds it gone. `shared`, which bob's row holds, stays."""
+    org = unique_org("eprune")
+    _memory(ch_client, org, "alice", "k1", ["ada lovelace", "shared"])
+    _memory(ch_client, org, "carol", "k3", ["ada lovelace", "shared"])
+    _memory(ch_client, org, "bob", "k2", ["shared"])
+    ch_client.insert(
+        "loom.entity_edge_rows",
+        [[org, "ns", uuid.uuid4(), "carol", "0" * 64, "ada lovelace", "babbage"]],
+        column_names=["org", "namespace", "memory_id", "user_id", "content_sha256"]
+        + ["entity_a", "entity_b"],
+    )
+    await _map(ch, org, ("ada lovelace", "ada lovelace"), ("ada", "ada lovelace"))
+    await _map(ch, org, ("shared", "shared"))
+    for user_id in ("alice", "carol"):
+        await _erasing(ch, org, user_id)
+    assert await _prune(org, ch) > 0
+    assert await _mapped(ch, org) == {"ada": "ada", "shared": "shared"}
+    assert await _prune(org, ch, "carol") == 0
 
 
 async def test_step_check_fails(ch: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> None:

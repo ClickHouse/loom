@@ -56,6 +56,23 @@ async def test_members_of_and_their_pages(ch: Any) -> None:
     assert pages == [["m1"], ["m3"], []]
 
 
+async def test_members_of_marks_capped_heads(ch: Any) -> None:
+    """`big` has `MEMBERS_CAP` members; `INNER_CAP` mentions once pointed at `wide`, and
+    all but three point elsewhere since, so only its inner count caps it; `small` beside
+    them is not capped."""
+    org = unique_org("eident")
+    big = [(f"b{i:04d}", "big") for i in range(identity.MEMBERS_CAP)]
+    await _map(ch, org, *big, ("s1", "small"))
+    wide = [f"w{i:04d}" for i in range(identity.INNER_CAP)]
+    await _map(ch, org, *((m, "wide") for m in wide))
+    await _map(ch, org, *((m, "elsewhere") for m in wide[3:]))
+    p = {"org": org, "namespace": "ns"}
+    members, capped = await identity.members_of(ch, **p, heads=["big", "small", "wide"])
+    assert capped == {"big", "wide"}
+    assert members["big"] == [m for m, _ in big] and members["small"] == ["s1"]
+    assert members["wide"] == wide[:3]
+
+
 async def test_decisions_naming(ch: Any) -> None:
     org = unique_org("eident")
     now = datetime.now(UTC)
