@@ -50,6 +50,8 @@ from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repo_documents import repo_path_of
 from server.core.ch import sequential_reads
 from server.core.tombstone_purge import TOMBSTONE_DAYS
+from server.knowledge.api.models_anchors import MarkRef
+from server.knowledge.app import client_channel, mark_refs
 from server.knowledge.app.document_rules import NamespaceAnchorRules, anchor_rules_of
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import anchor_grammar as grammar
@@ -77,6 +79,7 @@ from server.knowledge.domain.anchor_plan import (
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, tombstones, version_after
 from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
 from server.knowledge.domain.marks import (
+    ClientChannel,
     Close,
     CloseHow,
     Mark,
@@ -86,7 +89,6 @@ from server.knowledge.domain.marks import (
     open_parts,
     reopened,
     stored_channel,
-    write_channel,
 )
 from server.knowledge.domain.section_split import frontmatter_block
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, from_record
@@ -112,6 +114,9 @@ class AnchorOutcome:
 
     warnings: list[AnchorWarning] = field(default_factory=list)
     properties_skipped: list[str] = field(default_factory=list)
+    marks_cleared: list[MarkRef] = field(default_factory=list)  # the parts this write closed
+    marks_open: list[MarkRef] = field(default_factory=list)  # the marks open after it
+    deferred: bool = False  # the effects did not run, so the lists say nothing
 
 
 @dataclass(frozen=True)
@@ -265,9 +270,13 @@ def _current(
     return rec if same and not _unknown_now_readable(org, rec, readable) else None
 
 
-def _unchanged(row: DocumentRow, rec: ParseRow, warnings: list[AnchorWarning]) -> RevisionPlan:
-    """The plan of a write its current record already describes: nothing to insert."""
-    outcome = AnchorOutcome(warnings, list(rec["properties_skipped"]))
+def _unchanged(
+    row: DocumentRow, rec: ParseRow, warnings: list[AnchorWarning], open_marks: Sequence[Mark]
+) -> RevisionPlan:
+    """The plan of a write its current record already describes: nothing to insert, and
+    `open_marks`, the document's, still open."""
+    _, still = mark_refs.settled(open_marks, (), from_record(rec["sections"]))
+    outcome = AnchorOutcome(warnings, list(rec["properties_skipped"]), marks_open=still)
     return RevisionPlan(row.namespace, row.source_uri, anchors=[], parse=None, outcome=outcome)
 
 
@@ -327,15 +336,15 @@ async def plan_revision(
     writer: str,
     writer_reads: WriterReads | None,
     at: datetime,
+    close: Close,
     prior: DocumentRow | None = None,
     wave: WaveReads | None = None,
-    close: Close | None = None,
 ) -> RevisionPlan:
     """What anchoring `row` (just published, under its claim) inserts. Reads only.
     `writer_reads` says whether the writer reads a code namespace; None for a write no
-    principal makes, which reads what `worker_reads` allows. `wave`: the reads of the
-    wave `row` is planned in; without one, the plan reads its own. `close` is how the
-    parts this revision closes read (`close_of(row, writer, at)` unless given)."""
+    principal makes, which reads what `worker_reads` allows. `close` is how the parts
+    this revision closes read (`close_of`). `wave`: the reads of the wave `row` is
+    planned in; without one, the plan reads its own."""
     org, ns, uri = row.org, row.namespace, row.source_uri
     wave = wave or await WaveReads.read([(org, ns, uri)])
     rec = wave.record(org, ns, uri)
@@ -348,10 +357,12 @@ async def plan_revision(
     reads_scope = not _unread(scope, readable)
     current = _current(org, row, rec, scope=scope, rules=rules, readable=readable)
     if current is not None and reads_scope:
-        return _unchanged(row, current, decode_warnings(current["anchor_warnings"]))
+        held = await _open_marks(current) if _holds_anchors(current) else []
+        return _unchanged(row, current, decode_warnings(current["anchor_warnings"]), held)
     parsed, stored = await _parsed_and_stored(row, fm, inputs, rules, rec, prior, scope)
     if current is not None:  # the record's warnings may name what this writer cannot read
-        return _unchanged(row, current, _answered(parsed, [], stored.anchors, readable))
+        answered = _answered(parsed, [], stored.anchors, readable)
+        return _unchanged(row, current, answered, stored.marks)
     return await _plan_parsed(
         row,
         parsed,
@@ -363,7 +374,7 @@ async def plan_revision(
         writer=writer,
         at=at,
         prior=prior,
-        close=close or close_of(row, writer, at),
+        close=close,
         namespace_rules=inputs.rules,
     )
 
@@ -423,17 +434,18 @@ async def _open_marks(rec: ParseRow) -> list[Mark]:
     return found.get(key, [])
 
 
-def close_of(row: DocumentRow, writer: str, at: datetime) -> Close:
-    """How a write of `row` by `writer` closes the parts it closes: its revision, and for
-    a repository document the commit that last changed the file and its author. Only the
-    repository documents mirror writes those: another writer's metadata keys of the same
-    names are not read, so no client names the commit a close records."""
+def close_of(row: DocumentRow, writer: str, at: datetime, *, channel: ClientChannel) -> Close:
+    """How a write of `row` by `writer` through `channel` closes the parts it closes: its
+    revision, and for a repository document the commit that last changed the file and
+    its author. Only the repository documents mirror writes those: another writer's
+    metadata keys of the same names are not read, so no client names the commit a close
+    records."""
     meta = json.loads(row.metadata or "{}") if row.actor == REPO_DOCUMENTS_ACTOR else {}
     return Close(
         how="text_changed",
         by=writer,
         by_kind=actor_kind(writer),
-        channel=write_channel(writer),
+        channel=channel,
         at=at,
         revision=row.revision,
         commit=str(meta.get("repo_commit_changed") or ""),
@@ -592,6 +604,7 @@ async def _plan_parsed(
     else:
         answered = warnings
     identity = DocIdentity(row.agent, row.user_id, row.session_id)
+    cleared, still = mark_refs.settled(stored.marks, marked.changes, parsed.sections)
     return RevisionPlan(
         row.namespace,
         row.source_uri,
@@ -606,7 +619,7 @@ async def _plan_parsed(
             rec=rec,
             auto_anchors=_auto_found(inp, heads),
         ),
-        outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped)),
+        outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
         read_index=resolution.read_index,
         marks=_mark_writes(row.org, identity, marked.changes, actor=writer),
@@ -654,7 +667,7 @@ def _auto_close(
         how="auto_anchors_off",
         by=by,
         by_kind=actor_kind(by),
-        channel=stored_channel(channel) or write_channel(by),
+        channel=stored_channel(channel),
     )
 
 
@@ -1445,13 +1458,16 @@ def record_of(
     )
 
 
-def housekeeping_close(how: CloseHow, writer: str, at: datetime) -> Close:
-    """How a delete or a move (`how`) by `writer` closes the document's open parts."""
+def housekeeping_close(
+    how: CloseHow, writer: str, at: datetime, *, channel: ClientChannel
+) -> Close:
+    """How a delete or a move (`how`) by `writer` through `channel` closes the document's
+    open parts."""
     return Close(
         how=how,
         by=writer,
         by_kind=actor_kind(writer),
-        channel=write_channel(writer),
+        channel=channel,
         at=at,
     )
 
@@ -1464,12 +1480,12 @@ async def delete_plan(
     writer: str,
     identity: DocIdentity,
     at: datetime,
+    channel: ClientChannel,
     wave: WaveReads | None = None,
-    close: Close | None = None,
 ) -> RevisionPlan:
     """Tombstones of a deleted document's live anchor rows and of its parse record, each
     written by `writer`, the deleter, and its open marks closed `document_deleted` by
-    `writer` (`close` when given). A record that holds no anchors costs no anchor or mark
+    `writer` through `channel`. A record that holds no anchors costs no anchor or mark
     read, as on the write path. `wave`: as `plan_revision`'s."""
     wave = wave or await WaveReads.read([(org, namespace, source_uri)])
     rec = wave.record(org, namespace, source_uri)
@@ -1491,17 +1507,19 @@ async def delete_plan(
             previous_tokens={},
             open_marks=open_marks,
             anchor_commit={},
-            close=close or housekeeping_close("document_deleted", writer, at),
+            close=housekeeping_close("document_deleted", writer, at, channel=channel),
             deleted=True,
         ),
         at=at,
     )
+    sections = from_record(rec["sections"]) if rec is not None else []
+    cleared, _ = mark_refs.settled(open_marks, marked.changes, sections)
     return RevisionPlan(
         namespace,
         source_uri,
         anchors=gone,
         parse=document_parses.tombstone(live, at, actor=writer) if live is not None else None,
-        outcome=AnchorOutcome(),
+        outcome=AnchorOutcome(marks_cleared=cleared),
         marks=_mark_writes(org, identity, marked.changes, actor=writer),
     )
 
@@ -1579,7 +1597,9 @@ async def carry_code_state(src: DocumentRow, dst: DocumentRow, *, actor: str, at
     if rec is None:
         return
     wave = WavePlan()
-    close = housekeeping_close("moved", actor, at)
+    close = housekeeping_close(
+        "moved", actor, at, channel=client_channel.resolve(None, actor=actor)
+    )
     holder: dict[str, str] = {}
     for m in open_marks:
         carried = replace(

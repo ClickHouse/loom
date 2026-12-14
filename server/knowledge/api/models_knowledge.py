@@ -27,7 +27,11 @@ from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
     AutomaticOut,
+    ClientChannelIn,
+    ConfirmIn,
+    ConfirmResultOut,
     MarkOut,
+    MarkRef,
     PartOut,
 )
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
@@ -131,22 +135,31 @@ class KnowledgeAddInput(BaseModel):
 
 class _DocumentWriteAnswer(BaseModel):
     # What the call did: `published` (a new revision is live), `unchanged` (the live
-    # document already held what was sent; nothing was stored), `conflict` (the live
-    # revision is not `expected_revision`; nothing was stored, see `current`), `deleted`,
-    # or `updated` (the title, description or tags changed, or `reindex` rewrote it).
-    # Null from a server that does not report it, as `revision` and `written` are.
+    # document already held what was sent; nothing was stored), `conflict` (the document
+    # changed since the read the call names, such as its `expected_revision`; nothing was
+    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
+    # change). Null from a server that does not report it, as `revision` and `written`
+    # are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
     # True when the call stored something (outcome `published`, `deleted` or `updated`),
     # as skill.save's.
     written: bool | None = None
-    # True when the live revision was not `expected_revision`: nothing was stored and
-    # `current` names the live revision, as skill.save's.
+    # True when the outcome is `conflict`: nothing was stored and `current` names the live
+    # revision, as skill.save's.
     conflict: bool = False
     # With `conflict`: the live revision, its content hash, who wrote it and when; null
     # otherwise.
     current: DocumentCurrent | None = None
+    # The stale marks this call settled: each section's mark and the anchors it closed (a
+    # text change, a removed section or anchor, a delete). Empty when the call stored
+    # nothing; without its anchoring's when that was deferred.
+    marks_cleared: list[MarkRef] = Field(default_factory=list)
+    # The document's marks still open after the call, with their open anchors, as the
+    # call last read them; empty when it read none, as when it stored nothing or its
+    # anchoring was deferred.
+    marks_open: list[MarkRef] = Field(default_factory=list)
 
 
 class _TextWriteAnswer(_DocumentWriteAnswer):
@@ -685,6 +698,9 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     # Frontmatter values of the written entry not served as properties, each `key: why`;
     # the entry is stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # As knowledge.add's: the marks this entry's write settled, and those still open.
+    marks_cleared: list[MarkRef] = Field(default_factory=list)
+    marks_open: list[MarkRef] = Field(default_factory=list)
 
 
 class DocumentChecksHeld(BaseModel):
@@ -820,6 +836,9 @@ class _OutlineEntry(BaseModel):
     section_sha256: str = ""
     # The anchors this section declares.
     anchors: list[AnchorOut] = Field(default_factory=list)
+    # The section's open stale mark (its code changed since the text was written); null
+    # when none is open.
+    mark: MarkOut | None = None
 
 
 class KnowledgeOutlineOutput(BaseModel):
@@ -843,6 +862,9 @@ class KnowledgeOutlineOutput(BaseModel):
     # The anchors of the whole document, of its preamble and of sections no entry of
     # `sections` lists, each naming its `section`.
     document_anchors: list[AnchorOut] = Field(default_factory=list)
+    # The open marks of the whole document, of its preamble and of sections no entry of
+    # `sections` lists, each naming its `section`.
+    document_marks: list[MarkOut] = Field(default_factory=list)
     # What is wrong with the anchors the document's last write declared.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Where the document's repository scope comes from: its namespace's repository
@@ -1285,7 +1307,8 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk
+    """Edit doc-level metadata (title, description, tags, automatic anchors), or confirm
+    that a stale section still holds after its code changed (`confirm`). Leaves chunk
     embeddings and stored context alone unless reindex=True. To change content, use
     knowledge.upsert; to rename the URI, delete + re-add — source_uri is
     the stable identifier the agent cites and isn't editable.
@@ -1318,6 +1341,17 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # not number it). None (the default) edits whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
+    # --- living documents: confirm ---
+
+    # Close the stale mark of each listed section after you read its change; each entry
+    # names the commit you read. All or nothing: when the code changed again since one
+    # entry's commit, nothing of the call is written.
+    confirm: list[ConfirmIn] | None = Field(default=None, max_length=50)
+    # Why the sections still hold; required from an agent when `confirm` is sent.
+    note: str = Field(default="", max_length=500)
+    # The client the person confirms through; over MCP the channel recorded is `mcp`.
+    client_channel: ClientChannelIn = Field(default="http", json_schema_extra=MCP_HIDDEN)
+
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     # True when the title, description, tags or automatic-anchor switch changed; a
@@ -1333,6 +1367,15 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     auto_anchors: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
+    # One result per `confirm` entry, in the order sent. A confirm that closes a mark
+    # answers `updated` and lists it in `marks_cleared`; when an entry's section's code
+    # changed again since its commit, the outcome is `conflict` and nothing of the call
+    # is stored. A confirm reads the open marks too, so a call whose anchoring did not
+    # run lists in `marks_open` the marks as the confirm left them.
+    confirm_results: list[ConfirmResultOut] = Field(default_factory=list)
+    # On a confirm conflict: which section changed again and what to read before
+    # confirming it; '' otherwise.
+    note: str = ""
 
 
 class KnowledgeBulkDeleteInput(BaseModel):

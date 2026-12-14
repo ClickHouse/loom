@@ -27,7 +27,13 @@ nested request (an assistant's tool call) shares the admission of the request it
 inside: it takes no in-flight slot, so an answer admitted once is not refused at a later
 tool call, and takes its own scan slot while it scans. One caller holds a slot across a
 whole search: `code.ask`'s memory enrichment, on the asking org, as the bound org's scans in
-it run uncounted."""
+it run uncounted.
+
+Under the Postgres authority an org's search statements are counted across the cell instead
+(`server.core.scan_slots`): `vector_scan` and `check_vector_scan` count and refuse nothing,
+and `admit_vector_scans` only marks the request admitted, so a later claim of its scans
+waits for a slot rather than answering 429. A search outside a request is counted there too,
+and its claims wait for a slot in the same way (`admitted`)."""
 
 from __future__ import annotations
 
@@ -37,7 +43,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.core import admission, tenant_pool
+from server.core import admission, pg, tenant_pool
 from server.core import runtime_overrides as ro
 from server.core.errors import RateLimitedError
 from server.settings import settings
@@ -327,7 +333,7 @@ def check_vector_scan(org: str) -> None:
     model call (query enrichment, HyDE, the query embedding) on a request its scan then
     turns away. Takes no slot."""
     scans = _request_scans()
-    if scans is None or not org or org in scans.admitted:
+    if scans is None or not org or org in scans.admitted or pg.enabled():
         return
     _refuse_when_full(_VECTOR_SCANS, org, vector_scan_cap(), _SCANNING)
 
@@ -343,15 +349,24 @@ def admit_vector_scans(org: str) -> None:
         scans.admitted.add(org)
 
 
+def admitted(org: str) -> bool:
+    """Whether a claim of `org`'s scan slots (`server.core.scan_slots`) waits for a slot
+    rather than answer 429: the running request's scans of `org` were admitted, or no request
+    runs (a worker's search, which has no caller to answer)."""
+    scans = _request_scans()
+    return scans is None or org in scans.admitted
+
+
 @contextmanager
 def vector_scan(org: str) -> Iterator[None]:
     """Run one memory vector scan on the request's slot: the first of the request's scans
     running takes one of `org`'s slots, the last to end gives it back. A scan outside a
     request (a worker's, or after the request ended) runs uncapped; inside an outer request
     it counts on the outer one. RateLimitedError (429 RATE_LIMITED) when it is the request's
-    first scan of the org and the org's share is all in use."""
+    first scan of the org and the org's share is all in use. Under the Postgres authority
+    nothing is counted here (`server.core.scan_slots` counts the search's statements)."""
     scans = _request_scans()
-    if scans is None or not org:
+    if scans is None or not org or pg.enabled():
         yield
         return
     if not scans.active.get(org):

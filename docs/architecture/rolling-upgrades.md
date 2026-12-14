@@ -5050,7 +5050,43 @@ full stop covers it.
      takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
      not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
 
-259. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
+259. **Documents in the file hook** (no migration): nothing is gated and nothing stored
+     changes. N's `memory.for_file` takes `include_documents`, `document_token_budget`
+     and `session_document_tokens` and answers the documents fields; N-1 ignores the
+     three, names them in `ignored_args` and answers none of the fields, which a plugin
+     reads as no documents (the SDKs raise `NotAppliedError` for `include_documents`).
+     A hook's two reads can land on different builds, so one file read may show
+     documents and the next none until the rollout ends. N's `loom.agent_events` rows
+     for `memory.for_file` may carry `out_documents_shown`, `out_document_tokens`,
+     `out_document_marks`, `out_document_sections` and the argument
+     `session_document_tokens`; N-1's never do. A rollback leaves nothing behind.
+
+260. **Confirm and the marks a write closes**: nothing is gated and nothing stored
+     changes. N's `knowledge.update_metadata` takes `confirm`, `note` and
+     `client_channel`; N-1 names them in `ignored_args`, closes no mark and answers no
+     `confirm_results`, which `APPLIED_FIELDS` names as the proof, so the SDKs raise
+     `NotAppliedError`. N's write answers carry `marks_cleared` and `marks_open`, its
+     `knowledge.outline` `mark` and `document_marks`, its single-document
+     `knowledge.inspect` `stale_history`; N-1 serves none of them, and a client reads an
+     absent field as not served. N records the client channel of a close (`mcp`, `http`,
+     `worker`, or the one an HTTP client states) where N-1 records `worker` or nothing;
+     a history reads both. N stores a person's close through `cli_unattended` in a
+     `part_closed` event's `closer` as `agent`; N-1 knows no such channel and stores
+     every person's close as `person`. A confirm's anchor versions (anchored again, or
+     muted with `muted_at`) are rows of `loom.document_anchors` (rule 247). A rollback
+     leaves nothing behind.
+
+261. **File hook plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send `include_documents`,
+     `document_token_budget` and `session_document_tokens` on every `memory.for_file`; a
+     server without the documents leg names them in `ignored_args` and answers no
+     documents fields, and the plugin then prints the memory block it printed before,
+     with no section, no edit line and no documents-off notice. While N-1 and N serve
+     side by side, one read may show sections and the next none. What a session was
+     shown lives in the plugin's own session state (`doc-context`), so a rollback of
+     either side leaves nothing behind.
+
+262. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
      setting `memory_extract_declared_source_class`, default off; no migration): N stores
      every fact the request extracts with the declared downgrade, and its queued payload
      carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1

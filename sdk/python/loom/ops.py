@@ -7205,8 +7205,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
     "knowledge.list": {"delimiter": "", "property_equals": ""},
-    "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
+    "knowledge.update_metadata": {
+        "auto_anchors": "",
+        "confirm": "confirm_results",
+        "expected_revision": "outcome",
+    },
     "knowledge.upsert": {"expected_revision": "outcome"},
+    "memory.for_file": {"include_documents": ""},
 }
 
 
@@ -14461,6 +14466,8 @@ class KnowledgeAddOutput(TypedDict, total=False):
     written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
     note: NotRequired[str]
     doc_id: Required[str]
     chunks_created: Required[int]
@@ -14477,6 +14484,15 @@ class DocumentCurrent(TypedDict, total=False):
     content_sha256: Required[str]
     actor: Required[str]
     written_at: Required[Optional[str]]
+
+
+class MarkRef(TypedDict, total=False):
+    "One mark a write settled or left open."
+
+    mark_id: Required[str]
+    section: Required[str]
+    cause: Required[Literal["code", "source"]]
+    parts: NotRequired[list[str]]
 
 
 class AnchorWarningOut(TypedDict, total=False):
@@ -14573,6 +14589,8 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
     properties_skipped: NotRequired[list[str]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15212,6 +15230,7 @@ class MarkOut(TypedDict, total=False):
     trust: NotRequired[Literal["possibly_stale", "code_changed_body", "code_moved", "back"]]
     cannot_check_note: NotRequired[str]
     line: NotRequired[int]
+    closed: NotRequired[Optional["CloseOut"]]
 
 
 class PartOut(TypedDict, total=False):
@@ -15255,22 +15274,25 @@ class CloseOut(TypedDict, total=False):
 
     at: Required[str]  # date-time as ISO-8601 text
     how: Required[
-        Literal[
-            "text_changed",
-            "anchor_changed",
-            "auto_anchors_off",
-            "confirmed",
-            "replaced",
-            "section_removed",
-            "document_deleted",
-            "source_dropped",
-            "rebuilt",
-            "moved",
-            "scope_changed",
+        Union[
+            Literal[
+                "text_changed",
+                "anchor_changed",
+                "auto_anchors_off",
+                "confirmed",
+                "replaced",
+                "section_removed",
+                "document_deleted",
+                "source_dropped",
+                "rebuilt",
+                "moved",
+                "scope_changed",
+            ],
+            Literal["interrupted"],
         ]
     ]
     by: Required[str]
-    by_kind: Required[Literal["person", "agent", "worker"]]
+    by_kind: Required[Literal["person", "agent", "worker", ""]]
     by_channel: NotRequired[str]
     note: NotRequired[str]
     revision: NotRequired[int]
@@ -15485,6 +15507,8 @@ class KnowledgeDeleteOutput(TypedDict, total=False):
     written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
     deleted: Required[bool]
     chunks_tombstoned: Required[int]
 
@@ -15927,6 +15951,8 @@ class InspectDocument(TypedDict, total=False):
     jobs: NotRequired[Optional["SourceJobs"]]
     revisions: NotRequired[Optional[list["DocumentRevision"]]]
     deleted_at: NotRequired[Optional[str]]
+    stale_history: NotRequired[Optional[list["MarkOut"]]]
+    stale_history_more: NotRequired[bool]
 
 
 class DocumentChunks(TypedDict, total=False):
@@ -16254,6 +16280,7 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     section_content: NotRequired[Optional[str]]
     section_chunk_idxs: NotRequired[list[int]]
     document_anchors: NotRequired[list["AnchorOut"]]
+    document_marks: NotRequired[list["MarkOut"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
     scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default"]]
     repositories: NotRequired[list[str]]
@@ -16271,6 +16298,7 @@ class OutlineEntry(TypedDict, total=False):
     address: NotRequired[str]
     section_sha256: NotRequired[str]
     anchors: NotRequired[list["AnchorOut"]]
+    mark: NotRequired[Optional["MarkOut"]]
 
 
 class AnchorOut(TypedDict, total=False):
@@ -18857,7 +18885,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk"
+    "Edit doc-level metadata (title, description, tags, automatic anchors), or confirm"
 
     org: Required[str]
     namespace: Required[str]
@@ -18868,10 +18896,20 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
+    confirm: NotRequired[Optional[list["ConfirmIn"]]]
+    note: NotRequired[str]
+    client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
+
+
+class ConfirmIn(TypedDict, total=False):
+    "One section to confirm still holds after its code changed."
+
+    section: Required[str]
+    seen_commit: NotRequired[str]
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk"
+    "Edit doc-level metadata (title, description, tags, automatic anchors), or confirm"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -18882,6 +18920,9 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     auto_anchors: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
+    confirm: NotRequired[Optional[list["ConfirmIn"]]]
+    note: NotRequired[str]
+    client_channel: NotRequired[Literal["dashboard", "cli", "cli_unattended", "http"]]
 
 
 class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
@@ -18892,12 +18933,27 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
     updated: Required[bool]
     title: NotRequired[str]
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     auto_anchors: NotRequired[bool]
     chunks_reindexed: NotRequired[int]
+    confirm_results: NotRequired[list["ConfirmResultOut"]]
+    note: NotRequired[str]
+
+
+class ConfirmResultOut(TypedDict, total=False):
+    "What one confirm entry did, in the order sent."
+
+    index: Required[int]
+    section: Required[str]
+    mark_id: NotRequired[str]
+    result: Required[Literal["cleared", "conflict", "skipped", "not_open"]]
+    latest_commit: NotRequired[str]
+    state: NotRequired[str]
 
 
 class KnowledgeUpsertInput(TypedDict, total=False):
@@ -18952,6 +19008,8 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     written: NotRequired[Optional[bool]]
     conflict: NotRequired[bool]
     current: NotRequired[Optional["DocumentCurrent"]]
+    marks_cleared: NotRequired[list["MarkRef"]]
+    marks_open: NotRequired[list["MarkRef"]]
     note: NotRequired[str]
     doc_id: Required[str]
     chunks_created: Required[int]
@@ -21382,6 +21440,9 @@ class MemoryForFileInput(TypedDict, total=False):
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
     include_taken_up: NotRequired[bool]
+    include_documents: NotRequired[bool]
+    document_token_budget: NotRequired[int]
+    session_document_tokens: NotRequired[int]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -21394,6 +21455,9 @@ class MemoryForFileBody(TypedDict, total=False):
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
     include_taken_up: NotRequired[bool]
+    include_documents: NotRequired[bool]
+    document_token_budget: NotRequired[int]
+    session_document_tokens: NotRequired[int]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -21407,6 +21471,17 @@ class MemoryForFileOutput(TypedDict, total=False):
     stale_dropped: NotRequired[int]
     in_instruction_file_dropped: NotRequired[int]
     namespaces_skipped: NotRequired[list[str]]
+    documents: NotRequired[list["HookDocumentRow"]]
+    documents_header: NotRequired[str]
+    documents_rendered: NotRequired[str]
+    documents_more: NotRequired[str]
+    documents_tokens_estimate: NotRequired[int]
+    document_marks: NotRequired[list["HookMarkRow"]]
+    document_marks_header: NotRequired[str]
+    document_marks_more: NotRequired[str]
+    anchored_symbols: NotRequired[list["AnchoredSymbol"]]
+    anchored_more: NotRequired[Optional["AnchoredMoreOut"]]
+    repository_documents: NotRequired[Optional["RepositoryDocumentsOut"]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -21443,6 +21518,120 @@ class MemoryForFilePrintedRow(TypedDict, total=False):
     memory_key: Required[str]
     line: Required[str]
     binding: NotRequired[bool]
+
+
+class HookDocumentRow(TypedDict, total=False):
+    "A covering row as the file hook prints it."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    title: Required[str]
+    text_owner: Required["TextOwner"]
+    location: Required[str]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    section_ordinal: NotRequired[int]
+    section_sha256: Required[str]
+    anchor: Required["CoveringAnchor"]
+    rank_class: Required[Literal["symbol", "file", "glob"]]
+    mark: NotRequired[Optional["MarkOut"]]
+    use_guidance: Required["UseGuidance"]
+    in_hook: Required[bool]
+    not_in_hook: NotRequired[Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"]]
+    line: Required[str]
+    short_line: Required[str]
+    text: NotRequired[str]
+    substituted: NotRequired[str]
+    author_kind: NotRequired[Literal["person", "agent", "worker"]]
+    source_class: NotRequired[str]
+    pointer: Required[str]
+    note: NotRequired[str]
+    checkout: NotRequired[Optional["CheckoutLinesOut"]]
+    local_path: NotRequired[str]
+
+
+class CheckoutLinesOut(TypedDict, total=False):
+    "What the hook may say of a marked repository section once it compares the"
+
+    marking_commit: Required[str]
+    gone_names: NotRequired[list[str]]
+    changes: Required[str]
+    still_names: NotRequired[dict[str, str]]
+    predates: Required[str]
+
+
+class HookMarkRow(TypedDict, total=False):
+    "An open mark of the repository document read."
+
+    location: Required[str]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    section_ordinal: NotRequired[int]
+    section_sha256: Required[str]
+    line: Required[str]
+    short_line: Required[str]
+    mark: Required["MarkOut"]
+    checkout: Required["CheckoutLinesOut"]
+
+
+class AnchoredSymbol(TypedDict, total=False):
+    "A symbol of the file read that sections describe."
+
+    symbol: Required[str]
+    qualified_name: Required[str]
+    name: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    blob_sha: Required[str]
+    indexed_commit: Required[str]
+    sections: Required[list["AnchoredSection"]]
+
+
+class AnchoredSection(TypedDict, total=False):
+    "A section that describes a symbol of the file read."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    section: Required[str]
+    location: Required[str]
+    section_path: NotRequired[list[str]]
+    ordinal: NotRequired[int]
+    text_owner: Required["TextOwner"]
+    mark: NotRequired[Optional["MarkOut"]]
+    write_mode: Required[
+        Literal[
+            "publish",
+            "draft",
+            "protected",
+            "repository",
+            "source",
+            "source_draft",
+            "source_protected",
+            "file",
+            "file_protected",
+            "file_refused",
+        ]
+    ]
+    edit_line: Required[str]
+    edit_line_short: Required[str]
+
+
+class AnchoredMoreOut(TypedDict, total=False):
+    "The edit line's overflow: the call that lists every section."
+
+    one: Required[str]
+    many: Required[str]
+
+
+class RepositoryDocumentsOut(TypedDict, total=False):
+    "A repository whose own Markdown files are not documents."
+
+    repo: Required[str]
+    repo_id: Required[str]
+    state: Required[Literal["off"]]
+    can_enable: Required[bool]
+    notice: Required[str]
+    agent_note: Required[str]
 
 
 class MemoryGetInput(TypedDict, total=False):

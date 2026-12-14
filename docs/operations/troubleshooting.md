@@ -511,7 +511,8 @@ lists the checks that prove a call reached the intended provider.
 
 - **Symptom:** `loom.worker.consecutive_failures` stays at 3 or more; the workers log
   repeats `<name>: pass failed` or `pass exceeded its deadline`, then `DEGRADED`.
-- **Check:** `GET /v1/admin/workers.status` for the worker's last error, and
+- **Check:** `loom workers status --worker <name>` (or `GET /v1/admin/workers.status`)
+  for the worker's state, its failure streak and its last error, and
   `docker logs loom-workers 2>&1 | grep -E '<name>: (pass|DEGRADED)'` for the traceback.
 - **Fix:** follow the exception. A provider error usually means a missing key or quota. For
   an LLM worker on the fake provider, disable the worker or configure a real one. To stop

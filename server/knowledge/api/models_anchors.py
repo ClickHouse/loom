@@ -14,6 +14,9 @@ from server.knowledge.domain.marks import CloseHow, PartState
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
 CoverageOnly = Literal["", "glob", "file_no_names", "auto_off"]
+# how a close reads on the wire: a stored close, or `interrupted` (history only, never stored)
+ServedCloseHow = CloseHow | Literal["interrupted"]
+ClientChannelIn = Literal["dashboard", "cli", "cli_unattended", "http"]
 
 
 class AnchorWarningOut(BaseModel):
@@ -124,13 +127,15 @@ class CloseOut(BaseModel):
 
     # When it closed, how (text_changed, anchor_changed, auto_anchors_off, confirmed,
     # replaced, section_removed, document_deleted, source_dropped, rebuilt, moved,
-    # scope_changed: the document stopped naming the repository), who (an actor), their
-    # kind (person, agent, worker), the channel they stated (dashboard, cli,
-    # cli_unattended, http, mcp, worker) and their note.
+    # scope_changed: the document stopped naming the repository; interrupted: a write that
+    # would have closed it was cut off and a later state of the section holds), who (an
+    # actor), their kind (person, agent, worker; '' with interrupted, which names no one),
+    # the channel they stated (dashboard, cli, cli_unattended, http, mcp, worker) and their
+    # note.
     at: datetime
-    how: CloseHow
+    how: ServedCloseHow
     by: str
-    by_kind: Literal["person", "agent", "worker"]
+    by_kind: Literal["person", "agent", "worker", ""]
     by_channel: str = ""
     note: str = ""
     # The revision that closed it (a text change or a rebuild); 0 otherwise.
@@ -186,14 +191,14 @@ class MarkOut(BaseModel):
     # path.
     section: str
     section_path: list[str] = Field(default_factory=list)
-    # The worst state of its open parts.
+    # The worst state of its open parts; once closed, of the parts its last close closed.
     state: PartState
     # Whether it ranks hits on the section lower, and whether it sorts after the other
     # marks of a stale list (every open part moved, or a body change a repository labels).
     demotes: bool
     sorts_last: bool
-    # The repositories of a code mark's open parts, and whether you can read the change
-    # behind every part.
+    # The repositories of a code mark's open parts (of all its parts once closed), and
+    # whether you can read the change behind every part.
     repos: list[str] = Field(default_factory=list)
     change_readable: bool
     # The commit that first marked it, the latest one and that commit's author; '' for a
@@ -221,6 +226,10 @@ class MarkOut(BaseModel):
     # knowledge.get only: the first line of the section's heading in the text this answer
     # serves; 0 for the document level and on other reads.
     line: int = 0
+    # How the mark closed; null while open. Only on a read that asks for history
+    # (knowledge.inspect's stale_history), where a closed mark has no note and its trust
+    # reads `back`.
+    closed: CloseOut | None = None
 
 
 class CheckStateOut(BaseModel):
@@ -252,3 +261,43 @@ class CheckStateOut(BaseModel):
     documents_off: bool = False
     # The state in one line.
     note: str = ""
+
+
+class ConfirmIn(BaseModel):
+    """One section to confirm still holds after its code changed."""
+
+    # The section to confirm: its heading text when unique, else the heading path joined
+    # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level.
+    section: str = Field(max_length=1024)
+    # The mark's latest commit as you read it (full sha or 7+ hex characters); the confirm
+    # is refused as a conflict when the code changed again since.
+    seen_commit: str = Field(default="", max_length=40)
+
+
+class MarkRef(BaseModel):
+    """One mark a write settled or left open."""
+
+    mark_id: str
+    # The section's address; "" for the document level.
+    section: str
+    cause: Literal["code", "source"]
+    # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
+    # declared.
+    parts: list[str] = Field(default_factory=list)
+
+
+class ConfirmResultOut(BaseModel):
+    """What one confirm entry did, in the order sent."""
+
+    index: int
+    section: str
+    mark_id: str = ""
+    # cleared: the mark closed; conflict: the code changed again since seen_commit;
+    # skipped: the mark would have closed, but another entry's conflict stopped the call,
+    # so send it again with that one; not_open: the section has no open mark. On a
+    # conflict nothing of the call was written.
+    result: Literal["cleared", "conflict", "skipped", "not_open"]
+    # On a conflict: the commit the mark now names; read that change, then confirm with it.
+    latest_commit: str = ""
+    # The mark's worst state.
+    state: str = ""

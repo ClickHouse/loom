@@ -620,6 +620,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "prompt-ready block: decisions and constraints whole, the other rows "
         "cut at token_budget. `include_taken_up=true` adds the rules of the "
         "namespaces you took up, each line naming its namespace. "
+        "`include_documents=true` ends `rendered` with the document sections that "
+        "describe the file, nearest first (within document_token_budget). "
         "The Claude Code plugin calls "
         "this from its PreToolUse hook on Edit/Write and injects `rendered` as "
         "additional context; call it yourself before changing a file you have "

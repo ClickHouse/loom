@@ -15,10 +15,12 @@ from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
 from server.code.domain.index.repos import derived_once
 from server.core import pg
-from server.core.ch import get_client, statement_timeout
+from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.repo_base import query_all_sliced
+from server.core.request_work import note_document_section
+from server.knowledge.app import covering
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
     MemoryForFileOutput,
@@ -52,6 +54,7 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
+from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
@@ -76,6 +79,10 @@ _OWN_ROWS_SECONDS = 0.5
 _TAKEN_UP_NAMESPACES = 3
 # not a setting: with the namespace bound, what the block can grow by
 _TAKEN_UP_ROWS = 2
+# How long the documents part may take here and on ClickHouse: its share of the op's
+# 200 ms "documents" budget, read beside the memory reads.
+# not a setting: the bound of an additive read, under the op's own budget
+_DOCUMENTS_SECONDS = 0.12
 # How long the read of what the caller took up may take here, and then the one read of
 # those namespaces here and on ClickHouse.
 # not a setting: the bound of an additive read, under the plugins' own
@@ -995,22 +1002,58 @@ def _links_for_served_row(
     return [link for link in links if link["inputs_hash"] == stamp]
 
 
+def _request_trunks(input: MemoryForFileInput) -> list[str]:
+    """The trunk code namespaces of the repository the request is about: those of its
+    `extra_namespaces`, else that of its first `repo:` tag (a checkout's own; the tags
+    after it are its other remotes). [] when it names none: a path alone is in every
+    repository."""
+    from server.code.app.memory_links import namespace_for_tags, trunk_namespace
+
+    trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
+    scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
+    return trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
+
+
+async def _documents(input: MemoryForFileInput, path: str) -> covering.HookDocuments | None:
+    """The documents part of the answer (`include_documents`), read beside the memory
+    reads within `_DOCUMENTS_SECONDS`; None when not asked, when the request names no
+    repository, and when the read failed or ran out of time (noted). Additive: the memory
+    block stands without it."""
+    if not input.include_documents:
+        return None
+    try:
+        trunks = _request_trunks(input)
+        if not trunks:
+            return None
+        async with asyncio.timeout(_DOCUMENTS_SECONDS):
+            with statement_timeout(_DOCUMENTS_SECONDS), stops_when_cut():
+                return await covering.hook_documents(
+                    org=input.org,
+                    session_namespace=input.namespace,
+                    repo=trunks[0],
+                    path=path,
+                    token_budget=input.document_token_budget,
+                    client_host=current_request_client(),
+                )
+    except TimeoutError as e:
+        degradations.partial("memory.for_file", "documents_dropped", e)
+    except Exception as e:  # noqa: BLE001 — additive; the memory block stands
+        degradations.partial("memory.for_file", "documents_dropped", e)
+        log.warning("memory.for_file: documents skipped: %r", e)
+    return None
+
+
 async def _linked(
     input: MemoryForFileInput, path: str, nss: list[str]
 ) -> dict[str, list[LinkRow]] | None:
-    """memory_id -> the links of the `nss` memories to code in `path`,
-    read from the trunk links of the repository the call is about: the one
-    `extra_namespaces` or the first `repo:` tag names (a checkout's own; the tags after
-    it are its other remotes). None named: no links (a path alone is in every
-    repository). None when the read failed."""
-    from server.code.app.memory_links import namespace_for_tags, trunk_namespace
+    """memory_id -> the links of the `nss` memories to code in `path`, read from the
+    trunk links of the repository the call is about (`_request_trunks`). None named: no
+    links. None when the read failed."""
     from server.memory.app.code_link_reads import current_links, readable_namespaces
     from server.memory.store import code_links
 
     try:
-        trunks = [t for ns in input.extra_namespaces if (t := trunk_namespace(input.org, ns))]
-        scope_tag = [t for t in input.tags if t.startswith("repo:")][:1]
-        trunks = trunks or [t for t in [namespace_for_tags(input.org, scope_tag)] if t]
+        trunks = _request_trunks(input)
         if not trunks:
             return {}
         links = await code_links.for_paths(
@@ -1529,16 +1572,19 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     # Each read leaves out the rows kept for another session, branch or person than the
     # request's in its statement.
     line = await current_serve_line(input.org, input.namespace)
+    if input.include_documents:
+        note_budget_shape("documents")  # "own_namespaces", noted after the reads, wins
     # each extra namespace, each link and each trunk is asked for its entry and its gate
     with derived_once():
         # The rows the caller wrote in their other namespaces are read beside the request's
         # own and take the places `top_k` leaves after them: a wider read never costs a row
         # the narrower one served. The rows of the taken-up namespaces are read beside both
-        # and follow them, on top of `top_k`.
-        merged, others, (team, team_dropped, unread) = await asyncio.gather(
+        # and follow them, on top of `top_k`. The documents part is read beside them all.
+        merged, others, (team, team_dropped, unread), docs = await asyncio.gather(
             _merged_rows(input, path, line=line),
             _own_rows(input, path, line),
             _taken_up_rows(input, path, line),
+            _documents(input, path),
         )
     rows, _skipped, stale_dropped = merged
     if others is not None:
@@ -1573,6 +1619,12 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     rendered, tokens, truncated = render_block(
         path, to_render, input.token_budget, home=input.namespace, shown=shown
     )
+    docs = docs or covering.HookDocuments()
+    if docs.rendered:
+        rendered = f"{rendered}\n\n{docs.rendered}" if rendered else docs.rendered
+        tokens = (len(rendered) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+    for section in docs.sections:
+        note_document_section(*section)
     return MemoryForFileOutput(
         path=path,
         total=len(hits),
@@ -1592,4 +1644,15 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
         stale_dropped=stale_dropped,
         in_instruction_file_dropped=stated,
         namespaces_skipped=unread,
+        documents=docs.rows,
+        documents_header=docs.header,
+        documents_rendered=docs.rendered,
+        documents_more=docs.more,
+        documents_tokens_estimate=docs.tokens,
+        document_marks=docs.marks,
+        document_marks_header=docs.marks_header,
+        document_marks_more=docs.marks_more,
+        anchored_symbols=docs.anchored,
+        anchored_more=docs.anchored_more,
+        repository_documents=docs.repository_documents,
     )

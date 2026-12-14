@@ -431,6 +431,48 @@ def test_a_suite_refusal_is_printed_and_the_exit_code_is_1(tmp_path, monkeypatch
     assert "1 failed" in printed.out
 
 
+def test_a_write_stored_as_a_proposal_is_counted_apart_and_named(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    """Fails when a `memory.set` the namespace's review rule stored as a proposal counts
+    as a write that is served, when its key is not named before the last line, or when
+    the run exits 1."""
+    p = tmp_path / "recall.sqlite"
+    _build_fixture(str(p))
+    proposed: list[str] = []
+
+    async def _writer(op, payload):
+        if op == "memory.set" and not proposed:
+            proposed.append(payload["memory_key"])
+            return {"status": "proposed"}
+        return {"status": "active"} if op == "memory.set" else None
+
+    async def _close():
+        pass
+
+    async def _make_writer(args):
+        return _writer, _close
+
+    monkeypatch.setattr("server.cli.import_recall._recall_make_writer", _make_writer)
+
+    class _Args:
+        sqlite = str(p)
+        org = "o"
+        namespace = "n"
+        agent = "recall"
+        base_url = None
+        token = None
+        dry_run = False
+
+    assert _cmd_import_recall(_Args()) == 0
+    assert capsys.readouterr().out.splitlines()[-3:] == [
+        "1 write is stored as a proposal and is served after an admin accepts it "
+        "(loom proposals list --namespace n):",
+        f"  {proposed[0]}",
+        "✓ import complete: 7 writes ok, 1 stored as a proposal, 0 failed",
+    ]
+
+
 def test_cmd_import_recall_dry_run_writes_nothing(tmp_path, monkeypatch) -> None:
     p = tmp_path / "recall.sqlite"
     _build_fixture(str(p))
@@ -551,6 +593,79 @@ async def test_make_writer_over_http_posts_with_the_token(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_http_writer_returns_the_answer_and_names_a_refusal_by_its_code(
+    monkeypatch,
+) -> None:
+    """Fails when the writer drops the op's answer, so a proposal cannot be told from a
+    served write; when a refusal prints without its code and message or with the raw
+    body, which echoes the value; or when a page on a 200 counts as a write."""
+    import argparse
+
+    import httpx
+
+    from server.cli import import_recall
+
+    message = "The key holds an accepted fact: propose a change to it instead."
+    refusal = {"detail": {"code": "KEY_HOLDS_FACT", "message": message, "echo": "SECRET"}}
+    answers = {
+        "/v1/memory.set": httpx.Response(200, json={"status": "proposed", "noop": False}),
+        "/v1/memory.update": httpx.Response(409, json=refusal),
+        "/v1/profile.set": httpx.Response(200, text="<html>sign in</html>"),
+        "/v1/knowledge.add": httpx.Response(200, json=["not", "an", "object"]),
+    }
+    real = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda request: answers[request.url.path])
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+    writer, closer = await import_recall._make_writer(
+        argparse.Namespace(base_url="http://loom.test", token="T"), dict, timeout_s=1.0
+    )
+    assert await writer("memory.set", {"value": "SECRET"}) == {"status": "proposed", "noop": False}
+    with pytest.raises(RuntimeError) as refused:
+        await writer("memory.update", {"value": "SECRET"})
+    assert str(refused.value) == f"HTTP 409 KEY_HOLDS_FACT: {message}"
+    with pytest.raises(RuntimeError, match="HTTP 200, not a JSON answer"):
+        await writer("profile.set", {})
+    assert await writer("knowledge.add", {}) == {}
+    await closer()
+
+
+@pytest.mark.asyncio
+async def test_the_in_process_writer_returns_the_handlers_answer(monkeypatch) -> None:
+    """Fails when the in-process writer drops what the handler returned, or answers
+    anything but an empty object for a handler that returns nothing."""
+    import argparse
+
+    from server.cli import import_recall
+    from server.memory.api.models_crud import MemorySetOutput
+
+    class _CH:
+        connected = False
+
+        async def connect(self) -> None: ...
+
+        async def disconnect(self) -> None: ...
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    stored = MemorySetOutput(version=7, status="proposed", memory_key="k")
+
+    async def _set(p):
+        return stored
+
+    async def _nothing(p):
+        return None
+
+    writer, closer = await import_recall._make_writer(
+        argparse.Namespace(base_url=None, token=None, org="o"),
+        lambda: {"memory.set": _set, "profile.set": _nothing},
+        timeout_s=1.0,
+    )
+    assert await writer("memory.set", {}) == stored.model_dump(mode="json")
+    assert (await writer("memory.set", {}))["status"] == "proposed"
+    assert await writer("profile.set", {}) == {}
+    await closer()
+
+
+@pytest.mark.asyncio
 async def test_a_write_awaiting_publication_is_done_over_http_and_in_process(monkeypatch) -> None:
     """PUBLICATION_PENDING says the write committed and is not to be repeated: neither
     writer counts it as failed. Any other 503 still fails."""
@@ -573,8 +688,8 @@ async def test_a_write_awaiting_publication_is_done_over_http_and_in_process(mon
     writer, closer = await import_recall._make_writer(
         argparse.Namespace(base_url="http://loom.test/", token="T"), dict, timeout_s=1.0
     )
-    await writer("knowledge.add", {})
-    with pytest.raises(httpx.HTTPStatusError):
+    assert await writer("knowledge.add", {}) == {}
+    with pytest.raises(RuntimeError, match="HTTP 503 BACKEND_UNAVAILABLE"):
         await writer("memory.set", {})
     await closer()
 
@@ -595,5 +710,5 @@ async def test_a_write_awaiting_publication_is_done_over_http_and_in_process(mon
         lambda: {"knowledge.add": _pending},
         timeout_s=1.0,
     )
-    await writer("knowledge.add", {})
+    assert await writer("knowledge.add", {}) == {}
     await closer()
