@@ -5490,6 +5490,21 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:exclusions"
     );
+    assert_eq!(
+        encoded["channels"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.inspect:channels"
+    );
+    assert_eq!(
+        encoded["backfill_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:backfill_days"
+    );
+    assert_eq!(
+        encoded["notice"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.inspect:notice"
+    );
 }
 #[test]
 fn knowledge_source_add() {
@@ -5524,14 +5539,7 @@ fn knowledge_source_add() {
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "knowledge.source.add:config"
     );
-    assert_eq!(
-        encoded["probe"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}"
-        )
-        .unwrap(),
-        "knowledge.source.add:probe"
-    );
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").unwrap(), "knowledge.source.add:probe");
     assert_eq!(
         encoded["dry_run"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -5546,6 +5554,21 @@ fn knowledge_source_add() {
         encoded["repo"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.add:repo"
+    );
+    assert_eq!(
+        encoded["channels"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.add:channels"
+    );
+    assert_eq!(
+        encoded["backfill_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.add:backfill_days"
+    );
+    assert_eq!(
+        encoded["notice"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.add:notice"
     );
 }
 #[test]
@@ -5594,14 +5617,7 @@ fn knowledge_source_update() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:repo"
     );
-    assert_eq!(
-        encoded["probe"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}"
-        )
-        .unwrap(),
-        "knowledge.source.update:probe"
-    );
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").unwrap(), "knowledge.source.update:probe");
     assert_eq!(
         encoded["copies"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
@@ -5616,6 +5632,16 @@ fn knowledge_source_update() {
         encoded["copies_delete_at"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.update:copies_delete_at"
+    );
+    assert_eq!(
+        encoded["channels"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.update:channels"
+    );
+    assert_eq!(
+        encoded["notice"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.update:notice"
     );
 }
 #[test]
@@ -5685,6 +5711,21 @@ fn knowledge_source_check() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.check:checked_at"
     );
+    assert_eq!(
+        encoded["channels"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.check:channels"
+    );
+    assert_eq!(
+        encoded["participants"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.check:participants"
+    );
+    assert_eq!(
+        encoded["missing_scope"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.check:missing_scope"
+    );
 }
 #[test]
 fn knowledge_source_rotate() {
@@ -5700,14 +5741,7 @@ fn knowledge_source_rotate() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.rotate:crawl_proof"
     );
-    assert_eq!(
-        encoded["probe"],
-        serde_json::from_str::<serde_json::Value>(
-            "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}"
-        )
-        .unwrap(),
-        "knowledge.source.rotate:probe"
-    );
+    assert_eq!(encoded["probe"], serde_json::from_str::<serde_json::Value>("{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false,\"channels\":[],\"participants\":\"\",\"missing_scope\":\"\"}").unwrap(), "knowledge.source.rotate:probe");
     assert_eq!(
         encoded["rotated_at"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),

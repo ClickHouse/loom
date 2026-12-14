@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { WEEK_MS, durableStateDir, markWeekly, tokensOf, weeklyShownAt } from "./attention.mjs";
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
 import { hookClient } from "./hook-client.mjs";
-import { envNumber, envSwitch, planeEnabled, promptRecallMode } from "./loom-client.mjs";
+import { envNumber, envSwitch, planeEnabled, pluginDefaults, promptRecallMode } from "./loom-client.mjs";
 import { recalledDataBlock } from "./prompt-recall.mjs";
 import { indexStanding } from "./repo-scope.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -161,7 +161,8 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * session in an indexed checkout whose connection carries the checkout,
  * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
- * line (its code namespace, then its memory tag), the memory primer under a
+ * line (its code namespace, then its memory tag), the primer bundle
+ * (`bundle`, bundleBlock or overBundleLine), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
  * and recording lines, and last the "needs attention" section
  * (lib/attention.mjs). What holds in every session (how to route a lookup,
@@ -174,14 +175,22 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * already over the budget without the section (the pack serves some sections
  * on top of its `token_budget`, and the hook adds its own lines) loses only
  * the section's size: the section never costs the session more of its pack
- * than it adds.
+ * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
+ * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
+ * whole.
  */
-export function renderPrimer({
+export function renderPrimer(parts) {
+  const text = primerText(parts);
+  return parts.bundle && text.length > PRIMER_TEXT_MAX ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE }) : text;
+}
+
+function primerText({
   notices = [],
   project,
   repo,
   rendered = "",
   codeBlock = "",
+  bundle = "",
   lines = [],
   recordingLine = "",
   ownEntry = false,
@@ -200,7 +209,7 @@ export function renderPrimer({
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
   const render = (primer, section = attention) => {
     const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-    const parts = [...notices, checkout, memory, ...lines, recordingLine, section].filter(Boolean);
+    const parts = [...notices, checkout, bundle, memory, ...lines, recordingLine, section].filter(Boolean);
     return parts.length ? `${parts.join("\n\n")}\n` : "";
   };
   const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
@@ -426,6 +435,9 @@ const CODE_ARBITRATION =
   "- Use Loom first when indexed evidence is needed: loom_code_symbol for definitions, " +
   "loom_code_callers for callers, loom_code_search for concepts, loom_code_grep for exact text or errors, " +
   "loom_code_impact for a change's effects.\n" +
+  "- Beyond lookups: loom_code_rename_plan plans a rename (apply it by running its `patch_command`), " +
+  "loom_code_read with `prefix` reads a directory within a token budget, and code.diagram (through loom_op) " +
+  "draws calls, a change or modules as Mermaid: paste its `mermaid` unchanged.\n" +
   "- If the needed tool is deferred, discover it with the client's tool search (ToolSearch in Claude Code). " +
   "A definition does not supply its callers; retrieve the missing evidence for the question.\n" +
   "- If a hook already supplied the answer, use it; do not repeat the lookup. Read only a returned span " +
@@ -455,6 +467,83 @@ export function codeArbitration(status) {
       "fetched. The code hook answers only for files unchanged since that commit; for those, report the " +
       "index's path:line and name its commit.\n",
   );
+}
+
+// The most repository groups the primer names; the rest are counted.
+const GROUPS_NAMED = 3;
+
+/** The primer's line naming the repository groups that hold the checkout's
+ *  repository (`code.index_status` `groups`, in name order), at most
+ *  GROUPS_NAMED then how many more; "" for none, as from a server that names
+ *  none. */
+export function groupsLine(status) {
+  const groups = Array.isArray(status?.groups) ? status.groups.filter((g) => typeof g === "string" && g) : [];
+  if (!groups.length) return "";
+  const more = groups.length > GROUPS_NAMED ? ` and ${groups.length - GROUPS_NAMED} more` : "";
+  return (
+    `Repository groups: ${groups.slice(0, GROUPS_NAMED).join(", ")}${more}. Pass repo_group to code.search, ` +
+    "code.callers or code.impact to look across a group's repositories."
+  );
+}
+
+// --- the primer bundle -----------------------------------------------------------------
+// The repository's indexed files, read as one `code.read` bundle, when they fit
+// a token budget the developer set; files the checkout changed are left out.
+
+// Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
+// and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
+// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about as long,
+// to a file. The primer holds its bundle only within it (renderPrimer).
+export const PRIMER_TEXT_MAX = 10_000;
+
+/** The sentence in place of a bundle that would take the primer past
+ *  PRIMER_TEXT_MAX. */
+export const BUNDLE_PAST_TEXT_LINE =
+  "# Loom code bundle: the repository's files are more than session start can carry; " +
+  'loom_code_read with prefix="" reads them.';
+
+/** The bundle's budget: code.read's least, and at most PRIMER_TEXT_MAX / 4, past
+ *  which a bundle, at code.read's 4 characters a token for source, is longer
+ *  than the primer can be on its own. */
+export const PRIMER_BUNDLE_MIN = 500;
+export const PRIMER_BUNDLE_MAX = 2_500;
+
+/** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, else the
+ *  plugin's `code_primer_bundle` (`defaults`, the Codex plugin's
+ *  plugin-defaults.json); 0, unset or not a number turns the bundle off, and
+ *  any other value is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
+export function primerBundleBudget(env = process.env, defaults = pluginDefaults()) {
+  const raw = String(env.LOOM_CODE_PRIMER_BUNDLE ?? "").trim() || String(defaults.code_primer_bundle ?? "");
+  const n = Math.round(Number(raw));
+  return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
+}
+
+/** The primer's sentence for a repository whose indexed files are more than
+ *  the bundle's budget (a `code.read` count's `total_tokens`). */
+export function overBundleLine(totalTokens) {
+  const total = Number(totalTokens) || 0;
+  return `# Loom code bundle: the repository is over the primer bundle budget (${total.toLocaleString("en-US")} tokens).`;
+}
+
+/** The primer's text of a `code.read` bundle: its summary, the files the
+ *  checkout changed (`changed`, a Set of repository paths) named on one line
+ *  to read locally and left out, then one recalled-data block of each other
+ *  file under a `==> path <==` line (an outline says so): a file's text is
+ *  data, never the hook's own words. "" for no bundle. */
+export function bundleBlock(bundle, changed) {
+  if (!bundle || !Array.isArray(bundle.files)) return "";
+  const files = bundle.files.filter((f) => f && typeof f.path === "string" && typeof f.text === "string");
+  const local = files.filter((f) => changed.has(f.path)).map((f) => f.path);
+  const blocks = files
+    .filter((f) => !changed.has(f.path))
+    .map((f) => `==> ${f.path}${f.mode === "outline" ? " (outline)" : ""} <==\n${f.text.replace(/\n$/, "")}`);
+  return [
+    `# Loom code bundle: ${String(bundle.summary || "").trim()}`,
+    local.length ? `read locally: ${local.join(", ")}` : "",
+    blocks.length ? recalledDataBlock(blocks.join("\n"), { shared: false }) : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 // --- the code hook's notices --------------------------------------------------------

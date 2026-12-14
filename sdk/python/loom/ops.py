@@ -7243,8 +7243,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
     },
-    "knowledge.source.add": {"repo": ""},
-    "knowledge.source.update": {"repo": ""},
+    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": ""},
     "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
@@ -17894,6 +17894,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    members_notified: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
     dry_run: NotRequired[bool]
 
 
@@ -17927,6 +17929,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
     repo: NotRequired[str]
+    members_notified: NotRequired[bool]
+    backfill_days: NotRequired[Optional[int]]
     dry_run: NotRequired[bool]
 
 
@@ -17942,6 +17946,9 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
     repo: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -17961,6 +17968,18 @@ class KnowledgeSourceProbe(TypedDict, total=False):
     sample: NotRequired[list[str]]
     checked: NotRequired[int]
     sampled: NotRequired[bool]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
+
+
+class KnowledgeSourceChannel(TypedDict, total=False):
+    "One channel of a slack source."
+
+    id: Required[str]
+    name: NotRequired[str]
+    status: NotRequired[str]
+    read_from: NotRequired[str]
 
 
 class KnowledgeSourceAccessRule(TypedDict, total=False):
@@ -17999,6 +18018,9 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
     sampled: NotRequired[bool]
     summary: NotRequired[str]
     checked_at: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    participants: NotRequired[Literal["", "available", "unavailable"]]
+    missing_scope: NotRequired[str]
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
@@ -18071,6 +18093,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -18203,6 +18228,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     repo: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    backfill_days: NotRequired[Optional[int]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -18449,6 +18477,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    members_notified: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -18466,6 +18495,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
     repo: NotRequired[Optional[str]]
+    members_notified: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -18481,6 +18511,8 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
+    channels: NotRequired[list["KnowledgeSourceChannel"]]
+    notice: NotRequired[str]
 
 
 class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):

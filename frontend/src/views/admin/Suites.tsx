@@ -3,8 +3,10 @@
 // cases are edited and the draft cases agents filed are opened, added or dismissed. Edits
 // are unpublished changes until Publish sends them as one revision, on the revision the
 // page read. The Revision select opens a past revision at its own address
-// (`?suite=<name>&revision=<n>`), where it is read and nothing is edited. Every name,
-// count and revision shown is the server's.
+// (`?suite=<name>&revision=<n>`), where it is read and nothing is edited. The page reads
+// the namespace the header picked, or the shared collection its address names
+// (`?suites_of=<col-…>`), which the page then says and every call and address of it keeps.
+// Every name, count and revision shown is the server's.
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -35,6 +37,8 @@ import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { PageContainer } from "../../layout/PageContainer";
+import { useSharedCollections } from "../../lib/collectionPlaces";
+import { distinctTitle, repeatedTitles } from "../../lib/collections";
 import { docsUrl } from "../../lib/docsLinks";
 import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
@@ -42,7 +46,7 @@ import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { focusViewHeading, keyedTarget, readBackLabel } from "../../lib/place";
-import { setViewParam, useIdentity, useStore } from "../../lib/state";
+import { setViewParam, useStore } from "../../lib/state";
 import {
   applyChanges,
   bothChanged,
@@ -57,8 +61,8 @@ import {
   type SuiteChanges,
   unreadDocuments,
 } from "../../lib/suiteChanges";
+import { SUITES_OF, type SuitesScope, suitesQuery, useSuitesReason, useSuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
-import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
@@ -72,6 +76,7 @@ import {
   revisionUnread,
   SHOW_OLDER,
   showingNewest,
+  suitesOf,
 } from "../../lib/suiteWords";
 import { CaseDetail, CaseToggle, useOpenCases } from "./SuiteCaseDetail";
 import { Origins, SuiteCaseForm } from "./SuiteCaseForm";
@@ -120,9 +125,38 @@ function revisionAsked(value: string | null): number | null {
   return value !== null && Number.isInteger(n) && n > 0 ? n : null;
 }
 
+/** The namespace the page reads, beside its title. On a shared collection the badge would
+ *  name the picked namespace, which the page does not read: none is drawn. */
+function PlaceBadge({ scope }: { scope: SuitesScope }) {
+  if (scope.collection !== null) return null;
+  return (
+    <span className="hidden sm:contents">
+      <ScopeBadge kind="namespace" value={scope.namespace} />
+    </span>
+  );
+}
+
+/** What the page says under its header when it reads a shared collection: the collection
+ *  by the title `collection.list` serves, and by its address until that read names it. On
+ *  a namespace it draws nothing and asks nothing. */
+function CollectionNotice({ scope }: { scope: SuitesScope }) {
+  const rows = useSharedCollections(scope.collection ? scope.org : null);
+  if (scope.collection === null) return null;
+  const row = rows?.find((c) => c.namespace === scope.collection);
+  const name = rows && row ? distinctTitle(row, repeatedTitles(rows)) : scope.collection;
+  return <Alert role="status" state="info" className="mb-3" text={suitesOf(name)} />;
+}
+
 export function Suites() {
-  // A namespace switch drops `?suite=` and `?revision=` and draws the page again.
-  const identity = useIdentity();
+  // A namespace switch drops `?suite=`, `?revision=` and `?suites_of=` and draws the page
+  // again.
+  const scope = useSuitesScope();
+  // A `?suites_of=` that names no shared collection leaves the address: the page reads the
+  // picked namespace.
+  const of = useUrlParam(SUITES_OF);
+  useEffect(() => {
+    if (of !== null && scope.collection === null) setViewParam(SUITES_OF, null);
+  }, [of, scope.collection]);
   // The open suite is the address's (`?suite=`): a row opened here, Back and Forward, a
   // reload and a copied link all show the same page.
   const name = useUrlParam("suite");
@@ -149,11 +183,12 @@ export function Suites() {
     refocus.current = false;
     focusViewHeading();
   }, [handed]);
-  // Keyed by the namespace: nothing read for one namespace is drawn under another.
-  const scope = `${identity.org}/${identity.namespace}`;
-  if (name === null) return <SuiteList key={scope} />;
-  if (asked === null) return <SuitePage key={`${scope}/${name}`} name={name} />;
-  return <SuiteRevision key={`${scope}/${name}/${asked}`} name={name} revision={asked} onCurrent={toCurrent} />;
+  // Keyed by the place read: nothing read for one namespace or collection is drawn under
+  // another.
+  const place = `${scope.org}/${scope.namespace}`;
+  if (name === null) return <SuiteList key={place} />;
+  if (asked === null) return <SuitePage key={`${place}/${name}`} name={name} />;
+  return <SuiteRevision key={`${place}/${name}/${asked}`} name={name} revision={asked} onCurrent={toCurrent} />;
 }
 
 /** The list's answer, or its failure, with the read it answers. */
@@ -186,10 +221,10 @@ function Names({ label, names }: { label: string; names: string[] }) {
 }
 
 function SuiteList() {
-  const identity = useIdentity();
+  const scope = useSuitesScope();
   const navigate = useStore((s) => s.navigate);
   // Why the caller cannot read the list; with a reason the page says it and reads nothing.
-  const reason = useOpReason("knowledge.suites.list", identity.namespace);
+  const reason = useSuitesReason("knowledge.suites.list", scope);
   const [reload, setReload] = useState(0);
   const [read, setRead] = useState<ListRead | null>(null);
   // The suite a publish refused as stale, until the next Retire.
@@ -204,13 +239,13 @@ function SuiteList() {
     async (signal, live) => {
       if (reason) return;
       try {
-        const answer = await listSuites(identity, { signal });
+        const answer = await listSuites(scope, { signal });
         if (live()) setRead({ at: reload, suites: answer.suites ?? [], error: null });
       } catch (e) {
         if (live()) setRead({ at: reload, suites: [], error: e });
       }
     },
-    [identity.org, identity.namespace, reload, reason],
+    [scope.org, scope.namespace, reload, reason],
   );
 
   const retire = async (row: SuiteHead) => {
@@ -227,8 +262,8 @@ function SuiteList() {
     try {
       // The list holds no case: the cases are read, then published on the revision the
       // row showed, so a suite published since is refused and stays as it is.
-      const head = await getSuite(identity, row.suite);
-      const answer = head.found ? await retireSuite(identity, row.suite, row.revision, head) : null;
+      const head = await getSuite(scope, row.suite);
+      const answer = head.found ? await retireSuite(scope, row.suite, row.revision, head) : null;
       if (answer === null || answer.conflict) setChanged(row.suite);
       // A server a release behind names the empty document lists it did not take: the
       // selection stays in force on a server that holds one.
@@ -247,20 +282,21 @@ function SuiteList() {
   // in the rows' place, and a list that could not be read offers neither.
   const listed = !reason && read !== null && read.error == null && read.suites.length > 0;
   const header = (
-    <PageHeader
-      title={PAGE}
-      actions={
-        listed && (
-          <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setCreating(true)}>
-            New suite
-          </Button>
-        )
-      }
-    >
-      <span className="hidden sm:contents">
-        <ScopeBadge kind="namespace" value={identity.namespace} />
-      </span>
-    </PageHeader>
+    <>
+      <PageHeader
+        title={PAGE}
+        actions={
+          listed && (
+            <Button type="primary" htmlType="button" iconLeft="plus" onClick={() => setCreating(true)}>
+              New suite
+            </Button>
+          )
+        }
+      >
+        <PlaceBadge scope={scope} />
+      </PageHeader>
+      <CollectionNotice scope={scope} />
+    </>
   );
   if (reason || (read?.error != null && isOpAbsent(read.error))) {
     return (
@@ -271,7 +307,8 @@ function SuiteList() {
     );
   }
 
-  const open = (suite: string) => navigate("admin:suites", { query: { suite }, back: PAGE });
+  const open = (suite: string) =>
+    navigate("admin:suites", { query: suitesQuery(scope.collection, { suite }), back: PAGE });
   return (
     <PageContainer>
       {header}
@@ -447,7 +484,8 @@ interface Moved {
 const plural = (n: number, one: string) => `${fmtInt(n)} ${n === 1 ? one : `${one}s`}`;
 
 /** The frame of a suite's page, at its current revision or a past one: the way back, the
- *  suite's name as the title once the suite was read, and the namespace. */
+ *  suite's name as the title once the suite was read, and the namespace or the shared
+ *  collection the page reads. */
 function SuiteFrame({
   name,
   found,
@@ -460,7 +498,7 @@ function SuiteFrame({
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  const identity = useIdentity();
+  const scope = useSuitesScope();
   const navigate = useStore((s) => s.navigate);
   // The way back: the entry the row was opened from (its scroll and focus restored), else
   // the list, for a page a link or a reload opened. With unpublished changes either asks.
@@ -472,17 +510,16 @@ function SuiteFrame({
           component="button"
           type="button"
           size="sm"
-          onClick={() => (back ? history.back() : navigate("admin:suites", { query: {} }))}
+          onClick={() => (back ? history.back() : navigate("admin:suites", { query: suitesQuery(scope.collection) }))}
         >
           <Icon name="arrow-left" size="sm" aria-hidden="true" />
           Back to {back ?? PAGE}
         </Link>
       </div>
       <PageHeader title={found ? name : PAGE} tab={found ? PAGE : undefined} actions={actions}>
-        <span className="hidden sm:contents">
-          <ScopeBadge kind="namespace" value={identity.namespace} />
-        </span>
+        <PlaceBadge scope={scope} />
       </PageHeader>
+      <CollectionNotice scope={scope} />
       {children}
     </PageContainer>
   );
@@ -508,6 +545,7 @@ const REVISIONS_LISTED = 100;
 /** The revision on screen as a select of the suite's revisions, the current one first:
  *  another number opens that revision at its own address, as a new history entry. */
 function RevisionSelect({ name, current, shown }: { name: string; current: number; shown: number }) {
+  const { collection } = useSuitesScope();
   const navigate = useStore((s) => s.navigate);
   const [limit, setLimit] = useState(REVISIONS_LISTED);
   const listed = Math.min(limit, current);
@@ -524,8 +562,10 @@ function RevisionSelect({ name, current, shown }: { name: string; current: numbe
           onSelect={(value) => {
             const n = Number(value);
             if (n === shown) return;
-            const query: Record<string, string> = { suite: name };
-            if (n !== current) query.revision = String(n);
+            const query = suitesQuery(
+              collection,
+              n === current ? { suite: name } : { suite: name, revision: String(n) },
+            );
             navigate("admin:suites", { query, arriveFocus: REVISION_FOCUS });
           }}
         >
@@ -600,8 +640,8 @@ function RevisionLine({
 }
 
 function SuitePage({ name }: { name: string }) {
-  const identity = useIdentity();
-  const reason = useOpReason("knowledge.suites.get", identity.namespace);
+  const scope = useSuitesScope();
+  const reason = useSuitesReason("knowledge.suites.get", scope);
   const [retry, setRetry] = useState(0);
   const [read, setRead] = useState<SuiteRead | null>(null);
   // The unpublished changes, made on the revision `read` holds. They live in this
@@ -627,7 +667,7 @@ function SuitePage({ name }: { name: string }) {
     async (signal, live) => {
       if (reason) return;
       try {
-        const detail = await getSuite(identity, name, { signal });
+        const detail = await getSuite(scope, name, { signal });
         if (live()) setRead({ detail, error: null });
       } catch (e) {
         // A name the server refuses (422) is a name no suite has: the not-found state.
@@ -635,7 +675,7 @@ function SuitePage({ name }: { name: string }) {
         if (live()) setRead({ detail: null, error: refused ? null : e });
       }
     },
-    [identity.org, identity.namespace, name, retry, reason],
+    [scope.org, scope.namespace, name, retry, reason],
   );
   const detail = !reason && read?.detail?.found ? read.detail : null;
   const missing = !reason && read !== null && read.error === null && detail === null;
@@ -671,11 +711,11 @@ function SuitePage({ name }: { name: string }) {
     setUntaken(null);
     setIgnored(false);
     try {
-      const answer = await publishSuite(identity, name, detail.revision, next);
+      const answer = await publishSuite(scope, name, detail.revision, next);
       if (answer.conflict) {
         // The suite moved. Its head is read and the changes are kept, read again on it:
         // nothing goes out under the newer revision before a second Publish.
-        const head = await getSuite(identity, name);
+        const head = await getSuite(scope, name);
         const again = head.found ? rebase(head, changes) : NO_CHANGES;
         const kept = changeCount(again) > 0;
         if (head.found && !kept) toast(`Revision ${fmtInt(head.revision)} already holds these changes.`, "info");
@@ -1149,9 +1189,9 @@ interface PastRead {
  *  covered and its cases, read-only. It sends no write. The suite's current number in
  *  the address is the editable page's, which `onCurrent` hands the address to. */
 function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: number; onCurrent: () => void }) {
-  const identity = useIdentity();
+  const scope = useSuitesScope();
   const navigate = useStore((s) => s.navigate);
-  const reason = useOpReason("knowledge.suites.get", identity.namespace);
+  const reason = useSuitesReason("knowledge.suites.get", scope);
   const [retry, setRetry] = useState(0);
   const [read, setRead] = useState<PastRead | null>(null);
 
@@ -1162,7 +1202,7 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
       const refused = (e: unknown) => e instanceof ApiError && e.status === 422;
       let head: SuiteDetail;
       try {
-        head = await getSuite(identity, name, { signal });
+        head = await getSuite(scope, name, { signal });
       } catch (e) {
         if (live()) setRead({ head: null, detail: null, error: refused(e) ? null : e });
         return;
@@ -1173,13 +1213,13 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
       // A number above the current one names no revision: nothing more is read.
       if (revision > head.revision) return setRead({ head, detail: null, error: null });
       try {
-        const detail = await getSuiteAt(identity, name, revision, { signal });
+        const detail = await getSuiteAt(scope, name, revision, { signal });
         if (live()) setRead({ head, detail: detail.found ? detail : null, error: null });
       } catch (e) {
         if (live()) setRead({ head, detail: null, error: refused(e) ? null : e });
       }
     },
-    [identity.org, identity.namespace, name, revision, retry, reason],
+    [scope.org, scope.namespace, name, revision, retry, reason],
   );
 
   const head = reason ? null : (read?.head ?? null);
@@ -1188,7 +1228,11 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
     setRetry((n) => n + 1);
   };
   const backToCurrent = (
-    <Button type="secondary" htmlType="button" onClick={() => navigate("admin:suites", { query: { suite: name } })}>
+    <Button
+      type="secondary"
+      htmlType="button"
+      onClick={() => navigate("admin:suites", { query: suitesQuery(scope.collection, { suite: name }) })}
+    >
       {BACK_TO_CURRENT}
     </Button>
   );

@@ -947,6 +947,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_recording
 
         return source_sync_recording.turn
+    if kind == "slack":
+        from server.knowledge.app import source_sync_slack
+
+        return source_sync_slack.turn
     return _turn
 
 

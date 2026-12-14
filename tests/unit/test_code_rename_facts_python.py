@@ -662,6 +662,7 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         "for _ in range(1):\n    from compat import *\n",
         "match x:\n    case 1:\n        from compat import *\n",
         "try:\n    pass\nexcept* OSError:\n    from compat import *\n",
+        "if True:\n    from compat import \\\n        *\n",
     ],
 )
 def test_a_star_import_in_any_module_level_block_is_a_star_spec(block: str) -> None:

@@ -1139,7 +1139,7 @@ Raised in `server/knowledge/app/writes.py`.
 
 #### `SOURCE_UNREACHABLE`
 
-Raised in `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/knowledge/app/slack_sources.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `SOURCE_WORKER_NAMESPACE`
 
