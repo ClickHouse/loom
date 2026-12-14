@@ -26,7 +26,9 @@ and deferred) unless `--status`, which repeats, or `--all` says otherwise. Every
 field of the op is written `name=value` after the flags, as `loom call` writes them
 (`kinds=namespace_reminder`, `owner=<agent>`, `newest_first=true`), and
 `loom call task.list --help` lists them. A field a flag set is not given again as
-`name=value`. A last line says when more match than were listed.
+`name=value`, and `inbox`, `posted_by` and `owner` are not given together with
+`posted_by_me`, which lists your posts whatever they say. A last line says when more
+match than were listed.
 
 `show` prints one task: its status and reason, its title, kind, inbox, priority and
 disclosure, who posted it and who changed it last, the claim of a task in progress, its
@@ -560,9 +562,10 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
         "limit": args.limit,
     }
     body = cli_fields.with_flags(_given(flags), args.token_fields)
-    # With both, the op lists the caller's posts and ignores the inbox.
-    if body.get("inbox") and body.get("posted_by_me"):
-        raise cli_fields.FieldError("inbox and posted_by_me are both set; give one")
+    # With posted_by_me the op lists the caller's posts and ignores these three.
+    for name in ("inbox", "posted_by", "owner"):
+        if body.get("posted_by_me") and body.get(name):
+            raise cli_fields.FieldError(f"{name} and posted_by_me are both set; give one")
     # The op orders by priority, then oldest first: with every status an inbox with
     # history would list its oldest finished tasks first.
     unfinished = "statuses" not in body and not args.all
@@ -761,8 +764,9 @@ _RUNNERS: Mapping[str, Callable[[argparse.Namespace, str | None], int]] = {
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom tasks <action>`. A field named by a flag and by a token is exit 2 before
-    any request; a request that fails raises, as every command's does."""
+    """Run `loom tasks <action>`. A field named by a flag and by a token, and an inbox,
+    poster or owner given together with `posted_by_me`, are exit 2 before any request; a
+    request that fails raises, as every command's does."""
     try:
         return _RUNNERS[args.action](args, base_url)
     except cli_fields.FieldError as e:
