@@ -17,8 +17,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
-from server.core.errors import caller_text
+from server.core.errors import PreconditionFailedError, caller_text
 from server.core.hashing import hash_text
+from server.core.naming import SENTINEL
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
@@ -543,6 +544,50 @@ async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
         )
         n += 1 if getattr(out, "tombstoned", False) else 0
     return n
+
+
+async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[str]:
+    """Tombstone each of `keys` whose live row this request's own session wrote under
+    its declared class, and return those keys. An imported transcript's request to
+    forget was said after what its session's earlier windows stored (the queue
+    replays one namespace's windows in order), but not after a row another session or
+    agent wrote, which stays. Each row is read and deleted under the request's exact
+    identity, at the version read, so a row revised in between stays too. A request
+    with no session or no agent (`*` reads every agent's row) retires nothing.
+
+    A retry breaks the order: a window that fails goes back to the queue after its
+    backoff while the session's later windows replay, so a later window's request
+    finds no row of the failed one, and the retry then stores what was asked
+    forgotten."""
+    if state.session_id in ("", SENTINEL) or state.agent in ("*", SENTINEL):
+        return set()
+    import server.memory.store as memory_repo
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app.handlers import handle_memory_delete
+
+    who = {
+        "org": state.org,
+        "namespace": state.namespace,
+        "agent": state.agent,
+        "user_id": state.user_id or "-",
+        "session_id": state.session_id,
+    }
+    retired: set[str] = set()
+    for key in sorted(keys):
+        row = await memory_repo.get_by_key(
+            memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        )
+        if row is None or row.source_class != state.source_class:
+            continue
+        try:
+            out = await handle_memory_delete(
+                MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
+            )
+        except PreconditionFailedError:
+            continue  # revised since the read: no longer the row the session wrote
+        if out.tombstoned:
+            retired.add(key)
+    return retired
 
 
 async def _plan_segments(state: WorkflowState) -> list[Any]:
@@ -1145,7 +1190,11 @@ async def _forget_plan(
     state: WorkflowState, facts: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], set[str], set[str]]:
     """The batch to write, the keys it retires, and the replacement facts that
-    are written even under a retired key."""
+    are written even under a retired key. A request that declares a class (an
+    imported transcript) retires only the rows its own session stored under that
+    class (`_retire_own_session_rows`): its turns were said before the rows other
+    sessions stored since, which it would delete unasked. Its same-key facts stay out
+    of the write either way."""
     # A request to forget is a Contract, not a fact. Collect
     # the keys the forget entries name (their own key and the existing
     # memories they link), retire them, and keep every same-key fact in this
@@ -1178,8 +1227,12 @@ async def _forget_plan(
     rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
     if forget_keys:
-        state.forgotten = await _retire_forgotten(state, forget_keys)
-        state.forgotten_keys = sorted(forget_keys)
+        if state.declared:
+            retired = await _retire_own_session_rows(state, forget_keys)
+            state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
+        else:
+            state.forgotten = await _retire_forgotten(state, forget_keys)
+            state.forgotten_keys = sorted(forget_keys)
     return facts, forget_keys, keep
 
 
@@ -1339,8 +1392,10 @@ async def _adopt(
     step). Returns every fact it did not adopt, which the caller writes as a new fact
     instead: a user's decision is never skipped. A capture held for its writer's review
     (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
-    adoption would serve the decision as a new version of the stored row."""
-    if not pairs or state.propose or await _review_rule_holds(state):
+    adoption would serve the decision as a new version of the stored row. Nor does one
+    that declares a class (`imported`): the revision would keep the stored row's class
+    and tags, so text from the imported turns would be stored as the row's own."""
+    if not pairs or state.propose or state.declared or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []
@@ -1526,6 +1581,7 @@ async def _step_bulk_write(
                 memory_type=mem_type,
                 confidence=fact_confidence,
                 source_trace=trace,
+                source_class=state.source_class,
                 tags=merged,
                 entities=list(fact.get("entities") or []),
                 relations=rels,

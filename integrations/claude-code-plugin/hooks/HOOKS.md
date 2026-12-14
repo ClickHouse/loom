@@ -191,7 +191,9 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   as a span), no compaction summary written over a span, no switch line. A
   session that ever went off writes no working-memory note, sends no brief
   window that touches a span and no repository rows at its end, and its runs
-  keep the mark.
+  keep the mark. The working-memory hook keeps an `off-record` line no span
+  accounts for, in the transcript or the turn journal, as a span too, and
+  writes no note while one cannot be kept.
 - **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
   tool calls get no file context or shunt until the next prompt; a first
   prompt's recall is not spent. Typed alone, it covers the next prompt.
@@ -935,7 +937,30 @@ in.
   location alone, and only the edit lines of symbols the edit names or
   changes print, in their short form, at most
   LOOM_FILE_CONTEXT_EDIT_SHORT_MAX (40) a session. PreCompact forgets what
-  was printed and the anchored symbols, and keeps the session's count.
+  was printed and the anchored symbols, and keeps the session's count and
+  the merge bases.
+  **Checkout comparison.** When the request's repository is the checkout's
+  own, a section whose file the checkout holds (the row's `local_path`, or
+  the repository Markdown file read, for its open marks) is compared with
+  the checkout's copy, found by heading path and ordinal and hashed as the
+  server splits sections (`lib/doc-sections.mjs`, held to the server's
+  corpus). An equal hash prints the row as served, as does a file the hook
+  does not read (missing, outside the checkout, over 1 MiB). A different one
+  never prints trunk's text: an unmarked row prints its line, its pointer and
+  its note; a marked one prints its line, its pointer and one of the server's
+  checkout lines in place of the note. That line says the branch changes the
+  section when HEAD contains the commit that marked it, or when the section
+  differs from its text at the merge base of HEAD with that commit (with
+  `origin/HEAD` when HEAD lacks it); it names the symbol when that changed
+  copy still cites a name the mark says is gone; otherwise it says the
+  checkout predates the change. When git answers neither in time, the row
+  prints its note as an unmarked one does. At most four git calls a section
+  (`rev-parse HEAD` once a hook, `merge-base --is-ancestor`, `merge-base`,
+  `show`), each given up after 1 s, none started past the read's bound less
+  250 ms (1 s before an edit), none for a row this agent context was shown
+  and none once the session's document tokens are spent; the session state
+  keeps the 32 newest merge bases, by HEAD and the commit or `origin/HEAD`
+  they were taken against.
   When the repository's Markdown files are not documents and the checkout
   tracks Markdown the client does not load by itself (`git ls-files`, once
   per checkout and session while the notice is still to be shown), the
@@ -2783,7 +2808,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   session's unless its checkout is on another branch than the note names. With
   `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
-  scratchpad block.
+  scratchpad block. No note is written for a session that ever went off the
+  record. An `off-record` line no span accounts for, in the transcript rows it
+  reads (the first 256 KiB and the last MiB) or the turn journal's last 400
+  rows, is kept as a span first, so the session stays noteless once later
+  turns push the line out of what the hook reads; where the span cannot be
+  written, no note is written either.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
   the next Stop. In a checkout with a remote each append carries

@@ -84,6 +84,21 @@ Never resend unchanged text to force a write. `knowledge.delete` takes
 write anyway: read the document back and compare its `revision` and text with
 what you meant to write.
 
+## A page built from other documents
+
+A page you write from other documents (a summary, an FAQ) names them, so
+Loom marks it when one changes:
+
+1. `knowledge.synthesize` over the sources: each of its `cited_chunks`
+   carries the `revision` it read (0 predates revisions: read that source's
+   `revision` with `knowledge.get`).
+2. `knowledge.upsert` the page with `derived_from`: each source's
+   `source_uri` (and `namespace` when not the page's) with that `revision`.
+   Omitted keeps the stored list; `[]` ends every link.
+3. A hit with `derived_from_changes` names the sources that changed or went.
+   Rebuild: synthesize again and upsert over the page's `revision`, naming
+   each source's new revision; that clears the mark.
+
 ## Reading what Loom hands back
 
 - **Persisted means the response says so.** A `memory.set` reply wrote a

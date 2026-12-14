@@ -22,9 +22,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.source.add": {"repo": ""},
     "knowledge.source.update": {"repo": ""},
-    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`.
-    "knowledge.add": {"expected_revision": "outcome"},
-    "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
+    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
+    # that reads `derived_from` answers `sources_linked`.
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.bulk_add": {
+        "entries[].derived_from": "sources_linked",
+        "entries[].expected_revision": "outcomes",
+    },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
     # `line_count` null whether or not `lines` was applied, and a document without
@@ -47,10 +51,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "confirm": "confirm_results",
         "expected_revision": "outcome",
     },
-    "knowledge.upsert": {"expected_revision": "outcome"},
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    # The answer echoes no class: `ignored_args` alone tells.
+    "memory.set_from_messages": {"source_class": ""},
 }

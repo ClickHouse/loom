@@ -369,18 +369,43 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
         _CH_ROWS,
     ),
-    # A document's parse record, read under its source's claim.
+    # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
-        _seq("knowledge.app.anchoring.read", "document_parses"),
+        _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
+        _CH_ROWS,
+    ),
+    # The edges naming a deleted or restored document: the pages built from it.
+    *_kept(
+        ("knowledge.delete",),
+        _seq(
+            "knowledge.app.writes.handle_knowledge_delete",
+            "document_link_targets",
+            "document_links",
+        ),
+        _CH_ROWS,
+    ),
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
+        _CH_ROWS,
+    ),
+    # A restored page's parse record and own edges, and the episodes its delete closed.
+    *_kept(
+        ("knowledge.restore",),
+        [
+            *_seq("knowledge.app.anchoring._held_record", "document_parses"),
+            *_seq("knowledge.app.link_effects.plan_links", "document_links"),
+            *_seq("knowledge.app.anchoring.revive", "document_marks"),
+        ],
         _CH_ROWS,
     ),
     # The namespace's anchor rules, read by a parse.
     *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
-    # The open marks and parse records of the documents a read serves.
+    # The open marks, parse records and edges of the documents a read serves.
     *_kept(
         ("knowledge.search", "knowledge.get"),
-        ["final:document_open_marks", "final:document_parses"],
+        ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
     *_kept(
@@ -471,12 +496,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.census.table_residue",
                 "corrections",
+                "entity_decisions",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "learnings_queue",
                 "learnings_supporters",
             ),
+            *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",
@@ -522,9 +549,18 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",
+                "document_links",
                 "document_marks",
                 "document_open_marks",
                 "document_parses",
+            ),
+            *_seq(
+                "erasure.store.steps_living_documents.scrub_link_targets",
+                "document_link_targets",
+                "document_links",
+            ),
+            *_seq(
+                "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq(

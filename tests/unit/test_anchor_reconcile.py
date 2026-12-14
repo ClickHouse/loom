@@ -8,11 +8,11 @@ org's backfill then takes days), a first cycle that reaches repository documents
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
 org that pages again at once after a quiet cycle, a probe that walks the org's documents
 from the oldest, a focus item that names more than 1,000 documents or outlives its pass,
-focus items served past the pass's budget, a setter's item served from rules a replica
-has not seen yet, a wave that reads more than 32 MiB of text, a wave whose plans each
-read their own parse record and targets, a document that fails to plan without the pass
-counting the failure, and an org's failure that stops the other orgs or leaves its text
-out of the log."""
+an erasure's focus that binds every address in one list, focus items served past the
+pass's budget, a setter's item served from rules a replica has not seen yet, a wave that
+reads more than 32 MiB of text, a wave whose plans each read their own parse record and
+targets, a document that fails to plan without the pass counting the failure, and an
+org's failure that stops the other orgs or leaves its text out of the log."""
 
 from __future__ import annotations
 
@@ -29,10 +29,10 @@ from typing import Any
 import pytest
 
 from server.code.app import memory_links as code
-from server.core import org_registry
+from server.core import ch_params, org_registry
 from server.knowledge.app import anchor_reconcile, anchoring, mark_writes
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
-from server.knowledge.store import document_parses, documents
+from server.knowledge.store import document_marks, document_parses, documents
 from server.knowledge.store.documents import DocumentRow
 from server.settings import settings
 from server.workers import pass_context
@@ -90,7 +90,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         reparsed.append(keys)
         return len(keys) if world_state["stale"] else 0
 
+    observed: list[list[tuple[str, str]]] = []
+
+    async def observe(org: str, keys: Any, result: Any) -> None:
+        observed.append(list(keys))
+
     world_state: dict[str, Any] = {"stale": True}
+    monkeypatch.setattr(anchor_reconcile.link_pass, "observe_documents", observe)
     monkeypatch.setattr(code, "link_cursor", cursors.read)
     monkeypatch.setattr(code, "set_link_cursor", cursors.write)
     monkeypatch.setattr(code, "worker_cursors", cursors.prefix)
@@ -99,7 +105,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(documents, "reconcile_page", page)
     monkeypatch.setattr(anchor_reconcile, "_reconcile_rows", rows_of)
     monkeypatch.setattr(settings, "code_doc_anchors_reconcile_batch", 2)
-    return {"cursors": cursors, "pages": pages, "reparsed": reparsed, "state": world_state}
+    return {
+        "cursors": cursors,
+        "pages": pages,
+        "reparsed": reparsed,
+        "observed": observed,
+        "state": world_state,
+    }
 
 
 async def test_a_first_cycle_pages_the_orgs_trunks_first(world: dict[str, Any]) -> None:
@@ -261,6 +273,8 @@ async def test_focus_items_hold_at_most_1000_documents_and_go_when_served(
     await anchor_reconcile._org(ORG, AnchorPassResult(), until=float("inf"))
     served = [k for batch in world["reparsed"][:3] for k in batch]
     assert sorted(served) == keys
+    # the pages built from them, and their own sources, are observed too
+    assert sorted(k for batch in world["observed"] for k in batch) == keys
     assert await code.worker_cursors(f"focus/{ORG}/d/", namespace="code_doc_anchors") == {}
 
 
@@ -333,6 +347,28 @@ async def test_a_scope_item_reads_with_sequential_consistency_and_another_kind_w
     assert await code.worker_cursors(f"focus/{ORG}/x/", namespace="code_doc_anchors")
 
 
+async def test_an_erasures_focus_names_only_live_documents_a_form_field_at_a_time(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the live check binds every address in one list: an erasure's thousands
+    of scrubbed pages then fail its step with "Field value too long"."""
+    keys = [("docs", f"doc://{i:04d}/{'x' * 300}.md") for i in range(1_000)]
+    live = {uri for i, (_, uri) in enumerate(keys) if i % 2 == 0}
+    reads: list[list[str]] = []
+
+    async def heads(org: str, ns: str, uris: list[str], *, deleted: bool) -> dict[str, Any]:
+        assert not deleted
+        reads.append(uris)
+        return {u: None for u in uris if u in live}
+
+    monkeypatch.setattr(documents, "document_heads", heads)
+    await anchor_reconcile.focus(ORG, documents=keys, live_only=True)
+    assert len(reads) > 1 and all(ch_params.fits(r) for r in reads)
+    items = await code.worker_cursors(f"focus/{ORG}/d/", namespace="code_doc_anchors")
+    named = sorted(tuple(d) for v in items.values() for d in json.loads(v)["docs"])
+    assert named == keys[::2]
+
+
 def test_a_wave_holds_at_most_its_count_and_32_mib_of_text() -> None:
     big = anchor_reconcile.RECONCILE_WAVE_BYTES // 2 + 1
     docs = [
@@ -365,7 +401,7 @@ _PLANNED = SimpleNamespace(marks=SimpleNamespace(cleared={}))
 @pytest.fixture
 def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """The plans a claim wave writes; its claims are held in memory and its documents have
-    no parse record."""
+    no parse record and no open mark."""
     written: list[Any] = []
 
     @contextlib.asynccontextmanager
@@ -375,11 +411,15 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     async def records(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
         return {}
 
+    async def open_marks(org: str, docs: Any) -> dict[Any, Any]:
+        return {}
+
     async def write_plans(plans: list[Any]) -> None:
         written.extend(plans)
 
     monkeypatch.setattr(mark_writes, "claimed_wave", claim)
     monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
     monkeypatch.setattr(anchoring, "write_plans", write_plans)
     return written
 
@@ -417,19 +457,24 @@ async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
 async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_read(
     monkeypatch: pytest.MonkeyPatch, written: list[Any]
 ) -> None:
-    """Fails when a re-parsed or deleted document's plan reads its own parse record or
-    repository targets: a backfill would then cost two statements a document, not two a
-    wave."""
+    """Fails when a re-parsed or deleted document's plan reads its own parse record, open
+    marks or repository targets: a backfill would then cost three statements a document,
+    not three a wave."""
     gone = datetime(2026, 11, 2, 9)
     rows = [_stored("docs", f"doc://{i}.md") for i in range(4)]
     rows += [_stored("notes", "doc://a.md"), _stored("notes", "doc://gone.md", superseded_at=gone)]
     _stored_rows(monkeypatch, rows)
     record_reads: list[tuple[str, list[str]]] = []
+    mark_reads: list[list[tuple[str, str]]] = []
     target_reads: list[tuple[str, ...]] = []
     shared: set[int] = set()
 
     async def records(org: str, ns: str, uris: list[str]) -> dict[str, Any]:
         record_reads.append((ns, sorted(uris)))
+        return {}
+
+    async def open_marks(org: str, docs: list[tuple[str, str]]) -> dict[Any, Any]:
+        mark_reads.append(sorted(docs))
         return {}
 
     async def targets(org: str, repo_ids: Any) -> dict[str, Any]:
@@ -446,6 +491,7 @@ async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_re
         return _PLANNED
 
     monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
     monkeypatch.setattr(anchoring, "anchor_targets", targets)
     monkeypatch.setattr(anchoring, "plan_revision", plan_revision)
     monkeypatch.setattr(anchoring, "delete_plan", delete_plan)
@@ -457,6 +503,7 @@ async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_re
         ("docs", [f"doc://{i}.md" for i in range(4)]),
         ("notes", ["doc://a.md", "doc://gone.md"]),
     ]
+    assert mark_reads == [sorted((r.namespace, r.source_uri) for r in rows)]
     assert target_reads == [("r1",)]
 
 
@@ -484,7 +531,7 @@ def test_the_reconcile_closes_a_text_change_through_the_worker(
         revision=4,
     )
     at = datetime(2026, 11, 2)
-    assert asyncio.run(anchor_reconcile._plan(row, at, anchoring.WaveReads({}))) == "plan"
+    assert asyncio.run(anchor_reconcile._plan(row, at, anchoring.WaveReads({}, {}))) == "plan"
     close = seen["close"]
     assert (close.by, close.by_kind, close.channel, close.revision) == (
         "human:ada",
@@ -525,7 +572,8 @@ def test_a_deleted_document_is_planned_as_its_last_writers_delete_through_the_wo
     monkeypatch.setattr(anchoring, "delete_plan", delete_plan)
     at = datetime(2026, 11, 2, 10)
     assert (
-        asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}))) == "plan"
+        asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}, {})))
+        == "plan"
     )
     assert seen["address"] == (ORG, "docs", "doc://gone.md")
     assert (seen["writer"], seen["at"], seen["channel"]) == ("agent:bot", at, "worker")

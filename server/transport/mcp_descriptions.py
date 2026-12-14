@@ -338,7 +338,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: Same as knowledge.add. `source_uri` is the dedup key. Send "
         "`expected_revision`: the `revision` your knowledge.get returned (0 creates "
         "only). A document someone changed since answers `outcome: conflict` and stores "
-        "nothing: read it again and redo your edit on it. Read `outcome` in every answer."
+        "nothing: read it again and redo your edit on it. Read `outcome` in every answer. "
+        "For a page built from other documents, send `derived_from`: each source's "
+        "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
+        "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
+        "source's new revision. Omitted keeps the stored list; `[]` clears it."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "

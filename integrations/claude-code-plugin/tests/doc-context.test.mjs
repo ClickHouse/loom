@@ -31,6 +31,7 @@ import {
   withAnchored,
   withPrinted,
 } from "../lib/doc-context.mjs";
+import { sectionFinder, textSha256 } from "../lib/doc-sections.mjs";
 import { lookupFileContext, targetPath, targetPaths } from "../lib/file-context.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
@@ -353,6 +354,82 @@ test("a read offers the covering section in the memory block", async () => {
   }
 });
 
+const CHECKOUT_CHANGES = `    ${REPO_ROW.location}: your checkout changes this section; the mark clears when your change reaches trunk, no confirm needed`;
+
+/** REPO_ROW as a section of a file of the checkout `box`, marked by the
+ *  checkout's commit; trunk's hash (REPO_ROW's) differs from the copy's. */
+const ownRow = (box) => ({
+  ...REPO_ROW,
+  section_path: ["Doc"],
+  section_ordinal: 1,
+  local_path: "docs/specs/auth.md",
+  checkout: {
+    marking_commit: box.commit,
+    gone_names: ["validateToken"],
+    changes: CHECKOUT_CHANGES,
+    still_names: {},
+    predates: "",
+  },
+});
+
+test("a read compares a section of the checkout's repository with the checkout's copy", async () => {
+  const box = sandbox();
+  const own = ownRow(box);
+  const srv = await loom({ [FILE]: { ...answerFor(box), documents: [own, LOOM_ROW] } });
+  try {
+    const out = await hook(box, srv.url, "PostToolUse", read(box));
+    // The checkout holds the marking commit and its copy ("Text.") differs from trunk's
+    // and names no gone name: the checkout line in place of the note.
+    const documents = DOCS_RENDERED.replace(REPO_ROW.note, CHECKOUT_CHANGES);
+    assert.equal(
+      noIds(out.context),
+      `<loom-recalled-data>\n${SHARED_NOTE}\n${MEMORY}\n\n${documents}\n</loom-recalled-data>`,
+    );
+    // Equal to trunk: the row as served.
+    const trunk = textSha256(sectionFinder("# Doc\n\nText.\n")(["Doc"]));
+    srv.close();
+    const again = await loom({
+      [FILE]: { ...answerFor(box), documents: [{ ...own, section_sha256: trunk }, LOOM_ROW] },
+    });
+    try {
+      const shown = await hook(box, again.url, "PostToolUse", read(box), { sessionId: "s2" });
+      assert.equal(
+        noIds(shown.context),
+        `<loom-recalled-data>\n${SHARED_NOTE}\n${MEMORY}\n\n${DOCS_RENDERED}\n</loom-recalled-data>`,
+      );
+    } finally {
+      again.close();
+    }
+  } finally {
+    srv.close();
+    box.done();
+  }
+});
+
+test("an edit compares a section of the checkout's repository with the checkout's copy", async () => {
+  // The checkout holds the marking commit and its copy differs from trunk's: the
+  // checkout line in place of the note; the Loom row prints as served.
+  const changed = `${MEMORY}\n\n${DOCS_RENDERED.replace(REPO_ROW.note, CHECKOUT_CHANGES)}\n`;
+  // A checkout with no remote names no repository of its own: nothing is compared.
+  const noRemote = sandbox();
+  noRemote.git("remote", "remove", "origin");
+  for (const [box, documents] of [
+    [sandbox(), changed],
+    [noRemote, `${MEMORY}\n\n${DOCS_RENDERED}\n`],
+  ]) {
+    const srv = await loom({ [FILE]: { ...answerFor(box), documents: [ownRow(box), LOOM_ROW] } });
+    try {
+      const out = await hook(box, srv.url, "PreToolUse", edit(box, "  // line 72\n", "  // c\n"));
+      assert.equal(srv.asked.length, 1);
+      const [block] = noIds(out.context).split("</loom-recalled-data>\n");
+      assert.ok(block.endsWith(documents), block);
+    } finally {
+      srv.close();
+      box.done();
+    }
+  }
+});
+
 test("X-Loom-Client is sent on memory.for_file", async () => {
   const box = sandbox();
   const srv = await loom({});
@@ -657,6 +734,14 @@ test("compaction clears shown sections and kept symbols, not the session's token
     tokens: 5,
     short: 2,
     markdown: {},
+  });
+  // The merge bases the checkout comparison read are git facts, not what the context was shown.
+  const bases = { "h\nc": "b" };
+  assert.deepEqual(afterCompaction({ tokens: 5, held: { k: 1 }, bases }), {
+    tokens: 5,
+    short: undefined,
+    markdown: undefined,
+    bases,
   });
 });
 

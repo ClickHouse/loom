@@ -4558,6 +4558,11 @@ fn knowledge_get() {
         "knowledge.get:stale_sections"
     );
     assert_eq!(
+        encoded["derived_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:derived_from"
+    );
+    assert_eq!(
         encoded["as_recorded"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.get:as_recorded"
@@ -4834,6 +4839,11 @@ fn knowledge_bulk_add() {
         encoded["outcomes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:outcomes"
+    );
+    assert_eq!(
+        encoded["sources_linked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:sources_linked"
     );
 }
 #[test]

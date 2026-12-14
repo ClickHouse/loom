@@ -54,6 +54,12 @@ const CATALOGUE: Record<string, string> = {
   "ui.actor.agent": "{name} (agent)",
   "ui.actor.cli": "{name} (person, via CLI)",
   "ui.actor.cli_unattended": "{name} (person, via CLI, unattended)",
+  "ui.covering.empty_file":
+    "No document section covers this file. A section covers code through `paths:` frontmatter, a `<!-- loom:covers … -->` line or a backticked name.",
+  "ui.covering.reason.not_taken_up": "not taken up",
+  "ui.covering.reason.host_loaded": "loaded by the agent already",
+  "ui.covering.reason.glob_without_prefix": "glob without a folder",
+  "ui.covering.not_supported": "This server does not support Docs covering.",
 };
 
 describe("DOCS_TEXT", () => {
@@ -80,6 +86,7 @@ describe("docsText", () => {
       "Fix in acme/api: docs/a.md",
     );
     expect(docsText("ui.trust.possibly_stale")).toBe("Possibly stale ({n})");
+    expect(docsText("ui.covering.title_symbol", { name: "Invoice.total" })).toBe("Docs covering Invoice.total");
   });
 
   it("prints a commit at the length every surface prints", () => {

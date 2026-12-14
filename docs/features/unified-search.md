@@ -226,6 +226,10 @@ next fresh hits ([living documents](./living-documents.md#what-a-search-hit-says
   - [docs/billing.md] Billing To bill a card, call it with the amount in cents. (code_state=changed) (the code this section describes changed: `src.billing::charge` (body), anchored at 3f2a47067122, changed in 08764caab60c; check the code before relying on it; fix it with knowledge.upsert)
 ```
 
+A hit on a page built from other documents whose source changed ends its line with the same `stale_note`, naming the
+source as you may know of it, and carries the changed sources in `derived_from_changes`
+([built from](./living-documents.md#built-from)).
+
 The section then says once what its hits' code states compare (`code_note`): the repository as indexed, not your
 checkout, left out when the memory section said it already; and, when a repository document's section is marked, that
 a mark your branch already fixes clears at the merge. The knowledge section's structured result carries `code_note`,

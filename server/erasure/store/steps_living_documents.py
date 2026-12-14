@@ -1,12 +1,22 @@
 """Erasure statements of the tables Loom derives from a document's text: its parse
-record (`loom.document_parses`), its anchors (`loom.document_anchors`) and its stale
+record (`loom.document_parses`), its anchors (`loom.document_anchors`), its stale
 section marks (`loom.document_open_marks`, `loom.document_marks`,
-`loom.document_mark_events`). Each holds document text (section paths, declarations) and
-the identity of the writer.
+`loom.document_mark_events`) and the documents it was built from (`loom.document_links`
+and its reverse index, `loom.document_link_targets`). Each holds document text (section
+paths, declarations, addresses) and the identity of the writer.
+
+An edge declared outside the scope that names a document inside it is scrubbed first: a
+new version names nothing (no address, key, owner or hash), so the page keeps its edge
+and the links leg finds it gone. Every version that still names an erased document or
+was declared by one goes. The pages whose edges were scrubbed are returned, for the
+caller to have them observed.
 
 A namespace's rows go with it. A user's rows go by whole key: every version of a row
 shares its key, so deleting only the versions the user wrote would let FINAL serve an
-older version again, and a mark another writer closed would read open. The episodes of a
+older version again, and a mark another writer closed would read open. So does an edge
+whose newest version still names the user's document once the scrub ran (an ended one,
+which the scrub leaves): deleting only its versions naming the user would let an older
+live one, written while another writer owned the document, serve again. The episodes of a
 deleted open mark go with it. The documents a user's rows belonged to are returned, for
 the caller to have them parsed again. A repair after a completed erasure (`before`)
 deletes only the versions written before its census, of every writer, so FINAL serves a
@@ -20,7 +30,7 @@ written before its census.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -31,9 +41,9 @@ from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import delete_scoped, ns_list_predicate, run_lightweight_delete
-from server.erasure.store.predicates import NS_EQ, label_actors
+from server.erasure.store.predicates import NS_EQ, NS_IN, label_actors
 from server.erasure.store.steps_principals import NEW_VERSION, rewrite_live_rows
-from server.knowledge.domain.anchor_check import CURSOR_NS
+from server.knowledge.domain.anchor_check import CURSOR_NS, LINKS_CURSOR
 
 PARSES, ANCHORS = "loom.document_parses", "loom.document_anchors"
 OPEN_MARKS, MARKS, MARK_EVENTS = (
@@ -42,6 +52,8 @@ OPEN_MARKS, MARKS, MARK_EVENTS = (
     "loom.document_mark_events",
 )
 LIVING_TABLES = (PARSES, ANCHORS, OPEN_MARKS, MARKS, MARK_EVENTS)
+LINKS, LINK_TARGETS = "loom.document_links", "loom.document_link_targets"
+LINK_TABLES = (LINKS, LINK_TARGETS)
 # a namespace's anchor rules: configuration with its setters' names, no document text
 RULES = "loom.document_rules"
 # each keyed table's ORDER BY after `org`; the events are rows of their own, not versions
@@ -57,10 +69,35 @@ SORT_KEYS: dict[str, tuple[str, ...]] = {
     ),
     OPEN_MARKS: ("namespace", "source_uri", "section_key", "cause"),
     MARKS: ("namespace", "source_uri", "cause", "mark_id"),
+    LINKS: ("namespace", "source_uri", "kind", "edge_id"),
+    LINK_TARGETS: (
+        "target_namespace",
+        "target_key",
+        "kind",
+        "namespace",
+        "source_uri",
+        "edge_id",
+    ),
 }
 _INDEX_STATE = "loom.code_index_state"
 # merged into a repository's documents options: their setter's name and client blank
 _SETTER_UNSET = json.dumps({"auto_anchors_set_by": "", "auto_anchors_channel": ""})
+# an edge's key, typed: `kind` is an enum and `edge_id` a UUID
+_EDGE_KEY = "Tuple(String, String, Enum8('derived_from' = 1, 'replaces' = 2), UUID)"
+_EDGE_KEY_IN = f"(namespace, source_uri, kind, edge_id) IN {{keys:Array({_EDGE_KEY})}}"
+# a link table's rows in a namespace's scope: the edges its documents declare and every
+# version naming one of them
+_LINKS_NS = "(namespace = {ns:String} OR target_namespace = {ns:String})"
+_TARGET_NS_IN = "target_namespace IN {ns:Array(String)}"
+_TARGET_USER = "lowerUTF8(target_user_id) IN {uids:Array(String)}"
+# what a scrubbed edge names: nothing; its state stays for the links leg to read
+_SCRUBBED = (
+    "'' AS target_namespace, '' AS target_uri, toUInt64(0) AS target_key,"
+    " '' AS target_user_id, '' AS target_sha256, 'process:erasure' AS actor,"
+    f" now64(3) AS checked_at, {NEW_VERSION} AS version"
+)
+_COUNTED = (*LIVING_TABLES, *LINK_TABLES)  # what a repair after a completed erasure counts
+_PURGED = (PARSES, ANCHORS, OPEN_MARKS, *LINK_TABLES)  # the tables the tombstone purge pages
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
 # the token gave it
 _USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
@@ -73,27 +110,64 @@ def _before(table: str) -> str:
     return _EVENT_BEFORE if table == MARK_EVENTS else _BEFORE
 
 
+async def scrub_link_targets(
+    ch: _CHClient,
+    org: str,
+    targets: str,
+    declared: str,
+    params: dict[str, Any],
+    *,
+    before: datetime | None,
+) -> set[tuple[str, str]]:
+    """S9: each live derived_from edge that names a document in the scope (`targets`, a
+    predicate both link tables take) and is not declared in it (`declared`) gets a
+    version that names nothing; with `before`, only an edge last written before that
+    time. The pages whose edges were scrubbed."""
+    cut = f" AND {_BEFORE}" if before is not None else ""
+    where = (
+        "org = {org:String} AND kind = 'derived_from' AND tombstoned_at IS NULL"
+        f" AND {targets} AND NOT ({declared}){cut}"
+        " AND (org, namespace, source_uri, kind, edge_id) IN ("
+        f"SELECT org, namespace, source_uri, kind, edge_id FROM {LINK_TARGETS}"
+        f" WHERE org = {{org:String}} AND {targets})"
+    )
+    params = {**params, "org": org}
+    with sequential_reads():
+        pages = await ch.query_all(
+            f"SELECT DISTINCT namespace, source_uri FROM {LINKS} FINAL WHERE {where}", params
+        )
+    if pages:
+        await rewrite_live_rows(LINKS, where, _SCRUBBED, params, ch)
+    return {(str(r["namespace"]), str(r["source_uri"])) for r in pages}
+
+
 async def delete_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     before: datetime | None = None,
     ch: _CHClient | None = None,
-) -> int:
+) -> tuple[int, set[tuple[str, str]]]:
     """Delete every row of the namespace (or namespaces), or with `before` only the rows
     written before that time: a key written since keeps its newer versions, which FINAL
-    still serves. The rows deleted. The anchor worker's cursors naming one of its documents
-    are rewritten."""
+    still serves. The edges other namespaces' pages hold to its documents are scrubbed
+    first. The rows deleted and the pages scrubbed. The anchor worker's cursors naming one
+    of its documents are rewritten."""
+    ch = ch or _default_client()
+    namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
     params: dict[str, Any] = {"ns": namespace}
     if before is not None:
         params["cut"] = before
+    scrubbed = await scrub_link_targets(
+        ch, org, _TARGET_NS_IN, NS_IN, {**params, "ns": namespaces}, before=before
+    )
     n = 0
-    for table in (*LIVING_TABLES, RULES):
-        where = NS_EQ if before is None else f"{NS_EQ} AND {_before(table)}"
+    for table in (*LIVING_TABLES, *LINK_TABLES, RULES):
+        scope = _LINKS_NS if table in LINK_TABLES else NS_EQ
+        where = scope if before is None else f"{scope} AND {_before(table)}"
         n += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
-    namespaces = {namespace} if isinstance(namespace, str) else set(namespace)
-    await scrub_anchor_cursors(org, namespaces, set(), ch=ch)
-    return n
+    await scrub_anchor_cursors(org, set(namespaces), set(), ch=ch)
+    return n, scrubbed
 
 
 def _keys_where(table: str) -> str:
@@ -119,11 +193,12 @@ async def delete_by_user(
 ) -> tuple[int, set[tuple[str, str]]]:
     """Delete every key that holds a row of the user (`spellings`: every spelling of its
     user id, lower-cased), whole, with the episodes of the open marks deleted and the
-    user's mark events; with `before`, only the versions (and events) written before that
-    time. The rows deleted and the (namespace, source_uri) of every document whose rows
-    went. The anchor worker's cursors naming those documents are rewritten, and the
-    rules and repository options that name the user as a setter (with `before`, those
-    written before that time)."""
+    user's mark events, and the links to the user's documents (`_delete_user_links`);
+    with `before`, only the versions (and events) written before that time. The rows
+    deleted and the (namespace, source_uri) of every document whose rows went or whose
+    edges were scrubbed. The anchor worker's cursors naming a document whose rows went
+    are rewritten, and the rules and repository options that name the user as a setter
+    (with `before`, those written before that time)."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "uids": list(spellings)}
     keyed: dict[str, Any] = {"org": org}
@@ -148,10 +223,49 @@ async def delete_by_user(
     n += await _delete_rows(ch, MARK_EVENTS, user + cut(MARK_EVENTS), params)
     touched |= {_document(OPEN_MARKS, k) for k in open_keys}
     touched |= {_document(MARKS, k) for k in episodes}
-    await scrub_anchor_cursors(org, set(), touched, ch=ch)
+    links, declared, scrubbed, targets = await _delete_user_links(ch, org, params, keyed, before)
+    n += links
+    touched |= declared
+    await scrub_anchor_cursors(org, set(), touched, targets=targets, ch=ch)
     await scrub_rules(org, spellings, before=before, ch=ch)
     await scrub_repository_setters(org, spellings, before=before, ch=ch)
-    return n, touched
+    return n, touched | scrubbed
+
+
+async def _delete_user_links(
+    ch: _CHClient,
+    org: str,
+    params: dict[str, Any],
+    keyed: dict[str, Any],
+    before: datetime | None,
+) -> tuple[int, set[tuple[str, str]], set[tuple[str, str]], set[tuple[str, int]]]:
+    """The user's rows of both link tables: the edges other writers' pages hold to the
+    user's documents are scrubbed, then every edge the user wrote a version of, or whose
+    newest version still names one of the user's documents, goes whole (so no older
+    version serves again), and every version still naming one of the user's documents
+    goes. The rows deleted, the pages whose edges went, the pages scrubbed and the user's
+    documents' target keys (a hash of their address, which a purge cursor may hold)."""
+    scrubbed = await scrub_link_targets(ch, org, _TARGET_USER, _USER_IN, params, before=before)
+    cut = f" AND {_BEFORE}" if before is not None else ""
+    with sequential_reads():
+        named = await query_all_sliced(
+            ch,
+            f"SELECT DISTINCT target_namespace, target_key FROM {LINK_TARGETS}"
+            f" WHERE org = {{org:String}} AND {_TARGET_USER}{cut}",
+            params,
+            "uids",
+        )
+    targets = {(str(r["target_namespace"]), int(r["target_key"])) for r in named}
+    wrote = await _user_keys(ch, LINKS, f"org = {{org:String}} AND {_USER_IN}{cut}", params)
+    still = f"org = {{org:String}} AND {_TARGET_USER}{cut}"
+    keys = sorted({*wrote, *await _user_keys(ch, LINKS, still, params, final=True)})
+    n = 0
+    where = f"org = {{org:String}} AND {_EDGE_KEY_IN}{cut}"
+    for table in LINK_TABLES:
+        for part in chunks(keys):
+            n += await _delete_rows(ch, table, where, keyed | {"keys": part})
+        n += await _delete_rows(ch, table, f"org = {{org:String}} AND {_TARGET_USER}{cut}", params)
+    return n, {_document(LINKS, k) for k in keys}, scrubbed, targets
 
 
 def _written_before(before: datetime | None, params: dict[str, Any]) -> str:
@@ -231,12 +345,15 @@ def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:
 
 
 async def _user_keys(
-    ch: _CHClient, table: str, where: str, params: dict[str, Any]
+    ch: _CHClient, table: str, where: str, params: dict[str, Any], *, final: bool = False
 ) -> list[tuple[str, ...]]:
+    """The keys of `table` with a version matching `where`; with `final`, whose newest
+    version matches it."""
     cols = SORT_KEYS[table]
+    source = f"{table} FINAL" if final else table
     with sequential_reads():
         found = await query_all_sliced(
-            ch, f"SELECT DISTINCT {', '.join(cols)} FROM {table} WHERE {where}", params, "uids"
+            ch, f"SELECT DISTINCT {', '.join(cols)} FROM {source} WHERE {where}", params, "uids"
         )
     return [tuple(str(r[c]) for c in cols) for r in found]
 
@@ -278,26 +395,32 @@ async def scrub_anchor_cursors(
     namespaces: set[str],
     documents: set[tuple[str, str]],
     *,
+    targets: Collection[tuple[str, int]] = (),
     ch: _CHClient | None = None,
 ) -> None:
     """Rewrite the anchor worker's cursors of `org` that name a document of `namespaces`
-    or one of `documents`, and delete every older version of them: one not yet merged
-    away may name it while the current one does not. A focus item left with no
-    document, and a tombstone purge cursor that names one, go whole."""
+    or one of `documents`, or a target key of `targets` ((namespace, key), the hash of an
+    erased document's address), and delete every older version of them: one not yet
+    merged away may name it while the current one does not. A focus item left with no
+    document, and a tombstone purge cursor that names one, go whole; the links leg's
+    cursor starts the org over."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         f"SELECT state_key, state_value, version FROM {_INDEX_STATE} FINAL"
         " WHERE org = '' AND namespace = {ns:String} AND state_value != ''"
         " AND (state_key = {rec:String} OR startsWith(state_key, {seen:String})"
         " OR startsWith(state_key, {retry:String}) OR startsWith(state_key, {focus:String})"
-        " OR state_key IN {purge:Array(String)})",
+        " OR state_key IN {purge:Array(String)} OR (state_key = {links:String}"
+        " AND JSONExtractString(state_value, 'org') = {org:String}))",
         {
             "ns": CURSOR_NS,
             "rec": f"reconcile/{org}",
             "seen": f"seen/{org}/",
             "retry": f"retry/{org}/",
             "focus": f"focus/{org}/",
-            "purge": [f"purge/{table}/{org}" for table in (PARSES, ANCHORS, OPEN_MARKS)],
+            "purge": [f"purge/{table}/{org}" for table in _PURGED],
+            "links": LINKS_CURSOR,
+            "org": org,
         },
     )
 
@@ -306,7 +429,7 @@ async def scrub_anchor_cursors(
 
     for r in rows:
         key, version = str(r["state_key"]), int(r["version"])
-        value = _cursor_scrubbed(key, json.loads(str(r["state_value"])), erased)
+        value = _cursor_scrubbed(key, json.loads(str(r["state_value"])), erased, targets)
         if value is None:
             continue
         version += 1  # past the current one; a cursor scrubbed to '' goes whole
@@ -332,10 +455,15 @@ async def scrub_anchor_cursors(
         )
 
 
-def _cursor_scrubbed(key: str, data: Any, erased: Callable[[str, str], bool]) -> str | None:
-    """The cursor's value without the erased documents, '' for a focus item left empty,
-    the focus item of an erased namespace or a purge cursor that names one, None when it
-    names none of them."""
+def _cursor_scrubbed(
+    key: str,
+    data: Any,
+    erased: Callable[[str, str], bool],
+    targets: Collection[tuple[str, int]] = (),
+) -> str | None:
+    """The cursor's value without the erased documents (and target keys of `targets`),
+    '' for a focus item left empty, the focus item of an erased namespace or a purge
+    cursor that names one, None when it names none of them."""
     if not isinstance(data, dict):
         return None
     if key.startswith("focus/") and erased(str(data.get("namespace") or ""), ""):
@@ -346,7 +474,10 @@ def _cursor_scrubbed(key: str, data: Any, erased: Callable[[str, str], bool]) ->
         if not isinstance(at, list) or len(at) != len(named):
             return None
         doc = (at[named.index("namespace")], at[named.index("source_uri")])
-        return "" if erased(*doc) else None
+        if "target_key" not in named:
+            return "" if erased(*doc) else None
+        target = (at[named.index("target_namespace")], at[named.index("target_key")])
+        return "" if erased(*doc) or erased(target[0], "") or target in targets else None
     if key.startswith(("retry/", "focus/")) and isinstance(data.get("docs"), list):
         kept = [d for d in data["docs"] if not erased(d[0], d[1])]
         if len(kept) == len(data["docs"]):
@@ -361,6 +492,8 @@ def _cursor_scrubbed(key: str, data: Any, erased: Callable[[str, str], bool]) ->
         return json.dumps({**data, "after": [after[0], after[1], after[2], "", ""]})
     if key.startswith(("reconcile/", "focus/")) and len(after) == 2 and erased(*after):
         return json.dumps({**data, "after": [after[0], ""]})
+    if key == LINKS_CURSOR and len(after) == 4 and erased(after[0], after[1]):
+        return json.dumps({**data, "after": None})  # an edge id has no empty value
     return None
 
 
@@ -376,14 +509,18 @@ async def count_before(
     """The rows in a completed erasure's scope written before its census
     (`verified_at`): a namespace's, or a user's under any of `spellings`."""
     if scope_type == "namespace":
-        where = ns_list_predicate(NS_EQ) if not isinstance(scope, str) else NS_EQ
+        scopes = {t: _LINKS_NS if t in LINK_TABLES else NS_EQ for t in _COUNTED}
+        if not isinstance(scope, str):
+            scopes = {t: ns_list_predicate(w) for t, w in scopes.items()}
         params: dict[str, Any] = {"ns": scope if isinstance(scope, str) else list(scope)}
     else:
-        where, params = _USER_IN, {"uids": list(spellings)}
+        links_user = f"({_USER_IN} OR {_TARGET_USER})"
+        scopes = {t: links_user if t in LINK_TABLES else _USER_IN for t in _COUNTED}
+        params = {"uids": list(spellings)}
     params |= {"org": org, "cut": verified_at}
     n = 0
     with _count_deadline(scope_type):
-        for table in LIVING_TABLES:
+        for table, where in scopes.items():
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table}"
                 f" WHERE org = {{org:String}} AND {where} AND {_before(table)}",
