@@ -1,8 +1,9 @@
 // Upstream notes: the Review queue's Upstream changes tab, the memory drawer's Upstream
 // changes section and the counts of what rests on a memory. The types mirror
 // `server/memory/api/models_upstream.py`, `models_graph.py` (memory.link) and
-// `server/identity/api/models_worklist.py`. Imported by path: only the pages that list or
-// settle upstream changes load it.
+// `server/identity/api/models_worklist.py`. Kept out of `api.ts`: the tab, the drawer and
+// the counts of `lib/upstream.ts` import it by path, and the sidebar's probe reads
+// `api/upstreamProbe.ts` instead.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 

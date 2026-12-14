@@ -7,6 +7,8 @@ import { formatValue } from "../lib/format";
 import {
   goneSuccessor,
   lastTextLabel,
+  NO_TEXT_THEN,
+  nowTextLabel,
   READING,
   replacedWith,
   restedOn,
@@ -21,11 +23,13 @@ type Read =
   | { state: "loading" }
   | { state: "failed"; message: string }
   | { state: "read"; then: string; now: string | null };
+type Upstream = { org: string; namespace: string; agent: string; user_id: string; session_id: string };
 
 /**
  * What changed under the rows that rest on an upstream, per change: a revised upstream's two
- * versions, labelled by date and writer; a replaced one's text against what replaced it; a
- * retired one's last text and who retired it. An expiry has no Compare: its text did not change.
+ * versions, labelled by date and writer, or its text now when its key held no live row while
+ * the rows rested on it; a replaced one's text against what replaced it; a retired one's last
+ * text and who retired it. An expiry has no Compare: its text did not change.
  */
 export function UpstreamCompare({
   change: c,
@@ -51,7 +55,46 @@ export function UpstreamCompare({
       />
     );
   }
+  if (c.change === "revised" && !c.version_then) return <NewTextCompare change={c} upstream={upstream} />;
   return <ReplacedCompare change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
+}
+
+/** A revised upstream with no version the rows stood behind: its key held no live row then,
+ *  so this says so, then shows the text now. */
+function NewTextCompare({ change: c, upstream }: { change: UpstreamChange; upstream: Upstream }) {
+  const [read, setRead] = useState<
+    { state: "loading" } | { state: "failed"; message: string } | { state: "read"; text: string }
+  >({ state: "loading" });
+  const { org, namespace, agent, user_id, session_id } = upstream;
+  useEffect(() => {
+    let live = true;
+    setRead({ state: "loading" });
+    getMemory({ org, namespace, agent, user_id, session_id }, c.key, c.version_now ? { version: c.version_now } : {})
+      .then((now) => {
+        if (live) setRead({ state: "read", text: now.found ? formatValue(now.value) : "" });
+      })
+      .catch((err: unknown) => {
+        if (live) setRead({ state: "failed", message: errorLine(err, { read: true }) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [org, namespace, agent, user_id, session_id, c.key, c.version_now]);
+
+  if (read.state === "loading")
+    return (
+      <p role="status" className="text-sm text-text-muted">
+        {READING}
+      </p>
+    );
+  if (read.state === "failed") return <Alert role="alert" state="danger" size="small" text={read.message} />;
+  return (
+    <div className="space-y-2 rounded-md bg-surface-2 p-2">
+      <p className="m-0 text-sm">{NO_TEXT_THEN}</p>
+      <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{nowTextLabel(c)}</p>
+      <pre className="whitespace-pre-wrap break-words text-sm">{read.text}</pre>
+    </div>
+  );
 }
 
 /** The text the rows stood behind, and what replaced it when that is live and readable. */
@@ -61,7 +104,7 @@ function ReplacedCompare({
   onOpenSuccessor,
 }: {
   change: UpstreamChange;
-  upstream: { org: string; namespace: string; agent: string; user_id: string; session_id: string };
+  upstream: Upstream;
   onOpenSuccessor: () => void;
 }) {
   const [read, setRead] = useState<Read>({ state: "loading" });

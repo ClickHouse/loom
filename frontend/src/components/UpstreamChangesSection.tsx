@@ -4,7 +4,7 @@ import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Title } from "@clickhouse/click-ui/Title";
 import { Link } from "@clickhouse/click-ui/Link";
 import { getMemoryById, type MemoryDetail } from "../api";
-import { linkEdge, type RowRef, type UpstreamChange } from "../api/upstream";
+import { linkEdge, type LinkResult, type RowRef, type UpstreamChange } from "../api/upstream";
 import * as U from "../lib/upstream";
 import { confirmAction } from "./ConfirmDialog";
 import { toast } from "./Toast";
@@ -67,7 +67,8 @@ export function useRepoints(memoryId: string | undefined, changes: UpstreamChang
 }
 
 /** Re-point each ticked edge of the row at `fromKey` before a whole-row settle. The keys it
- *  rests on now, or null when one was refused (toasted): the settle then writes nothing. */
+ *  rests on now, or null when one was refused: the toast names the refusal and the edges
+ *  that moved anyway, and the settle then writes nothing. */
 export async function repointFirst(scope: Scope, fromKey: string, ticked: UpstreamChange[]): Promise<string[] | null> {
   if (ticked.length === 0) return [];
   const outcomes = await U.runSettles(
@@ -75,12 +76,67 @@ export async function repointFirst(scope: Scope, fromKey: string, ticked: Upstre
     (call) => linkEdge(scope.org, call),
     () => {},
   );
-  for (const o of outcomes)
-    if ("error" in o) {
-      toast(U.refusalLine(o.error, o.call.to_key), "error");
-      return null;
+  const moved = outcomes.flatMap((o) => ("result" in o && o.result.repointed_to ? [o.result.repointed_to] : []));
+  const refused = outcomes.find((o) => "error" in o);
+  if (refused && "error" in refused) {
+    toast(U.refusedAfter(moved, U.refusalLine(refused.error, refused.call.to_key)), "error");
+    return null;
+  }
+  return moved;
+}
+
+/** What a re-point answered beyond the settle (`repointLine`, `behindLine`) for the edge
+ *  from `from`, and the other rows that replaced the upstream (`kept_old_edge`). */
+export type Notice = { from: string; line: string; also: string[]; change: UpstreamChange };
+
+/** The other rows that replaced an upstream, from a re-point's answer. */
+export const otherSuccessors = (r: LinkResult) =>
+  r.kept_old_edge?.reason === "other_successors" ? r.kept_old_edge.other_successors : [];
+
+/** A re-point's notice: its words (`children`), then one Rest on X too for each other row
+ *  that replaced the upstream, which sends the same re-point to that row. */
+export function RepointNotice({
+  scope,
+  notice,
+  linkReason,
+  children,
+}: {
+  scope: Scope;
+  notice: Notice;
+  linkReason: string | null;
+  children: ReactNode;
+}) {
+  // The rows rested on from this notice; a new notice starts with none.
+  const [rested, setRested] = useState<{ notice: Notice | null; keys: string[] }>({ notice: null, keys: [] });
+  const done = rested.notice === notice ? rested.keys : [];
+  const also = notice.also.filter((s) => !done.includes(s));
+  const [busy, setBusy] = useState(false);
+  const restOnToo = async (to: string) => {
+    if (busy || linkReason) return;
+    setBusy(true);
+    try {
+      const r = await linkEdge(scope.org, U.alsoRestOnCall(notice.change, to, notice.from, scope.namespace));
+      U.rememberSettled(r.notes_settled, { namespace: scope.namespace, fromKey: notice.from });
+      setRested((prev) => ({ notice, keys: [...(prev.notice === notice ? prev.keys : []), to] }));
+      toast(U.nowRestsOn([to]), "ok");
+    } catch (e) {
+      toast(U.refusalLine(e, notice.change.key), "error");
+    } finally {
+      setBusy(false);
     }
-  return outcomes.flatMap((o) => ("result" in o && o.result.repointed_to ? [o.result.repointed_to] : []));
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
+      <span>{children}</span>
+      {also.map((to) => (
+        <Unavailable key={to} reason={linkReason} tip={to}>
+          <Button type="secondary" htmlType="button" disabled={busy} onClick={() => void restOnToo(to)}>
+            {U.restOnToo(to)}
+          </Button>
+        </Unavailable>
+      ))}
+    </div>
+  );
 }
 
 /**
@@ -113,13 +169,16 @@ export function UpstreamChangesSection({
 }) {
   const [busy, setBusy] = useState(false);
   const [comparing, setComparing] = useState<string | null>(null);
-  if (!unknown && changes.length === 0) return null;
+  // A re-point that left other rows replacing the upstream: kept after the line it settled
+  // leaves, so each can be rested on too.
+  const [notice, setNotice] = useState<Notice | null>(null);
+  if (!unknown && changes.length === 0 && !notice) return null;
 
   const settle = async (kind: U.SettleKind, c: UpstreamChange) => {
     if (busy || linkReason) return;
     const others = c.also_settles_other_writers;
     if (kind === "remove" || others > 0) {
-      const ok = await confirmAction({ ...U.confirmOf(kind, c, 1, others), danger: kind === "remove" });
+      const ok = await confirmAction({ ...U.confirmOf(kind, c, 1, U.rowReach(others)), danger: kind === "remove" });
       if (!ok) return;
     }
     setBusy(true);
@@ -133,26 +192,10 @@ export function UpstreamChangesSection({
         ],
         where,
       );
-      const also = r.kept_old_edge?.reason === "other_successors" ? r.kept_old_edge.other_successors : [];
-      const to = also[0];
-      toast(U.behindLine(r, c.key) ?? U.repointLine(r, c.key) ?? U.resultLine(kind, 1, 0), "ok", {
-        ...(to
-          ? {
-              action: {
-                label: U.restOnToo(to),
-                run: () =>
-                  void linkEdge(scope.org, {
-                    namespace: scope.namespace,
-                    from_key: memoryKey,
-                    to_key: to,
-                    relation: c.relation,
-                  })
-                    .then(() => toast(U.nowRestsOn([to]), "ok"))
-                    .catch((e: unknown) => toast(U.refusalLine(e, to), "error")),
-              },
-            }
-          : {}),
-      });
+      const line = U.behindLine(r, c.key) ?? U.repointLine(r, c.key);
+      const also = otherSuccessors(r);
+      toast(line ?? U.resultLine(kind, 1, 0), "ok");
+      setNotice(line && also.length ? { from: memoryKey, line, also, change: c } : null);
     } catch (e) {
       toast(U.refusalLine(e, c.key), "error");
     } finally {
@@ -183,7 +226,8 @@ export function UpstreamChangesSection({
               const id = JSON.stringify([c.key, c.relation, c.changed_at, c.memory_id]);
               return (
                 <li key={id} className="space-y-2">
-                  <p className="m-0 text-sm break-all">
+                  {/* Rests on… focuses the line of a flagged key it already rests on. */}
+                  <p tabIndex={-1} data-upstream-line={c.key} className="m-0 text-sm break-all">
                     {c.key}
                     {U.changePhrase(c)}
                     {c.successor && c.change !== "revised" && (
@@ -260,8 +304,17 @@ export function UpstreamChangesSection({
               );
             })}
           </ul>
-          {repointBoxes}
-          <div className="flex flex-wrap items-center gap-2">{stillTrue}</div>
+          {notice && (
+            <RepointNotice scope={scope} notice={notice} linkReason={linkReason}>
+              {notice.line}
+            </RepointNotice>
+          )}
+          {changes.length > 0 && (
+            <>
+              {repointBoxes}
+              <div className="flex flex-wrap items-center gap-2">{stillTrue}</div>
+            </>
+          )}
         </>
       )}
     </section>

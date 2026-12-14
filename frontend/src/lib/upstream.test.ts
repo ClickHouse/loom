@@ -76,7 +76,8 @@ describe("upstream words", () => {
     expect(U.firstLine(1, 1, false)).toBe("1 of 1 changed upstream, newest change first");
     expect(U.firstLine(3, 12, true)).toBe("3 of at least 12 changed upstreams, newest change first");
     expect(U.oneUpstreamLine(100, 993, false)).toBe(": 100 of 993 memories");
-    expect(U.showOnly(100, 993)).toBe("Show only this upstream (100 of 993)");
+    expect(U.showOnly(100, 993, false)).toBe("Show only this upstream (100 of 993)");
+    expect(U.showOnly(100, 993, true)).toBe("Show only this upstream (100 of at least 993)");
   });
 
   it("labels a version step by date and writer, with the time when two steps share both", () => {
@@ -109,20 +110,24 @@ describe("upstream words", () => {
   });
 
   it("asks what changed before a settle over several rows", () => {
-    expect(U.confirmOf("still", change(), 3, 2).message).toBe(
+    expect(U.confirmOf("still", change(), 3, { rows: 5, others: 2 }).message).toBe(
       "assumption/pg changed from the text of 3 Dec by alice to the text of 12 Dec by bob. Do these 3 memories still hold? This settles the note on every row at these keys: 5 rows, 2 of them written by others. Their text is not marked verified.",
     );
     const replaced = change({ change: "superseded", successor });
-    expect(U.confirmOf("repoint", replaced, 3, 0).message).toBe(
+    expect(U.confirmOf("repoint", replaced, 3, { rows: 3, others: 0 }).message).toBe(
       "assumption/pg was replaced by assumption/pg2 on 12 Dec. Do these 3 memories still hold? All 3 rows at these keys, 0 of them written by others, will rest on assumption/pg2 from now on, and their notes are settled. Their text is not marked verified.",
     );
-    expect(U.confirmOf("keep", replaced, 1, 0).message).toContain(
+    expect(U.confirmOf("keep", replaced, 1, U.rowReach(0)).message).toContain(
       "assumption/pg will not change again, so these memories stop being watched for it.",
     );
-    expect(U.confirmOf("still", change({ change: "expired", changed_by: null }), 2, 0).message).toBe(
+    expect(
+      U.confirmOf("still", change({ change: "expired", changed_by: null }), 2, { rows: 2, others: 0 }).message,
+    ).toBe(
       "assumption/pg stopped being valid on 12 Dec. Do these 2 memories still hold? If it is written again, they will be flagged. This settles the note on every row at these keys: 2 rows, 0 of them written by others. Their text is not marked verified.",
     );
-    expect(U.confirmOf("remove", change({ change: "retired" }), 1, 1).title).toBe("No longer rests on assumption/pg?");
+    expect(U.confirmOf("remove", change({ change: "retired" }), 1, U.rowReach(1)).title).toBe(
+      "No longer rests on assumption/pg?",
+    );
   });
 
   it("reports a run and each refusal", () => {
@@ -173,6 +178,16 @@ describe("upstream words", () => {
     expect(U.editLine([change()])).toBe(
       "This memory rests on assumption/pg (revised 12 Dec). Saving a change settles that note too.",
     );
+    // Opened from the tab's group for one upstream, it names the others.
+    const other = change({ key: "assumption/cache", changed_at: "2026-12-03 10:00:00" });
+    expect(U.editLine([change(), other], "assumption/pg")).toBe(
+      "This memory also rests on assumption/cache (revised 3 Dec). Saving a change settles that too.",
+    );
+    expect(U.editLine([change()], "assumption/pg")).toBe(U.editLine([change()]));
+    // One upstream per edge: two changed rows at one key count once, the unserved ones too.
+    expect(U.changedUpstreams([change(), change({ memory_id: "u-3" }), other], 5)).toBe(7);
+    expect(U.refusedAfter(["u2"], U.GONE_LINK)).toBe(`Now rests on u2; ${U.GONE_LINK}`);
+    expect(U.refusedAfter([], U.GONE_LINK)).toBe(U.GONE_LINK);
     expect(U.repointBox("u2", "u", 2)).toBe(
       "Rest on u2 instead of u (also settles 2 rows of other writers at this key)",
     );
@@ -282,13 +297,31 @@ describe("the bulk runner", () => {
     expect(groups.map((g) => g.key)).toEqual(["assumption/pg", "assumption/cache"]);
     expect(groups[0].head.ref).toBe("m2");
     expect(groups[0].steps.map((s) => s.versionThen)).toEqual(["100", "150"]);
-    expect(
-      U.othersAt([
-        { from: "a", others: 2 },
-        { from: "a", others: 2 },
-        { from: "b", others: 1 },
-      ]),
-    ).toBe(3);
+  });
+
+  it("counts each row a settle reaches once, the other writers' rows the list carries included", () => {
+    // My row A and another writer's row B at one key, both listed: 2 rows, 1 by others.
+    const mine = entry("m1", { also_settles_other_writers: 1 }, "decisions/db");
+    const theirs = entry("m2", { also_settles_other_writers: 0 }, "decisions/db");
+    expect(U.reachOf([mine, theirs])).toEqual({ rows: 2, others: 1 });
+    // Only my row listed: the other writer's row is counted from it.
+    expect(U.reachOf([mine])).toEqual({ rows: 2, others: 1 });
+    // A row listed twice (by two relations) is one row; another key adds its own.
+    const again = entry("m1", { relation: "derived_from", also_settles_other_writers: 1 }, "decisions/db");
+    const cache = entry("m3", { also_settles_other_writers: 2 }, "decisions/cache");
+    expect(U.reachOf([mine, again, cache])).toEqual({ rows: 5, others: 3 });
+  });
+
+  it("rests on another row that replaced the upstream with the same re-point, to that row", () => {
+    const replaced = change({ change: "superseded", successor });
+    expect(U.alsoRestOnCall(replaced, "assumption/pg3", "decisions/db", "ns")).toEqual({
+      namespace: "ns",
+      from_key: "decisions/db",
+      to_key: "assumption/pg",
+      relation: "depends_on",
+      reaffirm: true,
+      successor_key: "assumption/pg3",
+    });
   });
 });
 
@@ -314,6 +347,24 @@ describe("counting what rests on a memory", () => {
     expect(U.restingNow({ org: "o", namespace: "many" }, ["k1", "k2"])).toEqual({ n: 4, atLeast: false });
     countDependents.mockResolvedValue(0);
     expect(await U.countRestingOn({ org: "o", namespace: "zero" }, ["z"])).toBeNull();
+  });
+
+  it("keeps at most 4 counts out across every caller of the page", async () => {
+    knownUpstreamEdges.mockReturnValue(true);
+    let inFlight = 0;
+    let most = 0;
+    countDependents.mockImplementation(async () => {
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      await new Promise((r) => setTimeout(r, 1));
+      inFlight -= 1;
+      return 1;
+    });
+    // A Conflicts page: each side counts its one key on its own.
+    const sides = Array.from({ length: 100 }, (_, i) => U.countRestingOn({ org: "o", namespace: "sides" }, [`s${i}`]));
+    expect(await Promise.all(sides)).toEqual(Array.from({ length: 100 }, () => ({ n: 1, atLeast: false })));
+    expect(countDependents).toHaveBeenCalledTimes(100);
+    expect(most).toBe(4);
   });
 
   it("counts what it could read when a read fails, as at least", async () => {

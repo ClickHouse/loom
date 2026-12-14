@@ -4,6 +4,7 @@ import { cleanup, render, screen } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { linkEdge, type UpstreamChange } from "../api/upstream";
+import { ApiError } from "../lib/errors";
 import { confirmAction } from "./ConfirmDialog";
 import { toast } from "./Toast";
 import * as U from "../lib/upstream";
@@ -98,8 +99,72 @@ describe("the drawer's Upstream changes section", () => {
     await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x2 instead of assumption/x" }));
     expect(confirmAction).not.toHaveBeenCalled();
     expect(linkEdge).toHaveBeenCalledWith("acme", expect.objectContaining({ successor_key: "assumption/x2" }));
-    expect(toast).toHaveBeenCalledWith("Now rests on assumption/x2.", "ok", {});
+    expect(toast).toHaveBeenCalledWith("Now rests on assumption/x2.", "ok");
     expect(onSettled).toHaveBeenCalled();
+  });
+
+  it("offers Rest on X too for each other row that replaced the upstream, after its line leaves", async () => {
+    vi.mocked(linkEdge)
+      .mockResolvedValueOnce({
+        linked: true,
+        from_key: "decisions/db",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        repointed_to: "assumption/x2",
+        kept_old_edge: { reason: "other_successors", other_successors: ["assumption/x3", "assumption/x4"] },
+        notes_settled: [],
+      })
+      .mockRejectedValueOnce(new ApiError({ status: 409, detail: { reason: "no_successor" } }))
+      .mockResolvedValueOnce({
+        linked: true,
+        from_key: "decisions/db",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        repointed_to: "assumption/x4",
+        notes_settled: [],
+      });
+    const { rerender } = section();
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x2 instead of assumption/x" }));
+    // The drawer reads the row again, which no longer lists the settled change.
+    rerender(
+      <UpstreamChangesSection
+        scope={{ org: "acme", namespace: "team" }}
+        memoryKey="decisions/db"
+        row={{ memory_id: "r-1", agent: "a", user_id: "-", session_id: "-" }}
+        changes={[]}
+        unknown={false}
+        linkReason={null}
+        repointBoxes={null}
+        stillTrue={null}
+        onOpen={onOpen}
+        onSettled={onSettled}
+      />,
+    );
+    expect(
+      screen.getByText("Now rests on assumption/x2. assumption/x was also replaced by assumption/x3, assumption/x4."),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x3 too" }));
+    expect(vi.mocked(linkEdge).mock.calls[1]).toEqual([
+      "acme",
+      {
+        namespace: "team",
+        from_key: "decisions/db",
+        to_key: "assumption/x",
+        relation: "depends_on",
+        reaffirm: true,
+        successor_key: "assumption/x3",
+      },
+    ]);
+    expect(toast).toHaveBeenLastCalledWith(
+      "What replaced assumption/x changed since this page loaded: nothing live replaces it now.",
+      "error",
+    );
+    // A refused one stays offered; one that answers leaves.
+    expect(screen.getByRole("button", { name: "Rest on assumption/x3 too" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x4 too" }));
+    expect(vi.mocked(linkEdge).mock.calls[2][1]).toMatchObject({ successor_key: "assumption/x4" });
+    expect(screen.queryByRole("button", { name: "Rest on assumption/x4 too" })).toBeNull();
+    expect(toast).toHaveBeenLastCalledWith("Now rests on assumption/x4", "ok");
   });
 
   it("asks first when the settle also settles other writers' rows", async () => {
@@ -107,7 +172,7 @@ describe("the drawer's Upstream changes section", () => {
     const c = change({ change: "revised", successor: null, also_settles_other_writers: 2 });
     section({ changes: [c] });
     await userEvent.click(screen.getByRole("button", { name: "Still holds after this change, upstream assumption/x" }));
-    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining(U.confirmOf("still", c, 1, 2)));
+    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining(U.confirmOf("still", c, 1, U.rowReach(2))));
   });
 
   it("shows the settles of an edge once, under its newest change", () => {

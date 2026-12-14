@@ -1,6 +1,6 @@
 // The read the sidebar's Review queue dot and the Review queue's Upstream changes tab share:
 // `memory.health` with `events_only`, of which they keep the upstream counts. Apart from
-// `api/upstream.ts`, which only the pages that list or settle upstream changes load.
+// `api/upstream.ts`: the sidebar reads only this probe.
 import { post } from "../api";
 
 /** Mirrors the upstream fields of `server/memory/api/models_admin.py::MemoryHealthStaleness`. */

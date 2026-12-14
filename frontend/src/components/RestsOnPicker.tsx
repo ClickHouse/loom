@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import type { Identity } from "../api";
 import { searchMemory } from "../api/search";
@@ -11,15 +12,23 @@ import { Unavailable } from "./ui";
 
 type Found = { state: "idle" } | { state: "read"; keys: string[] } | { state: "failed"; message: string };
 
+/** Focus the first line of `key` in the drawer's Upstream changes section. */
+function showLine(key: string) {
+  for (const el of document.querySelectorAll<HTMLElement>("[data-upstream-line]"))
+    if (el.dataset.upstreamLine === key) return el.focus();
+}
+
 /**
  * Rests on…: a writer finds a memory of the row's own namespace (edges are local to one) and
  * declares that the row rests on it (`memory.link depends_on`). A key it already rests on
- * cannot be picked: linking it again would settle its note on every row at the key.
+ * cannot be picked: linking it again would settle its note on every row at the key. When
+ * that key changed, the row points to its line in the Upstream changes section.
  */
 export function RestsOnPicker({
   identity,
   memoryKey,
   restsOn,
+  flagged,
   reason,
   onLinked,
 }: {
@@ -27,6 +36,8 @@ export function RestsOnPicker({
   memoryKey: string;
   /** The keys the row already rests on. */
   restsOn: string[];
+  /** The keys it rests on by `depends_on` whose upstream changed. */
+  flagged: string[];
   /** Why the caller cannot link (callReason), or null. */
   reason: string | null;
   onLinked: () => void;
@@ -106,7 +117,20 @@ export function RestsOnPicker({
                   {key}
                 </span>
                 {restsOn.includes(key) ? (
-                  <span className="text-text-muted">{U.ALREADY}</span>
+                  <>
+                    <span className="text-text-muted">{U.ALREADY}</span>
+                    {flagged.includes(key) && (
+                      <Link
+                        component="button"
+                        type="button"
+                        size="sm"
+                        aria-label={U.seeChangeName(key)}
+                        onClick={() => showLine(key)}
+                      >
+                        {U.SEE_CHANGE}
+                      </Link>
+                    )}
+                  </>
                 ) : (
                   <Button
                     type="secondary"

@@ -10,7 +10,7 @@ import {
 } from "../../api/upstream";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { TableSkeleton } from "../../components/Skeleton";
-import { toastError, toast } from "../../components/Toast";
+import { otherSuccessors, RepointNotice, type Notice } from "../../components/UpstreamChangesSection";
 import { UpstreamCompare } from "../../components/UpstreamCompare";
 import { Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
@@ -23,8 +23,6 @@ import { useUrlParam } from "../../lib/useUrlParam";
 /** Where focus goes once a settle's rows leave: the row now at `row` in group `group`, else
  *  the group now at `index`, else the empty line. */
 type FocusAt = { group: string; index: number; row: number };
-/** What a re-point answered beyond the settle, for one dependent key. */
-type Notice = { from: string; line: string; also: string[]; relation: string };
 
 const rowsOf = (g: U.Group) => g.steps.flatMap((s) => s.entries);
 
@@ -39,6 +37,7 @@ export function UpstreamChangesPanel() {
   // A save or a delete elsewhere (the drawer) can settle a row here.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
   const linkReason = useOpReason("memory.link", namespace);
+  const editReason = useOpReason("memory.set", namespace);
   U.useSettleMemory();
   const asked = useUrlParam("upstream");
   const [one, setOne] = useState(asked);
@@ -122,7 +121,8 @@ export function UpstreamChangesPanel() {
   const open = (r: { key: string; agent: string; user_id: string; session_id: string }, versions?: [string, string]) =>
     inspect(r.key, { agent: r.agent, userId: r.user_id, sessionId: r.session_id, ...(versions ? { versions } : {}) });
   const openRow = (e: UpstreamEntry, edit = false) => {
-    if (edit) useStore.setState({ inspectedSection: "edit" });
+    // Edit opens the editor, which names the other upstreams the row rests on.
+    if (edit) useStore.setState({ inspectedSection: { editFrom: e.upstream.key } });
     open({ key: e.target_key, agent: e.agent, user_id: e.user_id, session_id: e.session_id });
   };
   const openUpstream = (c: UpstreamChange) =>
@@ -137,9 +137,9 @@ export function UpstreamChangesPanel() {
   const settle = async (kind: U.SettleKind, rows: UpstreamEntry[], at: FocusAt) => {
     if (running || linkReason) return;
     const c = rows[0].upstream;
-    const others = U.othersAt(rows.map((e) => ({ from: e.target_key, others: e.upstream.also_settles_other_writers })));
-    if (kind === "remove" || rows.length > 1 || others > 0) {
-      const ok = await confirmAction({ ...U.confirmOf(kind, c, rows.length, others), danger: kind === "remove" });
+    const reach = U.reachOf(rows);
+    if (kind === "remove" || rows.length > 1 || reach.others > 0) {
+      const ok = await confirmAction({ ...U.confirmOf(kind, c, rows.length, reach), danger: kind === "remove" });
       if (!ok) return;
     }
     setRunning(true);
@@ -167,25 +167,14 @@ export function UpstreamChangesPanel() {
         if (!("result" in o)) return [];
         const line = U.behindLine(o.result, c.key) ?? U.repointLine(o.result, c.key);
         if (!line) return [];
-        const kept = o.result.kept_old_edge;
-        const also = kept?.reason === "other_successors" ? kept.other_successors : [];
-        return [{ from: o.call.from_key, line, also, relation: c.relation }];
+        const change = rows.find((e) => e.target_key === o.call.from_key)?.upstream ?? c;
+        return [{ from: o.call.from_key, line, also: otherSuccessors(o.result), change }];
       }),
     );
     announce(U.resultLine(kind, done.size, refused.length));
     focusAt.current = at;
     setRunning(false);
     relist();
-  };
-
-  const restOnToo = async (n: Notice, to: string) => {
-    try {
-      await linkEdge(org, { namespace, from_key: n.from, to_key: to, relation: n.relation });
-      setNotices((ns) => ns.map((x) => (x === n ? { ...x, also: x.also.filter((s) => s !== to) } : x)));
-      toast(U.nowRestsOn([to]), "ok");
-    } catch (e) {
-      toastError(U.restOnToo(to), e);
-    }
   };
 
   if (error !== null)
@@ -256,18 +245,9 @@ export function UpstreamChangesPanel() {
         </ul>
       )}
       {notices.map((n, i) => (
-        <div key={`${i}:${n.from}`} className="flex flex-wrap items-center gap-2 text-sm [overflow-wrap:anywhere]">
-          <span>
-            {n.from}: {n.line}
-          </span>
-          {n.also.map((to) => (
-            <Unavailable key={to} reason={linkReason} tip={to}>
-              <Button type="secondary" htmlType="button" onClick={() => void restOnToo(n, to)}>
-                {U.restOnToo(to)}
-              </Button>
-            </Unavailable>
-          ))}
-        </div>
+        <RepointNotice key={`${i}:${n.from}`} scope={{ org, namespace }} notice={n} linkReason={linkReason}>
+          {n.from}: {n.line}
+        </RepointNotice>
       ))}
       {one !== null ? (
         <div className="flex flex-wrap items-center gap-2">
@@ -325,7 +305,7 @@ export function UpstreamChangesPanel() {
             </h3>
             {one === null && g.entries.length < Math.min(n, 100) && (
               <Link component="button" type="button" size="sm" onClick={() => showOne(g.key)}>
-                {U.showOnly(Math.min(n, 100), n)}
+                {U.showOnly(Math.min(n, 100), n, capped)}
               </Link>
             )}
             {g.steps.map((step) => (
@@ -360,14 +340,16 @@ export function UpstreamChangesPanel() {
                         <span className="text-text-muted">{U.otherRows(e.upstream.also_settles_other_writers)}</span>
                       )}
                       {actionsOf(e.upstream, [e], at(e), (kind) => rowName(kind, e))}
-                      <Button
-                        type="secondary"
-                        htmlType="button"
-                        aria-label={U.rowNames.edit(e.target_key)}
-                        onClick={() => openRow(e, true)}
-                      >
-                        {U.EDIT}
-                      </Button>
+                      <Unavailable reason={editReason}>
+                        <Button
+                          type="secondary"
+                          htmlType="button"
+                          aria-label={U.rowNames.edit(e.target_key)}
+                          onClick={() => openRow(e, true)}
+                        >
+                          {U.EDIT}
+                        </Button>
+                      </Unavailable>
                       <Button
                         type="secondary"
                         htmlType="button"

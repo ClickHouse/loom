@@ -2408,15 +2408,15 @@ function AllowlistPanel({ initial, onSeedUsed }: { initial?: AllowlistRow[] | nu
   );
 }
 
-/** The peer a conflict names by id: its own key and value, from the queue when the peer
- *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
- *  the card names the peer by its id only. */
 /** Reads what rests on `keys` while shown, for a confirm that says it (`restingNow`). */
 function CountResting({ keys }: { keys: string[] }) {
   useRestingOn(useIdentity(), keys);
   return null;
 }
 
+/** The peer a conflict names by id: its own key and value, from the queue when the peer
+ *  is conflicted there too, else read by id. Until then (or when the id reads nothing)
+ *  the card names the peer by its id only. */
 function PeerSide({
   rows,
   peerId,

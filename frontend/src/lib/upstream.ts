@@ -13,7 +13,7 @@ import {
   type UpstreamChange,
   type UpstreamEntry,
 } from "../api/upstream";
-import { inTurn } from "./inTurn";
+import { inTurn, sharedTurn } from "./inTurn";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
@@ -83,8 +83,8 @@ export function oneUpstreamLine(shown: number, total: number, capped: boolean): 
   return `: ${shown.toLocaleString()} of ${capped ? "at least " : ""}${memories(total)}`;
 }
 
-export const showOnly = (shown: number, total: number) =>
-  `Show only this upstream (${shown.toLocaleString()} of ${total.toLocaleString()})`;
+export const showOnly = (shown: number, total: number, capped: boolean) =>
+  `Show only this upstream (${shown.toLocaleString()} of ${capped ? "at least " : ""}${total.toLocaleString()})`;
 
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
  *  being valid on 3 Dec". An expiry, and a change no writer made, name nobody. */
@@ -127,6 +127,10 @@ export function revisedSides(c: UpstreamChange): [string, string] {
 
 /** The label over the last text the rows stood behind: "The text of 3 Dec by alice". */
 export const lastTextLabel = (c: UpstreamChange) => capital(textOf(c.version_then_at, c.version_then_by));
+/** A revised upstream's Compare when its key held no live row while the rows rested on it:
+ *  that line, then the text now under its label, "The text of 12 Dec by bob". */
+export const NO_TEXT_THEN = "No live text stood at this key when these memories rested on it.";
+export const nowTextLabel = (c: UpstreamChange) => capital(revisedSides(c)[1]);
 export const restedOn = (key: string) => `${key} (what these rested on)`;
 export const replacedWith = (key: string) => `${key} (what replaced it)`;
 export const goneSuccessor = (key: string) =>
@@ -168,17 +172,21 @@ export const lineNames = {
  *  upstream where it is, or remove the link. */
 export type SettleKind = "still" | "repoint" | "keep" | "remove";
 
-/** The confirm a settle asks before it runs over `k` memories, `others` of the rows at their
- *  keys written by other writers. `c` is the upstream change the rows rest on. */
+/** The rows a settle reaches at the keys it covers, and how many of them other writers wrote. */
+export type Reach = { rows: number; others: number };
+
+/** The confirm a settle asks before it runs over `k` memories, reaching `reach` rows at their
+ *  keys. `c` is the upstream change the rows rest on. */
 export function confirmOf(
   kind: SettleKind,
   c: UpstreamChange,
   k: number,
-  others: number,
+  reach: Reach,
 ): { title: string; message: string; confirmLabel: string } {
   const key = c.key;
   const day = dayOf(c.changed_at);
-  const all = rows(k + others);
+  const all = rows(reach.rows);
+  const others = reach.others;
   const settle = `This settles the note on every row at ${k === 1 ? "this key" : "these keys"}: ${all}, ${others.toLocaleString()} of them written by others.`;
   const hold = k === 1 ? "Does this memory still hold" : `Do these ${memories(k)} still hold`;
   const successor = c.successor?.key ?? "";
@@ -245,6 +253,10 @@ export function behindLine(result: LinkResult, upstreamKey: string): string | nu
   return `Settled by a server a release behind: this link's explanation and evidence were not kept, and it still rests on ${upstreamKey}.`;
 }
 
+/** A re-point refused after others moved their edges: where those rest now, then why. */
+export const refusedAfter = (moved: string[], reason: string) =>
+  moved.length ? `${nowRestsOn(moved)}; ${reason}` : reason;
+
 /** Why a settle was refused, in words: the link went, what replaced the upstream changed,
  *  or the server's own words. */
 export function refusalLine(err: unknown, upstreamKey: string): string {
@@ -262,6 +274,10 @@ export function refusalLine(err: unknown, upstreamKey: string): string {
 }
 
 // The drawer's whole-row settles: Still true and Edit.
+/** How many changed upstreams the row rests on: one per edge of the changes served, plus
+ *  the changes past those served (`upstream_changes_more`). */
+export const changedUpstreams = (changes: UpstreamChange[], more = 0) =>
+  new Set(changes.map((c) => JSON.stringify([c.key, c.relation]))).size + more;
 export const repointBox = (successor: string, up: string, others: number) =>
   `Rest on ${successor} instead of ${up}${others > 0 ? ` (also settles ${rows(others)} of other writers at this key)` : ""}`;
 export const stopsWatching = (up: string) => `${up} will not change again; this memory stops being watched for it.`;
@@ -286,10 +302,14 @@ export function stillTrueDone(n: number, opts: { outOfDate?: boolean; moved?: st
   return opts.moved?.length ? `${nowRestsOn(opts.moved)}; ${done}.` : `${capital(done)}.`;
 }
 /** The line above Save: "This memory rests on B (revised 3 Dec). Saving a change settles
- *  that note too." */
-export function editLine(changes: UpstreamChange[]): string {
-  const named = changes.map((c) => `${c.key} (${c.change} ${dayOf(c.changed_at)})`);
+ *  that note too." Opened from the tab's group for upstream `from`, it names the others:
+ *  "This memory also rests on B (revised 3 Dec). Saving a change settles that too." */
+export function editLine(changes: UpstreamChange[], from?: string | null): string {
+  const others = from ? changes.filter((c) => c.key !== from) : [];
+  const named = (others.length ? others : changes).map((c) => `${c.key} (${c.change} ${dayOf(c.changed_at)})`);
   const list = named.length > 1 ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}` : named[0];
+  if (others.length)
+    return `This memory also rests on ${list}. Saving a change settles ${named.length > 1 ? "those" : "that"} too.`;
   return `This memory rests on ${list}. Saving a change settles ${named.length > 1 ? "those notes" : "that note"} too.`;
 }
 export const nowRestsOn = (keys: string[]) => `Now rests on ${keys.join(", ")}`;
@@ -309,13 +329,17 @@ export const PICK_HINT = "Type at least 2 characters";
 export const noMatch = (q: string) => `No memory here matches '${q}'`;
 export const restOn = (key: string) => `Rest on ${buttonKey(key)}`;
 export const restOnName = (key: string) => `Rest on ${key}`;
+/** A picked key the row rests on whose upstream changed: a link to its line in the Upstream
+ *  changes section. */
+export const SEE_CHANGE = "It changed: see Upstream changes";
+export const seeChangeName = (key: string) => `${key} changed: see Upstream changes`;
 /** The confirm before a link of the Links section goes; `c` is its upstream change when the
  *  link is flagged, whose note the removal settles. */
 export function removeLinkConfirm(
   key: string,
   c: UpstreamChange | undefined,
 ): { title: string; message: string; confirmLabel: string } {
-  if (c) return confirmOf("remove", c, 1, c.also_settles_other_writers);
+  if (c) return confirmOf("remove", c, 1, rowReach(c.also_settles_other_writers));
   return {
     title: `No longer rests on ${key}?`,
     message: `The link to ${key} goes for every row at this key.`,
@@ -346,6 +370,9 @@ const AT_ONCE = 4;
 // The counts answered so far in this page view, for a confirm that says them without
 // waiting for a read.
 const answered = new Map<string, number>();
+// Every count of the page waits here for one of 4 places, whichever surface asked it: a
+// Conflicts page counts each side apart, and each count runs a scan.
+const countTurn = sharedTurn(AT_ONCE);
 const countId = (scope: { org: string; namespace: string }, key: string) => `${scope.org}/${scope.namespace}/${key}`;
 
 /** The sum of `counts` (null where a count is missing): null when none is known or the sum
@@ -359,21 +386,25 @@ function summed(counts: (number | null)[], distinct: number): { n: number; atLea
 }
 
 /** How many memories rest on `keys`, by memory.backlinks for each of the first 20 distinct
- *  keys, 4 at a time, each count kept a minute for every surface. Null where the namespace
- *  holds no watched edge, where none rests on them, or where no count could be read;
- *  `atLeast` when keys were left out or a read failed. */
+ *  keys, 4 at a time across the page, each count kept a minute for every surface. Null
+ *  where the namespace holds no watched edge, where none rests on them, or where no count
+ *  could be read; `atLeast` when keys were left out or a read failed. */
 export async function countRestingOn(
   scope: { org: string; namespace: string },
   keys: string[],
 ): Promise<{ n: number; atLeast: boolean } | null> {
   if (knownUpstreamEdges(scope) === false) return null;
   const distinct = [...new Set(keys)];
-  const counts = await inTurn(distinct.slice(0, COUNT_KEYS), AT_ONCE, (key) =>
-    shared(`dependents:${countId(scope, key)}`, 60_000, async () => {
-      const n = await countDependents(scope, key);
-      answered.set(countId(scope, key), n);
-      return n;
-    }).catch(() => null),
+  const counts = await Promise.all(
+    distinct.slice(0, COUNT_KEYS).map((key) =>
+      shared(`dependents:${countId(scope, key)}`, 60_000, () =>
+        countTurn(async () => {
+          const n = await countDependents(scope, key);
+          answered.set(countId(scope, key), n);
+          return n;
+        }),
+      ).catch(() => null),
+    ),
   );
   return summed(counts, distinct.length);
 }
@@ -560,11 +591,27 @@ export function stepsNeedTime(steps: Step[]): boolean {
 export const replacedElsewhere = (c: UpstreamChange): c is UpstreamChange & { successor: RowRef } =>
   !!c.successor && c.successor.key !== c.key;
 
-/** The rows at the keys a settle covers that other writers wrote: one count per key. */
-export function othersAt(changes: { from: string; others: number }[]): number {
-  const byKey = new Map<string, number>();
-  for (const c of changes) byKey.set(c.from, Math.max(byKey.get(c.from) ?? 0, c.others));
-  return [...byKey.values()].reduce((a, b) => a + b, 0);
+/** What a settle of one row reaches: the row, and the other writers' rows at its key. */
+export const rowReach = (others: number): Reach => ({ rows: 1 + others, others });
+
+/** What a settle of `entries` reaches. Per key: the rows listed there, or the row and the
+ *  other writers' rows its entries count when that is more (the list carries the other
+ *  writers' rows the caller reads too, so adding both would count those twice). */
+export function reachOf(entries: UpstreamEntry[]): Reach {
+  const byKey = new Map<string, { listed: Set<string>; others: number }>();
+  for (const e of entries) {
+    const at = byKey.get(e.target_key) ?? { listed: new Set<string>(), others: 0 };
+    at.listed.add(e.ref);
+    at.others = Math.max(at.others, e.upstream.also_settles_other_writers);
+    byKey.set(e.target_key, at);
+  }
+  let total = 0;
+  let others = 0;
+  for (const at of byKey.values()) {
+    total += Math.max(at.listed.size, 1 + at.others);
+    others += at.others;
+  }
+  return { rows: total, others };
 }
 
 // ===== The bulk runner =====
@@ -584,6 +631,12 @@ export function callFor(kind: SettleKind, c: UpstreamChange, fromKey: string, na
   const { successor_key: _dropped, ...plain } = keep;
   return plain;
 }
+
+/** The call that also rests the edge from `fromKey` on `other`, another row that replaced
+ *  the upstream (`kept_old_edge.other_successors`): the same re-point, to `other`. The call
+ *  that covers the last such row removes the edge to the upstream. */
+export const alsoRestOnCall = (c: UpstreamChange, other: string, fromKey: string, namespace: string): LinkCall =>
+  callFor("repoint", { ...c, successor: c.successor ? { ...c.successor, key: other } : null }, fromKey, namespace);
 
 const callId = (c: LinkCall) =>
   JSON.stringify([

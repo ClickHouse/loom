@@ -575,11 +575,12 @@ export interface AppState {
   /** The two versions (decimal strings) a memory opens with ticked for a comparison in
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
-  /** The section a memory opens with unfolded (`served`), or its editor open (`edit`), set
-   *  by the page that opens it beside its `inspect`; the drawer takes it whenever it is set
-   *  and clears it. Optional, with no initial
-   *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
-  inspectedSection?: "served" | "edit";
+  /** The section a memory opens with unfolded (`served`), or its editor open from the
+   *  Upstream changes tab's group for an upstream (`editFrom`, that upstream's key), set by
+   *  the page that opens it beside its `inspect`; the drawer takes it whenever it is set and
+   *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
+   *  nothing to the index chunk. */
+  inspectedSection?: "served" | { editFrom: string };
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.

@@ -140,6 +140,7 @@ import {
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
 import {
+  changedUpstreams,
   confirmedOn,
   deleteAdds,
   editAlert,
@@ -371,6 +372,8 @@ export function MemoryInspector({
   // A Restore in flight for the memory on screen; reset when the drawer moves on.
   const [restoring, setRestoring] = useState(false);
   const [editing, setEditing] = useState(false);
+  // The upstream whose group on the Upstream changes tab opened the editor, or null.
+  const [editFrom, setEditFrom] = useState<string | null>(null);
   // The refusal of a required regression suite, kept beside the form that was refused: the
   // open editor's save, and the Restore of the superseded row on screen.
   const [editHold, setEditHold] = useState<SuiteHold | null>(null);
@@ -966,7 +969,7 @@ export function MemoryInspector({
   const onStillTrue = async () => {
     if (!detail || stillTrueReason) return;
     const outOfDate = outOfDateLines(detail).events.length > 0;
-    const n = upstreamNow.length;
+    const n = upstreamNow.length > 0 ? changedUpstreams(upstreamNow, detail.upstream_changes_more) : 0;
     const outOfDateMessage = outOfDate || n === 0 ? stillTrueMessage(detail.actor ?? "", attester) : undefined;
     const ok = await confirmAction({
       title: STILL_TRUE_TITLE,
@@ -1253,6 +1256,7 @@ export function MemoryInspector({
   const onStartEdit = () => {
     if (!detail || setReason) return;
     formSession.current += 1;
+    setEditFrom(null);
     setDraft(formatValue(detail.value));
     setKeepUndecided(false);
     setDraftRefused(false);
@@ -1261,12 +1265,15 @@ export function MemoryInspector({
   };
 
   // Edit on the Review queue's Upstream changes tab opens the row with its editor open, once
-  // the row it asked for is read (a read for the row left behind does not count).
-  const editAsked = useStore((s) => s.inspectedSection === "edit");
+  // the row it asked for is read (a read for the row left behind does not count). The line
+  // above Save then names the other upstreams the row rests on.
+  const editAsked = useStore((s) => (typeof s.inspectedSection === "object" ? s.inspectedSection.editFrom : null));
   useEffect(() => {
-    if (!editAsked || !detail || detailOf.current !== inspection.current) return;
+    if (editAsked === null || !detail || detailOf.current !== inspection.current) return;
     useStore.setState({ inspectedSection: undefined });
-    if (detail.found) onStartEdit();
+    if (!detail.found) return;
+    onStartEdit();
+    setEditFrom(editAsked);
     // onStartEdit reads the row this render holds.
   }, [editAsked, detail]);
 
@@ -1360,8 +1367,9 @@ export function MemoryInspector({
         tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
         charLimit: detail.char_limit ?? undefined,
       });
-      // The new version is epoch nanoseconds: the settle memory keeps milliseconds.
-      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, saved.version / 1e6);
+      // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
+      // a note's `since` reads, so a note raised after this write still shows.
+      if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
       toast(savedLine(moved), "ok");
     } catch (e) {
       // A save that answers after its editor or the drawer closed, or after another Edit, has
@@ -1730,6 +1738,7 @@ export function MemoryInspector({
                 </OutOfDateEvents>
                 {detail.memory_id && hitRow && (
                   <UpstreamChangesSection
+                    key={detail.memory_id}
                     scope={identity}
                     memoryKey={memoryKey}
                     row={{ ...hitRow, memory_id: detail.memory_id }}
@@ -1777,7 +1786,7 @@ export function MemoryInspector({
                       {upstreamNow.length > 0 && (
                         <div className="space-y-1">
                           <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
-                            {editLine(upstreamNow)}
+                            {editLine(upstreamNow, editFrom)}
                           </p>
                           {repoints.boxes}
                         </div>
@@ -2202,6 +2211,7 @@ export function MemoryInspector({
                         identity={identity}
                         memoryKey={memoryKey}
                         restsOn={links.out.filter((l) => l.relation === "depends_on").map((l) => l.memory_key)}
+                        flagged={upstreamNow.filter((c) => c.relation === "depends_on").map((c) => c.key)}
                         reason={linkReason}
                         onLinked={reloadLinks}
                       />
@@ -3107,7 +3117,6 @@ function EvidenceList({
   );
 }
 
-/** Typed links into and out of a memory (memory.backlinks). */
 /** Every typed link in and out, each with its relation and the date of its last write; a
  *  `depends_on` link out can be removed (`onRemove`) by a role `removeReason` leaves null. */
 function LinkList({

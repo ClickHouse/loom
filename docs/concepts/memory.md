@@ -1144,9 +1144,10 @@ Every edge write that settles a note lists it in `notes_settled`, with each row 
 A read in the next few seconds may still show the note while replicas catch up:
 `notes_settled` is the confirmation. `memory.link` and `decision.record` also answer
 `upstream_not_live` for an edge to a key with no live row (with the key that replaced it,
-where one did) and `upstream_unknown` when that could not be read. A `memory.move` without a
-new value carries the edges out of the old key to the new one with their write times, so it
-neither raises nor settles a note.
+where one did), and `upstream_unknown` (`memory.link`) or `depends_on_unknown`
+(`decision.record`) when no memory was ever written at the key, which is likely a typo. A
+`memory.move` without a new value carries the edges out of the old key to the new one with
+their write times, so it neither raises nor settles a note.
 
 An agent that reads a note reads the upstream first and asks the user before keeping or
 changing the resting memory; it settles the edge with the entry's `keep_call` only when the

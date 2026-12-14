@@ -744,14 +744,20 @@ release."
 **The drawer.** A memory with upstream notes has an **Upstream changes** section that names
 each changed upstream, with **Open upstream**, **Compare** and the same settles. **Still
 true** and **Save** on an edit settle every note of the row without a question per
-upstream: the confirm says which notes go, and for an upstream replaced at another key a
-ticked **Rest on {key} instead of {upstream}** re-points the edge first, so its next change
-is watched. A row whose upstream notes could not be read says "Could not check what this
-rests on." A superseded memory's status names the row that superseded it.
+upstream: Still true's confirm says which notes go, and a line above **Save** says what an
+edit settles (opened with **Edit** from a group of the tab, it names the other upstreams the
+memory rests on). For an upstream replaced at another key, a ticked **Rest on {key} instead
+of {upstream}** re-points the edge first, so its next change is watched. When a re-point
+leaves the edge on the old key because other rows replaced it too, the tab and the section
+offer **Rest on {key} too** for each of them. A row whose upstream notes could not be read
+says "Could not check what this rests on." A superseded memory's status names the row that
+superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
-namespace's memories and links the one picked with `depends_on`.
+namespace's memories and links the one picked with `depends_on`; a key the memory already
+rests on cannot be picked, and when that key changed, a link leads to its line in the
+Upstream changes section.
 
 **Elsewhere.** The rail's **Review queue** entry carries a dot while upstream notes wait,
 read with the rail's counts. In a search on the Memories page, a flagged hit carries the
@@ -772,8 +778,9 @@ over many rows):
 | **Forget memories**                           | how many rest on the rows it retires                                                         |
 | A Repairs rollback                            | how many rest on the rows it changes                                                         |
 
-A count that is not known when a confirm opens is left out rather than waited for, and a
-namespace with no watched edge reads no count.
+A count that is not known when a confirm opens is left out rather than waited for, except
+in a Repairs rollback, which reads its count before its confirm opens. A namespace with no
+watched edge reads no count.
 
 ### Skills
 
