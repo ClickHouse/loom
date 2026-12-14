@@ -230,8 +230,9 @@ def test_a_replaced_address_holds_no_file(run: Runner) -> None:
     with pytest.raises(ToolError, match="does not exist"):
         run(docs, {"command": "delete", "path": "/memories/old.md"})
     insert = {"command": "insert", "path": "/memories/old.md", "insert_line": 0, "insert_text": "a"}
+    replace = {"command": "str_replace", "path": "/memories/old.md", "old_str": "a", "new_str": "b"}
     rename = {"command": "rename", "old_path": "/memories/old.md", "new_path": "/memories/n.md"}
-    for command in (insert, rename):
+    for command in (insert, replace, rename):
         with pytest.raises(ToolError, match="does not exist"):
             run(docs, command)
     assert docs.calls.count("upsert") == docs.calls.count("bulk_delete") == 0
@@ -239,6 +240,12 @@ def test_a_replaced_address_holds_no_file(run: Runner) -> None:
         "File created successfully at: /memories/old.md"
     )
     assert run(docs, {"command": "view", "path": "/memories/old.md"}).endswith("     1\tx")
+    # A file renamed onto a replaced address takes it.
+    docs.replaced.add("loom-memory://default/memories/gone.md")
+    assert run(
+        docs, {"command": "rename", "old_path": "/memories/old.md", "new_path": "/memories/gone.md"}
+    ) == ("Successfully renamed /memories/old.md to /memories/gone.md")
+    assert run(docs, {"command": "view", "path": "/memories/gone.md"}).endswith("     1\tx")
 
 
 def test_delete_a_file_or_a_directory(run: Runner) -> None:
