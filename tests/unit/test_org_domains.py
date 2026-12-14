@@ -1,13 +1,19 @@
 """Verified mail domains (docs/architecture/cells.md, "Platform sign-in"): one spelling of a
-domain, the TXT challenge an org's admin publishes, org.domain.add / verify / remove, the
-router's checks of a claim's body, and when a first platform sign-in may join a domain's
-org (`oidc_domain_authority`)."""
+domain, the TXT challenge an org's admin publishes and its DNS lookup, org.domain.add /
+verify / list / remove, the router's checks of a claim's body, and when a first platform
+sign-in may join a domain's org (`oidc_domain_authority`)."""
 
 from __future__ import annotations
 
 from typing import Any
 from unittest.mock import AsyncMock
 
+import dns.message
+import dns.name
+import dns.rdataclass
+import dns.rdatatype
+import dns.resolver
+import dns.rrset
 import pytest
 
 from server.auth import identity_index, tenancy
@@ -20,6 +26,7 @@ from server.core.errors import (
 )
 from server.identity.api.models_org_domains import (
     OrgDomainAddInput,
+    OrgDomainListInput,
     OrgDomainRemoveInput,
     OrgDomainVerifyInput,
 )
@@ -78,6 +85,59 @@ def test_the_challenge_names_the_org_and_the_domain_under_the_root_secret(
     assert org_domains.challenge("acme", "acme.com") != value
 
 
+# ── the TXT lookup ───────────────────────────────────────────────────────
+NAME = "_loom-challenge.acme.com"
+
+
+def _answer(*records: str) -> dns.resolver.Answer:
+    """A nameserver's answer to a TXT query of NAME, holding `records` (none: no answer)."""
+    qname = dns.name.from_text(NAME)
+    response = dns.message.make_response(dns.message.make_query(qname, "TXT"))
+    if records:
+        txt = dns.rrset.from_text(qname, 300, "IN", "TXT", *records)
+        held = response.find_rrset(response.answer, qname, txt.rdclass, txt.rdtype, create=True)
+        held.update(txt)
+    return dns.resolver.Answer(qname, dns.rdatatype.TXT, dns.rdataclass.IN, response)
+
+
+@pytest.fixture
+def resolver(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    fake = AsyncMock()
+    monkeypatch.setattr(hosts, "_async_resolver", lambda: fake)
+    return fake
+
+
+async def test_a_txt_lookup_joins_each_records_strings(resolver: AsyncMock) -> None:
+    resolver.resolve.return_value = _answer('"loom-challenge=" "abc"', '"v=spf1 -all"')
+    assert sorted(await hosts.txt_records(NAME, timeout_s=2.0)) == [
+        "loom-challenge=abc",
+        "v=spf1 -all",
+    ]
+    resolver.resolve.assert_awaited_once_with(NAME, "TXT", lifetime=2.0, raise_on_no_answer=False)
+    # A record's bytes are UTF-8 (a typographic quote), or not (one invalid byte).
+    resolver.resolve.return_value = _answer('"\\226\\128\\156x"', '"\\255"')
+    assert sorted(await hosts.txt_records(NAME, timeout_s=2.0)) == ["\u201cx", "\ufffd"]
+
+
+async def test_a_name_with_no_txt_record_has_none(resolver: AsyncMock) -> None:
+    resolver.resolve.return_value = _answer()
+    assert await hosts.txt_records(NAME, timeout_s=2.0) == []
+    resolver.resolve.side_effect = dns.resolver.NXDOMAIN()
+    assert await hosts.txt_records(NAME, timeout_s=2.0) == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [dns.resolver.LifetimeTimeout(timeout=2.0, errors={}), dns.resolver.NoNameservers()],
+)
+async def test_a_lookup_no_nameserver_answers_raises_one_error(
+    resolver: AsyncMock, error: Exception
+) -> None:
+    resolver.resolve.side_effect = error
+    with pytest.raises(hosts.DnsError, match=NAME):
+        await hosts.txt_records(NAME, timeout_s=2.0)
+
+
 # ── the ops ──────────────────────────────────────────────────────────────
 @pytest.fixture
 def cell(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -97,6 +157,13 @@ def cell(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                     org, 409, {"code": "DOMAIN_CLAIMED", "error": "another org"}, None
                 )
             return {"verified_at": "2030-01-01T00:00:00+00:00"}
+        if route == "domains":
+            held_by = sorted(d for d, o in state["claimed_by"].items() if o == body["org"])
+            return {
+                "domains": [
+                    {"domain": d, "verified_at": "2030-01-01T00:00:00+00:00"} for d in held_by
+                ]
+            }
         held = state["claimed_by"].get(body["domain"]) == body["org"]
         if held:
             del state["claimed_by"][body["domain"]]
@@ -130,7 +197,13 @@ async def test_verify_claims_the_domain_only_when_the_record_matches(cell: dict[
     with pytest.raises(PreconditionFailedError):
         await org_domains.handle_verify(verify)
     assert cell["posted"] == []
-    cell["dns"]["_loom-challenge.acme.com"].append(org_domains.challenge("acme", "acme.com"))
+    # A record with non-ASCII text (typographic quotes, bytes not UTF-8) matches nothing.
+    value = org_domains.challenge("acme", "acme.com")
+    cell["dns"]["_loom-challenge.acme.com"] += [f"\u201c{value}\u201d", "\ufffd"]
+    with pytest.raises(PreconditionFailedError, match="no TXT record"):
+        await org_domains.handle_verify(verify)
+    assert cell["posted"] == []
+    cell["dns"]["_loom-challenge.acme.com"].append(f" {value} ")
     out = await org_domains.handle_verify(OrgDomainVerifyInput(org="acme", domain="ACME.com."))
     assert out.domain == "acme.com" and out.verified_at.startswith("2030")
     assert cell["posted"] == [("domain_claim", {"org": "acme", "domain": "acme.com"})]
@@ -148,7 +221,7 @@ async def test_a_second_orgs_verify_answers_domain_claimed(cell: dict[str, Any])
 async def test_a_dns_lookup_that_fails_is_one_to_retry(
     cell: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(hosts, "txt_records", AsyncMock(side_effect=TimeoutError()))
+    monkeypatch.setattr(hosts, "txt_records", AsyncMock(side_effect=hosts.DnsError("timed out")))
     with pytest.raises(BackendUnavailableError):
         await org_domains.handle_verify(OrgDomainVerifyInput(org="acme", domain="acme.com"))
     assert cell["posted"] == []
@@ -167,6 +240,15 @@ async def test_public_and_malformed_domains_are_refused(
     with pytest.raises(ValidationError):
         await org_domains.handle_verify(OrgDomainVerifyInput(org="acme", domain=domain))
     assert cell["posted"] == []
+
+
+async def test_list_answers_only_the_orgs_own_domains(cell: dict[str, Any]) -> None:
+    cell["claimed_by"].update({"acme.com": "acme", "acme.de": "acme", "beta.com": "beta"})
+    out = await org_domains.handle_list(OrgDomainListInput(org="acme"))
+    assert [d.domain for d in out.domains] == ["acme.com", "acme.de"]
+    assert out.domains[0].verified_at.startswith("2030")
+    assert cell["posted"] == [("domains", {"org": "acme"})]
+    assert (await org_domains.handle_list(OrgDomainListInput(org="gamma"))).domains == []
 
 
 async def test_remove_releases_the_orgs_claim_and_nothing_else(cell: dict[str, Any]) -> None:
@@ -189,6 +271,8 @@ async def test_without_a_router_the_ops_are_refused(monkeypatch: pytest.MonkeyPa
     ):
         with pytest.raises(PreconditionFailedError, match="router"):
             await handle(model(org="acme", domain="acme.com"))
+    with pytest.raises(PreconditionFailedError, match="router"):
+        await org_domains.handle_list(OrgDomainListInput(org="acme"))
 
 
 # ── the router's checks of a claim's body ─────────────────────────────────
@@ -205,6 +289,9 @@ def test_the_router_takes_only_a_normalized_domain_no_public_provider_serves() -
         assert isinstance(identity_routes.PATHS["domain_claim"](body), str), body
     assert callable(identity_routes.PATHS["domain_release"]({"org": "a", "domain": "gmail.com"}))
     assert isinstance(identity_routes.PATHS["domain_release"]({"org": "a", "domain": "x"}), str)
+    assert callable(identity_routes.PATHS["domains"]({"org": "acme"}))
+    for body in ({}, {"org": ""}, {"org": "acme", "domain": "acme.com"}):
+        assert isinstance(identity_routes.PATHS["domains"](body), str), body
 
 
 # ── who may join a domain's org ───────────────────────────────────────────

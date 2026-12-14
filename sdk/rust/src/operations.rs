@@ -5798,6 +5798,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgDomainVerifyOutput>, crate::CallFailure> {
         self.call("org.domain.verify", &request, options).await
     }
+    /// Call `org.domain.list`.
+    pub async fn org_domain_list(
+        &self,
+        request: crate::OrgDomainListInput,
+    ) -> Result<crate::OrgDomainListOutput, crate::Error> {
+        self.org_domain_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.list` with per-request options and metadata.
+    pub async fn org_domain_list_with_options(
+        &self,
+        request: crate::OrgDomainListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainListOutput>, crate::CallFailure> {
+        self.call("org.domain.list", &request, options).await
+    }
     /// Call `org.domain.remove`.
     pub async fn org_domain_remove(
         &self,

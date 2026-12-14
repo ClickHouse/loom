@@ -1564,6 +1564,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.issuers.delete", true, false, &["org"], &[]),
     ("org.domain.add", true, false, &["org"], &[]),
     ("org.domain.verify", true, false, &["org"], &[]),
+    ("org.domain.list", true, false, &["org"], &[]),
     ("org.domain.remove", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
@@ -74191,6 +74192,52 @@ impl OrgDomainAddInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgDomainAddOutput>, crate::CallFailure> {
         client.call("org.domain.add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomain {
+    pub domain: String,
+    pub verified_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainListOutput {
+    pub org: String,
+    pub domains: Vec<OrgDomain>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgDomainListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgDomainListInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgDomainListOutput>, crate::CallFailure> {
+        client.call("org.domain.list", &self, options).await
     }
 }
 

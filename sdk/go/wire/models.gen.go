@@ -15109,6 +15109,12 @@ type OrgDeleteInput struct {
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = OrgHTTPResponse
 
+// OrgDomain is a model used by Loom operations.
+type OrgDomain struct {
+	Domain     string `json:"domain"`
+	VerifiedAt string `json:"verified_at"`
+}
+
 // OrgDomainAddInput is the request to org.domain.add.
 type OrgDomainAddInput struct {
 	Org    string `json:"org"`
@@ -15125,6 +15131,21 @@ type OrgDomainAddOutput struct {
 	Domain      string             `json:"domain"`
 	TxtName     string             `json:"txt_name"`
 	TxtValue    string             `json:"txt_value"`
+}
+
+// OrgDomainListInput is the request to org.domain.list.
+type OrgDomainListInput struct {
+	Org string `json:"org"`
+}
+
+// OrgDomainListOutput is the response from org.domain.list.
+type OrgDomainListOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domains     []OrgDomain        `json:"domains"`
 }
 
 // OrgDomainRemoveInput is the request to org.domain.remove.

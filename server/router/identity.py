@@ -17,8 +17,8 @@ a domain the org verified. The reconcile begins with `t0` and finishes by deleti
 pass did not see.
 
 `loom_router.org_domains` (router migration 011) holds the mail domains orgs verified, one
-org a domain: an org's own cell claims and releases them (`domain_claim`, `domain_release`),
-and `lookup` answers the org of an email's domain beside its rows.
+org a domain: an org's own cell claims, lists and releases them (`domain_claim`, `domains`,
+`domain_release`), and `lookup` answers the org of an email's domain beside its rows.
 """
 
 from __future__ import annotations
@@ -269,6 +269,19 @@ async def domain_claim(cell_name: str, presented: str, org: str, domain: str) ->
     if verified_at is None:
         raise orgs.OrgRefused(f"another org verified {domain!r}", status=409, code="DOMAIN_CLAIMED")
     return verified_at
+
+
+async def domains(cell_name: str, presented: str, org: str) -> list[dict[str, str]]:
+    """The domains `org`, placed on the calling cell, verified, by name, each with when."""
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        rows = await conn.fetch(
+            "SELECT domain, verified_at FROM loom_router.org_domains WHERE org = $1 "
+            "ORDER BY domain",
+            org,
+        )
+    return [{"domain": r["domain"], "verified_at": r["verified_at"].isoformat()} for r in rows]
 
 
 async def domain_release(cell_name: str, presented: str, org: str, domain: str) -> int:

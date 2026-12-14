@@ -756,9 +756,10 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 | --- | --- | --- | --- | --- | --- |
 | [`org.create`](operations/org.md#orgcreate) | Create an active org with a one-time owner claim, under a router on the open cell with the most room. | platform_admin | idempotent | hidden | yes |
 | [`org.delete`](operations/org.md#orgdelete) | Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`… | platform_admin | idempotent | hidden | yes |
-| [`org.domain.add`](operations/org.md#orgdomainadd) |  | org_admin | idempotent | no |  |
-| [`org.domain.remove`](operations/org.md#orgdomainremove) |  | org_admin | idempotent | no | yes |
-| [`org.domain.verify`](operations/org.md#orgdomainverify) |  | org_admin | idempotent | no | yes |
+| [`org.domain.add`](operations/org.md#orgdomainadd) | Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored. | org_admin | idempotent | no |  |
+| [`org.domain.list`](operations/org.md#orgdomainlist) | List the mail domains the org verified, each with when it was verified. | org_admin | idempotent | no |  |
+| [`org.domain.remove`](operations/org.md#orgdomainremove) | Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed. | org_admin | idempotent | no | yes |
+| [`org.domain.verify`](operations/org.md#orgdomainverify) | Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org. | org_admin | idempotent | no | yes |
 | [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
 | [`org.issuers.delete`](operations/org.md#orgissuersdelete) | Remove one of the org's own end-user token issuers. | org_admin | idempotent | no | yes |
 | [`org.issuers.get`](operations/org.md#orgissuersget) | List the org's own end-user token issuers, enabled or not. | org_admin | idempotent | no |  |

@@ -10425,6 +10425,17 @@ fn org_domain_verify() {
     assert!(encoded.is_object());
 }
 #[test]
+fn org_domain_list() {
+    let value: clickhouse_loom::OrgDomainListInput =
+        serde_json::from_str("{\"org\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::OrgDomainListOutput =
+        serde_json::from_str("{\"org\":\"sample\",\"domains\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn org_domain_remove() {
     let value: clickhouse_loom::OrgDomainRemoveInput =
         serde_json::from_str("{\"org\":\"sample\",\"domain\":\"sample\"}").unwrap();

@@ -4,7 +4,7 @@ cell, raised and never lowered but by a reconcile pass, read whole by the first 
 a later cell for its own orgs; personal orgs made once per email under the email lock; the
 org's deleted post and the reconcile deleting rows; and a key rotation leaving no row under
 the old key; and the mail domains orgs verify, one org a domain, claimed only by the org's
-own cell, answered by `check` and `lookup`, and deleted with the org. Needs
+own cell, listed for it, answered by `check` and `lookup`, and deleted with the org. Needs
 LOOM_ROUTER_PG_DSN."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import os
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -357,10 +358,15 @@ async def test_one_org_holds_a_domain(router_db: Any) -> None:
         await identity.domain_claim(FIRST, p, "beta", "acme.com")
     assert (claimed.value.status, claimed.value.code) == (409, "DOMAIN_CLAIMED")
     assert await _domains(router_db) == [("acme.com", "acme")]
+    await identity.domain_claim(FIRST, p, "acme", "acme.de")
+    listed = await identity.domains(FIRST, p, "acme")
+    assert [d["domain"] for d in listed] == ["acme.com", "acme.de"]
+    assert datetime.fromisoformat(listed[0]["verified_at"]) == again
+    assert await identity.domains(FIRST, p, "beta") == []
     assert await identity.domain_release(FIRST, p, "beta", "acme.com") == 0
     assert await identity.domain_release(FIRST, p, "acme", "acme.com") == 1
     await identity.domain_claim(FIRST, p, "beta", "acme.com")  # free once released
-    assert await _domains(router_db) == [("acme.com", "beta")]
+    assert await _domains(router_db) == [("acme.com", "beta"), ("acme.de", "acme")]
 
 
 async def test_a_cell_claims_domains_only_for_its_own_orgs(router_db: Any) -> None:
@@ -373,6 +379,9 @@ async def test_a_cell_claims_domains_only_for_its_own_orgs(router_db: Any) -> No
     await identity.domain_claim(FIRST, _presented(FIRST), "acme", "acme.com")
     with pytest.raises(orgs.OrgRefused) as refused:
         await identity.domain_release(LATER, _presented(LATER), "acme", "acme.com")
+    assert refused.value.code == "ORG_NOT_PLACED"
+    with pytest.raises(orgs.OrgRefused) as refused:
+        await identity.domains(LATER, _presented(LATER), "acme")
     assert refused.value.code == "ORG_NOT_PLACED"
     assert await _domains(router_db) == [("acme.com", "acme")]
 

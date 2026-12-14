@@ -561,8 +561,9 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   trailing dot, its IDNA ASCII form, two DNS labels or more. Public mail domains, built in
   or listed in `LOOM_PLATFORM_PUBLIC_EMAIL_DOMAINS`, are never claimed or joined. A
   root-secret rotation or a move of the org to another cell changes the value, so an admin
-  runs add again before verify; a verified domain is not checked again. `org.domain.remove`
-  stops new joins and removes no account. The ops need a cell with a router (409 elsewhere).
+  runs add again before verify; a verified domain is not checked again. `org.domain.list`
+  answers the org's domains, and `org.domain.remove` stops new joins and removes no
+  account. The ops need a cell with a router (409 elsewhere).
   A sign-in joins only where the deployment's provider is trusted for the email's domain,
   `LOOM_OIDC_DOMAIN_AUTHORITY`: `hd`, the default, when the verified ID token's `hd` claim
   is that domain, since a provider can verify a consumer account made under a work address,

@@ -7,11 +7,13 @@ body for the named cell's own credential, so no email is ever in a URL:
   email's personal org;
 - `.../identity/add` {rows: [{email, org, role, verified}], t0?}, `.../identity/remove`
   {email, org} and `.../identity/check` {email, org}: an org's own cell writes its rows and
-  asks whether an email owns a personal org;
+  asks what admits an email to the org (`owner`, the owner row of a personal org; `domain`,
+  a domain the org verified);
 - `.../identity/reconcile_begin` {org} and `.../identity/reconcile_finish` {org, t0,
   keep_owner}: a cell's reconcile pass over one of its orgs;
-- `.../identity/domain_claim` {org, domain} and `.../identity/domain_release` {org,
-  domain}: an org's own cell records a mail domain the org verified, or releases it.
+- `.../identity/domain_claim` {org, domain}, `.../identity/domains` {org} and
+  `.../identity/domain_release` {org, domain}: an org's own cell records a mail domain the
+  org verified, lists the org's, or releases one.
 
 Each is under `/cells/v1/cells/<cell>`. A router of an earlier build answers them 404 with
 no code, which the cell answers as for an unreachable router. Each path's check of its body
@@ -145,6 +147,17 @@ def _domain_claim(body: dict[str, Any]) -> Work | str:
     return work
 
 
+def _domains(body: dict[str, Any]) -> Work | str:
+    org = cell_state.named_org(body.get("org")) if set(body) == {"org"} else None
+    if org is None:
+        return "a domain list posts an org"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"domains": await identity.domains(cell, presented, org)}
+
+    return work
+
+
 def _domain_release(body: dict[str, Any]) -> Work | str:
     if (pair := _org_domain(body)) is None:
         return "a domain release posts an org and a normalized domain"
@@ -189,6 +202,7 @@ PATHS: dict[str, Callable[[dict[str, Any]], Work | str]] = {
     "reconcile_begin": _reconcile_begin,
     "reconcile_finish": _reconcile_finish,
     "domain_claim": _domain_claim,
+    "domains": _domains,
     "domain_release": _domain_release,
 }
 

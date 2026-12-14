@@ -14935,6 +14935,24 @@ export interface OrgDomainAddOutput {
   txt_value: string;
 }
 
+export interface OrgDomainListInput {
+  /** The org whose verified domains to list: the caller's own. */
+  org: string;
+}
+
+export interface OrgDomain {
+  /** The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. */
+  domain: string;
+  /** When the org's claim of the domain was recorded. */
+  verified_at: string;
+}
+
+export interface OrgDomainListOutput {
+  org: string;
+  /** The org's verified domains, by name. */
+  domains: OrgDomain[];
+}
+
 export interface OrgDomainRemoveInput {
   /** The org whose domain this is: the caller's own. */
   org: string;
@@ -18274,6 +18292,7 @@ export type OpName =
   | "org.create"
   | "org.delete"
   | "org.domain.add"
+  | "org.domain.list"
   | "org.domain.remove"
   | "org.domain.verify"
   | "org.get"
@@ -18789,6 +18808,7 @@ export interface OpMap {
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
+  "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
   "org.get": { input: OrgGetInput; output: Org };
@@ -19304,6 +19324,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },

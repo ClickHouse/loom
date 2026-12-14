@@ -3644,11 +3644,20 @@ type OrgDeleteInput = wire.OrgDeleteInput
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = wire.OrgDeleteOutput
 
+// OrgDomain is a model used by Loom operations.
+type OrgDomain = wire.OrgDomain
+
 // OrgDomainAddInput is the request to org.domain.add.
 type OrgDomainAddInput = wire.OrgDomainAddInput
 
 // OrgDomainAddOutput is the response from org.domain.add.
 type OrgDomainAddOutput = wire.OrgDomainAddOutput
+
+// OrgDomainListInput is the request to org.domain.list.
+type OrgDomainListInput = wire.OrgDomainListInput
+
+// OrgDomainListOutput is the response from org.domain.list.
+type OrgDomainListOutput = wire.OrgDomainListOutput
 
 // OrgDomainRemoveInput is the request to org.domain.remove.
 type OrgDomainRemoveInput = wire.OrgDomainRemoveInput
@@ -10817,6 +10826,16 @@ func (s OrgService) DomainAdd(ctx context.Context, domain string, opts ...Option
 	return callOperation[OrgDomainAddOutput](s.client, ctx, "org.domain.add", in)
 }
 
+// DomainList calls org.domain.list.
+// Use WithInput to supply additional request fields.
+func (s OrgService) DomainList(ctx context.Context, opts ...Option[OrgDomainListInput]) (*OrgDomainListOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgDomainListOutput](s.client, ctx, "org.domain.list", in)
+}
+
 // DomainRemove calls org.domain.remove.
 // Use WithInput to supply additional request fields.
 func (s OrgService) DomainRemove(ctx context.Context, domain string, opts ...Option[OrgDomainRemoveInput]) (*OrgDomainRemoveOutput, error) {
@@ -12796,6 +12815,7 @@ var operationPolicies = map[string]operationPolicy{
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.domain.add":                         {idempotent: true, readOnly: false},
+	"org.domain.list":                        {idempotent: true, readOnly: false},
 	"org.domain.remove":                      {idempotent: true, readOnly: false},
 	"org.domain.verify":                      {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},

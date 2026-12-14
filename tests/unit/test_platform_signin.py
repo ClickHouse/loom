@@ -521,6 +521,23 @@ def test_an_invitation_offers_the_domains_org_in_place_of_a_new_one(
 
 
 @pytest.mark.usefixtures("personal")
+def test_a_domain_org_chosen_on_this_cell_carries_the_hd_to_the_account(
+    personal: dict[str, Any], deployment: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment["hd"] = "acme.com"
+    personal["rows"] = [_row("gamma", role="invited", verified=False)]
+    personal["domain"] = _row("Corp", legacy_name=True, verified=False)
+    asked = _signs_in_as(monkeypatch, "Corp")
+    own = _client(OWN)
+    _, ticket = _chooser(own)
+    chosen = own.post(
+        "/oauth/choose", data={"ticket": ticket, "org": "Corp"}, headers={"Origin": OWN}
+    )
+    assert chosen.status_code == 302 and "#token=" in chosen.headers["location"]
+    assert (asked[0]["org"], asked[0]["hd"]) == ("Corp", "acme.com")
+
+
+@pytest.mark.usefixtures("personal")
 def test_the_choosers_cookie_holds_only_the_binding(personal: dict[str, Any]) -> None:
     personal["rows"] = [_row(f"org-{n:02d}") for n in range(50)]
     page, ticket = _chooser(_client(OWN))

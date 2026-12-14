@@ -71,6 +71,8 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 
 ## `org.domain.add`
 
+Answer the DNS TXT record that proves the org holds a mail domain; nothing is stored.
+
 `POST /v1/org.domain.add` · MCP `loom_org_domain_add` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
@@ -85,7 +87,24 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `txt_name` | `str` | The DNS name to publish the TXT record at. |
 | `txt_value` | `str` | The TXT record's value; then call org.domain.verify with the same domain. |
 
+## `org.domain.list`
+
+List the mail domains the org verified, each with when it was verified.
+
+`POST /v1/org.domain.list` · MCP `loom_org_domain_list` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose verified domains to list: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `domains` | `list[OrgDomain]` | The org's verified domains, by name. |
+
 ## `org.domain.remove`
+
+Release a mail domain the org verified: new sign-ins at it stop joining the org, and no account is removed.
 
 `POST /v1/org.domain.remove` · MCP `loom_org_domain_remove` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -101,6 +120,8 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `removed` | `bool` | Whether the org held the domain. |
 
 ## `org.domain.verify`
+
+Record that the org holds a mail domain once DNS serves the TXT record org.domain.add answered; a first sign-in at the domain then joins the org.
 
 `POST /v1/org.domain.verify` · MCP `loom_org_domain_verify` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 

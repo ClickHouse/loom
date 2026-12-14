@@ -398,8 +398,8 @@ async def test_an_owner_row_of_an_org_past_its_first_account_admits_only_by_doma
 
 
 async def test_a_sign_in_hands_its_hd_to_jit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The callback, a chooser's record and a declined link all carry the hd the IdP
-    vouched for to the account's admission."""
+    """A sign-in's record and a declined link carry the hd the IdP vouched for to the
+    account's admission (a chooser's record: test_platform_signin)."""
     from server.auth import oauth, scim, sso_links
 
     made = AsyncMock(return_value=None)

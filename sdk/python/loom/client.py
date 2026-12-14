@@ -3700,6 +3700,14 @@ class OrgOps:
             "_ops.OrgDomainAddOutput", await self._agent.call("org.domain.add", body, **options)
         )
 
+    async def domain_list(
+        self, body: _ops.OrgDomainListBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainListOutput:
+        """`org.domain.list`."""
+        return cast(
+            "_ops.OrgDomainListOutput", await self._agent.call("org.domain.list", body, **options)
+        )
+
     async def domain_remove(
         self, body: _ops.OrgDomainRemoveBody | None = None, /, **options: Any
     ) -> _ops.OrgDomainRemoveOutput:

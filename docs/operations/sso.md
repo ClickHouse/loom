@@ -213,6 +213,9 @@ domain then joins the org instead of getting an org of its own. To verify one:
    `_loom-challenge.<domain>`, and a TXT value; publish that record.
 2. Call `org.domain.verify` with the same org and domain once DNS serves the record. One org
    holds a domain: another org's verify answers 409 `DOMAIN_CLAIMED`.
+3. Call `org.domain.list` with the org to see the domains it holds, each with when it was
+   verified. A verified domain is not checked again and does not expire: a first sign-in at
+   any domain listed joins the org.
 
 A person who joins this way gets an account with their own namespace and no grant on the
 org's other namespaces; an admin grants those (`namespace.join` asks the org's admins).

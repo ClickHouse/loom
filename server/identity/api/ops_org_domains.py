@@ -1,6 +1,6 @@
 """The `org.domain.*` operations: an org's admin verifies, by a DNS TXT record, a mail
-domain whose people join the org at their first platform sign-in, and removes it. Wire
-models are in models_org_domains.py."""
+domain whose people join the org at their first platform sign-in, lists the org's, and
+removes one. Wire models are in models_org_domains.py."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ from typing import Any
 from server.identity.api.models_org_domains import (
     OrgDomainAddInput,
     OrgDomainAddOutput,
+    OrgDomainListInput,
+    OrgDomainListOutput,
     OrgDomainRemoveInput,
     OrgDomainRemoveOutput,
     OrgDomainVerifyInput,
@@ -42,6 +44,7 @@ OPERATIONS: list[Operation] = [
         h.handle_verify,
         audit=True,
     ),
+    _op("org.domain.list", OrgDomainListInput, OrgDomainListOutput, h.handle_list),
     _op(
         "org.domain.remove",
         OrgDomainRemoveInput,

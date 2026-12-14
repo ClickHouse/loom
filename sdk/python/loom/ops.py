@@ -440,6 +440,7 @@ OpName = Literal[
     "org.create",
     "org.delete",
     "org.domain.add",
+    "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
     "org.get",
@@ -955,6 +956,7 @@ OP_NAMES: tuple[str, ...] = (
     "org.create",
     "org.delete",
     "org.domain.add",
+    "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
     "org.get",
@@ -5832,6 +5834,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         50,
+        False,
+        False,
+    ),
+    "org.domain.list": OpSpec(
+        "org.domain.list",
+        "OrgDomainListInput",
+        "OrgDomainListBody",
+        "OrgDomainListOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
         False,
         False,
     ),
@@ -28070,11 +28084,15 @@ class Org(TypedDict, total=False):
 
 
 class OrgDomainAddInput(TypedDict, total=False):
+    "Answer the DNS TXT record that proves the org holds a mail domain; nothing is"
+
     org: Required[str]
     domain: Required[str]
 
 
 class OrgDomainAddBody(TypedDict, total=False):
+    "Answer the DNS TXT record that proves the org holds a mail domain; nothing is"
+
     org: NotRequired[str]
     domain: Required[str]
 
@@ -28086,12 +28104,38 @@ class OrgDomainAddOutput(TypedDict, total=False):
     txt_value: Required[str]
 
 
+class OrgDomainListInput(TypedDict, total=False):
+    "List the mail domains the org verified, each with when it was verified."
+
+    org: Required[str]
+
+
+class OrgDomainListBody(TypedDict, total=False):
+    "List the mail domains the org verified, each with when it was verified."
+
+    org: NotRequired[str]
+
+
+class OrgDomainListOutput(TypedDict, total=False):
+    org: Required[str]
+    domains: Required[list["OrgDomain"]]
+
+
+class OrgDomain(TypedDict, total=False):
+    domain: Required[str]
+    verified_at: Required[str]
+
+
 class OrgDomainRemoveInput(TypedDict, total=False):
+    "Release a mail domain the org verified: new sign-ins at it stop joining the org, and"
+
     org: Required[str]
     domain: Required[str]
 
 
 class OrgDomainRemoveBody(TypedDict, total=False):
+    "Release a mail domain the org verified: new sign-ins at it stop joining the org, and"
+
     org: NotRequired[str]
     domain: Required[str]
 
@@ -28103,11 +28147,15 @@ class OrgDomainRemoveOutput(TypedDict, total=False):
 
 
 class OrgDomainVerifyInput(TypedDict, total=False):
+    "Record that the org holds a mail domain once DNS serves the TXT record org.domain.add"
+
     org: Required[str]
     domain: Required[str]
 
 
 class OrgDomainVerifyBody(TypedDict, total=False):
+    "Record that the org holds a mail domain once DNS serves the TXT record org.domain.add"
+
     org: NotRequired[str]
     domain: Required[str]
 

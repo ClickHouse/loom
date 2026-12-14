@@ -7933,8 +7933,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,
-    # An HMAC; one router call; one TXT lookup and one router call.
+    # add: an HMAC; list, remove: one router call; verify: a TXT lookup and a router call.
     "org.domain.add": 50,
+    "org.domain.list": 400,
     "org.domain.remove": 400,
     "org.domain.verify": 1500,
     # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.

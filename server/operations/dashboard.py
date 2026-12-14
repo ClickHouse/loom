@@ -220,7 +220,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "with values from their identity provider's console",
     ),
     dict.fromkeys(
-        ("org.domain.add", "org.domain.remove", "org.domain.verify"),
+        ("org.domain.add", "org.domain.list", "org.domain.remove", "org.domain.verify"),
         "an org admin verifies the org's mail domain once, from the API or an SDK, and "
         "publishes the TXT record it answers in their DNS provider's console",
     ),
