@@ -5212,7 +5212,24 @@ full stop covers it.
      from N-1's answers, and a client reads an absent field as not served. A rollback
      leaves the columns, which N-1 ignores.
 
-267. **A recheck time on a memory** (migration `228_memory_recheck.sql`: `recheck_at` and
+267. **Identity decisions and the alias map's projection** (migration
+     `228_entity_decisions.sql`): nothing is gated. N-1 ignores `loom.entity_decisions`,
+     and its inserts into `loom.entity_canonical_map` fill the `by_canonical` projection
+     as N's do, since ClickHouse keeps a projection on every insert. In this release only
+     `loom instance import` writes decisions. An erasure N-1 runs knows neither the
+     decisions nor the `entity_names.prune` step: a namespace erasure leaves the
+     namespace's decisions, and a user erasure leaves the user's principal and words on
+     the decisions they made or revoked, and in the alias map the names only their rows
+     held, as an erasure did before this release. A completed saga is not run again by
+     `loom erasure-re-verify`, so where an import landed decisions while N-1 served, file
+     those erasures again once every process runs N: that reaches the decisions, not the
+     names of rows already gone. An instance bundle is version 2, with an
+     `entity_decisions` section: each build refuses the other's bundle, naming its
+     version, and the operator exports again from a source on N
+     ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
+     the projection, which N-1 ignores.
+
+268. **A recheck time on a memory** (migration `229_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5287,7 +5304,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 267);
+  recheck columns (rule 268);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);
@@ -5479,8 +5496,4 @@ behind does not check:
   without `code`, from N-1, is shown by its `reason`.
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
-  serve, decide a key that several pending proposals hold only once every server is on N;
-  the dashboard offers no decision for a key that several of the proposals it lists hold.
-  A page listed oldest first (`order="oldest"`, the dashboard's **Oldest first**) can hold
-  a key's older proposal while the key's newest lies past the page, and nothing on that
-  page shows the key is shared. While both builds serve, reject from the newest order.
+  serve, decide a key that several pending proposals hold only once every server is on N.

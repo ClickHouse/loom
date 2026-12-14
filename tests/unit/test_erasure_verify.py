@@ -139,9 +139,9 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     ch = _StubCH([0] * 66)
     out = asyncio.run(erasure_census.residue_census("o", "namespace", "ns", ch=ch))
     assert set(out) == set(erasure_census.census_tables("namespace"))
-    # every namespace-scoped substrate, entity, cache, chunk-link and code table, the
-    # spelling counts, and the org's instance transfers
-    assert len(out) == 100 and sum(out.values()) == 0
+    # every namespace-scoped substrate, entity, identity, cache, chunk-link and code table,
+    # the spelling counts, and the org's instance transfers
+    assert len(out) == 102 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
@@ -234,7 +234,9 @@ def test_census_user_scope_skips_namespace_only_tables() -> None:
     assert "loom.memory_answers" not in out
     # the spelling counts of the namespaces that still hold a live search row of the user
     assert "loom.memory_spelling_freq" in out
-    assert len(out) == 80
+    # the identity decisions the user made or revoked; the alias map is the prune's to check
+    assert "loom.entity_decisions" in out and "loom.entity_canonical_map" not in out
+    assert len(out) == 81
     assert "loom.shared" in out  # the copies promoted from the user or a summary of them
     assert "loom.blob_uploads" in out  # who uploaded what: the user's go
     # the user's supporter rows, and any bot-rule candidate left with no supporter

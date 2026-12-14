@@ -51,8 +51,8 @@ class MentorPlane(BaseModel):
     # documents, records…) — None when the mentor could not tell.
     available: bool | None = None
     when: str = ""
-    # The mentor has a rule for this plane; the transcript, the profile, the
-    # namespace ops and erasure are listed for completeness, never as "unused".
+    # The mentor has a rule for this plane; skills, the task inbox, the transcript, the
+    # profile, the namespace ops and erasure have none and are listed, never as "unused".
     mentored: bool = True
 
 

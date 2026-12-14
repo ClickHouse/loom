@@ -974,6 +974,78 @@ with the same read, so every stewardship answer's document item carries `open_ma
 The weekly reminder counts every open mark and the age of the oldest alarm, which leaves
 marks whose open parts are all `returned` out; only that age causes a post.
 
+## Checkout comparison
+
+A mark is trunk's verdict on trunk's text. A person on a branch reads their own copy of
+the file, which may already hold the fix or may predate the commit that marked it. The
+coding plugins' file hook and `loom docs stale` compare a marked section of the
+checkout's own repository with that copy, locally; the server serves what they need and
+never reads the checkout.
+
+**What the server serves.** A covering row of a repository document of the repository
+the request named carries `local_path`, the file's path from the repository root, and a
+marked one `checkout`: the commit that marked it (`marking_commit`), the names the mark
+says are gone (`gone_names`), and the three lines the client may print, already worded
+and escaped (`changes`, `still_names` by name, `predates`). A repository document read
+answers its open marks with the same `checkout`. The client compares only when the
+request's repository is the checkout's (the hook: the scope's repository id is the
+request's first; the CLI: the listed repository's owner/name is the origin remote's).
+
+**The text hash.** The client finds the section in its copy by heading path and ordinal,
+never by key, and hashes it as the server does (the body hash; for a heading whose own
+body is empty, its subtree's hash). The hook ports the section split
+(`integrations/claude-code-plugin/lib/doc-sections.mjs`); the SDK carries
+`sdk/python/loom/_section_split.py`, the server's module copied by
+`scripts/codegen/sdk_section_split.py`, whose `--check` runs in lint and CI. Both are held
+to `tests/fixtures/doc_sections/` (`tests/unit/test_doc_sections_conformance.py`,
+`integrations/claude-code-plugin/tests/doc-sections.test.mjs`, the SDK wheel smoke gate),
+which covers CommonMark's edge cases, non-BMP characters, CRLF lines and empty-bodied
+parents.
+
+**The verdict.** One pure function, shared through
+`tests/fixtures/checkout_compare/cases.json` (`checkoutVerdict` in `lib/doc-context.mjs`,
+`loom._checkout.checkout_verdict`):
+
+| Copy                                                                                        | Verdict       |
+| ------------------------------------------------------------------------------------------- | ------------- |
+| its hash equals trunk's                                                                     | `equal`       |
+| it differs, and the section has no mark                                                     | `different`   |
+| it differs, and git answered neither containment nor a merge base                           | `different`   |
+| it differs, and the branch did not change it since the marking commit                       | `predates`    |
+| the branch changed it, and the copy cites a gone name (a superset of the server's citation) | `still_names` |
+| the branch changed it otherwise                                                             | `changes`     |
+
+Equality with trunk comes first: only a copy that differs from trunk's text can hold a
+change of the branch. Trunk's hash is the covering row's `section_sha256`, and for
+`loom docs stale` the mark's, which each write of the document keeps at trunk's text. A
+row or mark served without it, and the document level, which has no text of its own, are
+not compared: they print as served (in `loom docs stale`, with no marker).
+The branch changed the section when HEAD contains the marking commit
+(`git merge-base --is-ancestor`), or when the copy's hash differs from the section's at
+the merge base of HEAD with the marking commit, or with `refs/remotes/origin/HEAD` when
+the checkout does not hold that commit (`git merge-base`, then `git show <base>:<path>`).
+A marking commit that is not a hex sha of 7 to 40 digits counts as no mark, so git never
+reads it as an option. No readable merge base leaves only the containment answer, and a
+git that answers neither in time (the hook's deadline, an unknown commit in a clone
+without `origin/HEAD`) leaves the copy only `different`. A file the client does not read
+(missing, outside the checkout once links are resolved, over 1 MiB or unreadable) is not
+compared: its rows print as served. The hook prints `equal` as served and the others with
+the row's line and pointer, never trunk's text: `different` with the note, the rest with
+the server's checkout line in place of it (for a mark of a read file, in place of its
+line).
+`loom docs stale` prints a marker for `changes` and `predates` and replaces the confirm
+line of `changes`, whose mark clears when the change reaches trunk.
+
+**Cost.** Each file, the checkout's copy (at most 1 MiB) or one at a merge base, is read
+and split into hashed sections once a hook or command, however many rows name it; a row
+then costs a lookup. A marked, different one costs at most four git calls of 5 to 15 ms
+(`rev-parse HEAD` once a hook, `merge-base --is-ancestor`, `merge-base`, `show`), memoized
+per commit and file within a hook and run side by side across the rows. The hook bounds
+each call to 1 s and starts none past its deadline (the read's bound less 250 ms; 1 s
+before an edit), keeps the merge base per (HEAD, ref) in session state (the 32 newest) and
+runs no comparison once the session's document tokens are spent or for a row the agent
+context was shown already. The CLI memoizes the same calls for one command.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -1481,7 +1553,12 @@ worded by whether the caller administers the trunk code namespace, the gate
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`, `enable`,
   `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_marks.py`:
   `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
-  `origin_repo`, `trunk_ref`.
+  `origin_repo`, `trunk_ref`, `checkout_verdict`, `CheckoutCopies`;
+  `sdk/python/loom/cli_docs_covering.py`: `loom docs covering`.
+- `integrations/claude-code-plugin/lib/doc-sections.mjs`: `hashedSections`, `sectionFinder`,
+  `textSha256`; `integrations/claude-code-plugin/lib/doc-context.mjs`: `checkoutVerdict`,
+  `compareCheckout`, `withCheckout`.
+- `frontend/src/components/docs/DocsCovering.tsx`: Explore's Docs covering.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
   Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory
   service copy into their documents' metadata;

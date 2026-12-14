@@ -49,11 +49,8 @@ class _CH:
         self.commands.append((" ".join(sql.split()), params or {}))
 
 
-def test_the_stamped_tables_are_the_census_tables_and_the_alias_map() -> None:
-    # the alias map holds names from the erased memories, which an older saga stamped
-    uncounted = set(stamped.STAMPED) - set(census.census_tables("namespace"))
-    assert uncounted == {"loom.entity_canonical_map"}
-    assert "loom.entity_canonical_map" in census.STEP_ONLY_TABLES["entity_canonical_map.tombstone"]
+def test_the_stamped_tables_are_census_tables() -> None:
+    assert set(stamped.STAMPED) <= set(census.census_tables("namespace"))
     # the delete takes every row the count finds: no census exception applies
     assert not [s.table for s in census._CENSUS if s.table in stamped.STAMPED and s.not_residue]
     for table, pred in stamped.STAMPED.items():

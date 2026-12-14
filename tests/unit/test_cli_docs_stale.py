@@ -1,21 +1,28 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
 each mark's block, the confirm line that a shell splits back into the words it was
-built from and that confirms its own row from anywhere, who is offered it, the saved
-listing, and exit 2 for an unknown repository and for a server that cannot list."""
+built from and that confirms its own row from anywhere, who is offered it, the markers a
+checkout of the repository adds, the saved listing, and exit 2 for an unknown repository
+and for a server that cannot list."""
 
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import stat
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from loom import _checkout
+from loom._checkout import CheckoutCopies, cited_name
+from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
+from loom.cli_docs_marks import gone_names, section_ordinal
 
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
 
@@ -553,3 +560,184 @@ def test_json_prints_the_rows_and_check_states(
     code, out, _ = docs(capsys, "stale", "--namespace", "team", "--json")
     assert (code, json.loads(out)) == (0, {"rows": rows, "checked": [check()], "mine_note": ""})
     assert server.sent("namespace.list_mine") == []
+
+
+SPEC = "docs/specs/auth.md"
+GONE = {"key": "k", "kind": "symbol", "channel": "inline", "declared": "#validateToken"}
+REWORDED = "Call `validateToken` first; it rejects expired tokens."
+SECTION = ["Auth", "Token validation"]
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    argv = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+    return subprocess.run(
+        argv, cwd=cwd, env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _spec(body: str) -> str:
+    return f"# Auth\n\nHow tokens work.\n\n## Token validation\n\n{body}\n\n## Refresh\n\nRotate.\n"
+
+
+def _marked_repository(root: Path) -> tuple[str, str]:
+    """A repository whose trunk wrote SPEC naming validateToken, reworded the section
+    (REWORDED, trunk's text since) and then renamed the function in the commit that marked
+    it; (the first commit, the marking commit)."""
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "remote", "add", "origin", "git@github.com:acme/widgets.git")
+    (root / "docs" / "specs").mkdir(parents=True)
+    (root / SPEC).write_text(_spec("Call `validateToken` first."))
+    (root / "auth.ts").write_text("export function validateToken() {}\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "spec")
+    first = _git(root, "rev-parse", "HEAD")
+    (root / SPEC).write_text(_spec(REWORDED))
+    _git(root, "commit", "-q", "-am", "reword")
+    (root / "auth.ts").write_text("export function verifyToken() {}\n")
+    _git(root, "commit", "-q", "-am", "rename")
+    return first, _git(root, "rev-parse", "HEAD")
+
+
+def _worktree(root: Path, name: str, at: str, body: str = "") -> Path:
+    tree = root.parent / name
+    _git(root, "worktree", "add", "-q", "-b", name, str(tree), at)
+    if body:
+        (tree / SPEC).write_text(_spec(body))
+        _git(tree, "commit", "-q", "-am", name)
+    return tree
+
+
+def test_checkout_markers_say_fixed_or_predates(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A copy equal to trunk's text gets no marker; a branch that changed the section and
+    dropped the gone name is fixed in the checkout and gets no confirm line; one branched
+    before the marking commit predates it; one that still names the gone name gets
+    neither marker."""
+    first, marking = _marked_repository(tmp_path / "trunk")
+    trunk_sha = body_sha256(f"\n{REWORDED}\n\n")
+    the_mark = mark(commit=marking, section_path=SECTION, section_sha256=trunk_sha,
+                    parts=[{**GONE, "state": "missing", "closed": None}])  # fmt: skip
+
+    def stale_in(tree: Path, *rows: dict[str, Any]) -> list[str]:
+        monkeypatch.chdir(tree)
+        wired(
+            ScriptedServer(
+                code_repos=[{"repos": [trunk_row()]}],
+                knowledge_list=[page(*rows, checked=[check()])],
+            )
+        )
+        code, out, err = docs(capsys, "stale")
+        assert (code, err) == (0, "")
+        return out.splitlines()[2:]
+
+    block = [
+        "1. docs/specs/auth.md › Token validation",
+        "   validate() changed in a1b2c3d4e5f6; fix the file and commit",
+        "   by dana",
+    ]
+    confirm = (
+        "   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' "
+        f"--seen {marking[:12]} --note {NOTE}"
+    )
+    # Trunk's own checkout, at the marking commit: the section is as trunk has it.
+    current = _worktree(tmp_path / "trunk", "current", marking)
+    signature = mark(commit=marking, section_path=SECTION, section_sha256=trunk_sha)
+    assert stale_in(current, repo_doc(SPEC, signature)) == [*block, confirm]
+    assert stale_in(current, repo_doc(SPEC, the_mark)) == [*block, confirm]
+    fixed = _worktree(tmp_path / "trunk", "fixed", marking, "Call `verifyToken` first.")
+    assert stale_in(fixed, repo_doc(SPEC, the_mark)) == [
+        *block,
+        "   fixed in your checkout",
+        "   clears when your change reaches trunk; don't confirm",
+    ]
+    older = _worktree(tmp_path / "trunk", "older", first)
+    assert stale_in(older, repo_doc(SPEC, the_mark)) == [
+        *block,
+        f"   your checkout predates {marking[:12]}",
+        confirm,
+    ]
+    still = _worktree(tmp_path / "trunk", "still", marking, "Call `validateToken`, now verified.")
+    assert stale_in(still, repo_doc(SPEC, the_mark)) == [*block, confirm]
+    # A mark served without trunk's hash cannot rule equality out: no marker.
+    unhashed = {**the_mark, "section_sha256": ""}
+    assert stale_in(fixed, repo_doc(SPEC, unhashed)) == [*block, confirm]
+    # A document of another repository is not a file of this checkout.
+    other = {
+        **repo_doc(SPEC, the_mark),
+        "text_owner": {**repo_doc(SPEC)["text_owner"], "repo": "r2"},
+    }
+    assert stale_in(fixed, other) == [*block, confirm]
+
+
+def test_a_copy_git_says_nothing_of_or_a_file_not_read_gets_no_marker(tmp_path: Path) -> None:
+    """A marking commit the checkout does not know, with no origin/HEAD to read a merge
+    base from, leaves the copy only different; a file the checkout does not hold compares
+    nothing."""
+    _marked_repository(tmp_path / "trunk")
+    copies = CheckoutCopies(str(tmp_path / "trunk"))
+    unknown = "0" * 40
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "commit": unknown, "gone_names": []}
+    assert copies.verdict(SPEC, SECTION, 1, **kw) == "different"
+    assert copies.verdict("docs/none.md", SECTION, 1, **kw) is None
+
+
+def test_a_merge_base_copy_over_the_bound_is_not_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file at the merge base over LOCAL_FILE_MAX_BYTES is not read, as the file hook's
+    git read holds no more: with the marking commit unknown, the copy is only different."""
+    root = tmp_path / "trunk"
+    _marked_repository(root)
+    _git(root, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+    (root / SPEC).write_text(_spec("Call `verifyToken` first."))
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "commit": "0" * 40, "gone_names": []}
+    at_base = len(_spec(REWORDED).encode())
+    monkeypatch.setattr(_checkout, "LOCAL_FILE_MAX_BYTES", at_base)
+    assert CheckoutCopies(str(root)).verdict(SPEC, SECTION, 1, **kw) == "changes"
+    monkeypatch.setattr(_checkout, "LOCAL_FILE_MAX_BYTES", at_base - 1)
+    assert CheckoutCopies(str(root)).verdict(SPEC, SECTION, 1, **kw) == "different"
+
+
+def test_a_commit_that_is_not_a_sha_is_never_passed_to_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A served marking commit that is not a hex sha (git would read one starting with '-'
+    as an option) marks nothing: the copy is only different, and git is not run."""
+    _marked_repository(tmp_path / "trunk")
+    copies = CheckoutCopies(str(tmp_path / "trunk"))
+    monkeypatch.setattr(_checkout, "_run", Mock(side_effect=AssertionError("git was run")))
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "gone_names": []}
+    assert copies.verdict(SPEC, SECTION, 1, commit="--output=x", **kw) == "different"
+    assert copies.verdict(SPEC, SECTION, 1, commit="HEAD~1", **kw) == "different"
+
+
+def test_the_marker_finds_a_repeated_heading_by_its_address() -> None:
+    assert section_ordinal({"section": "Auth > Setup [2]", "section_path": ["Auth", "Setup"]}) == 2
+    assert section_ordinal({"section": "Setup [2]", "section_path": ["Setup [2]"]}) == 1
+    assert section_ordinal({"section": "Setup", "section_path": ["Auth", "Setup"]}) == 1
+
+
+def test_the_gone_names_are_the_open_parts_and_a_copy_cites_one_as_declared() -> None:
+    """The open parts' gone names, in order: a missing or unresolved anchor's as the text
+    declares it and a renamed definition's old one; a closed part and an unrenamed change
+    name none."""
+    renamed = {"state": "moved", "was": {"name": "a.old"}, "place": {"name": "a.new"}}
+    parts = [
+        {**GONE, "state": "missing", "closed": None},
+        {**GONE, "state": "unresolved", "channel": "automatic", "declared": "check",
+         "was": {"name": "Auth.check"}, "closed": None},
+        {**renamed, "closed": None},
+        {**GONE, "declared": "#closed", "state": "missing", "closed": {"how": "confirmed"}},
+        {"kind": "file", "declared": "src/x.ts", "state": "missing", "closed": None},
+        {"state": "changed", "was": {"name": "same"}, "place": {"name": "same"}, "closed": None},
+    ]  # fmt: skip
+    assert gone_names({"parts": parts}) == ["validateToken", "check", "a.old", "src/x.ts"]
+    # A copy citing the declared short name still names it, though the definition's
+    # qualified name is longer.
+    automatic = {**GONE, "state": "missing", "channel": "automatic", "declared": "validateToken",
+                 "was": {"name": "auth.validateToken"}, "closed": None}  # fmt: skip
+    names = gone_names({"parts": [automatic]})
+    assert cited_name("Call `validateToken` first.", names) == "validateToken"
