@@ -2000,14 +2000,13 @@ The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
-- **Learnings**: learnings proposed for promotion, shown when one waits for review as
-  the page opens.
-- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown when one
-  was retired in the last 30 days as the page opens or, with a notice saying why, when
+- **Learnings**: learnings proposed for promotion, shown when one waits for review.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown when the
+  namespace holds a retirement from the last 30 days or, with a notice saying why, when
   the dashboard does not know that the caller's role reaches viewer.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
   coexist, each with whether it applies only to the text it was allowed for or to any
-  text, shown when the namespace holds one as the page opens or after **Allow both**.
+  text, shown when the namespace holds one.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: for an admin, the skill drafts that wait for review.
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
@@ -2055,8 +2054,11 @@ The Review queue's tabs, in tab-bar order:
 - **Curator**: what the namespace needs from a person.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
 
-The later paragraphs of this section describe the Skills, Reports, Corrections,
-Proposals, Learnings and Curator tabs.
+Learnings, Auto-resolved and Exceptions are checked each time the page loads a
+namespace, and Exceptions again after an allow decision (**Allow both**, or **Both still
+hold** on a restatement); they are not tracked live, so a tab whose last item goes stays
+until the next check. The later paragraphs of this section describe the Skills, Reports,
+Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records
