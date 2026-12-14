@@ -387,7 +387,14 @@ async def capture_native_chunks(conn: Any, sources: list[dict[str, Any]], user_i
             for r in sources
         }
     )
-    for part in chunks(keys, limit=16 * 1024):
+    parts = list(chunks(keys, limit=16 * 1024))
+    if not parts:
+        return
+    # The page's transaction may send Postgres nothing across every read below (two a part)
+    # and the twin insert of a page they found.
+    idle_ms = pg.idle_across_ch_ms(reads=2 * len(parts), writes=1)
+    await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
+    for part in parts:
         await _capture_native_chunk_keys(conn, part, user_id)
 
 

@@ -232,8 +232,10 @@ async def _erase_page(
 
     refusals = current_policy()
     async with conn.transaction():
-        # Idle in this transaction while the refusal capture reads and writes ClickHouse.
-        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {_page_idle_ms()}")
+        # Idle in this transaction while a twin insert of its refusals runs; a user's
+        # capture of chunks and embeddings raises the limit for its reads.
+        idle_ms = pg.idle_across_ch_ms(writes=1)
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         await refusals.lock_erasure(conn, org, user_id)
         if user_id is None:
             await refusals.lock_namespaces(conn, org, names)
@@ -349,21 +351,6 @@ _DELETE_KEYS = (
     "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
     "AND r.memory_id = p.id AND r.namespace = p.namespace)"
 )
-
-
-def _page_idle_ms() -> int:
-    """How long a page's transaction may sit idle between two of its statements: one
-    ClickHouse read of a user's chunks or embeddings (`pg.idle_across_ch_read_ms`), then one
-    twin insert of refusals (`refusals.record_with_twin`), every attempt of it up to the
-    write timeout and 10 s for its reconnects; 0 (none) when either is unbounded."""
-    from server.core.ch import class_timeout_s
-
-    read_ms = pg.idle_across_ch_read_ms()
-    write_s = class_timeout_s("write")
-    if not read_ms or write_s <= 0:
-        return 0
-    attempts = 1 + settings.ch_replica_bound_retries
-    return read_ms + int((write_s * attempts + 10) * 1000)
 
 
 def _page_where(alias: str) -> str:

@@ -3008,7 +3008,7 @@ full stop covers it.
      (`memory_versions.delete` among them), and so is every refusal a completed erasure
      recorded after the restore's point, since its Postgres-restore replay runs no
      capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
-     262's twin gives those back for every capture page that a build writing it recorded.
+     264's twin gives those back for every capture page that a build writing it recorded.
      N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
      after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
      `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal

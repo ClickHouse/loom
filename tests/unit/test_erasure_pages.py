@@ -58,19 +58,99 @@ async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize(
-    ("read_ms", "write_s", "retries", "expected"),
+    ("read_s", "write_s", "reads", "writes", "expected"),
     [
-        (100_000, 60.0, 2, 290_000),  # one read, three attempts of a 60 s insert, 10 s more
-        (0, 60.0, 2, 0),  # reads unbounded: no idle limit
-        (100_000, 0.0, 2, 0),  # writes unbounded: no idle limit
+        # Three attempts of each call (30 s reads, 60 s inserts), and 10 s each.
+        (30.0, 60.0, 2, 1, 390_000),
+        (30.0, 60.0, 12, 1, 1_390_000),
+        (0.0, 60.0, 0, 1, 190_000),  # an unbounded class the run does not use
+        (0.0, 60.0, 2, 1, 0),  # reads unbounded: no idle limit
+        (30.0, 0.0, 2, 1, 0),  # inserts unbounded: no idle limit
+        (1.0, 1.0, 1, 0, 20_000),  # never below the pool's own limit
     ],
 )
-def test_a_page_may_sit_idle_across_one_read_and_one_twin_insert(
-    monkeypatch: pytest.MonkeyPatch, read_ms: int, write_s: float, retries: int, expected: int
+def test_the_idle_limit_covers_every_attempt_of_each_read_and_insert(
+    monkeypatch: pytest.MonkeyPatch,
+    read_s: float,
+    write_s: float,
+    reads: int,
+    writes: int,
+    expected: int,
 ) -> None:
     from server.core import ch
 
-    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: read_ms)
-    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"write": write_s}[cls])
-    monkeypatch.setattr(settings, "ch_replica_bound_retries", retries)
-    assert steps_pg._page_idle_ms() == expected
+    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"read": read_s, "write": write_s}[cls])
+    monkeypatch.setattr(settings, "ch_replica_bound_retries", 2)
+    monkeypatch.setattr(pg, "idle_timeout_ms", lambda: "20000")
+    assert pg.idle_across_ch_ms(reads=reads, writes=writes) == expected
+
+
+@pytest.mark.parametrize("found", [False, True])
+async def test_a_user_page_sends_postgres_a_statement_within_its_idle_limit(
+    monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    """A user page's capture of 1000 memories, whose keys take several parts, traced with
+    fake I/O: every run of ClickHouse calls between two Postgres statements fits the idle
+    limit then in force, the page's own (`_erase_page`) until the capture raises it."""
+    from types import SimpleNamespace
+
+    from server.core import ch
+    from server.erasure.store import refusals
+
+    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"read": 30.0, "write": 60.0}[cls])
+    monkeypatch.setattr(settings, "ch_replica_bound_retries", 2)
+    monkeypatch.setattr(refusals, "_PAGE", 2)
+    events: list[tuple[str, str]] = []
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "content_key": None}
+    sources = [
+        {**identity, "memory_key": f"notes/decision/{n:06d}", "row": {"value": f'"fact {n}"'}}
+        for n in range(1000)
+    ]
+
+    class Connection:
+        async def cursor(self, sql: str, *args: Any) -> AsyncIterator[dict[str, Any]]:
+            if "loom.memory_revisions" in sql:
+                for source in sources:
+                    yield source
+
+        async def execute(self, sql: str, *args: Any) -> None:
+            events.append(("pg", sql))
+
+    class ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            events.append(("read", sql))
+            # With `found`, each part's first chunk read fills a page; the next finds none.
+            if found and "loom.memory_chunks" in sql and "after0" not in params:
+                return [{"value": '"a chunk"', "page_key": ("k", n)} for n in range(2)]
+            return []
+
+    async def record(conn: Any, rows: Any, **_: Any) -> list[Any]:
+        if rows:
+            events.append(("pg", "INSERT INTO loom.memory_refusals"))
+        return [dict(row) for row in rows]
+
+    async def twin(ch: Any, rows: Any) -> None:
+        if rows:
+            events.append(("write", "INSERT INTO loom.memory_refusals"))
+
+    policy = SimpleNamespace(record_postgres=record, insert_clickhouse=twin)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_default_client", ClickHouse)
+    await steps_pg._capture_history(Connection(), "r.org=$1", "org=$1", ["o"], "u")
+
+    limit = pg.idle_across_ch_ms(writes=1)  # what `_erase_page` sets first
+    gaps: list[tuple[int, int]] = []
+    reads = writes = 0
+    for kind, sql in [*events, ("pg", "COMMIT")]:
+        if kind == "pg":
+            assert pg.idle_across_ch_ms(reads=reads, writes=writes) <= limit, events
+            gaps.append((reads, writes))
+            if "idle_in_transaction_session_timeout" in sql:
+                limit = int(sql.rsplit("= ", 1)[1])
+            reads = writes = 0
+        elif kind == "read":
+            reads += 1
+        else:
+            writes += 1
+    # The keys took several parts, so one gap held more than a part's two reads.
+    assert max(reads for reads, _ in gaps) > 2

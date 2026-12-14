@@ -565,6 +565,7 @@ async def test_a_delete_page_writes_its_twin_rows_before_it_commits(monkeypatch,
         "memory_id": "m",
         "version": 2,
         "content_sha256": "c",
+        "content_key": None,
     }
 
     class Connection:

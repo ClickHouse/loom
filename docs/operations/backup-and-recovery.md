@@ -543,7 +543,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ClickHouse restore loses the twin rows written after its point, and nothing writes them
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
-  ([rolling-upgrade rule 262](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rule 264](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
