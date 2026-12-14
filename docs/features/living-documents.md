@@ -296,14 +296,15 @@ declaration changes. The answer carries `confirm_results`, one per entry in orde
 
 The confirm is all or nothing:
 
-| Case                                             | Answer                                                                                                                                                                                                                |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The code changed again since the commit you sent | `outcome: "conflict"`, the entry's `latest_commit`, and a `note`: `Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first.` Nothing of the call is stored, the title or tags it sends included. |
-| An agent sends no `note`                         | 422 `VALIDATION_FAILED`, reason `note_required`                                                                                                                                                                       |
-| An address names no single section               | 422, reason `section_unknown` with the entry's `index`                                                                                                                                                                |
-| `seen_commit` is not 7 to 40 hex characters      | 422, reason `seen_commit_required` with the entry's `index`                                                                                                                                                           |
-| You cannot read a repository of the mark         | 403 `AUTH_INSUFFICIENT`, reason `cannot_read_change`, naming no repository; someone who can read the change must check the section                                                                                    |
-| A grant could not be read                        | 503 `BACKEND_UNAVAILABLE`; nothing is stored                                                                                                                                                                          |
+| Case                                                                       | Answer                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The code changed again since the commit you sent                           | `outcome: "conflict"`, the entry's `latest_commit`, and a `note`: `Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first.` Nothing of the call is stored, the title or tags it sends included. |
+| An agent sends no `note`                                                   | 422 `VALIDATION_FAILED`, reason `note_required`                                                                                                                                                                       |
+| An address names no single section                                         | 422, reason `section_unknown` with the entry's `index`                                                                                                                                                                |
+| `seen_commit` is not 7 to 40 hex characters                                | 422, reason `seen_commit_required` with the entry's `index`                                                                                                                                                           |
+| An entry names more than one of `seen_commit`, `seen_source` and `mark_id` | 422, reason `forms_combined` with the entry's `index`                                                                                                                                                                 |
+| You cannot read a repository of the mark                                   | 403 `AUTH_INSUFFICIENT`, reason `cannot_read_change`, naming no repository; someone who can read the change must check the section                                                                                    |
+| A grant could not be read                                                  | 503 `BACKEND_UNAVAILABLE`; nothing is stored                                                                                                                                                                          |
 
 On a conflict, an entry whose mark would have closed answers `skipped`: its mark stays
 open, so send it again with the entry you read again. An entry whose section has no open
@@ -329,30 +330,41 @@ loom docs confirm docs/auth.md --repo widgets --section 'Token validation' \
   --seen a1b2c3d4e5f6 --note "validate() still rejects expired tokens"
 loom docs confirm --row 3 --note "only its logging changed"
 loom docs confirm --commit a1b2c3d4e5f6 --moved --repo widgets --note "a rename only"
+loom docs confirm knowledge:support/kb/customer-faq.md --document \
+  --seen-revision knowledge:support/kb/refunds.md@4 --note "the FAQ quotes no refund window"
 ```
 
 `stale` lists the marked sections of a repository's documents, or of `--namespace`'s:
 a header with each repository's check state (and how many commits your local trunk is
 ahead of what Loom checked), the count by class, then one numbered row a section with
 its class, the served note, who made the change, and the confirm line to run once you
-have read it. A confirm line names the document by its full address
+have read it. A page built from other documents gets one row for its sources, at the
+document level, and a confirm line naming each changed source at its revision now. A
+confirm line names the document, and each source, by its full address
 (`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
 it runs as printed from any directory. A caller known to hold only `viewer` on the
 document's namespace gets a line naming who can confirm in its place.
+Run in a checkout of the listed repository, a row of a section of the repository's own
+Markdown files also says what your copy of the section means
+([checking a section against your checkout](#checking-a-section-against-your-checkout)):
+`fixed in your checkout`, with `clears when your change reaches trunk; don't confirm` in
+place of the confirm line, or `your checkout predates <commit>`.
 `--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
-by the commit that marked them, and `--refresh` asks Loom to check the repository now
-(its hint shows only for a writer or admin of it; a refused refresh still lists). The
+by the commit that marked them (a page's sources under `built from`), and `--refresh`
+asks Loom to check the repository now (its hint shows only for a writer or admin of it;
+a refused refresh still lists). The
 listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
 removes the saved one, since its rows are not numbered. It exits 0 when it listed,
 empty or not, and 2 for a repository the server does not know or you cannot read.
 
-`confirm` takes one of three forms, each with a `--note`:
+`confirm` takes one of four forms, each with a `--note`:
 
-| Form                                                        | Confirms                                                                                                                                                                                                                                              |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                     |
-| `--row <n>`                                                 | row `n` of the saved listing, refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing |
-| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit |
+| Form                                                        | Confirms                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                                                                  |
+| `<document> --document --seen-revision <source>@<n> ...`    | a page built from other documents: each changed source at the revision you read (`knowledge:<namespace>/<uri>@<n>`, or a source_uri in the page's namespace; `@<n>:deleted` for a deleted source's last revision), then `--mark <mark_id>` once for sources no longer available, or `--mark` alone |
+| `--row <n>`                                                 | row `n` of the saved listing (a page's row sends the sources listed), refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing      |
+| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit                                              |
 
 `--commit` lists the sections before it writes and leaves out documents you are known
 not to be able to write. A write records the client `cli` from a terminal and
@@ -361,6 +373,82 @@ was confirmed, 1 when one was not (its mark changed or is no longer open, or `--
 left out a document you are known not to be able to write; a conflict prints the
 server's note), and 2 when it could not run, a refusal of the server included. Against a
 server that does not apply a field the command sends, both commands say so and exit 2.
+
+## Checking a section against your checkout
+
+A mark says trunk's text no longer matches the code. On a branch, your copy of the file
+may already hold the fix, or may be older than the change that marked it. The coding
+plugins' file hook and `loom docs stale` compare a section of the checkout's own
+repository with your copy before they print it, locally, with no request:
+
+1. They find the section in your copy of the file by its heading path and its place
+   among headings of the same path, never by its key, and hash its text as the server
+   does (the hook ports the server's section split to JavaScript; the SDK carries a
+   generated copy of it). A heading with no text of its own hashes the text of the
+   headings below it.
+2. A copy whose hash equals trunk's prints the section as served, as does a file they
+   do not read (missing, outside the checkout, or over 1 MiB).
+3. Otherwise, for a marked section, git answers whether your branch changed it since the
+   commit that marked it: the branch did when HEAD contains that commit, or when your
+   copy differs from the section's text at the merge base of HEAD with that commit (with
+   `origin/HEAD` when HEAD does not contain it). A section the branch changed **changes**
+   with your branch, unless your copy still cites a name the mark says is gone, which
+   **still names** it; a section the branch did not change **predates** the change.
+   When git answers neither in time, the copy only differs.
+
+The hook prints the server's line for each in place of the section's note, and never
+prints trunk's text for a section your copy differs from:
+
+```text
+    docs/auth.md › Token validation: your checkout changes this section; the mark clears when your change reaches trunk, no confirm needed
+    docs/auth.md › Token validation: your checkout changes this section but still names validateToken: …
+    docs/auth.md › Token validation: your checkout predates a1b2c3d4e5f6, which marked this section: …
+```
+
+An unmarked section your copy differs from prints its line and where to read it.
+`loom docs stale` prints `fixed in your checkout` for a section the
+branch changes and `your checkout predates <commit>` for one it predates, and nothing
+for a copy equal to trunk's, whose mark still holds. A comparison
+costs at most four local git calls of 5 to 15 ms each (`rev-parse`, `merge-base
+--is-ancestor`, `merge-base`, `show`), and the hook keeps the merge bases it read for the
+session.
+
+## From a terminal: `loom docs covering`
+
+`loom docs covering` lists the document sections that describe a file or a symbol of a
+repository, nearest first: symbol anchors, then file anchors, then globs. It runs with the
+session `loom login` stored, and prints the server's notes as served.
+
+```bash
+loom docs covering src/auth/token.ts                 # the repository of this checkout's origin
+loom docs covering --symbol Invoice.total --repo acme/billing
+loom docs covering --changed                         # each file this branch changes against the trunk
+loom docs covering --changed origin/release-2.4 --json
+```
+
+Each file prints a header (`src/auth/token.ts in code-widgets: 2 covering sections`), the
+repository's check state, and one numbered row a section: its location, the anchor that ties
+it to the code (`describes validateToken (automatic)`, `covers src/auth/** (frontmatter)`),
+the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
+`[code back to anchored text]`) and note when the code changed since, and
+`not in your hook:` with the reason when the coding plugins' file hook does not offer it
+(`not taken up`, `loaded by the agent already`, `glob without a folder`). When more sections
+cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
+more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
+that exists where you run it is read from the checkout's root; `--in` reads other namespaces
+or collections too.
+
+`--changed` checks every tracked file the branch changes since it forked from the base
+(default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you
+`git add` it), at most 200 files; it lists only files with covering sections and ends with
+how many changed files have none. Run it before opening a pull request. With `--json` it
+prints `{"files": [{"path", "answer"}, …], "left_out": n}`: each file's path beside its
+`knowledge.covering` answer, and how many files past 200 it left out. It asks about the
+first file alone, then 8 at a time: a repository the server does not know stops it at the
+first (the JSON lists that file only). The command exits 0 when it listed, none included,
+and 2 when it could not run: a usage error, outside a checkout without `--repo`, a
+repository the server does not know or you cannot read, or a server that does not support
+the lookup.
 
 ## A document's history and outline
 
@@ -376,6 +464,103 @@ details are redacted as on every read.
 
 `knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
 of the document level and of sections no entry lists in `document_marks`.
+
+## Built from
+
+A page made from other documents, such as a summary or an FAQ, names them in
+`derived_from` on `knowledge.add`, `knowledge.upsert` or a `knowledge.bulk_add` entry: up
+to 50 sources, each with the revision the text was made from. `namespace` names a source
+in another namespace you can read (`@me` for your personal one); omitted, the page's own.
+
+```json
+{
+  "source_uri": "kb/customer-faq.md",
+  "content": "# Customer FAQ\n…",
+  "expected_revision": 0,
+  "derived_from": [
+    { "source_uri": "kb/refunds.md", "revision": 3 },
+    { "namespace": "support", "source_uri": "kb/shipping.md", "revision": 1 }
+  ]
+}
+```
+
+Sending the field replaces the stored list and stores the text as `derived`; omitting it
+keeps the list; `[]` ends every link. A source that is missing, that you cannot read,
+that is named at a revision above its live one, the page itself or one named twice is
+refused with one 422, reason `derived_from_unknown`, whose text names only the entry
+(`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
+older than the live one is accepted, and the page is marked at once.
+
+The recipe for a page Loom keeps fresh:
+
+1. `knowledge.synthesize` over the sources. Each of its `cited_chunks` carries the
+   `revision` it was read at; a chunk written before revisions were recorded reads 0, so
+   read that source's `revision` with `knowledge.get`.
+2. `knowledge.upsert` of the answer with `derived_from` and `expected_revision: 0`, which
+   stores the page only when nothing is live at its address.
+3. When a source gets a revision with another title or text, or is deleted, the page is
+   marked: a document-level mark with `cause: "source"`, one part per changed source.
+   The write marks it in the same call when it can; when more than 100 pages are built
+   from the source, or another write holds the page, and after an erasure, the reconcile
+   pass marks it shortly after. A reindex that keeps the title and text raises nothing.
+   A title edit through `knowledge.update_metadata` keeps the revision and raises
+   nothing by itself; the source's next revision, the edit's own `reindex: true`
+   included, marks the page.
+4. Rebuild: synthesize again and upsert over the page's `revision`, naming each source's
+   new revision. The source's part closes `rebuilt` and the answer lists it in
+   `marks_cleared`. Sent with the text the page already holds, the call answers
+   `outcome: "unchanged"`, stores no revision, and still applies the list, unless it
+   changes the page's class (the first list sent to a page stored without one, or `[]`
+   to a `derived` page), which stores a revision. Without `expected_revision`, a rebuild
+   whose page another write changed in the meantime answers 409; send it again.
+
+A read of the page says what changed. `knowledge.get` answers `derived_from`, each source
+with its `state` (`live`, `revised`, `deleted`, `gone` when no longer available,
+`returned` when back to the text used), the `revision` used and `revision_now`. A search
+hit carries the changed ones in `derived_from_changes`, and its note reads:
+
+```text
+built from kb/refunds.md, now revision 4, was 3: check it before relying on this page
+```
+
+The hit's `use_guidance.freshness.source` reads `changed` while a source is revised or
+back, `missing` while one is deleted or gone, and `unchanged` once none is marked; for a
+synced copy it is the worse of that and the copy's own state.
+
+A source you cannot read is named by its state alone (`readable: false`, no address,
+title or revisions), and its note says only that a source you cannot read changed.
+`knowledge.inspect` with `source_uri` answers both directions: `derived_from`, and
+`derived_into`, the live pages you can read built from the document (at most 100,
+`derived_into_more` when there are more).
+
+When the page still holds, confirm a source instead of rebuilding:
+`knowledge.update_metadata` with `confirm` entries that name `seen_source`, the source and
+the revision you read (its `revision_now`; for a deleted source its last revision and
+`deleted: true`):
+
+```json
+{
+  "source_uri": "kb/customer-faq.md",
+  "confirm": [{ "section": "", "seen_source": { "source_uri": "kb/refunds.md", "revision": 4 } }],
+  "note": "the FAQ quotes no refund window"
+}
+```
+
+The part closes `confirmed` and the page counts that revision as the one it was built
+from. Any other revision is a conflict and nothing of the call is stored; the entry's
+`revision_now` and `deleted` say where the source is. A source you cannot read answers
+403 `cannot_read_change` before any part is looked up. A part whose source is no longer
+available names none: close it with `mark_id`, the mark's id, after the `seen_source`
+entries of the same call (422 `mark_names_sources` while a part still names a source).
+Each entry names one of `seen_commit`, `seen_source` and `mark_id`: an entry with two
+answers 422 `forms_combined` with its `index`, and nothing of the call is stored. From a
+terminal, `loom docs stale` lists the page and prints the `loom docs confirm` line that
+sends these entries
+([from a terminal](#from-a-terminal-loom-docs-stale-and-confirm)).
+
+Erasing a source's namespace or user scrubs the address from every page that names it:
+no row keeps the address, the page reads the source `gone`, and the reconcile pass that
+follows marks it.
 
 ## Repository documents are edited in their file
 
@@ -623,6 +808,12 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   `repo`, so the names its documents write as code become anchors there. A server that
   ignores `repo` adds the source without it, and the dashboard says the repository was not
   saved. The source's edit dialog leaves it as stored.
+- **Explore.** On a repository's Explore tab each result has **Docs covering this file**,
+  and an opened symbol **Docs covering** its name: the sections that cover it, nearest
+  first (`knowledge.covering`, asked as the namespace picked at the top), each with its
+  anchor, its mark's class and note, and why coding sessions' file hook does not offer it
+  when it does not, as [`loom docs covering`](#from-a-terminal-loom-docs-covering) lists
+  them.
 
 ### Repositories
 
@@ -659,3 +850,5 @@ chosen repository's exclusions shown read-only.
 - [Unified search](./unified-search.md#loom_search): the knowledge section of `loom_search`.
 - [Living documents architecture](../architecture/living-documents.md#reads-notes-ranking-and-privacy):
   the reads, the redaction point and the review of write routes.
+- [Built from, architecture](../architecture/living-documents.md#built-from): the edge
+  tables, the write effects and the links pass.

@@ -128,6 +128,14 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals");
   });
 
+  // Fails if a reload or a copied link of a past revision lands on the current one, or a
+  // key of another page rides into the suite's address.
+  it("Regression suites owns ?revision=: boot keeps it beside the suite", () => {
+    setLocation("/admin/suites?suite=finance&revision=2&run=r");
+    useStore.getState().bootView("admin:suites");
+    expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");

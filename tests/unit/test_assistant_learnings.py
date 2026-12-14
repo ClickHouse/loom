@@ -872,6 +872,35 @@ async def test_a_request_cannot_turn_filing_on(
     assert out.ignored_args == ignored
 
 
+@pytest.mark.parametrize("asked", [None, True])
+@pytest.mark.asyncio
+async def test_a_declared_request_files_no_learning(
+    monkeypatch: pytest.MonkeyPatch, asked: bool | None
+) -> None:
+    """Fails when a request that declares a class files the assistant's rules: an
+    approved rule is stored `extracted`, a promotion over the declared `imported`.
+    Asking for them is dropped and named. (A session import's windows carry a coding
+    client's `source:` tag, which turns them off in the pipeline as well.)"""
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app.extract import handler
+
+    seen: list[tuple[Any, bool]] = []
+
+    async def fake_inner(
+        input: Any, rule_agent: str, learnings_on: bool
+    ) -> MemorySetFromMessagesOutput:
+        seen.append((input.agent_learnings, learnings_on))
+        return MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(settings, "memory_extract_agent_learnings", True)
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    monkeypatch.setattr(handler, "_set_from_messages", fake_inner)
+    body = _body(agent_learnings=asked, source_class="imported")
+    out = await handler.handle_memory_set_from_messages(body)
+    assert seen == [(None, False)]
+    assert out.ignored_args == (["agent_learnings"] if asked else [])
+
+
 @pytest.mark.asyncio
 async def test_a_replay_files_for_the_agent_stored_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE

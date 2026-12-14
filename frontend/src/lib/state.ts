@@ -193,8 +193,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open.
-  "admin:suites": ["suite"],
+  // The regression suite whose page is open, and the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one).
+  "admin:suites": ["suite", "revision"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -629,8 +630,9 @@ export interface AppState {
   /** Navigate to Memories filtered by tag. */
   searchByTag: (tag: string) => void;
   setMemoryTagFilter: (tag: string | null) => void;
-  /** Open a document in the Library, at the callout of its open mark `mark` when given. */
-  openDocument: (sourceUri: string, mark?: string) => void;
+  /** Open a document in the Library: of the page's namespace or of `collection`, at the
+   *  callout of its open mark `mark` when given. */
+  openDocument: (sourceUri: string, at?: { mark?: string; collection?: string }) => void;
   clearPendingDoc: () => void;
   /** The Library shows a place other than the header's namespace (a collection, or one it
    *  is confirming), or shows nothing of a namespace that holds no documents: the header's
@@ -845,8 +847,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri, mark) => {
-    get().navigate("knowledge", { query: { doc: sourceUri, ...(mark ? { mark } : {}) } });
+  openDocument: (sourceUri, { mark, collection } = {}) => {
+    get().navigate("knowledge", {
+      query: { ...(collection ? { collection } : {}), doc: sourceUri, ...(mark ? { mark } : {}) },
+    });
     set({ pendingDocSourceUri: sourceUri });
   },
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),
