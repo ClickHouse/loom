@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use`:
+instructions | repo-group | docs | agent-use | stewardship`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -82,6 +82,12 @@ pattern as `path:line:text` (`loom docs --help`).
 for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
 
+`loom stewardship list` prints who answers for a namespace's shared memories and
+documents, `loom stewardship show` prints one item with its reviews and the content
+under review, `loom stewardship assign` names a steward and a review interval, and
+`loom stewardship review` records a review by the hash of the content read
+(`loom stewardship --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -150,6 +156,7 @@ from loom import (
     cli_repo_groups,
     cli_reports,
     cli_skill,
+    cli_stewardship,
     cli_worklist,
     credentials,
 )
@@ -194,6 +201,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("repo-group", cli_repo_groups),
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
+    ("stewardship", cli_stewardship),
 )
 
 COMMANDS = (

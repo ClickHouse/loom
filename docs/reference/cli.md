@@ -474,6 +474,7 @@ python scripts/codegen/docs_reference.py
 | `loom repo-group` | List, set and delete the repository groups of an org: named sets of code namespaces a maintainer of every member edits (`loom repo-group --help`). |  |
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host). |  |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). |  |
+| `loom stewardship` | List who answers for a namespace's shared memories and documents, read one with its reviews, assign a steward, and record a review by the hash of the content read (`loom stewardship --help`). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->
