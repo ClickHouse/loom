@@ -1130,6 +1130,51 @@ async def test_a_restamp_between_a_batch_s_apply_and_its_move_leaves_the_rows_be
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_restamp_while_a_batch_applies_leaves_the_rows_it_passed_stale_when_it_waits(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+) -> None:
+    """As above, but the pass moves the stamp past the row while the late batch's rounds
+    run, and the batch then waits for its move (`_publish` finds the fence held). The
+    watermark stays at `b`, and the batch applied the edges of `a`: the apply ties the
+    rows up to the stamp it finds after its rounds, so the row, past `a` with other
+    bytes, reads stale, marked at `a`."""
+    from server.code.app.index import scip_delta
+    from server.code.app.index.compiler_tier import restamp_current
+
+    key = scip_apply.watermark_key_for(tier)
+    path = GO_A if tier == "go" else TS
+    git_dir, c, blobs = _history(tmp_path, [path, "README.md"])
+    org, ns = unique_org(f"scip-{tier}-restamp-held"), f"code-{tier}-restamp-held"
+    cfg = _entry(monkeypatch, org, ns, git_dir, scip_producer=tier)
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180), c["b"], blobs["b"])
+    await apply_delta(repo, org, ns, ScipDelta(commit=c["b"], files=[_go_file(path)]), tier=tier)
+    await _tiers_ran(repo, org, ns, _ago(120), [key], monkeypatch, commit=c["b"])
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(60), c["b"], blobs["b"])
+    batch = await _upload(repo, org, ns, c["a"], path, producer=tier)
+    apply_files, stamp = scip_delta._apply_files, _ago(10)
+
+    async def then_restamped(*args: Any, **kw: Any) -> None:
+        await apply_files(*args, **kw)
+        await restamp_current(repo, cfg, tier, key, c["b"], stamp)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scip_delta, "_apply_files", then_restamped)
+        patch.setattr(scip_apply, "_publish", AsyncMock(return_value=False))
+        try:
+            await _apply_uploads(org, monkeypatch, None)
+        finally:  # no later pass of another test applies the batch left pending
+            await repo.upsert_scip_batch(
+                org, ns, batch, commit_sha=c["a"], total_parts=1, status="failed", producer=tier
+            )
+    entry = await repo.get_state_entry(org, ns, key)
+    assert entry is not None and (entry["value"], entry["updated_at"]) == (c["b"], stamp)
+    assert await repo.scip_stale_paths(org, ns, [path]) == {path}
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{c['a']}") == {path}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("before", [True, False], ids=["before-the-stamp", "after"])
 @pytest.mark.parametrize("tier", ["go", "typescript", "python"])
 async def test_a_native_pass_on_a_lagging_mirror_leaves_a_later_row_stale(

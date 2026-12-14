@@ -64,7 +64,9 @@ NO_REFERENCES_PREFIX = ".scip-norefs."
 _CONFIG_DIR = "${configdir}"
 _GLOB_CHARS = re.compile(r"[*?]")
 # The `exports` conditions TypeScript resolves an `extends` entry's package under, a
-# CommonJS lookup with types; a `types@<range>` key applies too, taken here under any range.
+# CommonJS lookup with types. A `types@<range>` key applies when TypeScript's version is in
+# the range, which the harness does not test: its target counts, and the config a project
+# extends is unknown while it could come first (`_extended_config`).
 _CONFIG_CONDITIONS = frozenset({"require", "types", "node", "default"})
 # The targets a config lookup reads the `.json` file beside, in place of the target.
 _CONFIG_BESIDE = (".d.ts", ".ts", ".js")
@@ -331,7 +333,7 @@ def _exported(package: Path, subpath: str, exports: object, ranged: bool) -> lis
             break
     configs = []
     for target in (t.replace("*", star) for t in _targets(entry, ranged)):
-        if target.lower().endswith(".json"):
+        if target.endswith(".json"):
             configs.append(target)
         elif ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
             configs.append(target.removesuffix(ending) + ".json")
@@ -374,11 +376,13 @@ def _extended_config(config: Path, spec: str) -> Path | None:
     path or a config under node_modules; None otherwise, and when a config that an
     `exports` key for a range of TypeScript versions names (`types@`), which this does not
     test, would come first."""
-    first, certain = (
-        next((path for path in _extends_candidates(config, spec, ranged=r) if path.is_file()), None)
-        for r in (True, False)
-    )
-    return first if first == certain else None
+
+    def first(ranged: bool) -> Path | None:
+        candidates = _extends_candidates(config, spec, ranged=ranged)
+        return next((path for path in candidates if path.is_file()), None)
+
+    found = first(True)
+    return found if found == first(False) else None
 
 
 def _files_stay_in(config: Path, directory: Path, seen: set[Path] | None = None) -> bool:

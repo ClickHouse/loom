@@ -5362,9 +5362,10 @@ full stop covers it.
      (`scip_stale:<tier>:<path>`, value `revision:` and the commit). Each N watermark
      move, an uploaded batch's or a native worker's of any tier, marks such a row newer
      than the watermark it replaces and no newer than the stamp it writes; an N batch
-     reads the watermark's stamp once before it applies and its move reads the rows from
-     the earlier of that stamp and the watermark's, so an N pass that moves the stamp
-     forward between the two (below) leaves none of them unchecked. An uploaded
+     reads the watermark's stamp once before it applies, its apply checks the rows up to
+     the later of that stamp and the watermark's after it, and its move the rows from the
+     earlier of the two, so an N pass that moves the stamp forward while the batch
+     applies (below) leaves none of them unchecked. An uploaded
      batch on a host that cannot read its commit in the entry's mirror marks, at its
      apply and its move, each such row indexed at another commit, where N-1 reads the
      rows by their age. An apply that finds the row covered ends the mark, and so does a

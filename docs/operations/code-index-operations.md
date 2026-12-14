@@ -757,14 +757,14 @@ memory the workers process has. The full index of such a tree takes about an hou
   failed or interrupted install is retried without advancing the compiler watermark. A
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
   (under any name; for a package `extends`, each file TypeScript can resolve the package's
-  `exports` to under the `require`, `types`, `node` or `default` condition, as it resolves
-  a config), a package manifest or a lockfile converts the whole index of the
-  project (of each selected member, under an umbrella root; of every member when the
-  changed config is an extended one), since a `paths` alias or a package's `exports` can
-  retarget an import in a file that did not change. A window that deletes a config a
-  tsconfig still extends runs the indexer too, which cannot load that tsconfig: one
-  project's pass fails instead of moving the watermark past the change, and under an
-  umbrella root the member that extends it fails, so its files read stale.
+  `exports` to under the `require`, `types`, `node` or `default` condition, or a
+  `types@<range>` one, as it resolves a config), a package manifest or a lockfile converts
+  the whole index of the project (of each selected member, under an umbrella root; of
+  every member when the changed config is an extended one), since a `paths` alias or a
+  package's `exports` can retarget an import in a file that did not change. A window that
+  deletes a config a tsconfig still extends runs the indexer too, which cannot load that
+  tsconfig: one project's pass fails instead of moving the watermark past the change, and
+  under an umbrella root the member that extends it fails, so its files read stale.
   Downloads need network access to the repository's package registry. A private package
   registry, incompatible lockfile or generated types requiring a build can still need
   project-specific configuration. `workers.status` names the failed installer and its exit
@@ -1748,13 +1748,14 @@ it applied, if the row is no newer than the tier's watermark, and each watermark
 uploaded batch's or a native worker's of any tier, checks the rows newer than the watermark
 it replaces and no newer than the stamp it writes, which the move reads current; a row
 newer than that stamp reads stale by its age, and the next move checks it. An uploaded
-batch reads the watermark's stamp once, before it applies: its apply checks the rows no
-newer than that stamp, and its move the rows newer than it, or than the watermark's stamp
-when that is earlier, so a pass that moves the stamp forward between the two (above)
-leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a
-later one, another line's, or one this host's mirror does not hold), with a blob other
-than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
-commit). The mark ends when an apply of the file finds its row covered, or when a later
+batch reads the watermark's stamp once, before it applies. Its apply checks the rows no
+newer than the later of that stamp and the watermark's after the apply, and its move the
+rows newer than the earlier of that stamp and the watermark's then, so a pass that moves
+the stamp forward while the batch applies (above) leaves no row unchecked, also when the
+batch waits for its move. A row indexed at a commit the build's commit does not contain
+(a later one, another line's, or one this host's mirror does not hold), with a blob other
+than the file's at the build's commit, is marked stale (`scip_stale:<tier>:<path>`, value
+`revision:` and that commit). The mark ends when an apply of the file finds its row covered, or when a later
 move finds the file's row holding the bytes of the mark's commit again (the change was
 reverted). A row indexed at the build's commit or an ancestor reads by its age, as
 before: the fast tier may be behind the build. The check reads the entry's mirror on the

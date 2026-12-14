@@ -180,7 +180,7 @@ async def _publish(
     delta: ScipDelta,
     *,
     tier: str,
-    held_to: datetime | None = None,
+    held_to: datetime | None,
 ) -> bool:
     """Move the batch's producer's watermark and record the batch applied. The batch first
     takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
@@ -262,7 +262,7 @@ async def _mark_unlisted(
     delta: ScipDelta,
     *,
     since: datetime | None = None,
-    held_to: datetime | None = None,
+    held_to: datetime | None,
 ) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
