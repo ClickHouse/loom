@@ -105,19 +105,29 @@ const turn = (i) =>
       : { type: "user", uuid: `u${i}`, message: { content: `prompt ${i}` } },
   );
 
-async function withLoom(fn) {
+/** A fake Loom that answers `replyDelayMs` after each request; `appended`
+ *  holds the msg_ids in arrival order, their bodies, and the most appends
+ *  that were open at once. */
+async function withLoom(fn, { replyDelayMs = 0 } = {}) {
   const appended = [];
   appended.bodies = [];
+  appended.mostOpen = 0;
+  let open = 0;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      if (req.url === "/v1/conversation.append") {
+      const append = req.url === "/v1/conversation.append";
+      if (append) {
         appended.push(JSON.parse(body).msg_id);
         appended.bodies.push(body);
+        appended.mostOpen = Math.max(appended.mostOpen, ++open);
       }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ stored: true }));
+      setTimeout(() => {
+        if (append) open -= 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ stored: true }));
+      }, replyDelayMs);
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -186,42 +196,23 @@ test("a Stop's turns reach the server one at a time, in transcript order", async
   fs.writeFileSync(transcript, Array.from({ length: 6 }, (_, i) => turn(i)).join("\n") + "\n");
   // The server stamps a turn as its append arrives and answers 5 ms later:
   // a second append arriving before that answer was sent side by side.
-  const arrived = [];
-  let open = 0;
-  let mostOpen = 0;
-  const server = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (c) => (body += c));
-    req.on("end", () => {
-      const append = req.url === "/v1/conversation.append";
-      if (append) {
-        arrived.push(JSON.parse(body).msg_id);
-        mostOpen = Math.max(mostOpen, ++open);
-      }
-      setTimeout(() => {
-        if (append) open -= 1;
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ stored: true }));
-      }, 5);
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  try {
-    const env = hostEnv({
-      PATH: process.env.PATH,
-      HOME: dir,
-      TMPDIR: dir,
-      LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
-      LOOM_API_KEY: fakeToken(),
-    });
-    env.LOOM_CONV_SETTLE_MS = "0";
-    await stop(env, { session_id: "conv-order", transcript_path: transcript, cwd: dir });
-    assert.ok(await until(() => arrived.length === 6), `sent ${arrived.length}`);
-    assert.deepEqual(arrived, ["u0", "a1", "u2", "a3", "u4", "a5"]);
-    assert.equal(mostOpen, 1, "one append at a time");
-  } finally {
-    server.close();
-  }
+  await withLoom(
+    async (url, appended) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+      });
+      env.LOOM_CONV_SETTLE_MS = "0";
+      await stop(env, { session_id: "conv-order", transcript_path: transcript, cwd: dir });
+      assert.ok(await until(() => appended.length === 6), `sent ${appended.length}`);
+      assert.deepEqual([...appended], ["u0", "a1", "u2", "a3", "u4", "a5"]);
+      assert.equal(appended.mostOpen, 1, "one append at a time");
+    },
+    { replyDelayMs: 5 },
+  );
   removeTmp(dir);
 });
 

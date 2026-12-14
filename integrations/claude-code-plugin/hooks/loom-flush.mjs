@@ -43,13 +43,16 @@ async function main() {
   if (!jobPath) return;
   // A replay from the agent's shell goes to the hooks' server.
   useHooksServer();
-  // Every request is bounded by requestTimeoutMs. The posts run in parallel and
-  // the appends one at a time, none started after the first bound, so the last
-  // one ends by the second: two bounds, plus slack. Appends left unsent keep
-  // the cursor where it was, and the next Stop sends them.
+  // Every request is bounded by requestTimeoutMs. The posts run in parallel,
+  // then the appends one at a time, each awaiting its embedding, so a Stop's
+  // fifty can take many bounds. None starts after four bounds and the last
+  // ends by the fifth: five bounds, plus slack. No host waits on this process,
+  // and the first failed append ends the batch, so a dead server still costs
+  // one bound. Appends left unsent keep the cursor where it was for a later
+  // Stop, and a session's last batch has none.
   const bound = requestTimeoutMs();
-  scheduleExit(0, 2 * bound + 5000);
-  const appendsStartBy = Date.now() + bound;
+  const appendsStartBy = Date.now() + 4 * bound;
+  scheduleExit(0, 5 * bound + 5000);
   let job = null;
   try {
     job = JSON.parse(readPrivateFile(jobPath));

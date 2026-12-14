@@ -124,12 +124,11 @@ export async function runFlushJob(input, { post, cursor, noteRecording = () => {
   const job = input && typeof input === "object" ? input : {};
   const appends = Array.isArray(job.appends) ? job.appends : [];
   const posts = (Array.isArray(job.posts) ? job.posts : []).filter((p) => p && typeof p.op === "string" && p.body);
-  const settled = async (calls) =>
-    (await Promise.allSettled(calls)).map((r) => (r.status === "fulfilled" ? r.value : null));
-
   let postsOk = false;
   if (posts.length) {
-    const replies = await settled(posts.map((p) => post(p.op, p.body)));
+    const replies = (await Promise.allSettled(posts.map((p) => post(p.op, p.body)))).map((r) =>
+      r.status === "fulfilled" ? r.value : null,
+    );
     postsOk = replies.every(Boolean);
   }
   // A sender that moved its cursor ahead optimistically names rollbackTo: on
