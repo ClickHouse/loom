@@ -6524,7 +6524,7 @@ async def test_a_claim_that_lost_its_delivery_moves_no_audit_row(
 
 
 async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, process_ch: None
 ) -> None:
     """A run that committed its deletes and stopped before its wait leaves only evidence:
     the next run finds nothing to delete and still waits out the publishers it removed. A
@@ -6555,6 +6555,33 @@ async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
         assert removed == 0 and 15 < again <= first
         assert await steps_pg._erase_once(org, [idle], None) == (2, [])
         assert await steps_pg._erase_once(org, [idle], None) == (0, [])
+    finally:
+        await pg.close_pool()
+
+
+async def test_an_erasure_page_outlasts_the_session_idle_limit_across_its_twin_insert(
+    call: Any, pg_conn: Any, org: str, process_ch: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page sits idle in its transaction while its refusals' twin insert runs: one that
+    takes longer than the session's own idle limit still commits."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+    from server.memory.store import refusals
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    assert (await call("memory.set", _set(ns, "k", "a fact"))).status_code == 200
+    await _published(pg_conn, org)
+    insert = refusals.insert_clickhouse
+
+    async def slow(ch: Any, rows: Any) -> None:
+        await asyncio.sleep(2)
+        await insert(ch, rows)
+
+    # The erasure's session opens with a half-second limit, which the page raises.
+    monkeypatch.setattr(pg, "idle_timeout_ms", lambda: "500")
+    monkeypatch.setattr(refusals, "insert_clickhouse", slow)
+    try:
+        assert await steps_pg._erase_once(org, [ns], None) == (2, [])
     finally:
         await pg.close_pool()
 
@@ -7398,7 +7425,7 @@ async def test_redacting_an_older_version_leaves_a_live_head_of_the_same_text(
 
 
 async def test_a_committed_replay_whose_memory_was_erased_is_not_found(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, process_ch: None
 ) -> None:
     """A key whose commit an erasure removed answers 404, never 200 with no memory."""
     from server.core import pg

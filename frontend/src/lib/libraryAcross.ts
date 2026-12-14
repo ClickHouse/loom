@@ -1,13 +1,14 @@
 /** The Library's read of several places at once (All documents, a search everywhere): one
  *  `knowledge.list` naming them all, and which of them it could not read. */
-import { listKnowledge, type KnowledgeEntry, type KnowledgeListResponse } from "../api";
+import { type CheckStateOut, listKnowledge, type KnowledgeEntry, type KnowledgeListResponse } from "../api";
 import { ApiError } from "./errors";
 
 /** `namespace` and the 100 `namespaces` beside it: the most places one read names. */
 export const MAX_PLACES_READ = 101;
 
-/** Places read alone at once while a failed read finds which of them failed. */
-const PROBES_AT_ONCE = 6;
+/** Places read alone at once: while a failed read finds which of them failed, and for a
+ *  page's other reads of each place. */
+export const PLACES_AT_ONCE = 6;
 
 /** A place the read left out, and why. */
 export interface PlaceFailure {
@@ -31,6 +32,10 @@ export interface AcrossPage {
   orderIgnored: boolean;
   /** The server ignored `since` or `until` (a build a release behind): the rows are of any date. */
   rangeIgnored: boolean;
+  /** Every input the server did not read. */
+  ignored: string[];
+  /** What was checked of the repositories the rows and, on the stale list, the places describe. */
+  checked: CheckStateOut[];
 }
 
 type ListOpts = Omit<NonNullable<Parameters<typeof listKnowledge>[1]>, "namespaces" | "signal">;
@@ -70,6 +75,8 @@ export async function listAcross(
       oneAtATime: false,
       orderIgnored: false,
       rangeIgnored: false,
+      ignored: [],
+      checked: [],
     };
   }
   const read = (names: string[]) =>
@@ -89,6 +96,8 @@ export async function listAcross(
       oneAtATime,
       orderIgnored: ignored.includes("order"),
       rangeIgnored: ignored.includes("since") || ignored.includes("until"),
+      ignored,
+      checked: page.checked ?? [],
     };
   };
   try {
@@ -119,7 +128,7 @@ async function failingPlaces(org: string, places: string[], signal: AbortSignal)
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PROBES_AT_ONCE, places.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(PLACES_AT_ONCE, places.length) }, worker));
   if (signal.aborted) throw new DOMException("aborted", "AbortError");
   // In the order the places were asked, whichever answered first.
   return places.flatMap((p) => failed.filter((f) => f.namespace === p));

@@ -196,8 +196,12 @@ async def test_an_erasure_captures_a_head_under_its_identity(
     captured: list[list[dict[str, Any]]] = []
 
     class _Policy:
-        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> None:
+        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> list[Any]:
             captured.append([dict(r) for r in rows])
+            return []
+
+        async def insert_clickhouse(self, _ch: Any, rows: Any) -> None:
+            assert rows == []
 
     monkeypatch.setattr(consent, "_policy", _Policy())
     pairs = [("n", MEMORY_ID), ("n", OTHER_ID)]
