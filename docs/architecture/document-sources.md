@@ -241,12 +241,15 @@ counted on scripted upstreams: it measures no store's latency.
 | `notion`, one page and one database of two pages               | 3                        | 74                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `linear`, two projects with one document each                  | 2                        | 100                    | covers the 8 shared and crawl sources a namespace may hold      |
 | `recording`, one meeting with one recording                    | 2                        | 150                    | covers the 8 shared and crawl sources a namespace may hold      |
+| `slack`, one channel the app is in                             | 2                        | 68                     | covers the 8 shared and crawl sources a namespace may hold      |
 | `crawl`, one person with one document                          | 15                       | 5                      | below the 8 shared and crawl sources a namespace may hold       |
 | `snapshot`, a registered worker source with two copies         | 2                        | 75                     | covers the 64 connected and worker sources a namespace may hold |
 | `selected_refresh`, a registered worker source with two copies | 3                        | 50                     | below the 64 connected and worker sources a namespace may hold  |
 | `assigned`, one listed document its worker does not upload     | 3, and 5 Loom operations | 8 turns in one run     | covers the 8 sources one claim reads                            |
 
 A crawl source's count holds its directory and delegation calls as well as the store's.
+A `slack` source's count is its token check and one page of the app's channels; the
+token check keeps no pace.
 A `selected_refresh` source's count holds the one call that asks its source worker which
 resources the server named as changed
 ([change notices](mcp-source-worker-boundary.md#change-notices)).
@@ -2608,6 +2611,66 @@ failure and preserves the cursor, pending full request and file waits. Removing
 the source deletes documents only when requested. No stored configuration is
 rewritten to a sentinel, and no native Meet API fallback remains.
 
+## A Slack source
+
+A `slack` source reads named public channels through the bot token of an internal app
+the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
+Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
+time reading started (`read_from`, set by the server, never taken from a caller), and its
+config holds `backfill_days` (0 to 365, fixed once the source is added) and the
+workspace's `team_id`. A thread is read when its first message is at most
+`backfill_days` before its channel's `read_from`.
+
+`server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
+redirect. `auth.test` is the first call of a probe and of every turn: a token is
+accepted only while Slack's `x-oauth-scopes` names both `channels:history` and
+`channels:read` and nothing outside those, `users:read`, `users:read.email` and
+`reactions:read`, so a stored token can never read a private channel or a direct message,
+or write. A token of an app installed for a whole Enterprise org, a rotating token
+(`xoxe.`) and anything but a bot token (`xoxb-`, bare or as `{"bot_token": …}`) are
+refused. Requests of one method on one token are paced at Slack's tier, and a
+`Retry-After` holds that method on that token back for every caller in the process
+until it ends, with no request sent. Errors carry the method and Slack's code, never a
+body. Every channel id, message time and email is checked before it is sent.
+
+A probe reads no message: it answers each channel's name and status
+(`conversations.info`) and whether the token holds the scopes that name people
+(`participants`, `missing_scope`). `add` refuses every channel that is not readable,
+naming each, and an update refuses each added one. A real `add`, and an update that adds
+channels, needs `members_notified: true`, the caller's statement that the notice
+`notice_text` builds was posted in each channel; without it the call answers the notice
+(`detail.notice`) and writes nothing. MCP refuses `members_notified: true` before any
+handler runs (`Operation.person_fields`), so every recorded statement came over HTTP; the
+audit row records it with the SHA-256 of the notice, never the text.
+
+The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token and
+each channel and reads no message. A channel's status moves as follows:
+
+| Stored status                                                                | Slack answers                                      | New status                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
+| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                       |
+| same                                                                         | archived                                           | `archived`                                                 |
+| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>` |
+| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                        |
+| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                       |
+| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                        |
+| same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
+| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
+
+The app's channels come from `users.conversations` (at most five pages), so a channel
+the list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and records
+`next_due_at`, before which the next turn sends nothing. The sync state keeps
+`slack_channels` (each channel's `read_from`, `name`, `status` and `stopped_at`; an entry
+made for another `read_from` starts over) and `slack_config`, a copy of the row's config
+that an older build's rewrite of the row leaves in place (`slack_sources.config_of`).
+With no `team_id` in either, a turn takes the workspace of the documents stored, and the
+token's only when none is stored, so another workspace's token is never recorded as the
+source's.
+
+Rejected: the Events API, which needs a public signed endpoint; the MCP source worker,
+which lists no thread as JSON and is never mined; `conversations.list`, which names every
+public channel of the workspace.
+
 ## Project-tracker issues
 
 Feeding a project tracker's issues and comments into the tracker plane is a design of
@@ -2923,6 +2986,9 @@ statements and census keys against these, and its tests pin each one:
   stored with `kind` empty is one N-1 cannot use: its `check`, `rotate` and sync turn
   fail before any request and retire nothing, and N-1 syncs only sources on a trunk
   namespace.
+- **A Slack source waits for N everywhere.** `add` and `update` of a `slack` source
+  answer 503 `OVERLOADED` until every live process runs `237_slack_source_gate.sql`
+  (rule 284 of [rolling upgrades](rolling-upgrades.md)).
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process of any
   deployment on the ClickHouse service reports a schema version below the migration that
@@ -3117,6 +3183,18 @@ Each implementing pull request lists its own; these pin the model:
     - A crawl `update` by an `admin` with an org-wide role who is not the registrant,
       adding a `file` or `filter` item, accepted whether or not any crawled person can
       read it.
+  - A Slack source (`tests/unit/test_slack_client.py`,
+    `tests/unit/test_knowledge_source_slack.py`):
+    - The scope rule, the token forms, the fixed host and the refused redirect, pacing
+      and the shared hold-back after a `Retry-After`.
+    - `add` refusing before any Slack request without the attestation, below the gate
+      migration and for an option of another kind; every unreadable channel named.
+    - An update adding a channel probing it and answering the notice without the
+      attestation, writing nothing; a channel removed as `list` answers it.
+    - The turn's status table, its `next_due_at`, and the workspace check after an older
+      build's rewrite of the row.
+    - MCP refusing `members_notified: true` before the handler
+      (`tests/unit/test_hidden_op_says_why.py`).
   - The mirror and its gate:
     - The `acl-` gate in `check_authorized` and `CachedGate`, with auth on and off, and
       for a platform admin on a read op.

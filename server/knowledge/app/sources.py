@@ -59,6 +59,7 @@ from server.core.errors import (
     SourceRetiringError,
     ValidationError,
 )
+from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal, unseal
 from server.identity.app.request_scope import request_narrowed
 from server.knowledge.api.models_sources import (
@@ -66,6 +67,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
+    KnowledgeSourceChannel,
     KnowledgeSourceCheckInput,
     KnowledgeSourceCheckOutput,
     KnowledgeSourceCopyCounts,
@@ -223,7 +225,12 @@ def _stored_options(kind: str, items: list[dict[str, Any]], include: list[str]) 
 async def _require_fleet_for(kind: str, items: list[dict[str, Any]]) -> None:
     """Refuse a source that would be stored with `kind` empty while a live process of
     any deployment may run a build without items: it would list the source with no kind
-    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too."""
+    (docs/architecture/rolling-upgrades.md). An unread fleet refuses too. A `slack`
+    source also waits for every live process to know its kind."""
+    if kind == "slack":
+        from server.knowledge.app.slack_sources import require_fleet
+
+        await require_fleet()
     if kind == "recording" or domain.fits_id_list(kind, items):
         return
     if not await machines.fleet_at(ch.get_client(), _ITEMS_MIGRATION):
@@ -320,6 +327,25 @@ def _registration(
     return _stored_options(kind, items, include or list(domain.GDRIVE_DEFAULT_INCLUDE)), items
 
 
+async def _probe_new(
+    input: KnowledgeSourceAddInput,
+    kind: str,
+    items: list[dict[str, Any]],
+    config: dict[str, Any],
+    backfill_days: int,
+) -> tuple[KnowledgeSourceProbe, list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    """A new source's probe, its items and config as stored, and the sync state it
+    starts with: a slack source's channels stamped and its workspace in its config."""
+    if kind != "slack":
+        probe, items = await _probe_items(kind, items, config, input.credential)
+        return probe, items, config, {}
+    from server.knowledge.app import slack_sources
+
+    probe, config, found = await slack_sources.probe_for_add(items, backfill_days, input.credential)
+    items = slack_sources.stamp(items, utc_now())
+    return probe, items, config, slack_sources.initial_state(items, found, config)
+
+
 async def _probe_items(
     kind: str,
     items: list[dict[str, Any]],
@@ -330,7 +356,7 @@ async def _probe_items(
     """Probe the sample of `items` (`source_probes.sample`); the probe and `items` as
     the store names them, each once (a recursive folder the probe found is a shared
     drive's root becomes that drive). A refusal about one item ends with `suffix`."""
-    checked = source_probes.sample(items)
+    checked = source_probes.sample(items, kind)
     with _store_refusals(suffix):
         found = await source_probes.probe(kind, config, credential, items=checked)
     if found.trashed:
@@ -353,6 +379,13 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
         sample=found.sample,
         checked=checked,
         sampled=checked < of,
+        # A slack probe's channels, in item order, with what Slack answered of each.
+        channels=[
+            KnowledgeSourceChannel(id=i, name=found.names.get(i, ""), status=status)
+            for i, status in found.statuses.items()
+        ],
+        participants=found.participants,
+        missing_scope=found.missing_scope,
     )
 
 
@@ -476,13 +509,13 @@ def _store_refusals(suffix: str = "", about: Container[str] | None = None) -> It
         yield
     except source_probes.CredentialRefused as e:
         raise ValidationError(
-            f"the source refused the credential: {e}", code="CREDENTIAL_REFUSED"
+            f"the source refused the credential: {e}", code="CREDENTIAL_REFUSED", **e.detail
         ) from None
     except source_probes.SourceUnreachable as e:
         named = e.item_id and (about is None or e.item_id in about)
         message = f"the source could not be listed: {e}"
         raise ValidationError(
-            message + (suffix if named else ""), code="SOURCE_UNREACHABLE"
+            message + (suffix if named else ""), code="SOURCE_UNREACHABLE", **e.detail
         ) from None
 
 
@@ -881,6 +914,8 @@ def _permission_evidence(plan: source_access.ReadPlan, src: KnowledgeSource) -> 
 async def handle_knowledge_source_list(
     input: KnowledgeSourceListInput,
 ) -> KnowledgeSourceListOutput:
+    from server.knowledge.app import slack_sources  # it imports this module
+
     ch.set_query_tag("knowledge.source.list")
     found = await store.list_sources(input.org, input.namespace)
     states = await store.read_states(input.org, input.namespace, [s.name for s in found])
@@ -889,11 +924,13 @@ async def handle_knowledge_source_list(
     caller = _Caller()
     viewer = _WorkerViewer(caller)
     now = utc_now()
+    titles: dict[str, str | None] = {}
     for s in found:
         owned, details = await _source_access(s, caller)
         assigned, assignment = _assignment(s)
         registration = await _worker_registration(s, viewer, states.get(s.name))
         excluded = _exclusions(s, lists.get(s.name))
+        slack = await slack_sources.listed(s, states.get(s.name), titles) if details else {}
         entries.append(
             KnowledgeSourceEntry(
                 name=s.name,
@@ -919,6 +956,7 @@ async def handle_knowledge_source_list(
                 repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
+                **slack,
             )
         )
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -944,6 +982,8 @@ async def failing_sources(
 async def handle_knowledge_source_inspect(
     input: KnowledgeSourceInspectInput,
 ) -> KnowledgeSourceInspectOutput:
+    from server.knowledge.app import slack_sources  # it imports this module
+
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else contextlib.nullcontext():
         src = await _source_or_404(input.org, input.namespace, input.name)
@@ -960,6 +1000,7 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
+        slack = await slack_sources.listed(src, states.get(src.name), {}) if details else {}
         output = KnowledgeSourceInspectOutput(
             name=src.name,
             kind=_wire_kind(src),
@@ -987,6 +1028,7 @@ async def handle_knowledge_source_inspect(
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
+            **slack,
         )
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
@@ -1036,6 +1078,8 @@ async def handle_knowledge_source_inspect(
 
 
 async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> KnowledgeSourceAddOutput:
+    from server.knowledge.app import slack_sources  # it imports this module
+
     _require_self_service()
     name = domain.normalize_name(input.name)
     if not domain.valid_name(name):
@@ -1045,6 +1089,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         )
     kind = input.kind.strip().lower()
     _require_kind(kind)
+    backfill = slack_sources.require_add_fields(input, kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
     if input.repo.strip() and input.credential_mode != "shared":
@@ -1060,6 +1105,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
 
         return await add(input, name=name, kind=kind, config=config, items=items, sent=sent)
     await _require_source_admin(input.org, input.namespace)
+    # Before any Slack request: the notice is what the person must post first.
+    await slack_sources.require_attested(input, kind, backfill)
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
@@ -1076,7 +1123,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         # The probe only turns a recursive folder into a drive, neither of which the
         # id-list form holds; a dry run stores nothing.
         await _require_fleet_for(kind, items)
-    probe, items = await _probe_items(kind, items, config, input.credential)
+    probe, items, config, initial = await _probe_new(input, kind, items, config, backfill)
     subject = acting_subject()
     src = KnowledgeSource(
         org=input.org,
@@ -1091,6 +1138,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         created_by=subject,
     )
     src = _with_credential(src, input.credential)
+    shown = await slack_sources.add_answer(input, src, probe, initial, backfill)
     out = KnowledgeSourceAddOutput(
         name=name,
         kind=kind,
@@ -1102,6 +1150,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
         repo=src.repo,
+        **shown,
     )
     if input.dry_run:
         return out
@@ -1115,8 +1164,9 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
             await _require_no_erasure(input.org, input.namespace)
         await _require_free(input.org, input.namespace, name)
         # A new source starts with a full listing, never on the stamp an earlier
-        # source of this name left; reset before the row goes active.
-        await store.write_state(input.org, input.namespace, name, state_value="", detail={})
+        # source of this name left; reset before the row goes active. A slack source's
+        # starts with its channels' entries and the copy of its config.
+        await store.write_state(input.org, input.namespace, name, state_value="", detail=initial)
         await store.insert_source(src)
     return out
 
@@ -1282,9 +1332,11 @@ async def handle_knowledge_source_check(
             summary="credential_invalid: the stored credential no longer opens; rotate it",
             checked_at=checked_at,
         )
-    checked = source_probes.sample(src.items)
+    checked = source_probes.sample(src.items, src.kind)
     try:
-        found = await source_probes.probe(src.kind, src.config, credential, items=checked)
+        found = await source_probes.probe(
+            src.kind, await _probe_config(src), credential, items=checked
+        )
     except source_probes.CredentialRefused as e:
         return KnowledgeSourceCheckOutput(
             name=src.name,
@@ -1297,17 +1349,39 @@ async def handle_knowledge_source_check(
             name=src.name, reachable=False, summary=f"unreachable: {e}", checked_at=checked_at
         )
     plus = "+" if found.more else ""
+    answer = _probe_answer(found, len(checked), len(src.items))
+    if src.kind == "slack":
+        from server.knowledge.app.slack_sources import check_summary
+
+        # Reachable whatever the channels' states: each is answered with its own.
+        summary = check_summary(found)
+    else:
+        summary = f"{found.documents}{plus} documents listed"
     return KnowledgeSourceCheckOutput(
         name=src.name,
         reachable=True,
         documents=found.documents,
         more=found.more,
         sample=found.sample,
-        checked=len(checked),
-        sampled=len(checked) < len(src.items),
-        summary=f"{found.documents}{plus} documents listed",
+        checked=answer.checked,
+        sampled=answer.sampled,
+        summary=summary,
         checked_at=checked_at,
+        channels=answer.channels,
+        participants=answer.participants,
+        missing_scope=answer.missing_scope,
     )
+
+
+async def _probe_config(src: KnowledgeSource) -> dict[str, Any]:
+    """The config a probe of a stored source checks against: a slack source's from its
+    row or its sync state's copy (`slack_sources.config_of`), so a token of another
+    workspace is refused even after an older build rewrote the row."""
+    if src.kind != "slack":
+        return src.config
+    from server.knowledge.app.slack_sources import config_of
+
+    return config_of(src, domain.json_object((await _read_state(src)).get("detail", "")))
 
 
 async def handle_knowledge_source_rotate(
@@ -1327,9 +1401,10 @@ async def handle_knowledge_source_rotate(
     # A deployment that cannot store the credential says so before the probe.
     _require_sealable(input.credential)
     await _require_source_namespace(input.org, input.namespace)
-    checked = source_probes.sample(src.items)
+    checked = source_probes.sample(src.items, src.kind)
+    config = await _probe_config(src)
     with _store_refusals():
-        found = await source_probes.probe(src.kind, src.config, input.credential, items=checked)
+        found = await source_probes.probe(src.kind, config, input.credential, items=checked)
     probe = _probe_answer(found, len(checked), len(src.items))
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: the source may have been removed, or removed
@@ -1351,7 +1426,10 @@ async def handle_knowledge_source_rotate(
         from server.knowledge.app.source_push import retire
 
         await retire(fresh)
-        # Only the credential changes; every other column is carried forward.
+        # Only the credential changes; every other column is carried forward, and a
+        # slack source's config is written back, which an older build's rewrite lost.
+        if fresh.kind == "slack":
+            fresh = dataclasses.replace(fresh, config={**fresh.config, **config})
         await store.insert_source(_with_credential(fresh, input.credential))
     return KnowledgeSourceRotateOutput(name=src.name, probe=probe, rotated_at=_now_iso())
 
@@ -1359,7 +1437,7 @@ async def handle_knowledge_source_rotate(
 async def handle_knowledge_source_update(
     input: KnowledgeSourceUpdateInput,
 ) -> KnowledgeSourceUpdateOutput:
-    src = await _source_or_404(input.org, input.namespace, input.name)
+    src = await _source_to_update(input)
     if input.paused is not None:
         # Before the mining check: `paused` beside any other change of a worker source,
         # mining turned on included, is refused as one (SOURCE_WORKER_OWNED).
@@ -1381,6 +1459,10 @@ async def handle_knowledge_source_update(
     await _require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
+    if src.kind == "slack":
+        from server.knowledge.app import slack_sources
+
+        return await slack_sources.update(src, input)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
@@ -1453,6 +1535,15 @@ async def handle_knowledge_source_update(
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
         repo=updated.repo,
     )
+
+
+async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:
+    """The source an update names, refused first when it is sent an option of another
+    kind, whatever else it asks."""
+    src = await _source_or_404(input.org, input.namespace, input.name)
+    if src.kind != "slack" and input.members_notified is not None:
+        raise BadConfigError("members_notified: an option of a slack source")
+    return src
 
 
 async def _source_repo(org: str, ref: str) -> str:
@@ -2282,7 +2373,7 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
             "credential_mode": "connected",
             "dry_run": input.dry_run,
         }
-    return {
+    subject = {
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
@@ -2293,6 +2384,13 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         "mine_decisions": input.mine_decisions,
         "dry_run": input.dry_run,
     }
+    if response["kind"] == "slack":
+        # The attestation, and which notice it was given for: the server's text for these
+        # options, by its hash. Never the text or a person's name.
+        subject["members_notified"] = input.members_notified
+        subject["backfill_days"] = response["backfill_days"]
+        subject["notice_sha256"] = sha256_text(response["notice"])
+    return subject
 
 
 def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any) -> dict[str, Any]:
@@ -2310,6 +2408,11 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
     paused = {} if input.paused is None else {"paused": input.paused}
     if request_work.mirror_marked():
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **paused}
+    attested: dict[str, Any] = {}
+    if input.members_notified is not None:
+        attested["members_notified"] = input.members_notified
+        if input.members_notified:
+            attested["notice_sha256"] = sha256_text(response["notice"])
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -2319,6 +2422,7 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         "include": response["include"] if input.include is not None else None,
         "mine_decisions": input.mine_decisions,
         **paused,
+        **attested,
     }
 
 

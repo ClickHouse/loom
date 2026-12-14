@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shlex
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -869,3 +870,138 @@ def test_a_tokenless_401_says_to_sign_in(
     args = _parsed(["list", "--namespace", "docs", "--org", "acme", "--token", "refused"])
     assert args.func(args) == 1
     assert capsys.readouterr().err.splitlines() == [line]
+
+
+SLACK_LINK = "https://acme.slack.com/archives/C0123ABCD"
+NOTICE = "Loom now reads the public messages of this channel."
+
+
+def _slack_server(
+    monkeypatch: pytest.MonkeyPatch, status: int, answer: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """A server answering every call with `answer`; the bodies sent, in order."""
+    sent: list[dict[str, Any]] = []
+
+    def _post(url: str, op: str, body: dict[str, Any], token: str, *a: Any) -> Any:
+        sent.append(body)
+        return status, answer
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", _post)
+    return sent
+
+
+def _slack_args(tmp_path: Path, **kw: Any) -> argparse.Namespace:
+    key = tmp_path / "app.txt"
+    key.write_text("xoxb-1111111111-2222222222-abc\n", encoding="utf-8")
+    argv = ["knowledge", "source", "add", "--namespace", "eng docs", "--org", "acme"]
+    argv += ["--name", "eng"]
+    argv += ["--kind", "slack", "--link", SLACK_LINK, "--credential-file", str(key)]
+    argv += kw.pop("extra", [])
+    return _command(argv)
+
+
+def _command(argv: list[str]) -> argparse.Namespace:
+    """`argv` of a `loom knowledge source` command, parsed."""
+    assert argv[:2] == ["knowledge", "source"], argv
+    return _parsed(argv[2:])
+
+
+def test_a_slack_add_sends_the_attestation_and_the_window(tmp_path: Path, calls: list[Any]) -> None:
+    args = _slack_args(tmp_path, extra=["--members-notified", "--backfill-days", "7"])
+    assert cli._cmd_add(args) == 0
+    [(_, body)] = calls
+    assert {k: body[k] for k in ("kind", "links", "members_notified", "backfill_days")} == {
+        "kind": "slack",
+        "links": [SLACK_LINK],
+        "members_notified": True,
+        "backfill_days": 7,
+    }
+    assert body["credential"] == "xoxb-1111111111-2222222222-abc" and body["dry_run"] is False
+
+
+def test_a_slack_add_without_the_attestation_sends_a_dry_run_and_prints_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    args = _slack_args(tmp_path)
+    assert cli._cmd_add(args) == 2
+    assert [b["dry_run"] for b in sent] == [True] and "members_notified" not in sent[0]
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    lines = printed.err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[:4] == ["loom", "knowledge", "source", "add"]
+    again = _command(command[1:])
+    assert (again.members_notified, again.backfill_days, again.dry_run) == (True, 30, False)
+    assert (again.namespace, again.link, again.credential_file) == (
+        "eng docs",
+        [SLACK_LINK],
+        args.credential_file,
+    )
+
+
+def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30, "dry_run": True})
+    assert cli._cmd_add(_slack_args(tmp_path, extra=["--dry-run"])) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["notice"] == NOTICE
+    lines = printed.err.strip().split("\n")
+    assert lines[0] == "Post this notice in each channel:" and lines[-2] == "Then add the source:"
+    assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
+
+
+def test_a_dry_run_without_a_notice_says_so_and_offers_no_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": "", "backfill_days": 30})
+    assert cli._cmd_add(_slack_args(tmp_path)) == 1
+    assert capsys.readouterr().err.strip() == "Loom could not build the notice. Check again."
+
+
+def test_an_update_answered_with_the_notice_prints_it_and_the_command(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    args = _command([*argv, "--link", SLACK_LINK, "--token", "secret-token"])
+    assert cli._cmd_update(args) == 1
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0].startswith("Tell each channel's members") and NOTICE in lines
+    command = shlex.split(lines[-1])
+    assert command[-1] == "--members-notified" and "secret-token" not in lines[-1]
+    assert _command(command[1:]).link == [SLACK_LINK]
+
+
+def test_an_update_sends_the_attestation(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"name": "eng"})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK, "--members-notified"])) == 0
+    assert sent[0]["members_notified"] is True and sent[0]["add_links"] == [SLACK_LINK]
+
+
+def test_an_attestation_an_older_server_did_not_apply_ends_with_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"name": "eng", "ignored_args": ["members_notified"]})
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK, "--members-notified"])) == 1
+    assert capsys.readouterr().err.strip() == (
+        "The server that answered did not apply members_notified: a Loom process runs an "
+        "older build; retry once the rollout is done."
+    )
+
+
+def test_the_kind_help_names_every_kind() -> None:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    add = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
+    text = add._subparsers._group_actions[0].choices["add"].format_help()  # type: ignore[union-attr]
+    assert "gdrive, linear, notion, recording or slack" in " ".join(text.split())
