@@ -5,6 +5,7 @@ the read path assembles.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -476,28 +477,61 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
-    async def set_repair_done(self, org: str, ns: str, head: str, paths: list[str]) -> None:
-        """One `loom.code_repair_done` row per path, `head` the commit the repair finished at,
-        at a version past each path's newest row, on ClickHouse's clock, one read and one insert
-        for each group of paths one bound parameter carries (`chunks`)."""
+    async def repair_clock(self) -> int:
+        """ClickHouse's clock in nanoseconds, the clock every row version is written on: what
+        a repair reads right after it wrote a path's rows, so that the repair row binds to
+        what the repair wrote and not to the moment it was recorded."""
+        row = await self._ch.query_one("SELECT toUInt64(toUnixTimestamp64Nano(now64(9))) AS v")
+        assert row is not None  # a constant select answers one row
+        return int(row["v"])
+
+    async def set_repair_done(
+        self,
+        org: str,
+        ns: str,
+        head: str,
+        paths: list[str],
+        at: Mapping[str, int] | None = None,
+    ) -> None:
+        """One `loom.code_repair_done` row per path, `head` the commit the repair finished at.
+        A row's version is the clock the repair read right after it wrote that path's rows
+        (`at`), raised past the path's newest repair row; a path `at` does not name takes the
+        clock of this call. `rows_after_head` settles a tombstone only when its version is
+        within that version, so a tombstone another writer wrote after the repair had written
+        the path is never covered by the repair's later record. One read and one insert for
+        each group of paths one bound parameter carries (`chunks`)."""
+        now: int | None = None
         for group in ch_params.chunks(sorted(set(paths))):
             with own_write_reads():  # the newest row may have landed a moment ago elsewhere
-                row = await self._ch.query_one(
+                newest = await self._ch.query_all(
                     """
-                    SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1)
-                        AS v
+                    SELECT path, max(version) AS m
                     FROM loom.code_repair_done
                     WHERE org = {org:String} AND namespace = {ns:String}
                       AND path IN {paths:Array(String)}
+                    GROUP BY path
                     """,
                     {"org": org, "ns": ns, "paths": group},
                 )
-            assert row is not None  # an aggregate with no GROUP BY answers one row
-            version = int(row["v"])
+            past = {str(r["path"]): int(r["m"]) + 1 for r in newest}
+            if now is None and any(p not in (at or {}) for p in group):
+                now = await self.repair_clock()
             await self._ch.insert(
                 REPAIR_DONE_TABLE,
                 [
-                    dict(zip(REPAIR_DONE_COLUMNS, (org, ns, p, head, version), strict=True))
+                    dict(
+                        zip(
+                            REPAIR_DONE_COLUMNS,
+                            (
+                                org,
+                                ns,
+                                p,
+                                head,
+                                max(int((at or {}).get(p) or now or 0), past.get(p, 0)),
+                            ),
+                            strict=True,
+                        )
+                    )
                     for p in group
                 ],
             )
@@ -533,9 +567,11 @@ class FilesMixin(CodeRepoBase):
         the head's first twelve characters in its detail, and covers every path, only when its
         heal failed no file, left no stale path unhealed (its value, `0`), did not truncate
         its scan, read the head's tree (`tree_ok`: a failed `ls-tree` leaves no path missing
-        or gone, which says nothing about the head) and left no path missing (not
-        backfilled) or gone (not tombstoned): a pass whose budget ran out with a path owed
-        repaired nothing for that path. Each is written
+        or gone, which says nothing about the head), found every tracked path's blob
+        (`blob_missing`: git lists a path whose bytes a read can still answer missing, which
+        the tree listing does not show) and left no path missing (not backfilled) or gone
+        (not tombstoned): a pass whose budget ran out with a path owed repaired nothing for
+        that path. Each is written
         after the rows its repair wrote, so an idle branch settles without a new commit. A
         repair still running, aborted or failed in a file, or none, leaves its tombstones
         counted, as does a tombstone written after the record, a path no record names and a
@@ -577,6 +613,7 @@ class FilesMixin(CodeRepoBase):
                  AND JSONExtractBool(detail, 'truncated') = 0
                  AND JSONExtractBool(detail, 'tree_ok') = 1
                  AND JSONExtractUInt(detail, 'missing') = 0
+                 AND JSONExtractUInt(detail, 'blob_missing') = 0
                  AND JSONExtractUInt(detail, 'gone') <= JSONExtractUInt(detail, 'gone_tombstoned')
               ) AS r
             """,

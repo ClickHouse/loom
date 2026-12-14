@@ -575,6 +575,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if getattr(args, "dialect_folder_pass", False):
         folder = await _dialect_folder_pass(repo, org, ns, head)
         counters["dialect_inherited"] = folder["inherited"]
+    # After the repair's last row: the repair row binds to this clock, so a tombstone
+    # another writer wrote after it stays counted however late the row is recorded.
+    wrote = await repo.repair_clock() if repair and not counters["errors"] else 0
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
@@ -594,7 +597,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if repair and not counters["errors"]:
         from server.code.app.index.reconcile import record_repair_done
 
-        await record_repair_done(repo, org, ns, head, list(paths))
+        await record_repair_done(repo, org, ns, head, list(paths), at=dict.fromkeys(paths, wrote))
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])

@@ -230,7 +230,12 @@ class _StateRepo:
         self.state[key] = value
         self.writes.append((key, value))
 
-    async def set_repair_done(self, org: str, ns: str, head: str, paths: list[str]) -> None:
+    async def repair_clock(self) -> int:
+        return 1
+
+    async def set_repair_done(
+        self, org: str, ns: str, head: str, paths: list[str], at: Any = None
+    ) -> None:
         return None
 
 

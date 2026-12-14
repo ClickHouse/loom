@@ -1,8 +1,9 @@
 -- The per-path completion evidence of a heal or a `--paths-file` repair
 -- (server/code/store/index/files.py `set_repair_done`): one row per (org, namespace, path),
--- `head` the commit the repair finished at, `version` the clock it finished at, which
--- `rows_after_head` compares with a tombstone's own version. A repair that ran to its end
--- with no failed file writes a row for every path it reached, whatever their number.
+-- `head` the commit the repair finished at, `version` the clock the repair read right after
+-- it wrote that path, which `rows_after_head` compares with a tombstone's own version. A
+-- repair that ran to its end with no failed file writes a row for every path it reached,
+-- whatever their number.
 -- It lives in its own table because a build before this one lists every
 -- `code_index_state` row of a namespace in `code.index_status`, and a row a path would
 -- add there would show in that build's answer. That build never reads this table.

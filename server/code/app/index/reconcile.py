@@ -441,6 +441,12 @@ class HealResult:
     # Paths no ingest call ran for because show_file had no bytes at head: the other
     # `skipped_paths` producer, counted in neither `files` nor `errors`.
     no_source: int = 0
+    # The paths behind `no_source`: names a tracked path whose blob read answered missing
+    # (the reconcile owes it and counts it as `blob_missing`, whatever its tree listing said).
+    no_source_paths: list[str] = field(default_factory=list)
+    # path -> ClickHouse's clock, read right after the heal wrote that path's rows (or found
+    # nothing to write): what `record_repair_done` binds each repair row to.
+    done_at: dict[str, int] = field(default_factory=dict)
     # Each ingested file's stats: what the heal changed in the name table, which the
     # caller re-resolves the untouched files against (`dependents.CommitDelta`).
     file_stats: list[FileIngestStats] = field(default_factory=list)
@@ -542,7 +548,8 @@ async def heal(
         await _record_heal(repo, cfg, head, out, raising=False)
         if not out.errors:
             # Only the paths the heal reached: a partial heal leaves the rest unnamed.
-            await record_repair_done(repo, cfg.org, cfg.namespace, head, paths[: out.attempted])
+            reached = [p for p in paths[: out.attempted] if p in out.done_at]
+            await record_repair_done(repo, cfg.org, cfg.namespace, head, reached, at=out.done_at)
     return out
 
 
@@ -556,15 +563,30 @@ async def record_name_table(
     await repo.set_state(org, ns, NAME_TABLE_KEY, head, detail=json.dumps(detail))
 
 
-async def record_repair_done(repo: Any, org: str, ns: str, head: str, paths: list[str]) -> None:
+async def record_repair_done(
+    repo: Any,
+    org: str,
+    ns: str,
+    head: str,
+    paths: list[str],
+    *,
+    at: Mapping[str, int] | None = None,
+) -> None:
     """Record that a repair of `paths` at `head` ran to its end with no failed file: one
     `loom.code_repair_done` row per path, its `head` the commit, written after the repair's
-    rows and its `name_table` row. `rows_after_head` reads them to settle the tombstones a repair
-    wrote, each by its own path's row, so no repair's size or order loses another's
-    evidence. A path an earlier repair named has its row replaced at a newer version."""
+    rows and its `name_table` row. `at` is the clock the repair read right after it wrote
+    each path (`HealResult.done_at`): the row's version, so that a tombstone another writer
+    wrote after the repair had written that path stays counted when the repair records its
+    end later. A path `at` does not name takes the clock of this call. `rows_after_head` reads
+    the rows to settle the tombstones a repair wrote, each by its own path's row, so no
+    repair's size or order loses another's evidence. A path an earlier repair named has its
+    row replaced at a newer version."""
     if not paths:
         return
-    await repo.set_repair_done(org, ns, head, paths)
+    if at is None:
+        await repo.set_repair_done(org, ns, head, paths)
+    else:
+        await repo.set_repair_done(org, ns, head, paths, at)
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:
@@ -578,6 +600,22 @@ async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raisi
         if not raising:
             raise
         logger.warning("reconcile heal: name_table not recorded at %s: %s", head[:12], e)
+
+
+async def _note_unread(
+    out: HealResult, repo: Any, batch: list[str], sources: Mapping[str, bytes], oversize: set[str]
+) -> None:
+    """The paths of a round no ingest ran for: a blob read that answered missing is a skipped
+    path counted in neither `files` nor `errors` (`no_source_paths`), an oversize file its
+    record already counted. Both reached their end: their repair row binds to a clock read
+    now, with nothing of theirs written after it."""
+    no_source = [p for p in batch if p not in sources and p not in oversize]
+    out.skipped_paths.extend(no_source)
+    out.no_source += len(no_source)
+    out.no_source_paths.extend(no_source)
+    if len(sources) < len(batch):
+        stamp = await repo.repair_clock()
+        out.done_at.update({p: stamp for p in batch if p not in sources})
 
 
 async def _heal_rounds(
@@ -660,6 +698,9 @@ async def _heal_rounds(
                 logger.warning("reconcile heal: %s failed: %s", path, e)
                 return
             out.count(path, stats, scoped=stages is not None)
+            # Right after this file's rows, so a writer's tombstone of the path after them is
+            # past the repair row the heal records later.
+            out.done_at[path] = await repo.repair_clock()
 
     for batch in rounds(list(paths), size):
         if stop_after is not None and time.monotonic() >= stop_after:
@@ -669,9 +710,7 @@ async def _heal_rounds(
         out.attempted += len(batch)
         found = dict(await asyncio.gather(*(_source(p) for p in batch)))
         sources = {p: src for p, src in found.items() if src is not None}
-        no_source = [p for p in batch if p not in sources and p not in oversize]
-        out.skipped_paths.extend(no_source)
-        out.no_source += len(no_source)
+        await _note_unread(out, repo, batch, sources, oversize)
         async with RoundReads(repo, cfg.org, cfg.namespace) as reads:
             if size > 0:
                 await reads.prefetch(sources, denylist, embedding_model=embedder.model_name)
@@ -703,5 +742,8 @@ async def backfill_missing(
         repo, cfg, head, paths, embedder=embedder, stop_after=stop_after
     )
     tried = set(paths[: healed.attempted])
-    refused = {p: missing[p] for p in healed.skipped_paths if p in tried}
+    # A path whose blob read answered missing is not a refusal: git lists it and its bytes
+    # are not there, so it stays owed (`blob_missing`) and the cache never records it.
+    unread = set(healed.no_source_paths)
+    refused = {p: missing[p] for p in healed.skipped_paths if p in tried and p not in unread}
     return healed, refused

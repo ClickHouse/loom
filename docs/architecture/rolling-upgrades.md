@@ -5750,9 +5750,12 @@ behind does not check:
      pair unstable until an N repair or a new commit. N writes one row for each path a
      repair reached into `loom.code_repair_done` (migration `237_code_repair_done.sql`),
      which N-1 never reads, so a repair of any size adds nothing to N-1's
-     `code.index_status`; a tombstone is settled only by the row of its own path. A
-     reconcile that left a path missing or gone, or whose `ls-tree` of the head failed
-     (`tree_ok`, which an N-1 row lacks), settles nothing.
+     `code.index_status`; a tombstone is settled only by the row of its own path, and only
+     when its version is not past the row's, which is the clock N read right after it wrote
+     that path (not the moment it recorded its end), so a tombstone another writer wrote
+     after that stays counted. A reconcile that left a path missing or gone, whose
+     `ls-tree` of the head failed (`tree_ok`, which an N-1 row lacks) or that listed a
+     path whose blob read answered missing (`blob_missing`), settles nothing.
      Examples include
      a partial replacement before either read, a legacy file row without a chunk
      count and, without a usable mirror, a deletion that has already retired the

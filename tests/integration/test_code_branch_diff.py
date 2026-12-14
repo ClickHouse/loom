@@ -1375,10 +1375,11 @@ async def test_a_reconcile_with_an_outstanding_missing_or_gone_path_does_not_set
         {"gone": 2, "gone_tombstoned": 1},
         {"tree_ok": False},
         {"tree_ok": None},
+        {"blob_missing": 1},
     ):
         await repo.set_state(ORG, main, "reconcile", "0", detail=json.dumps({**whole, **owed}))
         assert await repo.rows_after_head(ORG, main, head, "", model)
-    done = {"missing": 0, "gone": 2, "gone_tombstoned": 2}
+    done = {"missing": 0, "blob_missing": 0, "gone": 2, "gone_tombstoned": 2}
     await repo.set_state(ORG, main, "reconcile", "0", detail=json.dumps({**whole, **done}))
     assert not await repo.rows_after_head(ORG, main, head, "", model)
 
@@ -1557,3 +1558,72 @@ async def test_an_older_builds_status_read_lists_no_per_path_repair_row(
     await record_repair_done(repo, ORG, main, head, paths)
     assert await repo._ch.query_all(previous_build_reads, params) == before
     assert set(await repo.repair_done_paths(ORG, main)) == set(paths)
+
+
+async def test_a_listed_path_whose_blob_reads_missing_stays_owed_and_never_settles(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """Git lists `src/extra.py` at the head and the read of its blob answers missing. The
+    pass indexes nothing for it and fails no file, so it once recorded no missing path and
+    no error: the tombstone of an aborted repair read as settled. The path stays owed
+    (`blob_missing`, `missing`), and the tombstone stays counted until the blob reads."""
+    import json
+
+    from server.code.app import branch_diff
+    from server.code.app.index import gitrepo, ingest_pass
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.code.domain.index import repos as repos_mod
+    from server.embedding.embedder import get_embedder
+
+    repo, ns, _head, _ask = await _repair_world(tmp_path, monkeypatch, "blob-missing")
+    main, model = ns["main"], branch_diff._chunk_model()
+    root = tmp_path / "blob-missing"
+    head = _commit(root, {"src/extra.py": "x = 1\n"})
+    await repo.set_state(ORG, main, "git_head", head)
+    await tombstone_file(
+        repo, ORG, main, path="src/old.py", embedding_model=get_embedder().model_name
+    )
+    real = gitrepo.show_file
+
+    async def unreadable(git_dir: str, sha: str, path: str, *a: Any, **k: Any) -> Any:
+        return None if path == "src/extra.py" else await real(git_dir, sha, path, *a, **k)
+
+    monkeypatch.setattr(gitrepo, "show_file", unreadable)
+    cfg = next(c for c in repos_mod.configured_repos() if c.namespace == main)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(ingest_pass.settings, "code_reconcile_interval_seconds", 0)
+    await ingest_pass._maybe_reconcile(repo, cfg, head, CodeIngestResult())
+    row = (await repo.all_state(ORG, main))["reconcile"]
+    detail = json.loads(row["detail"])
+    assert detail["tree_ok"] is True and detail["heal_errors"] == 0 and not detail["truncated"]
+    assert detail["blob_missing"] == 1 and detail["missing"] == 1
+    assert "src/extra.py" not in detail["unindexable"]
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+
+
+async def test_a_tombstone_another_writer_wrote_after_the_repair_wrote_the_path_stays_counted(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A backfill at head A pauses before it records its end. An ingest worker tombstones
+    the same path for B in that gap and pauses before it publishes B. The backfill then
+    records its end: its row is bound to the clock after its own write of the path, so B's
+    tombstone, past that clock, is not covered by A's later record. One written before that
+    clock, by the repair's own file pass, is."""
+    from server.code.app.branch_diff import _chunk_model
+    from server.code.app.index.ingest import tombstone_file
+    from server.code.app.index.reconcile import record_repair_done
+    from server.embedding.embedder import get_embedder
+
+    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "foreign-tombstone")
+    main, model = ns["main"], _chunk_model()
+    model_name = get_embedder().model_name
+    wrote = await repo.repair_clock()  # the backfill wrote src/old.py at head A
+    await tombstone_file(repo, ORG, main, path="src/old.py", embedding_model=model_name)  # B
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    await record_repair_done(repo, ORG, main, head, ["src/old.py"], at={"src/old.py": wrote})
+    assert await repo.rows_after_head(ORG, main, head, "", model)
+    await record_repair_done(
+        repo, ORG, main, head, ["src/old.py"], at={"src/old.py": await repo.repair_clock()}
+    )
+    assert not await repo.rows_after_head(ORG, main, head, "", model)

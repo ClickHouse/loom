@@ -860,10 +860,10 @@ def _owed_after_backfill(
     prior-cache paths the cap evicted that are still at head, in scope and without a
     row, as the next measure excludes paths with a row. The eviction check walks the
     prior cache, at most 2,000 entries, so an empty cache costs no scope calls.
-    `no_source`
-    names the `skipped_paths` producer that never reached ingest, so
-    `files - len(refused) + no_source` is the indexed count without treating
-    cancelled or failed peers as indexed.
+    A path whose blob read answered missing (`HealResult.no_source_paths`) is neither
+    indexed nor a refusal: `refused` leaves it out, so `files - len(refused)` is the
+    indexed count without treating cancelled, failed or unreadable peers as indexed, and
+    the path stays owed.
     """
     tree = getattr(found, "tree", {})
     in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
@@ -877,7 +877,7 @@ def _owed_after_backfill(
     )
     if backfilled is None:
         return len(found.missing) + evicted
-    indexed = int(backfilled.files - len(refused) + backfilled.no_source)
+    indexed = int(backfilled.files - len(refused))
     recorded = sum(1 for p in refused if p in kept)
     return max(0, len(found.missing) - (indexed + recorded)) + evicted
 
@@ -1002,9 +1002,16 @@ async def _maybe_reconcile(
                     # Indexed files and refusals the cache still records are answered;
                     # untried, failed, cancelled, dropped and evicted paths stay owed.
                     "missing": _owed_after_backfill(found, backfilled, refused, kept, prior),
-                    "backfilled": (
-                        backfilled.files - len(refused) + backfilled.no_source if backfilled else 0
+                    # Tracked paths whose blob read answered missing: git lists them, their
+                    # bytes are not there, so the heal repaired nothing for them. Owed on
+                    # its own, whatever the tree listing said (`tree_ok`).
+                    "blob_missing": len(
+                        {
+                            *(getattr(healed, "no_source_paths", None) or ()),
+                            *(getattr(backfilled, "no_source_paths", None) or ()),
+                        }
                     ),
+                    "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
                     "dependents_pending": (

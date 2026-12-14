@@ -22,6 +22,12 @@ class _Repo:
         self.state: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
         self.repair_done: dict[str, str] = {}
+        self.repair_at: dict[str, int] = {}
+        self.ticks = 0
+
+    async def repair_clock(self):
+        self.ticks += 1
+        return self.ticks
 
     async def file_identities(self, org, ns):
         return [(p, c, "") for p, c in self.rows]
@@ -34,8 +40,9 @@ class _Repo:
 
     rewrite_state = set_state
 
-    async def set_repair_done(self, org, ns, head, paths):
+    async def set_repair_done(self, org, ns, head, paths, at=None):
         self.repair_done.update(dict.fromkeys(paths, head))
+        self.repair_at.update(at or {})
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: [] for p in paths}
@@ -925,6 +932,7 @@ async def test_the_count_does_not_subtract_a_path_that_was_never_ingested(monkey
             attempted=3,
             skipped_paths=["b.bin", "c.bin"],
             no_source=1,
+            no_source_paths=["c.bin"],
         )
 
     repo = _Repo([])
@@ -938,8 +946,9 @@ async def test_the_count_does_not_subtract_a_path_that_was_never_ingested(monkey
     ):
         await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
     detail = json.loads(repo.state["reconcile"]["detail"])
-    assert detail["missing"] == 0, "one file indexed and two refusals recorded answer all three"
-    assert set(detail["unindexable"]) == {"b.bin", "c.bin"}
+    assert detail["missing"] == 1, "git lists c.bin and its blob read answered missing: owed"
+    assert detail["blob_missing"] == 1
+    assert set(detail["unindexable"]) == {"b.bin"}, "an unreadable blob is not a refusal"
     assert detail["backfilled"] == 1, "the no-source path was never in `files`"
 
 
@@ -1666,3 +1675,40 @@ async def test_a_pass_keeps_a_generated_file_indexed_for_its_declarations(
     if reconcile_enabled:
         detail = json.loads(repo.state["reconcile"]["detail"])
         assert detail["dropped"] == 0 and detail["gone"] == 0
+
+
+def test_a_heal_binds_each_repair_row_to_the_clock_after_its_own_write():
+    """A repair row's version is the clock read right after the heal wrote that path, not
+    the moment the heal records its end: a tombstone another writer wrote after the path
+    was written is past the row, however late the row lands."""
+    from types import SimpleNamespace
+
+    repo = _Repo([])
+    order: list[tuple[str, str, int]] = []
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return None if path == "gone.py" else b"x = 1\n"
+
+    async def ingest_file(reads, org, ns, *, path, **kw):
+        repo.ticks += 1
+        order.append(("ingest", path, repo.ticks))
+        return SimpleNamespace(skipped=False, chunks_new=0, chunks_moved=0, symbols_moved=0)
+
+    out = asyncio.run(
+        heal(
+            repo,
+            _heal_cfg(),
+            HEAD,
+            ["a.py", "b.py", "gone.py"],
+            embedder=_Emb(),
+            ingest_file=ingest_file,
+            show_file=show_file,
+            round_files=0,
+        )
+    )
+    assert out.no_source_paths == ["gone.py"]
+    assert set(repo.repair_at) == {"a.py", "b.py", "gone.py"}
+    for _kind, path, tick in order:
+        assert repo.repair_at[path] > tick, "the clock is read after the path's own write"
+    ends = max(repo.repair_at.values())
+    assert repo.ticks == ends, "no clock is read after the last path's write"

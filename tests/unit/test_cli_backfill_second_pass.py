@@ -74,7 +74,12 @@ class _Store:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
 
-    async def set_repair_done(self, org: str, ns: str, head: str, paths: list[str]) -> None:
+    async def repair_clock(self) -> int:
+        return 1
+
+    async def set_repair_done(
+        self, org: str, ns: str, head: str, paths: list[str], at: Any = None
+    ) -> None:
         return None
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:

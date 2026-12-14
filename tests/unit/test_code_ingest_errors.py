@@ -45,6 +45,9 @@ class _StubRepo:
     async def set_state(self, *_: Any, **__: Any) -> None:
         return None
 
+    async def repair_clock(self) -> int:
+        return 1
+
     async def set_repair_done(self, *_: Any, **__: Any) -> None:
         return None
 
