@@ -257,6 +257,7 @@ def personal_jit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
     monkeypatch.setattr(jit, "accounts_naming", AsyncMock(return_value=[]))
     monkeypatch.setattr(jit, "registry_row", AsyncMock(return_value=None))
+    monkeypatch.setattr(jit, "holds_state", AsyncMock(return_value=False))
     monkeypatch.setattr(org_admins, "is_admin", AsyncMock(return_value=False))
     monkeypatch.setattr(org_admins, "grant", grant)
     monkeypatch.setattr(org_admins, "revoke", revoke)
