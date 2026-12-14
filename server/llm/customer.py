@@ -156,11 +156,21 @@ def for_org(
 
 @contextlib.contextmanager
 def attributed(a: Attribution) -> Iterator[None]:
-    """Model calls made inside this block are for `a` (a group `groups` made)."""
+    """Model calls made inside this block are for `a` (a group `groups` made). Its
+    ClickHouse statements carry the org's quota key, `<org>:`, unless a request's own key
+    is set: query_log then names the org of a job's work, which usage_cost_rollup reads."""
+    from server.auth.context import org_quota_key
+    from server.core.ch import quota_key_var
+
     token = _attribution.set(a)
+    key = None
+    if a.org not in NOT_AN_ORG and not quota_key_var.get():
+        key = quota_key_var.set(org_quota_key(a.org))
     try:
         yield
     finally:
+        if key is not None:
+            quota_key_var.reset(key)
         _attribution.reset(token)
 
 

@@ -5246,6 +5246,18 @@ type UpstreamChange = wire.UpstreamChange
 // UpstreamFlag is a model used by Loom operations.
 type UpstreamFlag = wire.UpstreamFlag
 
+// UsageBill is a model used by Loom operations.
+type UsageBill = wire.UsageBill
+
+// UsageMonthInput is the request to usage.month.
+type UsageMonthInput = wire.UsageMonthInput
+
+// UsageMonthOutput is the response from usage.month.
+type UsageMonthOutput = wire.UsageMonthOutput
+
+// UsageOrg is a model used by Loom operations.
+type UsageOrg = wire.UsageOrg
+
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung
 
@@ -5554,6 +5566,7 @@ type Client struct {
 	Task             TaskService
 	Tracker          TrackerService
 	UI               UIService
+	Usage            UsageService
 	Webhook          WebhookService
 	WorkingMemory    WorkingMemoryService
 
@@ -5608,6 +5621,7 @@ func (c *Client) initServices() {
 	c.Task = TaskService{client: c.clientTransport}
 	c.Tracker = TrackerService{client: c.clientTransport}
 	c.UI = UIService{client: c.clientTransport}
+	c.Usage = UsageService{client: c.clientTransport}
 	c.Webhook = WebhookService{client: c.clientTransport}
 	c.WorkingMemory = WorkingMemoryService{client: c.clientTransport}
 }
@@ -5752,6 +5766,9 @@ type TrackerService struct{ client *clientTransport }
 
 // UIService provides the operations on Client.UI.
 type UIService struct{ client *clientTransport }
+
+// UsageService provides the operations on Client.Usage.
+type UsageService struct{ client *clientTransport }
 
 // WebhookService provides the operations on Client.Webhook.
 type WebhookService struct{ client *clientTransport }
@@ -12732,6 +12749,14 @@ func (s UIService) Vitals(ctx context.Context, route string, opts ...Option[UIVi
 	return callOperation[UIVitalsOutput](s.client, ctx, "ui.vitals", in)
 }
 
+// Month calls usage.month.
+// Use WithInput to supply additional request fields.
+func (s UsageService) Month(ctx context.Context, month string, opts ...Option[UsageMonthInput]) (*UsageMonthOutput, error) {
+	in := applyOptions(opts)
+	in.Month = month
+	return callOperation[UsageMonthOutput](s.client, ctx, "usage.month", in)
+}
+
 // Deliveries calls webhook.deliveries.
 // Use WithInput to supply additional request fields.
 func (s WebhookService) Deliveries(ctx context.Context, opts ...Option[WebhookDeliveriesInput]) (*WebhookDeliveriesOutput, error) {
@@ -13413,6 +13438,7 @@ var operationPolicies = map[string]operationPolicy{
 	"tracker.source.set_mapping":             {idempotent: true, readOnly: false},
 	"tracker.test_signal":                    {idempotent: true, readOnly: true},
 	"ui.vitals":                              {idempotent: true, readOnly: false},
+	"usage.month":                            {idempotent: true, readOnly: false},
 	"webhook.deliveries":                     {idempotent: true, readOnly: false},
 	"webhook.list":                           {idempotent: true, readOnly: false},
 	"webhook.register":                       {idempotent: true, readOnly: false},

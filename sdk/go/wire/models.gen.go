@@ -21167,6 +21167,49 @@ type UpstreamFlag struct {
 	More      *int64 `json:"more,omitempty"`
 }
 
+// UsageBill is a model used by Loom operations.
+type UsageBill struct {
+	ClickhouseCompute *float64 `json:"clickhouse_compute,omitempty"`
+	ClickhouseStorage *float64 `json:"clickhouse_storage,omitempty"`
+	Postgres          *float64 `json:"postgres,omitempty"`
+	LoomWorkers       *float64 `json:"loom_workers,omitempty"`
+	LoomWeb           *float64 `json:"loom_web,omitempty"`
+	Bucket            *float64 `json:"bucket,omitempty"`
+	Network           *float64 `json:"network,omitempty"`
+}
+
+// UsageMonthInput is the request to usage.month.
+type UsageMonthInput struct {
+	Month string              `json:"month"`
+	Orgs  *[]string           `json:"orgs,omitempty"`
+	Bill  Optional[UsageBill] `json:"bill,omitempty"`
+}
+
+// UsageMonthOutput is the response from usage.month.
+type UsageMonthOutput struct {
+	IgnoredArgs             *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean              *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored                *bool              `json:"mirrored,omitempty"`
+	Degraded                *[]string          `json:"degraded,omitempty"`
+	Month                   string             `json:"month"`
+	Cell                    string             `json:"cell"`
+	StoreShares             bool               `json:"store_shares"`
+	Note                    *string            `json:"note,omitempty"`
+	UnattributedCPUFraction float64            `json:"unattributed_cpu_fraction"`
+	PartialHours            []string           `json:"partial_hours"`
+	Unproven                []string           `json:"unproven"`
+	Orgs                    []UsageOrg         `json:"orgs"`
+}
+
+// UsageOrg is a model used by Loom operations.
+type UsageOrg struct {
+	Org           string             `json:"org"`
+	Meters        map[string]int64   `json:"meters"`
+	ModelSpendUsd float64            `json:"model_spend_usd"`
+	Shares        map[string]float64 `json:"shares"`
+	Dollars       map[string]float64 `json:"dollars"`
+}
+
 // UsageRung is a model used by Loom operations.
 type UsageRung struct {
 	Rung    string          `json:"rung"`

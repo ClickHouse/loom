@@ -18846,6 +18846,64 @@ export interface UiVitalsOutput {
   route?: string;
 }
 
+export interface UsageBill {
+  /** ClickHouse compute. */
+  clickhouse_compute?: number;
+  /** ClickHouse storage. */
+  clickhouse_storage?: number;
+  /** The Postgres instances. */
+  postgres?: number;
+  /** The nodes and volumes of Loom's workers pods. */
+  loom_workers?: number;
+  /** The nodes and volumes of Loom's web pods. */
+  loom_web?: number;
+  /** The document bucket. */
+  bucket?: number;
+  /** Network transfer. */
+  network?: number;
+}
+
+export interface UsageMonthInput {
+  /** The UTC month, `YYYY-MM`. */
+  month: string;
+  /** The orgs to answer for; empty answers every org with meter rows in the month. A share is always of the whole cell's line. */
+  orgs?: string[];
+  /** The cell's invoice lines, to answer each org's dollars. */
+  bill?: UsageBill | null;
+}
+
+export interface UsageOrg {
+  /** The org. */
+  org: string;
+  /** Each meter's month total: requests by SLO class, model spend in nano-USD and, under the Postgres authority, the store meters. */
+  meters: Record<string, number>;
+  /** Metered model spend, exact. */
+  model_spend_usd: number;
+  /** The org's fraction of each bill line; empty when the store lines are not metered (`store_shares` false). */
+  shares: Record<string, number>;
+  /** With `bill`: each line's share in dollars, `model_spend` and `total`; empty without it. */
+  dollars: Record<string, number>;
+}
+
+export interface UsageMonthOutput {
+  /** The month answered, `YYYY-MM`. */
+  month: string;
+  /** The cell that answered (LOOM_CELL); empty without cells. */
+  cell: string;
+  /** Whether the store lines are metered: under the Postgres authority. ClickHouse-only answers request and spend meters alone. */
+  store_shares: boolean;
+  /** What the answer leaves out, when it does. */
+  note?: string;
+  /** The part of ClickHouse compute no org's meter names, split among the orgs in proportion. */
+  unattributed_cpu_fraction: number;
+  /** Due hours of the month the hourly rollup has not written (`YYYY-MM-DDTHH:00:00Z`): their ClickHouse work is in no share. */
+  partial_hours: string[];
+  /** The lines whose split rule is not measured against each org's real use. */
+  unproven: string[];
+  /** Each org's month, by name. */
+  orgs: UsageOrg[];
+}
+
 export interface WebhookDeliveriesInput {
   org: string;
   namespace: string;
@@ -19557,6 +19615,7 @@ export type OpName =
   | "tracker.source.set_mapping"
   | "tracker.test_signal"
   | "ui.vitals"
+  | "usage.month"
   | "webhook.deliveries"
   | "webhook.list"
   | "webhook.register"
@@ -20086,6 +20145,7 @@ export interface OpMap {
   "tracker.source.set_mapping": { input: TrackerSourceSetMappingInput; output: TrackerSourceSetMappingOutput };
   "tracker.test_signal": { input: TrackerTestSignalInput; output: TrackerTestSignalOutput };
   "ui.vitals": { input: UiVitalsInput; output: UiVitalsOutput };
+  "usage.month": { input: UsageMonthInput; output: UsageMonthOutput };
   "webhook.deliveries": { input: WebhookDeliveriesInput; output: WebhookDeliveriesOutput };
   "webhook.list": { input: WebhookListInput; output: WebhookListOutput };
   "webhook.register": { input: WebhookRegisterInput; output: WebhookRegisterOutput };
@@ -20615,6 +20675,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "tracker.source.set_mapping", group: "tracker", method: "sourceSetMapping", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "tracker.test_signal", group: "tracker", method: "testSignal", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "ui.vitals", group: "ui", method: "vitals", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
+  { name: "usage.month", group: "usage", method: "month", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 10000, audit: false, readOnly: false },
   { name: "webhook.deliveries", group: "webhook", method: "deliveries", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "webhook.list", group: "webhook", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },

@@ -59,6 +59,9 @@ REQUEST_METERS = (
 COST = "provider.cost_nano_usd"
 COST_ESTIMATED = "provider.cost_estimated_nano_usd"
 METERS = (*REQUEST_METERS, COST, COST_ESTIMATED)
+# Revisions a publication lane published per org, under the Postgres authority: what
+# usage_cost_rollup splits the lanes' ClickHouse work by. Not billed by itself.
+PUB_ROWS = "pub.rows"
 
 # The server decides how a flush is batched: correctness rests on the version alone, and
 # waiting for the insert keeps the answer synchronous, so the process learns whether it

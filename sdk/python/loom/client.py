@@ -4759,6 +4759,22 @@ class UiOps:
         return cast("_ops.UiVitalsOutput", await self._agent.call("ui.vitals", body, **options))
 
 
+class UsageOps:
+    """The `usage.*` operations."""
+
+    # SyncAgent proxies a nested client's coroutines as blocking calls.
+    _loom_nested_client = True
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+
+    async def month(
+        self, body: _ops.UsageMonthBody | None = None, /, **options: Any
+    ) -> _ops.UsageMonthOutput:
+        """`usage.month`."""
+        return cast("_ops.UsageMonthOutput", await self._agent.call("usage.month", body, **options))
+
+
 class WebhookOps:
     """The `webhook.*` operations."""
 
@@ -4918,5 +4934,6 @@ class OpsClient:
         self.task: TaskOps = TaskOps(agent)
         self.tracker: TrackerOps = TrackerOps(agent)
         self.ui: UiOps = UiOps(agent)
+        self.usage: UsageOps = UsageOps(agent)
         self.webhook: WebhookOps = WebhookOps(agent)
         self.working_memory: WorkingMemoryOps = WorkingMemoryOps(agent)

@@ -20,6 +20,7 @@ import logging
 import math
 import random
 import time
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -36,7 +37,7 @@ from server.memory.store.rows import (
     parse_memory_value,
     search_document_row,
 )
-from server.observability import pg_pipeline
+from server.observability import pg_pipeline, usage_meter
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -950,6 +951,11 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
         run.running -= keys
         raise
     run.running -= keys
+    if run.worker and landed:
+        # A lane's statements name no org: usage_cost_rollup splits their ClickHouse work
+        # by each org's published revisions.
+        for org, n in Counter(c.org for c in claims).items():
+            usage_meter.add(org, usage_meter.PUB_ROWS, n)
     return landed
 
 

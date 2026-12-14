@@ -17,6 +17,21 @@ fails, so neither is invoiced from.
 | `provider.cost_nano_usd`           | one billionth of a US dollar of model spend, as `loom.cost.usd` counts it                     |
 | `provider.cost_estimated_nano_usd` | the part of `provider.cost_nano_usd` that is Loom's estimate, not a provider's reported usage |
 
+Under the Postgres authority the usage meter also holds the store meters behind each org's
+[cost](#cost-per-org): `pub.rows`, the revisions the publication lanes published for the
+org, and what the `usage_cost_rollup` worker writes from the stores' own records.
+
+| Meter               | One unit is                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| `ch.cpu_us`         | a microsecond of ClickHouse CPU an hour's statements and merges spent for the org   |
+| `ch.worker_cpu_us`  | the part of `ch.cpu_us` that background worker passes spent                         |
+| `ch.read_mib`       | a MiB the org's statements read                                                     |
+| `ch.reads`          | a read statement                                                                    |
+| `ch.inserts`        | an insert                                                                           |
+| `held.ch_bytes`     | a byte the org keeps in ClickHouse, counted once a day (a sum over days: byte-days) |
+| `held.pg_bytes`     | a byte the org keeps in Postgres, counted once a day                                |
+| `held.bucket_bytes` | a byte of the org's originals in the document bucket, counted once a day            |
+
 A request is billed once, under the org its token belongs to, when it was admitted and
 answered `ok`. A refusal, a failure, an idempotent replay (the same `Idempotency-Key`
 answered again from its stored result), a call by a token acting outside its own org (a
@@ -71,6 +86,60 @@ Invoice a day 24 hours after it ends. A day's sum is final once every process th
 it has landed a flush after the day ended, normally one flush interval after its end; only a
 process whose flushes kept failing can raise it later, and `loom.meter.unlanded_s` shows
 that one.
+
+## Cost per org
+
+[`usage.month`](../reference/operations/usage.md#usagemonth) answers a platform admin each
+org's month on this cell: every meter's total, its model spend in dollars, and under the
+Postgres authority its share of each line of the cell's bill. Given the cell's invoice
+(`bill`: `clickhouse_compute`, `clickhouse_storage`, `postgres`, `loom_workers`, `loom_web`,
+`bucket`, `network`, in dollars), it answers each share in dollars too, with the model spend
+and the total. `orgs` names the orgs to answer; a share is always of the whole cell's line.
+One call reads the month once, a few seconds at a full cell. With
+[cells](../architecture/cells.md), call it on each cell.
+
+| Line                 | Split by                                                               |
+| -------------------- | ---------------------------------------------------------------------- |
+| `clickhouse_compute` | `ch.cpu_us` plus the residual law below, per read, MiB read and insert |
+| `clickhouse_storage` | `held.ch_bytes`, summed over the month's days                          |
+| `postgres`           | `held.pg_bytes`, summed over the month's days                          |
+| `loom_workers`       | `ch.worker_cpu_us`                                                     |
+| `loom_web`           | billed requests, every SLO class                                       |
+| `bucket`             | `held.bucket_bytes`, summed over the month's days                      |
+| `network`            | billed requests                                                        |
+
+What no org's meter names (statements with no org, idle headroom, system work) is split in
+proportion, so each line adds up to the bill; `unattributed_cpu_fraction` says how much of
+ClickHouse compute that was. The last four lines' rules are not measured against each org's
+real use yet, and the answer lists them in `unproven`.
+
+The `usage_cost_rollup` worker rolls up hour H from H + 1 h 10 min, once ClickHouse has
+flushed its logs: one read of `system.query_log` and one of `system.part_log` on every
+replica (`clusterAllReplicas` on `LOOM_CH_CLUSTER`). A statement counts under the org of its
+quota key: `<org>:<subject>` for a request, `<org>:` for a background job's work for an org.
+The publication lanes' statements carry no org, so their share goes by each org's `pub.rows`
+that day. Each table's merges go by the rows each org wrote into it. An hour the worker has
+not written is listed in `partial_hours`: its ClickHouse work is in no share. The worker
+catches up hours missed within the last 7 days; query_log and part_log keep 30.
+
+ClickHouse's logs record only part of the server's CPU, 65-80% on the test deployment the
+law was fitted on: reads through the reader thread pool and the server's own threads record
+less. The residual law charges the rest per statement:
+`LOOM_USAGE_COST_CH_READ_STATEMENT_US` (1,252 µs a read), `LOOM_USAGE_COST_CH_READ_MIB_US`
+(462 µs a MiB read) and `LOOM_USAGE_COST_CH_INSERT_US` (2,927 µs an insert). They were
+fitted over separate calibration runs on one test deployment; before billing from them, fit
+them again on the deployment that bills, with each replica's OS CPU counters as the truth,
+until every org above 1% of the CPU is within 10% of its measured share.
+
+The byte gauges run on the worker's first pass of each UTC day: each org's rows in every
+schema table with an `org` column times that table's mean bytes a row on disk; the bytes of
+each org's memory heads, revisions and journal and document heads in Postgres
+(`pg_column_size`, sequential scans that leave the cached heads in place); and the sizes of
+its originals in the bucket. A Postgres scan that fails or runs past 10 minutes leaves that
+day without gauges, logged, and the shares read the other days.
+
+ClickHouse-only runs no rollup and no gauges: `usage.month` answers the request and model
+spend meters, `store_shares` is false and its `note` says the store shares are not metered.
 
 ## What can be lost
 

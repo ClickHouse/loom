@@ -1374,6 +1374,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("cost.agent_summary", true, true, &["org"], &[]),
+    ("usage.month", true, false, &[], &[]),
     ("insights.query", true, true, &["namespace", "org"], &[]),
     ("insights.catalog", true, true, &["namespace", "org"], &[]),
     (
@@ -93526,6 +93527,169 @@ impl UiVitalsInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageOrg {
+    pub org: String,
+    pub meters: std::collections::HashMap<String, Integer>,
+    pub model_spend_usd: f64,
+    pub shares: std::collections::HashMap<String, f64>,
+    pub dollars: std::collections::HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageMonthOutput {
+    pub month: String,
+    pub cell: String,
+    pub store_shares: bool,
+    #[serde(default = "default_usage_month_output_note")]
+    pub note: String,
+    pub unattributed_cpu_fraction: f64,
+    pub partial_hours: Vec<String>,
+    pub unproven: Vec<String>,
+    pub orgs: Vec<UsageOrg>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageBill {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clickhouse_compute: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clickhouse_storage: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub postgres: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub loom_workers: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub loom_web: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub bucket: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub network: Option<f64>,
+}
+impl Default for UsageBill {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl UsageBill {
+    pub fn new() -> Self {
+        Self {
+            clickhouse_compute: None,
+            clickhouse_storage: None,
+            postgres: None,
+            loom_workers: None,
+            loom_web: None,
+            bucket: None,
+            network: None,
+        }
+    }
+    pub fn clickhouse_compute(mut self, clickhouse_compute: f64) -> Self {
+        self.clickhouse_compute = Some(clickhouse_compute);
+        self
+    }
+    pub fn clickhouse_storage(mut self, clickhouse_storage: f64) -> Self {
+        self.clickhouse_storage = Some(clickhouse_storage);
+        self
+    }
+    pub fn postgres(mut self, postgres: f64) -> Self {
+        self.postgres = Some(postgres);
+        self
+    }
+    pub fn loom_workers(mut self, loom_workers: f64) -> Self {
+        self.loom_workers = Some(loom_workers);
+        self
+    }
+    pub fn loom_web(mut self, loom_web: f64) -> Self {
+        self.loom_web = Some(loom_web);
+        self
+    }
+    pub fn bucket(mut self, bucket: f64) -> Self {
+        self.bucket = Some(bucket);
+        self
+    }
+    pub fn network(mut self, network: f64) -> Self {
+        self.network = Some(network);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct UsageMonthInput {
+    pub month: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub orgs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub bill: Option<Option<UsageBill>>,
+}
+impl UsageMonthInput {
+    pub fn new(month: impl Into<String>) -> Self {
+        Self {
+            month: month.into(),
+            orgs: None,
+            bill: None,
+        }
+    }
+    pub fn orgs(mut self, orgs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.orgs = Some(orgs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn bill(mut self, bill: UsageBill) -> Self {
+        self.bill = Some(Some(bill));
+        self
+    }
+    pub fn bill_null(mut self) -> Self {
+        self.bill = Some(None);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<UsageMonthOutput>, crate::CallFailure> {
+        client.call("usage.month", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum WebhookDeliveryStatus {
@@ -109479,6 +109643,9 @@ fn default_ui_vitals_output_recorded() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_ui_vitals_output_route() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_usage_month_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_webhook_deliveries_output_deliveries() -> Vec<WebhookDelivery> {

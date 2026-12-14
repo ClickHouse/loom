@@ -206,6 +206,8 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",
+            # billing reads each cell's month; a person reads one org's spend on the cost page
+            "usage.month",
         ),
         CLIENT_CALL,
     ),
