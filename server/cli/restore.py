@@ -255,15 +255,25 @@ async def reconcile(
         print(f"loom reconcile: refused: {why}", file=sys.stderr)
         return 2
     try:
+        if apply and restored == "postgres":
+            await _forget_leases(steps)
         return await _reconcile(restored, point, apply=apply, ch=ch, steps=steps)
     finally:
         _print_times(steps)
 
 
+async def _forget_leases(steps: list[StepTime]) -> None:
+    """No process holds a lease across a Postgres restore (`leases.RowLease`)."""
+    from server.core import leases
+
+    with _timed(steps, "leases"):
+        await leases.forget_rows_after_restore()
+    print("lease rows: emptied; tokens continue above any drawn before the restore")
+
+
 async def _reconcile(
     restored: str, point: datetime, *, apply: bool, ch: Any, steps: list[StepTime]
 ) -> int:
-    from server.erasure.app import replay as erasure_replay
     from server.knowledge.app import restore_reconcile as knowledge_reconcile
     from server.memory.app import restore_reconcile
 
@@ -285,7 +295,6 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
-    failed = 0
     if store == "clickhouse":
         # No rows: a revision held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -307,18 +316,11 @@ async def _reconcile(
     with _timed(steps, "source_cleanup"):
         if await _private_sources(ch, apply=True, restored=store):
             return 1
-    # An entry whose run raises is counted and the rest run: what `hold` held is published
-    # whatever an erasure did.
-    with _timed(steps, "erasures") as step:
-        step.rows = len(erasures)
-        for entry in erasures:
-            status = await _run_entry(erasure_replay.replay(entry, store, point))
-            print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
-            failed += status != "completed"
-    with _timed(steps, "open_erasures") as step:
-        step.rows = len(still_open)
-        for entry in still_open:
-            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+    if store == "postgres" and not await _copy_refusals_back(
+        [*erasures, *still_open], point, steps
+    ):
+        return 1
+    failed = await _erasures(store, point, erasures, still_open, steps)
     if store == "clickhouse":
         with _timed(steps, "publish") as step:
             memory = await restore_reconcile.publish_held()
@@ -350,6 +352,51 @@ async def _reconcile(
         )
         return 1
     return 0
+
+
+async def _erasures(
+    store: Restored,
+    point: datetime,
+    erasures: list[dict[str, Any]],
+    still_open: list[dict[str, Any]],
+    steps: list[StepTime],
+) -> int:
+    """The completed erasures run again, then the open ones left to the recovery worker:
+    how many did not complete. An entry whose run raises is counted and the rest run:
+    what `hold` held is published whatever an erasure did."""
+    from server.erasure.app import replay as erasure_replay
+
+    failed = 0
+    with _timed(steps, "erasures") as step:
+        step.rows = len(erasures)
+        for entry in erasures:
+            status = await _run_entry(erasure_replay.replay(entry, store, point))
+            print(f"  erasure {entry['id']} ({entry['scope_type']}): {status}")
+            failed += status != "completed"
+    with _timed(steps, "open_erasures") as step:
+        step.rows = len(still_open)
+        for entry in still_open:
+            failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+    return failed
+
+
+async def _copy_refusals_back(
+    entries: list[dict[str, Any]], point: datetime, steps: list[StepTime]
+) -> bool:
+    """After a Postgres restore to `point`, before any erasure runs again: the refusals
+    the restore undid, copied back from ClickHouse's twin for the erasures listed and
+    those abandoned since the point or left pending by a replay. False, with the failure
+    printed, when they are not all back; then nothing else runs."""
+    from server.erasure.app import replay as erasure_replay
+
+    with _timed(steps, "refusals") as step:
+        copied = await _run_entry(erasure_replay.copy_refusals(entries, point))
+        if copied == "failed":
+            print("loom reconcile: refusals not copied back; run again", file=sys.stderr)
+            return False
+        step.rows = copied
+        print(f"  refusal rows in ClickHouse's twin: {copied}, each copied where missing")
+    return True
 
 
 async def _listed(

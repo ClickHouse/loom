@@ -2418,7 +2418,7 @@ export const SUITES = [
 
 /** `knowledge.suites.get` for `suite`: the first listed suite with its cases, sorted by id;
  *  any other name is not found. */
-function suiteFixture(suite: string): Record<string, unknown> {
+export function suiteFixture(suite: string): Record<string, unknown> {
   const head = SUITES[0];
   if (suite !== head.suite)
     return {

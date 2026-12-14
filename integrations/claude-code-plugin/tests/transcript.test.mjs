@@ -17,7 +17,9 @@ import {
   readTail,
 } from "../lib/transcript.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
-import { durablePath, readDurable } from "../lib/durable-state.mjs";
+import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
+import { restKey } from "../lib/session-switches.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const tmpFile = (text) => {
@@ -103,19 +105,29 @@ const turn = (i) =>
       : { type: "user", uuid: `u${i}`, message: { content: `prompt ${i}` } },
   );
 
-async function withLoom(fn) {
+/** A fake Loom that answers `replyDelayMs` after each request; `appended`
+ *  holds the msg_ids in arrival order, their bodies, and the most appends
+ *  that were open at once. */
+async function withLoom(fn, { replyDelayMs = 0 } = {}) {
   const appended = [];
   appended.bodies = [];
+  appended.mostOpen = 0;
+  let open = 0;
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      if (req.url === "/v1/conversation.append") {
+      const append = req.url === "/v1/conversation.append";
+      if (append) {
         appended.push(JSON.parse(body).msg_id);
         appended.bodies.push(body);
+        appended.mostOpen = Math.max(appended.mostOpen, ++open);
       }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ stored: true }));
+      setTimeout(() => {
+        if (append) open -= 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ stored: true }));
+      }, replyDelayMs);
     });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -175,6 +187,32 @@ test("a Stop with more than fifty new turns sends fifty and leaves the rest for 
     assert.ok(await until(() => appended.length === 60), `after two Stops: ${appended.length}`);
     assert.deepEqual(new Set(appended).size, 60, "no turn sent twice, none skipped");
   });
+  removeTmp(dir);
+});
+
+test("a Stop's turns reach the server one at a time, in transcript order", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-order-"));
+  const transcript = path.join(dir, "t.jsonl");
+  fs.writeFileSync(transcript, Array.from({ length: 6 }, (_, i) => turn(i)).join("\n") + "\n");
+  // The server stamps a turn as its append arrives and answers 5 ms later:
+  // a second append arriving before that answer was sent side by side.
+  await withLoom(
+    async (url, appended) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+      });
+      env.LOOM_CONV_SETTLE_MS = "0";
+      await stop(env, { session_id: "conv-order", transcript_path: transcript, cwd: dir });
+      assert.ok(await until(() => appended.length === 6), `sent ${appended.length}`);
+      assert.deepEqual([...appended], ["u0", "a1", "u2", "a3", "u4", "a5"]);
+      assert.equal(appended.mostOpen, 1, "one append at a time");
+    },
+    { replyDelayMs: 5 },
+  );
   removeTmp(dir);
 });
 
@@ -290,3 +328,91 @@ test("a subagent's loom: off-record row sets no span and holds back no turn afte
   });
   removeTmp(dir);
 });
+
+const pngBlock = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+// The block Claude Code writes before a prompt typed with a file open in the IDE.
+const ideFileBlock = {
+  type: "text",
+  text: "<ide_opened_file>The user opened the file /w/app.py in the IDE. This may or may not be related to the current task.</ide_opened_file>",
+};
+
+for (const [what, lead] of [
+  ["a pasted image", pngBlock],
+  ["an IDE's open-file block", ideFileBlock],
+]) {
+  test(`an off-record line after ${what} holds off the prompt and what follows it`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-conv-lead-"));
+    const transcript = path.join(dir, "t.jsonl");
+    const ms = (s) => Date.UTC(2026, 0, 1, 0, 0, s);
+    const at = (s) => new Date(ms(s)).toISOString();
+    const back = "back: why does <bash-stdout>x</bash-stdout> repeat";
+    // The lead block comes first, so the prompt's content does not start with its text.
+    const user = (uuid, s, blocks) => ({ type: "user", uuid, timestamp: at(s), message: { content: blocks } });
+    const said = (uuid, s, text) => ({
+      type: "assistant",
+      uuid,
+      timestamp: at(s),
+      message: { content: [{ type: "text", text }] },
+    });
+    const rows = [
+      // A prompt with an image and no switch keeps the image's line.
+      user("u0", 0, [pngBlock, { type: "text", text: "prompt 0" }]),
+      said("a1", 1, "reply 1"),
+      user("u2", 2, [lead, { type: "text", text: "loom: off-record\nOFF-SECRET in the prompt" }]),
+      said("a3", 3, "OFF-SECRET in the reply"),
+      { type: "user", uuid: "u4", timestamp: at(4), message: { content: "OFF-SECRET typed later" } },
+      // A tag pair typed after the switch stays: the prompt hook keyed the text as typed.
+      user("u5", 5, [lead, { type: "text", text: `loom: on-record\n${back}` }]),
+      said("a6", 6, "welcome"),
+    ];
+    fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    const home = { env: { HOME: dir } };
+    // The prompt hook stamps its span and its end a moment after each switch row.
+    const end = ms(5) + 300;
+    writeDurable(durablePath("sessions", "conv-lead-hook", home), {
+      ...newRecord({ session_id: "conv-lead-hook" }, ms(0), "claude-code"),
+      ever_off: true,
+      spans: [[ms(2) + 300, end]],
+      closes: [[end, restKey(back)]],
+    });
+    await withLoom(async (url, appended) => {
+      const env = hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: fakeToken(),
+      });
+      env.LOOM_CONV_SETTLE_MS = "0";
+      // With the span the prompt hook recorded, and with none (its hook did not run).
+      for (const sid of ["conv-lead-hook", "conv-lead-no-hook"]) {
+        await stop(env, { session_id: sid, transcript_path: transcript, cwd: dir });
+        // The flusher writes the cursor once every append landed.
+        assert.ok(await until(() => fs.existsSync(path.join(dir, `loom-conv-${sid}.offset`))), sid);
+        const sent = appended.bodies
+          .map((b) => JSON.parse(b))
+          .filter((b) => b.thread_id === sid)
+          .map((b) => [b.msg_id, b.content])
+          .sort();
+        assert.deepEqual(
+          sent,
+          [
+            ["a1", "reply 1"],
+            ["a6", "welcome"],
+            ["u0", "[image: image/png]\nprompt 0"],
+            ["u5", back],
+          ],
+          sid,
+        );
+      }
+      assert.equal(
+        appended.bodies.some((b) => b.includes("OFF-SECRET")),
+        false,
+      );
+      // The line the prompt hook did not see is kept as a span of the record.
+      const noted = readDurable(durablePath("sessions", "conv-lead-no-hook", home));
+      assert.deepEqual(noted.value?.spans, [[ms(2), ms(5)]]);
+    });
+    removeTmp(dir);
+  });
+}

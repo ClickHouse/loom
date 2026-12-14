@@ -3007,7 +3007,8 @@ full stop covers it.
      undid is lost once the saga has run the ClickHouse steps after the captures
      (`memory_versions.delete` among them), and so is every refusal a completed erasure
      recorded after the restore's point, since its Postgres-restore replay runs no
-     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
+     265's twin gives those back for every capture page that a build writing it recorded.
      N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
      after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
      `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
@@ -5145,7 +5146,171 @@ full stop covers it.
      `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
      on an answer that did not apply them. A rollback leaves nothing behind.
 
-265. **A Go module the tier moved past without building** (no migration): N's
+265. **The refusal twin** (Postgres authority; no migration, no setting and no gate): each
+     page of N's `memory.refusals` and `memory.refusals.delivered` also writes its refusal
+     rows to ClickHouse's `loom.memory_refusals` once its Postgres transaction has
+     committed, before the step's checkpoint, and each page of N's `pg_memory.delete` before
+     it commits, since that commit removes the history its refusals come from. N's
+     `loom reconcile --restored postgres` copies the rows of each erasure it lists, and of
+     each abandoned since the point or left pending by a replay, back into Postgres before
+     any step runs again. The table is migration 115's, which N-1 writes only under the
+     ClickHouse authority and does not read under the Postgres one, so N's rows change
+     nothing N-1 serves. A page N-1 captured has no twin row: after a Postgres restore to a
+     point before N first ran, an erasure N-1 completed after that point loses its refusals
+     as rule 153 says, until no restore point predates the upgrade. Under [the full
+     stop](../operations/upgrades.md#the-full-stop-from-14) that holds for every erasure a
+     1.4 process captured. Nothing writes the twin again after a ClickHouse restore: its
+     reconcile's captures record only what the restored ClickHouse holds, so a memory
+     written and erased after that restore's point has its refusals in Postgres alone, and a
+     later Postgres restore to a point between that write and its erasure loses them as rule
+     153 says. `tests/unit/test_memory_refusals.py` checks a page's order (its commit, its
+     twin rows, then the next page; the twin rows of a page of `pg_memory.delete` before its
+     commit) and the rows a copy reads, `tests/unit/test_restore_reconcile.py` that the copy
+     runs before any erasure and that its failure runs none, and
+     `tests/integration/test_restore_reconcile.py` an erased value refused again after a
+     Postgres restore; the mixed-version gate does not check this rule.
+
+266. **Hidden passages marked on chunks and left out of agent reads**
+     (`loom.chunks.hidden_reason`, `hidden_passage`, `hidden` and
+     `loom.documents.hidden_checked`, `hidden_json`, migration
+     `227_hidden_text_marks.sql`): nothing is gated. N-1 reads no extractor mark, so it
+     stores none: its chunks take the defaults (`hidden = 0`), and its search legs and
+     reads ignore the columns. While both serve, an N-1 replica serves the passages of a
+     document N ingested to agents, in search, reads, downloads and the file hook's
+     section text; a rollback after marks exist does the same until the documents are
+     written by N again. A text write N-1 serves over a document with spans keeps
+     `hidden_json` through `rmt_carry` onto the new text: N verifies each span by its
+     position and passage hash at every read, and serves the stored text when they do
+     not hold (counted in `loom.knowledge.hidden_spans_stale`). An N-1 move writes the
+     destination's row without `hidden_json` while its chunk copy (`SELECT *`) keeps the
+     chunk marks. N writes no vector index row for a hidden chunk; N-1's index fill, its
+     fill of a document's versions and a move's index copy write one for each hidden
+     chunk they find. N's keyed read leaves those chunks out again (`hidden = 0`), so
+     they serve nothing, but each takes a candidate place a default search then drops,
+     which costs a spare key or a fallback to the scan, and
+     `knowledge.vector_search_status` counts it in `chunks_indexed` and not in
+     `chunks_live`. They stay until their version retires and the build counts them
+     dead, or until the namespace's index is built again once N serves alone:
+     `loom knowledge vector-search set --namespace <ns> brute_force --apply`, then the
+     same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
+     record written at 2 again; a document without spans parses to the same record (its
+     spans are a parse input only when it holds some), so the two builds agree on every
+     document N-1 can have written. While both serve, N-1 and N each parse again, in
+     turn, a document N wrote with spans: N-1's digest of the parse inputs leaves the
+     spans out, and it parses the text with the passages in, so a heading a passage holds
+     can open a section and an anchor declared or a name cited in a passage is read. N
+     trusts that record until its reconcile parses the document again. Its file hook
+     prints the pointer, not the text, of a section whose spans do not verify over its
+     slice, but the passage's heading line names that section in the hook's line, the
+     pointer and `knowledge.covering`, and `knowledge.covering` serves the anchors N-1
+     read in passages. N's `include_hidden` on get, outline, search,
+     synthesize and grep is a field N-1 does not know: it names it in `ignored_args` and
+     serves the stored text, and `APPLIED_FIELDS` names it, so the SDKs raise
+     `NotAppliedError`. N's `hidden_omitted`, `hidden_note`, `hidden_passages`, a hit's
+     or a grep line's `hidden`, `ops.capabilities` `extractors` and
+     `hidden_text_unchecked` and the `extractor_hidden_text_missing` problem are absent
+     from N-1's answers, and a client reads an absent field as not served. A rollback
+     leaves the columns, which N-1 ignores.
+
+267. **Identity decisions and the alias map's projection** (migration
+     `228_entity_decisions.sql`): nothing is gated. N-1 ignores `loom.entity_decisions`,
+     and its inserts into `loom.entity_canonical_map` fill the `by_canonical` projection
+     as N's do, since ClickHouse keeps a projection on every insert. In this release only
+     `loom instance import` writes decisions. An erasure N-1 runs knows neither the
+     decisions nor the `entity_names.prune` step: a namespace erasure leaves the
+     namespace's decisions, and a user erasure leaves the user's principal and words on
+     the decisions they made or revoked, and in the alias map the names only their rows
+     held, as an erasure did before this release. A completed saga is not run again by
+     `loom erasure-re-verify`, so where an import landed decisions while N-1 served, file
+     those erasures again once every process runs N: that reaches the decisions, not the
+     names of rows already gone. An instance bundle is version 2, with an
+     `entity_decisions` section: each build refuses the other's bundle, naming its
+     version, and the operator exports again from a source on N
+     ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
+     the projection, which N-1 ignores.
+
+268. **A declared class on extracted facts** (`source_class` on
+     `memory.set_from_messages`, setting `memory_extract_declared_source_class`, default
+     off; no migration): N stores every fact the request extracts with the declared
+     downgrade, and its queued payload carries the field. N-1 does not know it: a
+     request N-1 serves, and a payload an N-1 worker replays, store the facts
+     `extracted`, a promotion over the `imported` that `loom ingest-transcript`
+     declares. So N answers a request that declares one with 422 `VALIDATION_FAILED`
+     (`detail.reason` `declared_source_class_off`) while the setting is off, and
+     `loom ingest-transcript --extract` then holds back the turns it was to extract and
+     exits with code 4. N-1 refuses nothing: it drops the field it does not know and
+     queues the request, whose facts it stores `extracted`, and extracts the turns
+     removed from the session's thread that N leaves out. `APPLIED_FIELDS` names the
+     field, so the Python and TypeScript SDKs raise `NotAppliedError` on that answer;
+     the import, which posts without the SDK, reads `ignored_args` itself. The import
+     checks `ops.capabilities` before it starts, and holds back every session to extract
+     when N-1 answered it, so this reaches one call only when an N replica answered that
+     check and an N-1 replica took the call: the import names that call's queue id,
+     whose facts carry its `import-batch:` tag, writes that window's turns, holds back
+     the rest as on the refusal, and exits with code 4 even when no window was left to
+     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
+     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
+     and off before a rollback; a payload queued while it was on replays on N with its
+     class whatever the setting says. A rollback with such payloads still queued lets an
+     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
+     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
+     mixed-version gate does not check this rule.
+
+269. **Pages built from other documents** (`loom.document_links` and
+     `loom.document_link_targets`, filled by `document_link_targets_mv`, migration
+     `229_document_links.sql`): nothing is gated. N's `knowledge.add`, `knowledge.upsert`
+     and `knowledge.bulk_add` entries take `derived_from`; N-1 names it in
+     `ignored_args`, stores the text with no link and answers no `sources_linked`, which
+     `APPLIED_FIELDS` names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1
+     runs no link effects: a source N-1 revises or deletes marks no page until N's links
+     leg of `code_doc_anchors_reconcile` observes the edges naming it (its next cycle),
+     and a page N-1 deletes or moves keeps its edges, inert, since effects skip a page
+     that is not live and a move by N-1 carries none. N's delete closes a page's source
+     mark `document_deleted` whether or not the page holds anchors, and N-1's restore
+     reopens what a delete closed only when that delete tombstoned anchor rows less than
+     six days before (N's reopens the source mark after any delete): a page without
+     anchors that N deleted and N-1 restores comes back with no open source mark
+     while its edges keep their `revised` or `deleted` state, and the links leg raises a
+     part only on a change it observes in a source. Until one of its sources changes
+     again, or the page is rebuilt from its sources' live text, N serves it with
+     `freshness.source` `unchanged` and no built-from note, though its `derived_from`
+     lists those sources `revised` or `deleted`. N-1 refuses a confirm entry that
+     names `seen_source` or `mark_id` (it reads one with no `seen_commit`) and stores
+     nothing, so `loom docs confirm --seen-revision` or `--mark` exits 2 with that
+     refusal. N serves `derived_from` on `knowledge.get` and `knowledge.inspect`,
+     `derived_into` on `knowledge.inspect`, `derived_from_changes` on a hit, and a
+     built-from state in `freshness.source`; N-1 serves none of them. The `links` cursor
+     under the `code_doc_anchors` state namespace of `loom.code_index_state` is N's
+     alone. N-1's erasure has no step for the two tables:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` scrubs and
+     deletes them (rule 247). A rollback leaves the tables, which N-1 ignores; their
+     source marks stay open until N runs again.
+
+270. **A commit takes its namespace's generation row last** (no migration, no setting):
+     under the Postgres authority N's commit locks its heads first and the namespace's
+     generation row in its one write statement, only while the row holds the generation
+     the commit judged; a commit that judges again holding the row takes its heads
+     without waiting (`NOWAIT`), so no N transaction waits for a head while it holds the
+     row. N's redaction and erasure page lock their heads before the row too. N-1's
+     commit, redaction and erasure page take the row before the heads, so an N-1 and an
+     N transaction of one namespace can each hold what the other waits for; Postgres
+     then aborts one (`40P01`), which answers 503 `POSTGRES_UNAVAILABLE` with nothing of
+     it committed. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process commits beside it, and N retries no deadlock. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the rows are the
+     same, and N-1 reads the generations N advanced.
+     `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
+     gate does not check this rule.
+
+271. **Reading order is served by N only** (no migration): nothing is stored. N-1 names
+     `order` in `ignored_args` and answers `code.review_brief` in the stored order, with no
+     `steps` in its symbols section and no `order` field; the Python and TypeScript SDKs
+     raise `NotAppliedError` on such an answer, and a client that calls the op directly
+     checks `ignored_args` before it reads the steps. N answers a request without `order`
+     as N-1 does. A rollback changes no data; the mixed-version gate does not check this
+     rule.
+
+272. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5159,7 +5324,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 266)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 273)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5190,7 +5355,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-266. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+273. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror
@@ -5434,8 +5599,4 @@ behind does not check:
   without `code`, from N-1, is shown by its `reason`.
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
-  serve, decide a key that several pending proposals hold only once every server is on N;
-  the dashboard offers no decision for a key that several of the proposals it lists hold.
-  A page listed oldest first (`order="oldest"`, the dashboard's **Oldest first**) can hold
-  a key's older proposal while the key's newest lies past the page, and nothing on that
-  page shows the key is shared. While both builds serve, reject from the newest order.
+  serve, decide a key that several pending proposals hold only once every server is on N.

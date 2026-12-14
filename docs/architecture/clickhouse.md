@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                                        |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_decisions`, `entity_communities`, `operator_edges`            | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
@@ -1776,7 +1776,9 @@ rankings hold the same candidates. A query token longer than 128 bytes has no po
 and both rankings drop it. Retired versions are left out by
 `version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
 retirements under the request's model, 8 bytes a retired version. `shared_only` is the
-posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+posting's `shared` flag, and a search without `include_hidden` reads only postings whose
+`hidden` flag is 0, so a chunk whose text the original hid takes no place of the ranked
+ids. Any other filter of the request (tags, a source prefix, dates,
 a source whose copies are withheld) is a key set inside the statement:
 `(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
 chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
@@ -1872,6 +1874,33 @@ page's rows as described above. So does the lexical leg of a hybrid search over 
 namespace with assigned sources: that search ranks its pools again beside the sources'
 copies, by the distance of every pooled hit (`source_ranking.rank`).
 
+**The exact-key leg** takes the same three steps over its own statements
+(`lexical_leg.keys_page`). Its score is the number of the query's keys a chunk holds:
+
+- The ranking keeps the chunks under the request's filters whose `keys` hold one of the
+  query's (`hasAny`, which the `keys` bloom index prunes by granule) and returns the
+  first `2 × top_k` keys by `length(arrayIntersect(keys, query keys))`, then key, one
+  row a key. It reads `keys`, the key columns and the columns the request filters on:
+  no vector and no text.
+- The row read fetches the hit's columns, the exact distance and the keys matched at the
+  page's keys, as above.
+- The page rule is the one above, with that count in place of the score bits. In
+  case 3 one statement keeps the chunks that hold exactly the group's count and orders
+  them by the bare distance, with `LIMIT` the places the group fills. Its short list
+  is 10 rows for each row of the leg's page, whatever part of the page the group
+  fills, at least the codes-first read's own floor and at most 1,000 rows for each
+  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
+  one key with vectors of 3,072 dimensions around five centres, the default
+  multiplier of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  (`tests/integration/test_keys_leg_ch.py`).
+
+A search sends one ranking and at most one group statement for the leg, whatever the
+number of query keys. Each of its pages adds one to `loom.knowledge.keys_tie_group`
+under the same `resolution`, and the answer names `keys` in `tie_shortlisted_legs` when
+the leg's group was ordered through the short list. The leg's hits carry their rows in
+a hybrid search too: most of its chunks tie on the count, and the distance that orders
+them is read with the row.
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched
@@ -1889,7 +1918,8 @@ list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its co
 and text, split and lower-cased as the ranking splits them
 (`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
 carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`) and `shared`, 1 when the chunk's `user_id` is `-`. The chunk row
+any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
 carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
 term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
 user's postings without `chunks`, and says that the chunk's postings exist. The columns
@@ -2439,8 +2469,9 @@ bundle and older versions.
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own
-  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and
-  the next sweep retries.
+  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
+  next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
+  past their expiry ([leases](storage-layout.md#leases)).
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:

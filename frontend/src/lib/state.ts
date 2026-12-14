@@ -161,13 +161,15 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays.
   memories: ["memory"],
-  // The Library also carries the place it shows (`?collection=`, or `?place=all`),
-  // whether its Sources section is open (`?sources=open`), how a connection of the person's
-  // own worker account ended (`?worker_account=`, which the section says once and drops),
-  // the list's date range (`from`, `to`) and the filter row of its passage search (the
-  // `passage_` keys).
+  // The Library also carries the marked section a link opens the document at (`?mark=`,
+  // which the page reads once as the document opens and drops), the place it shows
+  // (`?collection=`, or `?place=all`), whether its Sources section is open
+  // (`?sources=open`), how a connection of the person's own worker account ended
+  // (`?worker_account=`, which the section says once and drops), the list's date range
+  // (`from`, `to`) and the filter row of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
+    "mark",
     "collection",
     "place",
     "sources",
@@ -181,17 +183,21 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_order",
     "passage_match",
     "passage_text",
+    "passage_folder",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
-  // opens on one agent's runs, and keeps the runs that were served one memory (`?served_key=`).
-  runs: ["run", "agent", "served_key"],
+  // opens on one agent's runs, keeps the runs that were served one memory, document or skill
+  // (`?served_key=`, with `?served_kind=` for the last two), and shows what one request
+  // served (`?request=`).
+  runs: ["run", "agent", "served_key", "served_kind", "request"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open.
-  "admin:suites": ["suite"],
+  // The regression suite whose page is open, and the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one).
+  "admin:suites": ["suite", "revision"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -351,14 +357,15 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 }
 
 // The URL keys that name an object of one namespace: a switch drops them. The Runs page's
-// agent filter and its served memory go with them: another namespace's list starts on every
-// agent and every run.
+// agent filter, its served item and its request go with them: another namespace's list
+// starts on every agent and every run, and a request id is one namespace's.
 export const SWITCH_CLEARS = [
   "memory",
   "thread",
   // A search hit's turns on Conversations.
   "ref",
   "doc",
+  "mark",
   "task",
   "key",
   "report",
@@ -369,6 +376,8 @@ export const SWITCH_CLEARS = [
   "suite",
   "agent",
   "served_key",
+  "served_kind",
+  "request",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
   // A disputed name is one namespace's.
@@ -625,7 +634,9 @@ export interface AppState {
   /** Navigate to Memories filtered by tag. */
   searchByTag: (tag: string) => void;
   setMemoryTagFilter: (tag: string | null) => void;
-  openDocument: (sourceUri: string) => void;
+  /** Open a document in the Library: of the page's namespace or of `collection`, at the
+   *  callout of its open mark `mark` when given. */
+  openDocument: (sourceUri: string, at?: { mark?: string; collection?: string }) => void;
   clearPendingDoc: () => void;
   /** The Library shows a place other than the header's namespace (a collection, or one it
    *  is confirming), or shows nothing of a namespace that holds no documents: the header's
@@ -840,8 +851,10 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri) => {
-    get().navigate("knowledge", { query: { doc: sourceUri } });
+  openDocument: (sourceUri, { mark, collection } = {}) => {
+    get().navigate("knowledge", {
+      query: { ...(collection ? { collection } : {}), doc: sourceUri, ...(mark ? { mark } : {}) },
+    });
     set({ pendingDocSourceUri: sourceUri });
   },
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),

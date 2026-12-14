@@ -365,17 +365,26 @@ its attached documents, as **Markdown files as documents**:
 - While the option is on, the section says how many files are documents and at which
   commit, and how many the bound left out. Before the first pass that brings the files
   over it says the next pass does.
+- While the option is off, the section shows `enable_effects` as served. A maintainer
+  turns the documents on with **Turn on repository documents**, which asks with that
+  sentence and keeps the stored paths and link template, and a reader is told to ask an
+  admin. A repository with no `repo_id` shows neither.
+- Where the server serves them, the maintainer also sets **Automatic anchors**, the
+  **Excluded paths** (one glob to a line, at most 20) and how **Body-only code changes**
+  mark a section, saved with the rest; a server that ignores one says it was not saved.
 - A reader of the repository sees the same state with the switch disabled and the role
-  it needs. A server that does not serve the option shows no section.
+  it needs, and the excluded paths as a line. A server that does not serve the option
+  shows no section.
 
 The repository's list of attached documents leaves the file documents out. The card's
 list and the `docs` section of `code.context_pack` call `knowledge.list` with
 [`tags_none`](../knowledge.md#leaving-tagged-documents-out-of-a-list) set to
 `["source-kind:repo_file"]`, so they hold what people attached, and the card's
 **Remove** is never offered on a document the next pass would write again. While the
-option is on the card says under the list that the Markdown files are searched as
-documents and are not listed there. `knowledge.list` on the trunk namespace without the
-field lists both kinds, and a search finds both.
+option is on, the card's **Documents** panel lists the files under the list, with their
+stale sections ([living documents in the dashboard](../living-documents.md#repositories)).
+`knowledge.list` on the trunk namespace without the field lists both kinds, and a search
+finds both.
 
 ## Repository profiles and compiler preflight
 

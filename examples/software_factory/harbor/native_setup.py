@@ -135,7 +135,12 @@ async def execute(request):
     if operation in {"mint", "mint_setup", "init", "backfill", "start_memory_worker"}:
         return await asyncio.to_thread(external, request)
     from server.core.ch import get_client, set_query_tag
+    from server.wiring import wire
 
+    # The operations below run server code in this process, so it wires the seams first:
+    # the link pass's rename revisions write memory through the required-suite reader
+    # and the retention stamper.
+    wire()
     client = get_client()
     await client.connect()
     set_query_tag("bench.factory.native_setup." + operation)
@@ -231,10 +236,14 @@ async def memory_loop(*, extraction_queue: bool = False):
     """The runtime's one background loop, since its server runs no workers: the
     code-link pass and, for the corrections study, the extraction queue that replays
     the plugin's deferred session memory. The event emitter starts first, because a
-    replay bills itself through it and an emitter that never started writes nothing."""
+    replay bills itself through it and an emitter that never started writes nothing.
+    It is a process entry point, so it wires the seams first: without the required-suite
+    reader every replay that writes new content is refused."""
     from server.core.ch import get_client
     from server.observability import get_emitter
+    from server.wiring import wire
 
+    wire()
     client = get_client()
     await client.connect()
     emitter = get_emitter()

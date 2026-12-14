@@ -25,7 +25,8 @@ CALLER_COUNT_IDS_MAX = 800
 # not a setting: the classes one `inherits_written_since` page returns
 INHERITS_WRITTEN_PAGE = 100_000
 
-# not a setting: the symbol ids one `edges_for_symbols` statement binds; callers batch past it
+# Callers batch past the cap, or report the ids left out.
+# not a setting: the symbol ids one `edges_for_symbols` or `call_edges_among` statement binds
 EDGE_READ_IDS_MAX = 500
 
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
@@ -640,6 +641,42 @@ class EdgesMixin(CodeRepoBase):
             },
         )
         return rows
+
+    async def call_edges_among(
+        self, org: str, ns: str, symbol_ids: list[str], *, limit: int
+    ) -> list[dict[str, Any]]:
+        """The `(from_symbol_id, to_symbol_id)` pairs of live call edges, either tier,
+        whose caller and callee are both among the first EDGE_READ_IDS_MAX `symbol_ids`:
+        the calls among a review brief's touched definitions, one row a pair, at most
+        `limit` pairs. A key read on `to_symbol_id` with liveness as `edges_for_symbols`
+        reads it: no FINAL and no predicate on a column ahead of the symbol id."""
+        if not symbol_ids:
+            return []
+        return await self._ch.query_all(
+            """
+            SELECT from_symbol_id, to_symbol_id
+            FROM (
+                SELECT tier, from_symbol_id, to_symbol_id, path, line,
+                       argMax(tombstoned_at IS NULL, version) AS is_live
+                FROM loom.code_edges
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND to_symbol_id IN {ids:Array(String)}
+                  AND from_symbol_id IN {ids:Array(String)}
+                  AND edge_kind = 'calls'
+                GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+                HAVING is_live = 1
+            )
+            GROUP BY from_symbol_id, to_symbol_id
+            ORDER BY from_symbol_id, to_symbol_id
+            LIMIT {limit:UInt32}
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "ids": symbol_ids[:EDGE_READ_IDS_MAX],
+                "limit": int(limit),
+            },
+        )
 
     async def caller_counts(
         self,

@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import type { SearchReference, SearchReferenceHit } from "../../api/reports";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink } from "../../components/PageLink";
 import { DegradedNoteList } from "../../components/ui/DegradedNotes";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { REQUEST_LINK } from "../../lib/runsWords";
 import { versionTime } from "../../lib/versionTime";
 
 const KIND_LABEL: Record<string, string> = { memory: "Memory", document: "Document" };
@@ -31,8 +33,9 @@ function revision(hit: SearchReferenceHit): ReactNode {
  *
  * The hits are the ones the server served this reader. An empty list is "No hits to
  * show.", never that the caller named none: a hit the reader may not know of is left out.
+ * The request id links to what the request served in `namespace`, the report's.
  */
-export function ReportSearch({ search }: { search: SearchReference }) {
+export function ReportSearch({ search, namespace }: { search: SearchReference; namespace: string }) {
   const hits = search.hits ?? [];
   const degraded = search.degraded ?? [];
   const codes: [string, string | undefined][] = [
@@ -56,6 +59,9 @@ export function ReportSearch({ search }: { search: SearchReference }) {
               ariaLabel="Copy the search's request id"
               className="shrink-0"
             />
+            <PageLink view="runs" query={{ request: search.request_id }} namespace={namespace} mono={false}>
+              {REQUEST_LINK}
+            </PageLink>
           </span>
         </MetaRow>
         {codes.map(([label, value]) =>

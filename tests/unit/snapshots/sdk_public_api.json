@@ -2687,7 +2687,8 @@
           "sections",
           "token_budget",
           "store",
-          "open"
+          "open",
+          "order"
         ],
         "search": [
           "query",
@@ -3280,7 +3281,8 @@
           "metadata",
           "source_link",
           "source_modified_at",
-          "expected_revision"
+          "expected_revision",
+          "derived_from"
         ],
         "bulk_add": [
           "entries",
@@ -3431,7 +3433,8 @@
           "metadata",
           "source_link",
           "source_modified_at",
-          "expected_revision"
+          "expected_revision",
+          "derived_from"
         ],
         "wait_for_ingest": [
           "ingestion_id",

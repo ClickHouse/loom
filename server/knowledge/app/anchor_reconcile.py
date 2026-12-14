@@ -32,7 +32,7 @@ from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import caller_text
-from server.knowledge.app import anchoring, mark_writes
+from server.knowledge.app import anchoring, link_pass, link_targets, mark_writes
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S, AnchorPassResult
 from server.knowledge.app.anchoring import RevisionPlan, WaveReads
 from server.knowledge.app.document_effects import WAVE_MAX
@@ -93,7 +93,8 @@ async def focus(
         await _focus_item(org, "r", {"repo_id": repo_id, "after": None})
     keys = sorted(set(documents))
     if live_only:
-        keys = await _live(org, keys)
+        live = await link_targets.document_heads(org, keys)
+        keys = [k for k in keys if k in live]
     for i in range(0, len(keys), FOCUS_DOCS_MAX):
         await _focus_item(org, "d", {"docs": [list(k) for k in keys[i : i + FOCUS_DOCS_MAX]]})
 
@@ -101,14 +102,6 @@ async def focus(
 async def _focus_item(org: str, kind: str, value: dict[str, Any]) -> None:
     item = f"{FOCUS_PREFIX}{org}/{kind}/{uuid.uuid4().hex}"
     await Cursor[dict[str, Any]](item, {}, namespace=CURSOR_NS).write(value)
-
-
-async def _live(org: str, keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for ns, uris in _by_namespace(keys).items():
-        heads = await documents.document_heads(org, ns, uris)
-        out += [(ns, u) for u in uris if u in heads]
-    return out
 
 
 def _by_namespace(keys: Sequence[tuple[str, str]]) -> dict[str, list[str]]:
@@ -203,9 +196,10 @@ async def _org(org: str, result: AnchorPassResult, *, until: float) -> bool:
 
 
 async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
-    """Serve the org's focus items until `until`: a documents item whole, a namespace or
-    repository item one page. An item of a kind this build does not know is left to the
-    build that wrote it. False when `until` came first."""
+    """Serve the org's focus items until `until`: a documents item whole, its documents'
+    edges and the pages built from them observed too; a namespace or repository item one
+    page. An item of a kind this build does not know is left to the build that wrote it.
+    False when `until` came first."""
     items = await code.worker_cursors(f"{FOCUS_PREFIX}{org}/", namespace=CURSOR_NS)
     for name, raw in sorted(items.items()):
         if time.monotonic() >= until:
@@ -214,6 +208,7 @@ async def _focused(org: str, result: AnchorPassResult, *, until: float) -> bool:
         if "docs" in item:
             keys = [(str(ns), str(uri)) for ns, uri in item["docs"]]
             await _reconcile_rows(org, await documents.reconcile_rows(org, keys), result)
+            await link_pass.observe_documents(org, keys, result)
             await code.delete_worker_cursors([name], namespace=CURSOR_NS)
         elif "namespace" in item or "repo_id" in item:
             await _scope_page(org, name, item, result)
@@ -287,7 +282,8 @@ async def needs(org: str, cur: Currency | None, doc: ReconcileRow, rules: _Rules
         return True
     if cur["parse_version"] < anchor_grammar.PARSE_VERSION:
         return True
-    if cur["inputs_sha256"] != anchor_grammar.row_inputs(doc["tags"], doc["auto_anchors_off"]):
+    inputs = anchor_grammar.row_inputs(doc["tags"], doc["auto_anchors_off"], doc["hidden_json"])
+    if cur["inputs_sha256"] != inputs:
         return True
     if cur["rules_digest"] != await rules.digest(doc["namespace"], cur["repo_ids"]):
         return True
@@ -337,6 +333,7 @@ def _waves(docs: Sequence[ReconcileRow]) -> Iterator[list[ReconcileRow]]:
 async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) -> int:
     """Plan the claimed documents over the wave's shared reads, then insert every plan
     made at once; a plan that fails is noted on the pass."""
+    # not served: re-parses with the row's hidden ranges (`hidden_text.row_ranges`)
     keys = [(d["namespace"], d["source_uri"]) for d in docs]
     async with mark_writes.claimed_wave(org, keys) as held:
         rows: list[DocumentRow] = []

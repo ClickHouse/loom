@@ -1,10 +1,13 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import type { CodeRepoSummary } from "../api/code";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
+import { docsText } from "../lib/docsText";
 import {
   accessRuleWords,
   ASSIGN_WORDS,
@@ -19,6 +22,7 @@ import {
   type SourceForm,
 } from "../lib/knowledgeSources";
 import { needsRole } from "../lib/namespaceRole";
+import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 
@@ -105,6 +109,36 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
   }
 }
 
+/** The repository a shared source's documents describe: each document it writes is tagged
+ *  with it, so the names it writes as code become anchors there. */
+function SourceRepository({
+  form,
+  set,
+  repos,
+}: {
+  form: SourceForm;
+  set: SetField;
+  repos: readonly CodeRepoSummary[];
+}) {
+  return (
+    <div>
+      <Select
+        label={docsText("ui.source.repo")}
+        value={form.repo || NO_REPO}
+        onSelect={(v) => set("repo", v === NO_REPO ? "" : v)}
+        options={[
+          { value: NO_REPO, label: docsText("ui.settings.none") },
+          ...repos.map((r) => ({ value: repoValue(r), label: r.repo })),
+        ]}
+        aria-describedby="ksrc-repo-help"
+      />
+      <p id="ksrc-repo-help" className="mt-1 text-xs text-text-muted">
+        {docsText("ui.source.repo_hint")}
+      </p>
+    </div>
+  );
+}
+
 export function SourceRegistrationFields({
   form,
   set,
@@ -114,6 +148,7 @@ export function SourceRegistrationFields({
   busy,
   allowShared,
   destination,
+  repos,
 }: {
   form: SourceForm;
   set: SetField;
@@ -125,6 +160,8 @@ export function SourceRegistrationFields({
   allowShared: boolean;
   /** The person picks the place: its field stands where the fixed lines do. */
   destination?: SourceDestination;
+  /** The repositories the person reads, which a shared source's documents may describe. */
+  repos: readonly CodeRepoSummary[];
 }) {
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
@@ -273,6 +310,9 @@ export function SourceRegistrationFields({
               </div>
             )}
           </>
+        )}
+        {form.credentialMode === "shared" && repos.length > 0 && (
+          <SourceRepository form={form} set={set} repos={repos} />
         )}
       </fieldset>
     </>

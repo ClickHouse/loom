@@ -300,6 +300,7 @@ async def _export_knowledge(
     org: str, scope_type: str, scope_value: str, *, limit: int, shown: erasure_exports.Shown
 ) -> tuple[list[dict[str, object]], int, bool]:
     """The chunks of one namespace, or every chunk one user wrote."""
+    # person-only: an erasure export returns the stored text whole
     rows = await erasure_exports.export_knowledge(
         org, scope_type, scope_value, limit=limit + 1, shown=shown
     )

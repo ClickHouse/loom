@@ -12,7 +12,8 @@ from loom.cli_docs import CLI_TEXT
 
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
-# The catalogue: the keys of the commands that read, list and confirm documents and turn
+# The catalogue: the keys of the commands that read, list and confirm documents (pages
+# built from other documents included), find the documents covering code and turn
 # repository documents on, with what they share.
 KEYS = {
     "cli.refused",
@@ -40,15 +41,41 @@ KEYS = {
     "cli.label.code_changed_body",
     "cli.label.code_moved",
     "cli.label.back",
+    "cli.label.back_source",
     "cli.stale_by",
     "cli.stale_confirm",
+    "cli.stale_confirm_source",
     "cli.stale_needs_writer",
     "cli.stale_by_commit",
+    "cli.stale_by_source",
+    "cli.stale_fixed",
+    "cli.stale_fixed_confirm",
+    "cli.stale_predates",
+    "cli.covering_usage",
+    "cli.covering_header.one",
+    "cli.covering_header.many",
+    "cli.covering_anchor.symbol",
+    "cli.covering_anchor.file",
+    "cli.covering_anchor.glob",
+    "cli.label.possibly_stale",
+    "cli.covering_not_in_hook",
+    "cli.covering_reason.not_taken_up",
+    "cli.covering_reason.host_loaded",
+    "cli.covering_reason.glob_without_prefix",
+    "cli.covering_more",
+    "cli.covering_nearest",
+    "cli.covering_changed_cut",
+    "cli.covering_changed_failed",
+    "cli.covering_changed_no_checkout",
+    "cli.covering_changed_none",
+    "cli.covering_none.one",
+    "cli.covering_none.many",
     "cli.row_missing",
     "cli.row_changed",
     "cli.row_changed_note",
     "cli.confirm_usage",
     "cli.confirm_seen_usage",
+    "cli.confirm_bad_seen_revision",
     "cli.confirm_done",
     "cli.confirm_not_open",
     "cli.confirm_revision_moved",

@@ -410,7 +410,8 @@ document's file and its author, and the client channel
 A move carries the open marks and the anchors to where the document went. A restore less
 than six days after its delete brings back what the delete closed and tombstoned; a later
 one parses the text again, since the tombstone purge, which pages each table on its own,
-may have taken part of it.
+may have taken part of it. A page's source mark opens again after any restore, since the
+purge takes no episode (`anchoring.revive`).
 
 Marks are user state, not derived state: a re-parse of unchanged text closes no part and
 opens none, so a rebuild cannot recreate them. A backup and a cell move carry the three
@@ -823,11 +824,14 @@ text again.
 the claim and every transition it makes (`MarkPlan.changes`); `mark_refs.settled` turns
 them into the answer's `marks_cleared` (each mark with the parts this write closed) and
 `marks_open` (the document's marks open after it), named by the sections of the text the
-write stored. A plan reads the open marks of a document whose parse record holds anchors
-(one without holds no open mark): beside the parse, or on their own for a metadata write
-whose parse record is still current, which inserts nothing, so that write answers a
-current `marks_open` too. A write whose effects were deferred (`AnchorOutcome.deferred`)
-answers neither list from them.
+write stored. A wave reads the open marks of all its documents at once, beside their
+parse records (`WaveReads`), whatever a record holds, since a page built from sources
+holds its source mark without any anchor. So a metadata write whose parse record is
+still current, which inserts nothing, answers a current `marks_open` too, and a delete
+or a move closes a source mark as it closes a code mark. A restore opens again the
+source mark its delete closed, whatever the record holds and however long ago the delete
+ran, and its code marks only when it brings back what the delete tombstoned. A write
+whose effects were deferred (`AnchorOutcome.deferred`) answers neither list from them.
 
 **Close precedence.** A part one write closes for several reasons records one: the first
 in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
@@ -973,6 +977,78 @@ the page.
 with the same read, so every stewardship answer's document item carries `open_marks`.
 The weekly reminder counts every open mark and the age of the oldest alarm, which leaves
 marks whose open parts are all `returned` out; only that age causes a post.
+
+## Checkout comparison
+
+A mark is trunk's verdict on trunk's text. A person on a branch reads their own copy of
+the file, which may already hold the fix or may predate the commit that marked it. The
+coding plugins' file hook and `loom docs stale` compare a marked section of the
+checkout's own repository with that copy, locally; the server serves what they need and
+never reads the checkout.
+
+**What the server serves.** A covering row of a repository document of the repository
+the request named carries `local_path`, the file's path from the repository root, and a
+marked one `checkout`: the commit that marked it (`marking_commit`), the names the mark
+says are gone (`gone_names`), and the three lines the client may print, already worded
+and escaped (`changes`, `still_names` by name, `predates`). A repository document read
+answers its open marks with the same `checkout`. The client compares only when the
+request's repository is the checkout's (the hook: the scope's repository id is the
+request's first; the CLI: the listed repository's owner/name is the origin remote's).
+
+**The text hash.** The client finds the section in its copy by heading path and ordinal,
+never by key, and hashes it as the server does (the body hash; for a heading whose own
+body is empty, its subtree's hash). The hook ports the section split
+(`integrations/claude-code-plugin/lib/doc-sections.mjs`); the SDK carries
+`sdk/python/loom/_section_split.py`, the server's module copied by
+`scripts/codegen/sdk_section_split.py`, whose `--check` runs in lint and CI. Both are held
+to `tests/fixtures/doc_sections/` (`tests/unit/test_doc_sections_conformance.py`,
+`integrations/claude-code-plugin/tests/doc-sections.test.mjs`, the SDK wheel smoke gate),
+which covers CommonMark's edge cases, non-BMP characters, CRLF lines and empty-bodied
+parents.
+
+**The verdict.** One pure function, shared through
+`tests/fixtures/checkout_compare/cases.json` (`checkoutVerdict` in `lib/doc-context.mjs`,
+`loom._checkout.checkout_verdict`):
+
+| Copy                                                                                        | Verdict       |
+| ------------------------------------------------------------------------------------------- | ------------- |
+| its hash equals trunk's                                                                     | `equal`       |
+| it differs, and the section has no mark                                                     | `different`   |
+| it differs, and git answered neither containment nor a merge base                           | `different`   |
+| it differs, and the branch did not change it since the marking commit                       | `predates`    |
+| the branch changed it, and the copy cites a gone name (a superset of the server's citation) | `still_names` |
+| the branch changed it otherwise                                                             | `changes`     |
+
+Equality with trunk comes first: only a copy that differs from trunk's text can hold a
+change of the branch. Trunk's hash is the covering row's `section_sha256`, and for
+`loom docs stale` the mark's, which each write of the document keeps at trunk's text. A
+row or mark served without it, and the document level, which has no text of its own, are
+not compared: they print as served (in `loom docs stale`, with no marker).
+The branch changed the section when HEAD contains the marking commit
+(`git merge-base --is-ancestor`), or when the copy's hash differs from the section's at
+the merge base of HEAD with the marking commit, or with `refs/remotes/origin/HEAD` when
+the checkout does not hold that commit (`git merge-base`, then `git show <base>:<path>`).
+A marking commit that is not a hex sha of 7 to 40 digits counts as no mark, so git never
+reads it as an option. No readable merge base leaves only the containment answer, and a
+git that answers neither in time (the hook's deadline, an unknown commit in a clone
+without `origin/HEAD`) leaves the copy only `different`. A file the client does not read
+(missing, outside the checkout once links are resolved, over 1 MiB or unreadable) is not
+compared: its rows print as served. The hook prints `equal` as served and the others with
+the row's line and pointer, never trunk's text: `different` with the note, the rest with
+the server's checkout line in place of it (for a mark of a read file, in place of its
+line).
+`loom docs stale` prints a marker for `changes` and `predates` and replaces the confirm
+line of `changes`, whose mark clears when the change reaches trunk.
+
+**Cost.** Each file, the checkout's copy (at most 1 MiB) or one at a merge base, is read
+and split into hashed sections once a hook or command, however many rows name it; a row
+then costs a lookup. A marked, different one costs at most four git calls of 5 to 15 ms
+(`rev-parse HEAD` once a hook, `merge-base --is-ancestor`, `merge-base`, `show`), memoized
+per commit and file within a hook and run side by side across the rows. The hook bounds
+each call to 1 s and starts none past its deadline (the read's bound less 250 ms; 1 s
+before an edit), keeps the merge base per (HEAD, ref) in session state (the 32 newest) and
+runs no comparison once the session's document tokens are spent or for a row the agent
+context was shown already. The CLI memoizes the same calls for one command.
 
 ## Browsing documents
 
@@ -1129,6 +1205,60 @@ original's formatting, so detection happens there, and the artifact carries what
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.
 
+### Carriage
+
+- **Spans on the document.** Both renderers of an artifact (`render_text` for an ingested file, `artifact_markdown` for
+  a synced one) return the text they gave before and a span over exactly each marked block's text
+  (`hidden_text.join_parts`). `loom.documents.hidden_json` holds the spans as JSON, code-point offsets into `content`,
+  each with the passage's SHA-256, its reason and its place; `''` means the text was not checked and `'[]'` that it was
+  checked and holds none. `hidden_checked` copies the artifact's flag. Text written with no artifact (`add`, `upsert`
+  with `content`) has no spans unless it is the text the document already holds.
+- **Marks on chunks.** A marked block is chunked apart: the structural packer never packs it with a visible neighbour,
+  and the text chunker cuts at the spans (`apart`) and never reads headings or fences inside them. So a chunk is wholly
+  hidden or wholly visible, and each carries `hidden_reason`, `hidden_passage` (the passage's hash) and `hidden` (1 when
+  default reads leave it out: every detected reason; a hidden slide or sheet is 0). A vector index holds no hidden
+  chunk.
+- **Carried only with its text.** A write of the same text (a reindex, `loom rechunk`, an upsert that changes metadata)
+  keeps the spans and the chunk marks; a write of other text drops them (`build_document_row`). Every read verifies each
+  span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
+  hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
+  it was not computed for.
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
+  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
+  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
+  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
+  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
+  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
+  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  ([one section, not the document](#the-file-hooks-documents)).
+
+### Exclusion
+
+One text is served per caller (`hidden_text.served`): by default the stored text with each excluded passage removed
+together with one separator beside it, so the paragraphs around it join as they would without it; with `include_hidden`
+the stored text, every passage listed with its offsets. Hidden slides and sheets stay in, labelled.
+
+- **Search.** `hidden = 0` is part of every search leg's scope, not a filter, so the vector index still serves a default
+  search; a search with `include_hidden` reads hidden chunks, which no index holds, by the scan. The postings carry each
+  chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
+  original hid it in `hidden`, and `loom_search` prints the label under it.
+- **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
+  list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
+  and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
+  the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
+  anyway, refuses no original (`hidden_text.holds_hidden_text`).
+- **Who opts in.** `include_hidden` on get, outline, search, synthesize and grep is served only to a person's call
+  over HTTP (`document_rules.require_person`): an agent's token, any call over MCP and an internal call that bound no
+  transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
+  `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
+  or not served.
+- **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
+  without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
+
 ## Coverage
 
 `knowledge.covering` (`server/knowledge/app/covering.py`) answers the sections that
@@ -1255,12 +1385,24 @@ branch sentence follows the same marks.
 
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
-code points, as `substringUTF8` does), and under the Postgres authority slices the
-head's text. For a heading whose own body is empty the slice runs to the end of its
-subtree, the subsections that are its text. The slice must hash to the row's
-`section_sha256`; otherwise the document changed between the reads and the pointer prints
-instead. Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
+Postgres authority slices the head's text. For a heading whose own body is empty the
+slice runs to the end of its subtree, the subsections that are its text. The slice must
+hash to the row's `section_sha256`; otherwise the document changed between the reads and
+the pointer prints instead. Only then are the passages the original hid removed
+(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
+A hidden slide or sheet stays, led by its label (`hidden_text.labelled`). Each span over
+the slice must verify by position and hash. A record parsed with the spans blanked puts no
+section's edge inside a passage, but during a rolling upgrade the hook trusts a record an
+older build parsed from the text with its passages in until the reconcile parses the
+document again, and there a heading a passage holds opens a section
+([rolling upgrades](rolling-upgrades.md)). Spans that do not verify, a span crossing the
+slice's edge among them, print the pointer instead, counted in
+`loom.knowledge.hidden_spans_stale`. Until that parse, the passage's heading line names
+such a section in the row's line, its pointer and `knowledge.covering`, and the anchors
+the older build found in passages place rows: that build serves the passages themselves
+while both serve. The hook never asks for hidden text. Marker lines are blanked, blank
+runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit
@@ -1305,6 +1447,103 @@ worded by whether the caller administers the trunk code namespace, the gate
 `namespace|source_uri#section_key`, the URI cut at 160 characters) and the argument
 `session_document_tokens`, the plugin's printed total for the session.
 
+## Built from
+
+A page's `derived_from` is a set of edges from the page to the documents it was built
+from, each with the revision used. Feature: [built from](../features/living-documents.md#built-from).
+
+**Tables.** `loom.document_links` holds one row per version of an edge, keyed
+`(org, namespace, source_uri, kind, edge_id)`: the declaring page, then a UUID per edge.
+The target is an address (`target_namespace`, `target_uri`) and `target_key`, the first
+8 bytes of `sha256(org \0 namespace \0 source_uri)`; an erased target leaves the key 0
+and the address blank, so current edges are always keyed by `edge_id`. A version holds
+the revision and `content_sha256` used, the state the links leg last saw (`live`,
+`revised`, `deleted`, `gone`), the target's revision now and its writer. The reverse
+table `loom.document_link_targets`, sorted by target, is written only by
+`document_link_targets_mv`: a reverse read takes candidate keys from it and decides on
+`document_links FINAL`, matching the exact address, so a stale reverse row or a key
+collision names nothing. `document_links.insert` sends
+`ch_writes.mirrored_insert_settings()`, so a retried block still reaches the view.
+
+**Writes.** `link_targets.resolve` checks a write's sources before anything is
+embedded, with reads shared by every entry of a bulk call: one permission check per
+source namespace; for each source namespace, a withheld-copy read when it names a copy
+address and a heads read per form field's worth of its addresses; a parse-record read
+(`document_parses.currency`, the first revision of each source's live text) per form
+field's worth of the sources found; and the declaring pages' live edges, a form field's
+worth of pages a read. Every unusable entry is refused with one text, and an unverified
+permission answers 503. Under the page's claim,
+`link_effects.plan_links` reads the page's edges, takes its source mark from the
+wave's open-marks read (`WaveReads`) and plans
+`document_links.plan_derived`'s diff into the wave: new edges, carried ones, a rebuild
+at the live revision (its part closes `rebuilt`), an older revision (revised, a part
+opened at once), dropped sources (ended, their parts closed `source_dropped`). The edge
+versions are rows of the wave's `WavePlan.links`, inserted by `mark_writes.write_wave`
+with its marks; `link_effects` never inserts. A write whose text is unchanged still
+applies the list. A delete leaves the page's edges live and inert: `knowledge.restore`
+observes them again, and any other write over the deleted document is a new document,
+which names only the sources it sends, so the others end (`LinkItem.inert_edges`).
+`knowledge.move` copies the page's live edges to its new address under
+new ids (`link_effects.carry_on_move`, in `anchoring.carry_code_state`'s wave) and ends
+the edges a deleted document left live there, so the page names each source once; the
+edges at the old address stay, inert, with its tombstone.
+
+**Effects.** A write that gives a document a new revision, deletes it or restores it
+observes the pages built from it against the hash each edge recorded (a first write of
+an address reads nothing: no edge names it): `link_effects.source_changes` reads the
+edges naming the wave's documents once, and `write_effects` composes every effect on a
+page into one version, in claim waves of 100 (`for_each_claimed_wave`, `wait_s=0`). It
+writes at most `INLINE_DOCS_MAX` pages inline; the rest, and the pages another holder
+kept, become reconcile focus items, whose step runs `link_pass.observe_documents`. An
+observation of a page that is not live is skipped. A part is raised only on a transition
+(`document_links.observe`): a newer revision whose hash differs, a deletion, a target
+gone, or a revised source that moved on again; a reindex or a same-revision edit raises
+nothing, and a source back to the text used marks its part `returned`. A source part's
+key is its `edge_id` and its `row_version` the edge's version read under the claim.
+
+**The links leg.** The `code_doc_anchors_reconcile` pass gives a fifth of its budget to
+`link_pass.verify_links`, which pages each org's live edges from the `links` cursor with
+`key_range_where` (`slice_end` without `FINAL`, then `page`), observes each live page's
+edges against their targets' heads, and writes again an edge whose reverse row is
+missing (`document_links.indexed_keys` looks up each edge's whole reverse key). After a
+full cycle that wrote nothing it rests `LINKS_REST_S`; a cycle that wrote something runs
+again on the next pass. It is the backstop for an older build's writes, a crash between
+a publish and its effects, a failed view write and an erasure's scrub.
+
+**Reads.** `marks_read.marks_for` reads the page's edges beside its two rounds
+(`links_read.page_served`: `page_links`, then `serve`): one readability read
+(`link_targets.readable`: VIEWER reach and not a withheld copy) for every source of the
+page and one title read for the readable live ones. A failed links read is noted
+`links_unread` and leaves the sources out (`derived_from` is null on `knowledge.get`),
+never the code marks. A source the reader cannot read, or one gone, is served by its
+state alone, with no address, title or revision, and its note is worded from the served
+view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=...)` sets
+`freshness.source`, the worse of it and a sync state. `knowledge.inspect` serves
+`derived_from` and `derived_into`, the readable live pages naming the document: one
+reverse read takes the first 101 edges of each document, and a document left short of
+101 pages with edges left (a deleted page keeps its edges live) reads twice as many
+again, while a read takes at most 10,000 edges.
+
+**Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
+`seen_source` before any part is looked up (a grant it could not read answers 503, not
+the final 403), then compares each with the source's head read under the page's claim:
+the live revision (the last, with `deleted`) closes its part and re-anchors the edge at
+that revision; any other is a conflict and nothing of the call is written. A `mark_id`
+entry closes the parts that name no source once every part that names one is closed by
+the same call. An entry that names more than one of `seen_commit`, `seen_source` and
+`mark_id` is refused (`forms_combined`) before any read, as one of them would be
+dropped.
+
+**Erasure.** `living_documents.delete` first scrubs every live edge outside the scope
+that names a document in it (`steps_living_documents.scrub_link_targets`: a version with
+the address blank and the key 0, read through the reverse table), then deletes both
+tables' rows the scope declares or names; a user scope also deletes, whole, each edge
+the user wrote a version of and each whose newest version still names the user's
+document (an ended one, which the scrub leaves), so an older live version naming another
+owner never serves again. The scrubbed pages become reconcile focus items, so the links
+leg marks them `gone`. The links cursor is reset when it names an erased document, and
+the tombstone purge pages both tables.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -1336,6 +1575,11 @@ worded by whether the caller administers the trunk code namespace, the gate
   section's slice and only when its offsets fit the budget, and escapes every line it
   hands to the agent; a request without `include_documents` gets the answer it got
   before.
+- Every edge version and source-mark version is a row of a wave plan written under the
+  declaring page's claim; a reverse read decides on `document_links FINAL`, never on the
+  reverse table alone.
+- No address enters `loom.document_marks`: a source part stores its `edge_id` and revision
+  numbers, and a reader is told the address only through the served view.
 
 ## Source entry points
 
@@ -1415,7 +1659,12 @@ worded by whether the caller administers the trunk code namespace, the gate
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`, `enable`,
   `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_marks.py`:
   `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
-  `origin_repo`, `trunk_ref`.
+  `origin_repo`, `trunk_ref`, `checkout_verdict`, `CheckoutCopies`;
+  `sdk/python/loom/cli_docs_covering.py`: `loom docs covering`.
+- `integrations/claude-code-plugin/lib/doc-sections.mjs`: `hashedSections`, `sectionFinder`,
+  `textSha256`; `integrations/claude-code-plugin/lib/doc-context.mjs`: `checkoutVerdict`,
+  `compareCheckout`, `withCheckout`.
+- `frontend/src/components/docs/DocsCovering.tsx`: Explore's Docs covering.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
   Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory
   service copy into their documents' metadata;
@@ -1425,6 +1674,12 @@ worded by whether the caller administers the trunk code namespace, the gate
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 - `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
   rules in its parser module.
+- `server/knowledge/domain/document_links.py`: `observe`, `plan_derived`, `target_key`;
+  `server/knowledge/store/document_links.py`; `server/knowledge/app/link_targets.py`:
+  `resolve`, `readable`, `heads`; `server/knowledge/app/link_effects.py`: `plan_links`,
+  `source_changes`, `write_effects`; `server/knowledge/app/link_pass.py`: `verify_links`,
+  `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
+  `server/knowledge/app/link_confirm.py`: `confirm_sources`.
 
 ## Related
 

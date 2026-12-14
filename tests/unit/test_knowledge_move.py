@@ -19,6 +19,8 @@ from server.core.object_store import ObjectStoreError
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
@@ -202,6 +204,41 @@ async def test_moves_deletes_where_it_was_and_audits_where_it_went(
         "dst",
         {"from_namespace": "src", "source_uris": [URI]},
     )
+
+
+async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A carry that ran copied the page's edges and ended those a deleted document left
+    where it went, so the arrival's effects keep the live ones (`ended`). A carry that
+    failed copied none: the arrival ends them (`end`), so the page inherits no deleted
+    document's sources."""
+    handed: list[list[WriteContext]] = []
+
+    async def deleted(doc: DocumentRow) -> bool:
+        return True
+
+    async def effects(ctxs: list[WriteContext]) -> list[AnchorOutcome]:
+        handed.append(list(ctxs))
+        return [AnchorOutcome() for _ in ctxs]
+
+    async def carried(doc: DocumentRow, dst: DocumentRow) -> None:
+        return None
+
+    async def fails(doc: DocumentRow, dst: DocumentRow) -> None:
+        raise RuntimeError("ClickHouse is down")
+
+    monkeypatch.setattr(move, "_delete_source", deleted)
+    monkeypatch.setattr(move.document_effects, "after_publish_many", effects)
+    src, there = _doc("src"), _doc("dst", version=99)
+    for carry in (carried, fails):
+        monkeypatch.setattr(move, "_carry", carry)
+        arrival = WriteContext(ORG, "dst", URI, "knowledge.move", "human:ada", None, there)
+        await move._delete_and_record(src, set(), None, arrival)
+    assert [[(c.namespace, c.row is None, c.inert_edges) for c in cs] for cs in handed] == [
+        [("dst", False, "ended"), ("src", True, "end")],
+        [("dst", False, "end"), ("src", True, "end")],
+    ]
 
 
 async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_false(

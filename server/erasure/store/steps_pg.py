@@ -232,6 +232,10 @@ async def _erase_page(
 
     refusals = current_policy()
     async with conn.transaction():
+        # Idle in this transaction while a twin insert of its refusals runs; a user's
+        # capture of chunks and embeddings raises the limit for its reads.
+        idle_ms = pg.idle_across_ch_ms(writes=1)
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
         await refusals.lock_erasure(conn, org, user_id)
         if user_id is None:
             await refusals.lock_namespaces(conn, org, names)
@@ -260,18 +264,18 @@ async def _erase_page(
             listed = "(SELECT * FROM unnest($5::text[], $6::uuid[]))"
             where_c += f" AND (user_id = $4 OR (namespace, memory_id) IN {listed})"
             where_r += f" AND (r.user_id = $4 OR (r.namespace, r.memory_id) IN {listed})"
-        # Advancing each generation makes an admission that captured the old one check its
-        # gap again, and a redaction (which takes only this row) waits. A dependent is in
-        # the namespace of the row that fed it.
-        bumped = names if user_id is None else sorted({ns for ns, _ in pairs})
-        await conn.execute(_BUMP_SCOPES, org, bumped)
-        # Locks in a commit's order: generations, then heads by key (`_KEY_ORDER`), then
+        # Locks in a commit's order: heads by key (`_KEY_ORDER`), then generations, then
         # the page's deliveries by seq, locked before their leases are read so a claim
         # cannot take one between the read and the delete (`claim_due` skips locked rows).
         await conn.execute(
             f"SELECT 1 FROM loom.memory_current WHERE {where_c} {_KEY_ORDER} FOR UPDATE",
             *args,
         )
+        # Advancing each generation makes an admission that captured the old one check its
+        # gap again, and a commit that judged it before judge again. A dependent is in the
+        # namespace of the row that fed it.
+        bumped = names if user_id is None else sorted({ns for ns, _ in pairs})
+        await conn.execute(_BUMP_SCOPES, org, bumped)
         await conn.execute(
             "SELECT 1 FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
             f"USING (org, namespace, seq) WHERE {where_r} "
@@ -418,11 +422,9 @@ async def _capture_history(
 
     Delivered revisions may retain only typed metadata. Their plaintext is captured
     from ClickHouse history by the refusal step; their keys still find raw dependents.
+    Each batch's refusals also go to the refusal twin before the page commits.
     """
-    from server.erasure.store.consent import current_policy
-    from server.erasure.store.refusals import capture_native_chunks
-
-    refusals = current_policy()
+    from server.erasure.store.refusals import capture_native_chunks, record_with_twin
 
     async def capture(batch: list[dict[str, Any]]) -> None:
         payloads = [
@@ -430,7 +432,7 @@ async def _capture_history(
             for source in batch
             if source["row"] is not None
         ]
-        await refusals.record_postgres(
+        await record_with_twin(
             conn,
             payloads,
             scope_kind="namespace" if user_id is None else "user_id",
@@ -880,6 +882,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
     "loom.org_scan_slots": (
         "an org's search scan slots and the cell's pool: a holder token, the org holding a "
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "

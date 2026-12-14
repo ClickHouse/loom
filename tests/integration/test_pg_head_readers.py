@@ -147,7 +147,9 @@ async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: 
 async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:
     async def locked() -> dict[Any, dict[str, Any]]:
         async with conn.transaction():
-            return await pg_memory._locked_heads(conn, [KEY, OTHER])
+            judged, heads = await pg_memory._judge(conn, [("o", "n")], [KEY, OTHER])
+        assert judged == {("o", "n"): 0}
+        return heads
 
     heads = await _same_for_slim_heads(conn, locked)
     assert heads[KEY]["memory_id"] == str(MEMORY_ID) and heads[KEY]["version"] == 3
@@ -196,8 +198,12 @@ async def test_an_erasure_captures_a_head_under_its_identity(
     captured: list[list[dict[str, Any]]] = []
 
     class _Policy:
-        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> None:
+        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> list[Any]:
             captured.append([dict(r) for r in rows])
+            return []
+
+        async def insert_clickhouse(self, _ch: Any, rows: Any) -> None:
+            assert rows == []
 
     monkeypatch.setattr(consent, "_policy", _Policy())
     pairs = [("n", MEMORY_ID), ("n", OTHER_ID)]

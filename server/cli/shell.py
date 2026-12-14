@@ -671,7 +671,8 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Import chat history into Loom's conversation record.
 
     Without --file: the sessions coding tools keep on this machine (the current
-    checkout's, or --project, --client, --discover), listed unless --apply. With
+    checkout's, or --project, --client, --discover), listed unless --apply; with
+    --extract the turns an import writes are also extracted into memories. With
     --undo: the turns one earlier run wrote. With --file, one file, written unless
     --dry-run:
       - .zip: Claude or ChatGPT account data export archive.
@@ -954,6 +955,15 @@ def _add_shell_client_parsers(sub: Any) -> None:
         choices=CLIENT_IDS,
         default=[],
         help="Only sessions of this client (repeatable): " + ", ".join(CLIENT_IDS) + ".",
+    )
+    p_ingest.add_argument(
+        "--extract",
+        action="store_true",
+        help="Also have the server extract memories, stored as imported, from the turns of "
+        "the Claude Code, Codex and Cursor sessions the import writes, in the windows the "
+        "coding-agent plugins send; needs a server with "
+        "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns "
+        "it finds stored.",
     )
     p_ingest.add_argument(
         "--undo",

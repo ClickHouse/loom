@@ -148,6 +148,8 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     sql, _ = fake.only()
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
+    # Each writer's heads by index, in a probe the planner cannot flatten into a join.
+    assert "CROSS JOIN LATERAL (" in sql and sql.endswith(" OFFSET 0) head")
     assert await pg_memory.chunk_heads("o", []) == {}
 
 
@@ -611,6 +613,32 @@ async def test_heads_by_keys_key_each_head_by_identity(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_pair_check_reads_both_keys_heads_and_never_unstorable_text(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """That it answers as ClickHouse's statement does is proven against a real Postgres."""
+
+    @contextlib.asynccontextmanager
+    async def durable_transaction() -> AsyncIterator[_PG]:
+        yield fake
+
+    monkeypatch.setattr(pg, "durable_transaction", durable_transaction)
+    one, two = "1" * 64, "2" * 64
+    assert not await pg_memory.pair_still_held("o", "n", "a", one, "b", two)
+    fake.calls.clear()
+    fake.rows = [{"?column?": 1}]
+    assert await pg_memory.pair_still_held("o", "n", "a", one, "b", two)
+    sql, args = fake.only()
+    assert args == ("o", "n", "a", "b", one, two)
+    assert "FROM loom.memory_current WHERE org = $1 AND namespace = $2" in sql
+    assert "GROUP BY agent, user_id, session_id" in sql
+    assert "AND content_sha256 IN ($5, $6)" in sql  # no other head's row is read
+    fake.calls.clear()
+    assert not await pg_memory.pair_still_held("o", "n", NUL, one, "b", two)
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fake: _PG) -> None:
     """A NUL or a lone surrogate in a row's org or namespace would fail the whole batch,
     and the fold would stall on it each pass; such a row holds no head, so it is left
@@ -815,6 +843,9 @@ async def test_live_versions_judge_a_document_by_the_content_hash_it_carries(fak
     assert "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256)" in sql
     # The journal still says which revision a document of that version was built from.
     assert "AND r.version <= h.version ORDER BY r.version DESC LIMIT 1" in sql
+    # One head a document, by index, in a probe the planner cannot flatten into a join.
+    assert "CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_current c" in sql
+    assert sql.endswith(" LIMIT 1) head")
     fake.calls.clear()
     assert await pg_memory.live_versions("o", []) == set()
     assert fake.calls == []

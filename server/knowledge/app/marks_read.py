@@ -3,11 +3,13 @@
 `marks_for` reads in two dependent rounds of concurrent statements: the open marks and
 the parse records first, then, from the repositories and code namespaces those name, the
 sections that track code, whether the caller reads each repository, and each
-repository's check state. `served` turns what it read into the reader's view: it is the
-one place that leaves out a repository's code details (places, names, lines, commits,
-authors, check commits, lag, errors) for a caller who cannot read that repository, and it
-runs no statement. `section_view` is what one search hit's section reads as, and
-`section_view_by_key` what a section named by its key reads as.
+repository's check state; the documents' edges to the documents they were built from
+are read and served beside them (`links_read.page_served`), and a failed links read
+leaves the sources out and the marks in. `served` turns what it read into the reader's
+view: it is the one place that leaves out a repository's code details (places, names,
+lines, commits, authors, check commits, lag, errors) for a caller who cannot read that
+repository, and it runs no statement. `section_view` is what one search hit's section
+reads as, and `section_view_by_key` what a section named by its key reads as.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Literal, cast
 
@@ -30,8 +32,10 @@ from server.knowledge.api.models_anchors import (
     PlaceOut,
     ServedCloseHow,
 )
-from server.knowledge.app import check_state
+from server.knowledge.app import check_state, links_read
 from server.knowledge.app.code_readers import CodeReaders, configured_repositories, display_names
+from server.knowledge.app.links_read import NO_LINKS, ServedLinks
+from server.knowledge.domain import document_links as link_rules
 from server.knowledge.domain import mark_notes, marks
 from server.knowledge.domain.anchor_check import CheckState, CheckStateName, NotCheckedReason
 from server.knowledge.domain.mark_notes import (
@@ -40,6 +44,7 @@ from server.knowledge.domain.mark_notes import (
     ServedMark,
     ServedPart,
     ServedPlace,
+    ServedSource,
     WriteMode,
 )
 from server.knowledge.domain.marks import Mark, Part, Place, parsed_at
@@ -49,7 +54,7 @@ from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.document_parses import SectionIndexRow
-from server.memory.domain.use_guidance import CodeState
+from server.memory.domain.use_guidance import CodeState, SourceState
 from server.observability import degradations
 from server.operations.base import Role
 
@@ -139,6 +144,7 @@ class PageMarks:
     checks: Mapping[str, CheckState]  # repo id -> its check state
     names: Mapping[str, str]  # repo id -> its display name (trunk code namespace)
     owners: Mapping[str, str] = field(default_factory=dict)  # repo id -> owner/name
+    links: ServedLinks = NO_LINKS  # the documents' sources, as the caller may know of them
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,13 @@ class ServedDocumentMarks:
     marks: tuple[ServedMark, ...]  # text order: the document level, then sections
     tracking: tuple[AnchorView, ...]
     checks: Mapping[str, CheckView]  # by repo id
+    sources: tuple[ServedSource, ...] | None = ()  # its live edges' sources; None: unread
+
+    @property
+    def built_from(self) -> SourceState | None:
+        """The state of the documents it was built from; None when built from none."""
+        changed = [p.state for m in self.marks if m.cause == "source" for p in m.open_parts]
+        return link_rules.built_from_state(changed, has_sources=bool(self.sources))
 
     def trusted(self, live_sha256: str, live_version: int) -> SectionIndex | None:
         """`index` when it is current for the live row, else None."""
@@ -183,19 +196,38 @@ async def marks_for(
     repos: Collection[str] = (),
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
-    `docs`, in two dependent rounds of concurrent statements; `repos` adds repositories
-    whose check state and readability are read with no document naming them. Without
-    `tracking` (a get, an outline or a history, whose answer names no tracking section)
-    round two reads only for the repositories the code marks name and `repos`; a page
-    where nothing names a repository has no round two. With `history`, each document's
-    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
-    (`with_history`)."""
+    `docs`, in two dependent rounds of concurrent statements, and beside them what the
+    reader may know of the documents' sources; `repos` adds repositories whose check
+    state and readability are read with no document naming them. Without `tracking` (a
+    get, an outline or a history, whose answer names no tracking section) round two
+    reads only for the repositories the code marks name and `repos`; a page where nothing
+    names a repository has no round two. With `history`, each document's marks are its
+    episodes, open and closed, newest first, at most HISTORY_MAX + 1 (`with_history`),
+    and its ended edges are read too."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
     owners = {rid: repo.name for rid, repo in known.items()}
     if not keys and not repos:
         return PageMarks(org, {}, {}, {}, names, owners)
+    page, links = await asyncio.gather(
+        _code_marks(org, keys, names, owners, repos, tracking=tracking, history=history),
+        links_read.page_served(org, keys, include_ended=history),
+    )
+    return replace(page, links=links)
+
+
+async def _code_marks(
+    org: str,
+    keys: Sequence[Key],
+    names: Mapping[str, str],
+    owners: Mapping[str, str],
+    repos: Collection[str],
+    *,
+    tracking: bool,
+    history: bool,
+) -> PageMarks:
+    """`marks_for` without the sources: its two rounds."""
     reads = [
         document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
         for ns, uri in (keys if history else ())
@@ -299,7 +331,7 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
     lookup = SectionLookup(doc.index.sections) if doc.index is not None else None
     order = {s.key: i for i, s in enumerate(doc.index.sections)} if doc.index else {}
     served_marks = sorted(
-        (_served_mark(page, doc.index, lookup, r) for r in doc.marks),
+        (_served_mark(page, doc, lookup, r) for r in doc.marks),
         key=lambda m: marks.text_order(order, m),
     )
     named = {r for m in doc.marks if m.mark.cause == "code" for r in m.mark.repo_ids}
@@ -311,7 +343,11 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
         elif rid in named:  # never one only the document's scope names
             label = declared_label(doc.index, rid)
             checks[rid] = check_view(state, label, readable=False)
-    return ServedDocumentMarks(doc.key, doc.index, tuple(served_marks), doc.tracking, checks)
+    open_parts = marks.open_source_parts(r.mark for r in doc.marks)
+    sources = page.links.sources(doc.key, open_parts) if page.links.read else None
+    return ServedDocumentMarks(
+        doc.key, doc.index, tuple(served_marks), doc.tracking, checks, sources
+    )
 
 
 def _reader_view(page: PageMarks, state: CheckState) -> CheckView:
@@ -402,9 +438,13 @@ def _close_of(p: Part, readable: bool) -> ServedClose | None:
 
 
 def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
-    # a source part's reader is decided by its edge's target, which no read takes yet:
-    # it reads as unreadable (closed)
-    readable = cause == "code" and _reads(page, p["code_namespace"])
+    """`p` as the caller may know of it: a code part through its repository, a source
+    part through its source (one no longer available is confirmed without reading)."""
+    source = page.links.of_part(p) if cause == "source" else None
+    if source is not None:
+        readable = source.readable or p["state"] == "gone"
+    else:
+        readable = _reads(page, p["code_namespace"])
     return ServedPart(
         key=p["key"],
         kind=p["kind"],
@@ -426,13 +466,15 @@ def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
         opened_at=parsed_at(p["opened_at"]),
         returned_at=parsed_at(p["returned_at"]) if p["returned_at"] else None,
         closed=_close_of(p, readable),
+        source=source,
     )
 
 
 def _served_mark(
-    page: PageMarks, index: SectionIndex | None, lookup: SectionLookup | None, r: OpenRead
+    page: PageMarks, doc: DocumentMarks, lookup: SectionLookup | None, r: OpenRead
 ) -> ServedMark:
     m: Mark = r.mark
+    index = doc.index
     parts = tuple(_served_part(page, p, m.cause) for p in m.parts)
     readable = all(p.change_readable for p in parts)
     labels = tuple(
@@ -468,6 +510,7 @@ def _served_mark(
             and all(p.change_kind == "body" for p in open_changed)
         ),
         closed=_mark_close(m, parts),
+        sources_total=page.links.sources_total(doc.key) if m.cause == "source" else 0,
     )
 
 
@@ -591,6 +634,7 @@ def part_out(p: ServedPart) -> PartOut:
         opened_at=p.opened_at,
         returned_at=p.returned_at,
         closed=_close_out(p.closed),
+        source=links_read.source_out(p.source) if p.source is not None else None,
     )
 
 
@@ -689,14 +733,20 @@ def check_outs(views: Iterable[CheckView]) -> list[CheckStateOut]:
     return [check_out(v) for v in views]
 
 
-def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
+def section_lines(
+    text: str, index: SectionIndex | None, *, hidden: Sequence[tuple[int, int]] = ()
+) -> dict[str, int]:
     """section key -> the line its heading starts on in `text`, from the record `index`
     when it is current for `text` (`ServedDocumentMarks.trusted`); {} for None. The
-    preamble's is line 1. One pass over `text`: the sections are in document order."""
+    preamble's is line 1. `hidden`: the ranges of `text` the read left out
+    (`hidden_text.Served.cuts`, in order): lines count the text served, and a heading
+    inside one gets 0. One pass over `text`: the sections are in document order."""
     if index is None:
         return {}
     out: dict[str, int] = {}
     line, counted = 1, 0
+    cuts = iter(hidden)
+    cut = next(cuts, None)
     for sec in index.sections:
         if not sec.path:  # the preamble
             out[sec.key] = 1
@@ -704,7 +754,10 @@ def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
         at = heading_start(text, sec.start)
         line += text.count("\n", counted, at)
         counted = at
-        out[sec.key] = line
+        while cut is not None and cut[1] <= at:  # a cut wholly before the heading
+            line -= text.count("\n", *cut)
+            cut = next(cuts, None)
+        out[sec.key] = 0 if cut is not None and cut[0] < at else line
     return out
 
 

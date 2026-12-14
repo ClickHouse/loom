@@ -120,7 +120,7 @@ def _cut(name: str, raw: bytes) -> Iterator[tuple[str, str, str, list[str]]]:
             plain = chunk_document(content, size=size, stride=stride)
             yield artifact.format, "text", content, [c.text for c in plain]
         cut = structural.chunk_artifact(parsed, size=size, stride=stride)
-        yield artifact.format, "extracted", render_text(parsed), [c.text for c in cut]
+        yield artifact.format, "extracted", render_text(parsed).content, [c.text for c in cut]
 
 
 def _documents() -> Iterator[tuple[str, str, str, list[str]]]:

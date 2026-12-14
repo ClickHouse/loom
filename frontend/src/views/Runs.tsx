@@ -14,8 +14,10 @@ import {
   getRun,
   isPassRun,
   listRunsPage,
+  REQUEST_ID_MAX,
   RUN_LIST_MAX_OFFSET,
   type Coverage,
+  type RevisionRunsKind,
   type RunGetResponse,
   type RunOrder,
   type RunRow,
@@ -24,6 +26,8 @@ import {
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { NOT_ANSWERED } from "../lib/pastTimeWords";
+import { oneOf } from "../lib/oneOf";
+import * as words from "../lib/runsWords";
 import {
   Chip,
   ListRow,
@@ -55,12 +59,12 @@ import { useRowNav } from "../lib/useRowNav";
 import { PageContainer } from "../layout/PageContainer";
 import { Modal } from "../components/ui/Modal";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
-import { ListState } from "../components/ui/ListState";
+import { focusInMain, ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
-import { CoverageLine, RunReliance } from "../flows/RunReliance";
+import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -582,8 +586,9 @@ interface Shown {
   key: string;
   /** The filters alone: the total holds across a page-size change. */
   filterKey: string;
-  /** The memory key the rows were asked for; empty for every run. */
+  /** The key the rows were asked for, and what it names; empty for every run. */
   servedKey: string;
+  servedKind: RevisionRunsKind;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
 }
@@ -600,6 +605,19 @@ function linkedRun(current: Opened | null = null): Opened | null {
   const id = urlParam("run");
   if (!id) return null;
   return current?.id === id ? current : { id, row: null };
+}
+
+const SERVED_KINDS = ["memory", "document", "skill"] as const;
+
+/** What the address's key names (`?served_kind=`): a memory when it names no key, no kind
+ *  or a kind this build does not know, which is never sent. */
+function linkedKind(): RevisionRunsKind {
+  return (urlParam("served_key") && oneOf(SERVED_KINDS, urlParam("served_kind"))) || "memory";
+}
+
+/** Whether a search that found no run can be a request id: one word within the op's bound. */
+function requestLike(q: string): boolean {
+  return q !== "" && !/\s/.test(q) && Array.from(q).length <= REQUEST_ID_MAX;
 }
 
 /** run.get refused the read: the page says of a run the caller may not read only what it
@@ -637,9 +655,11 @@ export function Runs() {
   // (`?agent=`), so a link opens the page on one agent's runs.
   const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
-  // A memory key the address names (`?served_key=`): the list keeps the runs that were
-  // served it, as a memory's "Runs that read this" opens the page.
+  // A key the address names (`?served_key=`, a memory's unless `?served_kind=` says a
+  // document's or a skill's): the list keeps the runs that were served it, as a memory's
+  // "Runs that read this" opens the page.
   const [servedKey, setServedKey] = useState(() => urlParam("served_key") ?? "");
+  const [servedKind, setServedKind] = useState(linkedKind);
   const [groupBy, setGroupBy] = useState(false);
   // A link to one agent's runs asks for all of them: the fold would hide the runs of an
   // agent that reports no memory, as a curator pass never does. So does a link to the runs
@@ -720,23 +740,55 @@ export function Runs() {
 
   const dropServedKey = () => {
     setServedKey("");
+    setServedKind("memory");
     setPage(0);
     setViewParam("served_key", null);
+    setViewParam("served_kind", null);
   };
   // The address moved to another key while the page is open: a memory's "Runs that read
   // this" chosen on this page, or Back or Forward between two of its entries. The list is
   // the one a link to the address opens: its key and its agent, from the first page, folded
   // only when the address names neither, and the open run is the one the address names, or
-  // none. A move that changes the agent alone keeps the list.
+  // none. A move that changes the agent alone keeps the list; a move of the kind is a move.
   const linkedKey = useUrlParam("served_key") ?? "";
-  if (linkedKey !== servedKey) {
+  const linkedAs = linkedKind();
+  if (linkedKey !== servedKey || linkedAs !== servedKind) {
     const linkedAgent = urlParam("agent") ?? "";
     setServedKey(linkedKey);
+    setServedKind(linkedAs);
     setAgent(linkedAgent);
     setPage(0);
     setHideConn(!linkedAgent && !linkedKey);
     setOpened(linkedRun);
   }
+
+  // The request the address names (`?request=`): what it served is drawn over the list, which
+  // it does not filter. Writing the key moves the address without a navigation, so the page
+  // is drawn again from it. A value of spaces alone is no request: the op refuses an empty id.
+  const [, setRequestMoves] = useState(0);
+  const requestId = (useUrlParam("request") ?? "").trim();
+  // Set by "Look for a request with this id": the button leaves with the state it stood
+  // in, and the focus goes to the panel's heading once it is drawn.
+  const [toRequest, setToRequest] = useState(false);
+  useEffect(() => {
+    if (!toRequest || !requestId) return;
+    setToRequest(false);
+    document.getElementById(REQUEST_HEADING_ID)?.focus();
+  }, [toRequest, requestId]);
+  const dropRequest = () => {
+    setViewParam("request", null);
+    setRequestMoves((n) => n + 1);
+    // The chip leaves with the panel: focus goes to the list's search field.
+    focusInMain(document.querySelector<HTMLElement>("main search input"));
+  };
+  const lookForRequest = () => {
+    setViewParam("request", q);
+    setRequestMoves((n) => n + 1);
+    setSearchBox((n) => n + 1);
+    setQ("");
+    setPage(0);
+    setToRequest(true);
+  };
 
   const scope = `${identity.org}\n${identity.namespace}`;
   // Another namespace is another list: its first page, nothing on screen, before its first
@@ -752,11 +804,12 @@ export function Runs() {
     setLocal(false); // the next read may reach a build that pages
     setAgent(urlParam("agent") ?? "");
     setServedKey(urlParam("served_key") ?? "");
+    setServedKind(linkedKind());
     setOpened(linkedRun());
     setDetail(null);
   }
   // What the list holds (a change starts it again from page 1), and what one read asked for.
-  const filterKey = [scope, filter, agent, servedKey, hideConn, q, order].join("\n");
+  const filterKey = [scope, filter, agent, servedKey, servedKind, hideConn, q, order].join("\n");
   const readKey = `${filterKey}\n${pageSize}\n${local}`;
   // With `local`, the page, the search and the order are applied here: they read nothing.
   const readQ = local ? "" : q;
@@ -781,6 +834,7 @@ export function Runs() {
             status: filter,
             agent,
             servedKey,
+            servedKind,
             limit: LOCAL_LIMIT,
             fields: RUNS_FIELDS,
             memoryActivity: hideConn ? "with" : "",
@@ -789,6 +843,7 @@ export function Runs() {
             status: filter,
             agent,
             servedKey,
+            servedKind,
             q,
             orderBy: order,
             limit: pageSize,
@@ -817,6 +872,7 @@ export function Runs() {
           key: readKey,
           filterKey,
           servedKey,
+          servedKind,
           coverage: p.coverage ?? null,
         }));
         setLoading(false);
@@ -837,6 +893,7 @@ export function Runs() {
     filter,
     agent,
     servedKey,
+    servedKind,
     hideConn,
     readQ,
     readOrder,
@@ -885,14 +942,20 @@ export function Runs() {
     [local, shown, q, order],
   );
   // It answered as many as it sends: the server holds more than these.
-  // The runs that read a memory, asked of a server that did not read the field: a replica a
-  // release behind answers every run with no coverage, which is not drawn as that list. It
-  // stays undrawn whatever search, order or agent is chosen next, until an answer for the
-  // key carries a coverage: those rows are every run under each of them.
+  // The runs that were served a key, asked of a server that did not read the field: a replica
+  // a release behind ignores the key and its kind together and answers every run with no
+  // coverage, which is not drawn as that list. It stays undrawn whatever search, order or
+  // agent is chosen next, until an answer for the key carries a coverage: those rows are
+  // every run under each of them.
   const answered = shown !== null && shown.filterKey === filterKey;
   const unanswered =
-    servedKey !== "" && error === null && shown !== null && shown.servedKey === servedKey && !shown.coverage;
-  // The memory's receipts name more runs than the list keeps: the server's sentence says so.
+    servedKey !== "" &&
+    error === null &&
+    shown !== null &&
+    shown.servedKey === servedKey &&
+    shown.servedKind === servedKind &&
+    !shown.coverage;
+  // The item's receipts name more runs than the list keeps: the server's sentence says so.
   const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
   const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;
   const rows = unanswered
@@ -1121,14 +1184,32 @@ export function Runs() {
 
       {servedKey && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-text-muted">Runs that read</span>
-          <Chip label={servedKey} mono onRemove={dropServedKey} removeLabel={`Stop filtering by ${servedKey}`} />
+          <Chip
+            label={words.servedChip(servedKey)}
+            mono
+            onRemove={dropServedKey}
+            removeLabel={words.stopFiltering(servedKey)}
+          />
         </div>
       )}
       {unanswered && <Alert role="alert" state="danger" size="small" text={NOT_ANSWERED} className="mb-3" />}
       {partial && (
         <div className="mb-3">
           <CoverageLine coverage={shown?.coverage} />
+        </div>
+      )}
+      {/* What one request served, over the list: the request filters no run. */}
+      {requestId && (
+        <div className="mb-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Chip label={words.requestChip(requestId)} mono onRemove={dropRequest} />
+          </div>
+          {/* Keyed by the request: a late answer for another lands on an unmounted panel. */}
+          <RunReliance
+            key={`request:${requestId}`}
+            identity={{ org: identity.org, namespace: identity.namespace }}
+            requestId={requestId}
+          />
         </div>
       )}
 
@@ -1170,6 +1251,9 @@ export function Runs() {
           // The typed words alone; with a status or agent picked too, "the filters in force".
           filter={(!filter && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
+          // The word that found no run may be a request's id: a status, an agent or a served
+          // key alone has no word to look for.
+          action={requestLike(q) ? { label: words.LOOK_FOR_REQUEST, onClick: lookForRequest } : undefined}
         />
       )}
       {/* Folded and not yet known whether any run exists: nothing, rather than a state the

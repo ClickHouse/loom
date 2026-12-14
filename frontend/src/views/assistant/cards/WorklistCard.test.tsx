@@ -950,6 +950,49 @@ describe("Assistant: the worklist card", () => {
     expect(await axeViolations(card)).toEqual([]);
   });
 
+  it("opens a possibly stale section's document in the Library at its callout", async () => {
+    const openDocument = vi.fn();
+    useStore.setState({ openDocument });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [
+        ...WORKLIST.kinds,
+        kind("stale_section", 2, { settle_op: "knowledge.update_metadata", settle_role: "writer" }),
+      ],
+      entries: [
+        entry({
+          kind: "stale_section",
+          target_kind: "document",
+          target_key: "docs/setup.md",
+          agent: "-",
+          ref: "m-cfg",
+          revision: null,
+          state: "missing",
+          label: "Setup > Config",
+        }),
+        entry({
+          kind: "stale_section",
+          target_kind: "document",
+          target_key: "docs/run.md",
+          agent: "-",
+          ref: "m-doc",
+          revision: null,
+          state: "changed",
+          label: "(whole document)",
+        }),
+      ],
+    });
+    const [config, whole] = rowsOf(card, "Possibly stale sections");
+    expect(config).toHaveTextContent("docs/setup.md");
+    expect(config).toHaveTextContent("Missing · waiting since");
+    expect(whole).toHaveTextContent("Changed · waiting since");
+    await userEvent.click(
+      within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in the Library" }),
+    );
+    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", { mark: "m-cfg" });
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
   // Fails when a disputed name opens nothing, opens the tab unfiltered, or its link is
   // named as any other entry's.
   it("opens a dispute at its name on the Definitions tab", async () => {

@@ -162,6 +162,15 @@ SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is 
 to stdout, which Codex adds as developer context. Every command in `hooks/hooks.json`
 names the client as the script's third argument (`… PostToolUse codex`).
 
+## Documents that cover a file
+
+The file hook prints the document sections that cover a file the agent reads, and
+compares a section of the checkout's own repository with your copy before it prints it,
+as [under Claude Code](claude-code.md#hook-context-does-not-appear). From a terminal,
+`loom docs covering <path>` lists the sections that cover a file, `--symbol <name>` those
+that describe a symbol, and `--changed` those that cover each file the branch changes
+([`loom docs covering`](../living-documents.md#from-a-terminal-loom-docs-covering)).
+
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
