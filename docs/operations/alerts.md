@@ -457,6 +457,65 @@ First step, by `holder`: `pg_stat_activity` (`backend_xmin`, `xact_start`, `stat
 `backend`, `pg_replication_slots` (`xmin`, `active`) for `replication_slot`, or
 `pg_prepared_xacts` for `prepared_xact`.
 
+## LoomSnapshotHeld
+
+A `holder` has held the oldest snapshot on the Postgres primary for more than 60 seconds: a
+session's open transaction (`backend`, from its start), a prepared transaction
+(`prepared_xact`), or a replication slot's or a standby's xmin (`replication`, timed from
+the first retention pass that found it behind every running transaction, so it starts again
+at 0 when the workers move). While it does, vacuum leaves the dead rows of the delivery
+queues, and the publication lanes' claims read past them and slow down.
+
+First step, by `holder`: for `backend`, the session in `pg_stat_activity` with the oldest
+`xact_start` among those with a `backend_xmin` (`usename`, `application_name`, `state`,
+`query`), then end it with `pg_terminate_backend(pid)` unless it is Loom's own and about to
+finish; for `prepared_xact`, `pg_prepared_xacts`, committed or rolled back by its owner; for
+`replication`, `pg_replication_slots` (`xmin`, `active`) and `pg_stat_replication`
+(`backend_xmin`): a standby running with `hot_standby_feedback` on, or a slot whose consumer
+stopped. The standing guard is the role setting in [Postgres
+operations](postgres.md#long-transactions).
+
+## LoomSyncStandbysDropped
+
+A process's lane check read an empty `synchronous_standby_names` under
+`LOOM_PG_DURABILITY=synchronous`: the HA manager dropped the synchronous requirement, and
+the primary alone acknowledges commits. A failover now can lose writes Loom already answered
+and published.
+
+First step: the HA manager's or the service's state of the standbys, then restore the
+requirement. Until it is back, any failover follows the [failover
+runbook](backup-and-recovery.md#after-a-postgres-failover).
+
+## LoomJournalPartitionRefused
+
+The memory journal's partition worker has had its DDL refused by its 100 ms lock timeout,
+pass after pass, for 6 hours: a long transaction holds a lock on `loom.memory_journal` or
+one of its partitions. The worker retries every 10 seconds, and the partitions run 48 hours
+ahead, so commits still have hours of partitions.
+
+First step: the lock holder in `pg_locks` joined to `pg_stat_activity` on `relation =
+'loom.memory_journal'::regclass` or a `memory_journal_` partition, then end its transaction.
+The worker's `journal partition ... a lock was not taken` warning names the partition.
+
+## LoomJournalPartitionsShort
+
+The memory journal's partitions run less than 24 hours ahead of the Postgres clock: the
+partition worker is not adding them. A commit whose hour has no partition fails.
+
+First step: the `pg_journal_partitions` worker's status and passes in
+`/v1/admin/workers.status`, then LoomJournalPartitionRefused.
+
+## LoomJournalPastHorizon
+
+The oldest memory journal partition's hour ended more than 2 hours past the horizon
+(`LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES`, by default twice
+`LOOM_CH_BACKUP_INTERVAL_MINUTES` plus 60 minutes): the partition worker has not dropped it.
+The journal keeps growing and every statement that does not name `committed_at` plans one
+more partition.
+
+First step: the `pg_journal_partitions` worker's status, then whether the partition still
+holds rows (`SELECT count(*) FROM loom.<partition>`), which keep it.
+
 ## LoomSearchWaitDeadline
 
 Reads that found earlier writes not yet in ClickHouse waited past
@@ -473,11 +532,17 @@ sum by (loom_operation) (increase(
 
 ## LoomDeliveryBehind
 
-The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` for
-10 minutes: the delivery worker is not keeping up, or ClickHouse refuses.
+The oldest pending memory delivery has been older than `deliveryOldestPendingSeconds` (2 s)
+for a minute: writes are not reaching ClickHouse. A write's own flush lands within
+`LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and the publication lanes take what a stopped
+writer left once its lease ends, so a backlog this old for a minute means ClickHouse
+refuses, hangs or does not answer the inserts, or no lane runs. Searches in namespaces that
+owe rows answer 503 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`; writes keep
+committing.
 
-First step: `GET /v1/health?include=postgres` (`postgres.backlog`) and the `pg_delivery`
-worker's status.
+First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
+/v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse
+takes inserts again the lanes publish the backlog with no other step.
 
 ## LoomDeliveryParked
 
@@ -487,6 +552,49 @@ holds it.
 First step: the delivery's `last_error`, which says which
 ([storage authority](../architecture/storage-authority.md#delivery)), and
 `parked_deliveries` in `GET /v1/health?include=postgres`.
+
+## LoomDeliveriesIsolated
+
+More than 100 owed memory deliveries have been sent alone (isolated) for 5 minutes: each
+went unanswered in a send of its own while other inserts landed, which points to a
+row-specific or partial ClickHouse failure rather than an outage
+([delivery](../architecture/storage-authority.md#delivery)).
+
+First step: the oldest isolated deliveries' `last_error`, then ClickHouse's errors for the
+tables they owe:
+
+```sql
+SELECT org, namespace, seq, attempts, last_error FROM loom.memory_deliveries
+WHERE isolate AND NOT settled ORDER BY lease_until LIMIT 20;
+```
+
+## LoomPublishLaneUnheld
+
+A publication lane slot (`publish_lane/<i>` in `loom.leases`) has had no live row for more
+than 20 seconds, twice its TTL, on some process's check: fewer than `LOOM_PG_PUBLISH_LANES`
+lanes publish what writers left. Any process that runs background work takes a free slot
+within its share each second, so none could take it.
+
+First step: that Loom's processes run (`/v1/health/live`), and their logs for `pg_lanes:
+slots not checked`, which names the Postgres error. A process with `LOOM_BACKGROUND_WORKERS`
+`off` runs no lanes.
+
+## LoomUnconfirmedMarkersOld
+
+The oldest unconfirmed marker the lanes' sweep read is older than 60 seconds: a replica of
+the replicated ClickHouse has not shown a published row for a minute ([confirmed
+publication](../architecture/storage-authority.md#confirmed-publication)). Searches in that
+namespace wait for the marker, then answer 503 `PROJECTION_BEHIND`, or read sequentially on
+SharedMergeTree.
+
+First step: the oldest markers' tables and namespaces, then the replicas that
+`LOOM_CH_CLUSTER` lists: `system.replication_queue` and `system.replicas` (`is_readonly`,
+`absolute_delay`) on each.
+
+```sql
+SELECT tbl, org, namespace, marked_at FROM loom.memory_unconfirmed
+ORDER BY marked_at LIMIT 20;
+```
 
 ## LoomBacklogNotRead
 

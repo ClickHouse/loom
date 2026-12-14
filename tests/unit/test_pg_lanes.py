@@ -1,6 +1,7 @@
 """The publication lanes (`server.memory.app.pg_lanes`): how the processes of a cell share
-the lane slots, the outage mode a pass sets, what runs in ClickHouse-only mode, the sends
-alone a process keeps in flight, and the partition blocks a send's inserts go in."""
+the lane slots, the outage mode a pass sets, what each check reports for the gauges, what
+runs in ClickHouse-only mode, the sends alone a process keeps in flight, and the partition
+blocks a send's inserts go in."""
 
 from __future__ import annotations
 
@@ -16,7 +17,9 @@ import pytest
 from server.core import ch_writes, leases, pg, pg_profile
 from server.memory.app import pg_delivery, pg_lanes
 from server.memory.store import pg_memory, pg_publish
+from server.observability import pg_pipeline
 from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 
 class _Leases:
@@ -42,6 +45,9 @@ class _Leases:
     async def live_rows(self, prefix: str) -> int:
         return sum(name.startswith(prefix) for name in self.rows)
 
+    async def live_named(self, names: Any) -> int:
+        return sum(name in self.rows for name in names)
+
     def die(self, holder: str) -> None:
         """`holder`'s process stops: its rows expire, and its leases read lost."""
         for name, lease in list(self.rows.items()):
@@ -65,6 +71,8 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Leases:
 
     monkeypatch.setattr(leases, "take", rows.take)
     monkeypatch.setattr(leases, "live_rows", rows.live_rows)
+    monkeypatch.setattr(leases, "live_named", rows.live_named)
+    monkeypatch.setattr(pg_pipeline, "_lane_checks", {})  # not the module's own
     monkeypatch.setattr(leases, "release_shielded", release_shielded)
     monkeypatch.setattr(pg_profile, "standby_state", standbys)
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)
@@ -202,6 +210,64 @@ async def test_the_check_logs_an_error_once_the_standbys_are_dropped(
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert len(errors) == 1 and "synchronous_standby_names is empty" in errors[0].message
     assert any("names standbys again" in r.message for r in caplog.records)
+
+
+def _lane_check() -> tuple[float, bool]:
+    ((reading, _),) = pg_pipeline._lane_checks.values()
+    return reading
+
+
+async def test_the_check_times_a_slot_with_no_live_row_from_when_it_first_saw_one(
+    table: _Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(pg_lanes, "time", clock)
+    a, b = pg_lanes.Lanes("a"), pg_lanes.Lanes("b")
+    try:
+        for lanes in (a, b, a, b, a):
+            await lanes.balance()
+        assert sorted(a.slots) == [0] and sorted(b.slots) == [1]
+        assert _lane_check() == (0.0, False)
+        # b's process is stopped by an operator and nobody runs a lane in its place: a
+        # holds its share, one, while b's presence row says it is alive.
+        del table.rows["publish_lane/1"]
+        await a.balance()
+        assert _lane_check() == (0.0, False)
+        clock.advance(21)
+        await a.balance()
+        assert _lane_check() == (21.0, False)
+        table.rows.pop("publisher/b")
+        clock.advance(1)
+        await a.balance()  # b's presence expired: a's share is two, and it takes the slot
+        assert sorted(a.slots) == [0, 1] and _lane_check() == (0.0, False)
+    finally:
+        await a.stop(timeout_s=1)
+        await b.stop(timeout_s=1)
+
+
+@pytest.mark.parametrize(
+    ("names", "durability", "dropped"),
+    [
+        ("FIRST 1 (standby)", "synchronous", False),
+        ("", "synchronous", True),
+        # A deployment that accepts commits the primary alone holds names none on purpose.
+        ("", "local", False),
+    ],
+)
+async def test_the_check_reports_dropped_standbys_only_under_synchronous_durability(
+    table: _Leases, monkeypatch: pytest.MonkeyPatch, names: str, durability: str, dropped: bool
+) -> None:
+    async def standbys() -> tuple[str, int]:
+        return names, 0
+
+    monkeypatch.setattr(pg_profile, "standby_state", standbys)
+    monkeypatch.setattr(settings, "pg_durability", durability)
+    lanes = pg_lanes.Lanes("a")
+    try:
+        await lanes.balance()
+    finally:
+        await lanes.stop(timeout_s=1)
+    assert _lane_check() == (0.0, dropped)
 
 
 async def test_clickhouse_only_delivery_off_and_workers_off_run_no_lanes(

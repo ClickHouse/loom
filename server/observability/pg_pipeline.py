@@ -27,6 +27,12 @@
   `loom.pg.publish_confirm_budget_total`), and `loom.pg.unconfirmed_markers` with
   `loom.pg.unconfirmed_oldest_age_s`, from the last sweep of each of this process's lanes
   (at most 1,000 rows of its share each), under the same two-export-period rule.
+- The publication alerts' readings, each under the same rule: `loom.pg.isolated_deliveries`
+  from the memory backlog read; `loom.pg.publish_lane_unheld_s` and
+  `loom.pg.sync_standbys_dropped` from each process's lane check
+  (`server.memory.app.pg_lanes`); `loom.pg.journal_ahead_s`, `loom.pg.journal_past_horizon_s`
+  and `loom.pg.journal_refused_s` from the journal's partition worker; and
+  `loom.pg.database.oldest_snapshot_age_s` {holder} from the retention pass's database read.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search
@@ -40,7 +46,7 @@ from __future__ import annotations
 
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.settings import settings
@@ -63,6 +69,8 @@ class Backlog:
     parked: int
     oldest_age_s: float | None
     capped: bool = False
+    # Memory deliveries owed and sent alone (isolated), up to the cap; 0 for other sources.
+    isolated: int = 0
 
 
 def backlog_from(row: Any, cap: int) -> Backlog:
@@ -97,6 +105,9 @@ def table_stats_from(row: Any) -> TableStats:
 
 # The holders of the xmin horizon `pg.database_stats` reads.
 HOLDERS = ("backend", "replication_slot", "prepared_xact")
+# The holders of the oldest snapshot it reads in seconds: a session's open transaction, a
+# prepared transaction, and a replication slot's or a standby's xmin.
+SNAPSHOT_HOLDERS = ("backend", "prepared_xact", "replication")
 
 
 @dataclass(frozen=True)
@@ -106,6 +117,25 @@ class DatabaseStats:
     # Transaction ids by holder (HOLDERS), 0 for one that holds none.
     oldest_xmin_age: dict[str, int]
     catalog_xmin_age: int
+    # Seconds by holder (SNAPSHOT_HOLDERS), 0 for one that holds none.
+    snapshot_age_s: dict[str, float] = field(default_factory=dict)
+
+
+# The xmin a replication slot or a standby was last read holding the horizon back at, and
+# when it was first read there (monotonic). Postgres keeps no time for that xmin, so its
+# age is how long the reads have seen it stay; a new reader starts again at 0.
+_replication_held: tuple[str, float] | None = None
+
+
+def _replication_age(xmin: str | None) -> float:
+    global _replication_held
+    if xmin is None:
+        _replication_held = None
+        return 0.0
+    now = time.monotonic()
+    if _replication_held is None or _replication_held[0] != xmin:
+        _replication_held = (xmin, now)
+    return now - _replication_held[1]
 
 
 def database_stats_from(row: Any) -> DatabaseStats:
@@ -114,7 +144,27 @@ def database_stats_from(row: Any) -> DatabaseStats:
         int(row["mxid_age"]),
         {h: int(row[h]) for h in HOLDERS},
         int(row["catalog_xmin_age"]),
+        {
+            "backend": float(row["backend_s"]),
+            "prepared_xact": float(row["prepared_xact_s"]),
+            "replication": _replication_age(row["replication_xmin"]),
+        },
     )
+
+
+@dataclass(frozen=True)
+class Journal:
+    """The journal partition worker's reading."""
+
+    # From now to the first hour, from the current one on, with no partition: a commit
+    # whose hour has none fails.
+    ahead_s: float
+    # How long past the horizon the oldest partition's hour ended (negative inside it);
+    # None with no partition.
+    past_horizon_s: float | None
+    # How long the worker's DDL has been refused with no pass going through; 0 once one
+    # does.
+    refused_s: float
 
 
 # Each reading with the monotonic time it was taken, by its label.
@@ -128,6 +178,10 @@ _database: dict[str, tuple[DatabaseStats, float]] = {}
 _stats_reads: dict[str, tuple[None, float]] = {}
 # Each lane's last sweep: markers read and the oldest one's age (None for none).
 _unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
+# The last lane check: seconds a lane slot has had no live row (0 when each has one), and
+# whether the standbys a commit waits for are dropped.
+_lane_checks: dict[str, tuple[tuple[float, bool], float]] = {}
+_journal: dict[str, tuple[Journal, float]] = {}
 _lock = threading.Lock()
 
 
@@ -181,6 +235,16 @@ def stats_read(worker: str) -> None:
 def set_unconfirmed(lane: int, count: int, oldest_age_s: float | None) -> None:
     """A lane's sweep's read of its share of the unconfirmed markers."""
     _put(_unconfirmed, str(lane), (count, oldest_age_s))
+
+
+def set_lane_check(unheld_s: float, standbys_dropped: bool) -> None:
+    """A process's lane check: how long a slot has had no holder, and whether
+    `synchronous_standby_names` is empty under LOOM_PG_DURABILITY=synchronous."""
+    _put(_lane_checks, "", (unheld_s, standbys_dropped))
+
+
+def set_journal(reading: Journal) -> None:
+    _put(_journal, "", reading)
 
 
 def fresh_readings() -> dict[str, tuple[Backlog, float]]:
@@ -362,7 +426,69 @@ def register(meter: Any) -> None:
         "their last sweeps",
         unit="s",
     )
+    _register_publication(meter)
     _register_retention(meter)
+
+
+def _register_publication(meter: Any) -> None:
+    """The lanes' and the journal's gauges."""
+    from opentelemetry.metrics import Observation
+
+    def gauge(name: str, unit: str, description: str, points: Any) -> None:
+        def callback(_options: Any) -> Any:
+            return [Observation(v) for v in points() if v is not None]
+
+        meter.create_observable_gauge(
+            name=name, callbacks=[callback], description=description, unit=unit
+        )
+
+    def lanes(i: int) -> Any:
+        return lambda: [float(r[i]) for r, _ in _fresh(_lane_checks).values()]
+
+    def journal(field_name: str) -> Any:
+        return lambda: [getattr(r, field_name) for r, _ in _fresh(_journal).values()]
+
+    gauge(
+        "loom.pg.isolated_deliveries",
+        "1",
+        "Memory deliveries owed that are sent alone (isolated), from the last delivery pass, "
+        "counted up to LOOM_PG_BACKLOG_COUNT_CAP",
+        lambda: [r.isolated for s, r in fresh_backlog().items() if s == "memory"],
+    )
+    gauge(
+        "loom.pg.publish_lane_unheld_s",
+        "s",
+        "Seconds a publication lane slot has had no live row, at this process's last check; "
+        "0 when each slot has one",
+        lanes(0),
+    )
+    gauge(
+        "loom.pg.sync_standbys_dropped",
+        "1",
+        "1 when synchronous_standby_names is empty under LOOM_PG_DURABILITY=synchronous, at "
+        "this process's last lane check, else 0",
+        lanes(1),
+    )
+    gauge(
+        "loom.pg.journal_ahead_s",
+        "s",
+        "Seconds from now to the first hour with no memory journal partition",
+        journal("ahead_s"),
+    )
+    gauge(
+        "loom.pg.journal_past_horizon_s",
+        "s",
+        "Seconds the oldest memory journal partition's hour ended past the horizon "
+        "(LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES); negative inside it",
+        journal("past_horizon_s"),
+    )
+    gauge(
+        "loom.pg.journal_refused_s",
+        "s",
+        "Seconds the journal partition worker's DDL has been refused by its lock timeout "
+        "with no pass going through; 0 once one does",
+        journal("refused_s"),
+    )
 
 
 def _register_retention(meter: Any) -> None:
@@ -452,6 +578,19 @@ def _register_retention(meter: Any) -> None:
             (age, {"holder": h})
             for r, _ in _fresh(_database).values()
             for h, age in r.oldest_xmin_age.items()
+        ],
+    )
+    gauge(
+        "loom.pg.database.oldest_snapshot_age_s",
+        "s",
+        "Seconds each holder (backend|prepared_xact|replication) has held the oldest "
+        "snapshot it keeps the vacuum horizon at: a session's open transaction from its "
+        "start, a prepared one from its prepare, a replication slot's or a standby's xmin "
+        "from the first read that found it behind every running transaction; 0 for none",
+        lambda: [
+            (age, {"holder": h})
+            for r, _ in _fresh(_database).values()
+            for h, age in r.snapshot_age_s.items()
         ],
     )
     gauge(

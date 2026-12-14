@@ -423,7 +423,9 @@ still freezes it. It creates each as a table and attaches it in one transaction 
 journal waits on, where `CREATE TABLE ... PARTITION OF` takes one that every statement
 on the journal queues behind while it waits. A refused partition is tried again at the
 next pass, 10 s later. No foreign key points at the journal, so its DDL locks no other
-table.
+table. Each pass reports how far ahead the partitions run, how long past the horizon the
+oldest one's hour ended, and how long its DDL has been refused with no pass going through,
+for the alerts ([monitoring](../operations/monitoring.md#retention-sweeps)).
 
 A statement on the journal that does not name `committed_at` plans and locks every
 partition, so the worker also drops each partition whose hour ended an hour or more ago
@@ -1273,7 +1275,10 @@ the standbys it named are dropped; the lanes keep publishing. Before its first p
 process reads each sent table's partition key (`system.tables`): a partitioned table's rows
 go in blocks of at most 100 partitions, which is all one insert may span on ClickHouse
 Cloud, and an unpartitioned one's in one insert. A process that runs no background work
-(`LOOM_BACKGROUND_WORKERS` `off`, or `auto` outside the deployment) runs no lanes.
+(`LOOM_BACKGROUND_WORKERS` `off`, or `auto` outside the deployment) runs no lanes. For the
+alerts, each check also reports how long a slot has had no live row and whether the standbys
+are dropped under `LOOM_PG_DURABILITY=synchronous`
+([alerts](../operations/alerts.md#loompublishlaneunheld)).
 
 **A send** publishes from the committed revision: the memory row, the audit row and, for a
 searchable write, the search document. The claim joins each revision's staged vectors

@@ -1,6 +1,7 @@
 """The memory journal's partition worker (server/memory/workers/pg_journal_partitions.py)
 and its DDL (server/memory/store/pg_journal.py): the partitions 48 hours ahead, a refused
-DDL left to the next pass, and the past partitions that hold no row dropped."""
+DDL left to the next pass, the past partitions that hold no row dropped, and the reading
+each pass reports for the gauges."""
 
 from __future__ import annotations
 
@@ -15,6 +16,9 @@ import pytest
 from server.core import pg
 from server.memory.store import pg_journal
 from server.memory.workers import pg_journal_partitions
+from server.observability import pg_pipeline
+from server.settings import settings
+from tests.unit.clock_fake import ManualClock
 
 NOW = datetime(2030, 3, 4, 5, 6, 7, tzinfo=UTC)
 
@@ -52,6 +56,21 @@ def test_a_partition_is_behind_once_its_hour_ended_an_hour_ago() -> None:
     assert pg_journal.behind(datetime(2030, 3, 4, 4, 59, tzinfo=UTC), names) == [
         "memory_journal_2030030402"
     ]
+
+
+def test_the_partitions_run_ahead_to_the_first_hour_missing() -> None:
+    hours = pg_journal.hours_ahead(NOW)
+    names = set(map(pg_journal.partition_name, hours))
+    to_hour = timedelta(minutes=53, seconds=53)  # from NOW to the next hour
+    assert pg_journal.ahead(NOW, names) == timedelta(hours=48) + to_hour
+    names.discard(pg_journal.partition_name(hours[25]))
+    assert pg_journal.ahead(NOW, names) == timedelta(hours=24) + to_hour
+    # The current hour has none: commits fail now.
+    assert pg_journal.ahead(NOW, names - {pg_journal.partition_name(hours[0])}) < timedelta(0)
+    assert pg_journal.oldest_end(set()) is None
+    assert pg_journal.oldest_end(names | {"memory_journal_2030030102"}) == datetime(
+        2030, 3, 1, 3, tzinfo=UTC
+    )
 
 
 class _Journal:
@@ -158,6 +177,59 @@ async def test_a_refused_drop_is_tried_again_by_the_next_pass(
     assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 2, "refused": 0}
     assert journal.dropping == [old, old[1:]]
     assert journal.names == ahead
+
+
+@pytest.fixture
+def reading(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    """The worker's reading, kept apart from the module's own, on a clock the test moves;
+    the horizon at its default, 49 hours."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(pg_journal_partitions, "time", clock)
+    monkeypatch.setattr(pg_journal_partitions, "_refused_since", None)
+    monkeypatch.setattr(pg_pipeline, "_journal", {})
+    monkeypatch.setattr(settings, "ch_backup_interval_minutes", 1440)
+    monkeypatch.setattr(settings, "pg_payload_restore_horizon_minutes", 0)
+    return clock
+
+
+def _journal_reading() -> pg_pipeline.Journal:
+    ((found, _),) = pg_pipeline._journal.values()
+    return found
+
+
+async def test_each_pass_reports_how_far_ahead_and_past_the_horizon_the_partitions_run(
+    monkeypatch: pytest.MonkeyPatch, reading: ManualClock
+) -> None:
+    ahead = set(map(pg_journal.partition_name, pg_journal.hours_ahead(NOW)))
+    # Held by a row 52 h after its hour ended: 3 h past the 49 h horizon.
+    kept = "memory_journal_2030030200"
+    _store(monkeypatch, _Journal({*ahead, kept}, rows=frozenset({kept})))
+    await pg_journal_partitions.run_pass()
+    found = _journal_reading()
+    assert found.ahead_s == (timedelta(hours=48, minutes=53, seconds=53)).total_seconds()
+    assert found.past_horizon_s == timedelta(hours=3, minutes=6, seconds=7).total_seconds()
+    assert found.refused_s == 0.0
+    _store(monkeypatch, _Journal(set()))
+    await pg_journal_partitions.run_pass()
+    found = _journal_reading()
+    assert found.ahead_s < 0 and found.past_horizon_s is None  # the pass read no partition
+
+
+async def test_the_refusals_are_timed_until_a_pass_goes_through(
+    monkeypatch: pytest.MonkeyPatch, reading: ManualClock
+) -> None:
+    hours = pg_journal.hours_ahead(NOW)
+    journal = _Journal(set(map(pg_journal.partition_name, hours[:40])))
+    _store(monkeypatch, journal)
+    for _ in range(3):
+        journal.refuse.add(hours[40])
+        assert (await pg_journal_partitions.run_pass())["refused"] == 1
+        reading.advance(10)
+    assert _journal_reading().refused_s == 20.0  # from the first refused pass
+    assert (await pg_journal_partitions.run_pass())["refused"] == 0
+    assert _journal_reading().refused_s == 0.0
+    assert (await pg_journal_partitions.run_pass())["added"] == 0  # caught up: idle
+    assert _journal_reading().refused_s == 0.0
 
 
 class _Conn:

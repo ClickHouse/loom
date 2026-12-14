@@ -492,6 +492,14 @@ async def test_the_statistics_read_against_a_real_database(
         db = pg_pipeline.database_stats_from(await pg.database_stats())
         assert db.xid_age > 0 and db.mxid_age >= 0
         assert set(db.oldest_xmin_age) == {"backend", "replication_slot", "prepared_xact"}
+        assert set(db.snapshot_age_s) == {"backend", "prepared_xact", "replication"}
+        # A session that holds a snapshot open is timed from its transaction's start.
+        async with admin.transaction(isolation="repeatable_read"):
+            await admin.fetchval("SELECT count(*) FROM loom.idempotency")
+            await asyncio.sleep(1.2)
+            db = pg_pipeline.database_stats_from(await pg.database_stats())
+        assert db.snapshot_age_s["backend"] >= 1.0
+        assert db.snapshot_age_s["replication"] == 0.0  # no slot, no standby
 
 
 async def _reloptions(admin: Any, table: str, *, toast: bool = False) -> set[str]:

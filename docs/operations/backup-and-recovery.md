@@ -588,6 +588,30 @@ reconcile cut off, or one that exits 1, is run again whole before the deployment
 deliveries it held are listed as parked by `GET /v1/health?include=postgres` until a run
 completes.
 
+### After a Postgres failover
+
+A failover promotes a standby. It keeps every write Loom answered only when three things
+held: the synchronous requirement stayed in place through it (no `LoomSyncStandbysDropped`
+in the window, [alerts](alerts.md#loomsyncstandbysdropped)), the promoted standby held every
+acknowledged commit, and a standby, not the primary alone, acknowledged each commit. Unless
+the service or the HA manager confirms all three for this failover, treat it as a restore of
+Postgres to the promoted node's last replayed commit:
+
+1. On the promoted node, before anything restarts it, read the time of the last commit it
+   replayed, `SELECT pg_last_xact_replay_timestamp()`: that is the restore point. If it
+   reads NULL, use the time of the last backup, which only runs more again.
+2. Stop every server and worker of the deployment. `loom reconcile` refuses while a worker
+   reported a pass within two workers-lease terms, and the stop also stops the publication
+   lanes, which would otherwise keep publishing revisions whose erasure the failover lost.
+3. Run `loom reconcile --restored postgres --point <that time>`, which prints what it would
+   run again, then the same with `--apply`.
+4. Start the deployment.
+
+ClickHouse may hold rows of answered commits that Postgres lost. The reconcile removes none
+of them, and an erasure still reaches them, since its ClickHouse deletes select by user or
+by id. The deployment serves nothing from step 2 to step 4. With an asynchronous standby
+(`LOOM_PG_DURABILITY=local`) every failover takes these steps.
+
 ## What is and is not recoverable
 
 | Situation                                                | Recoverable?                     | How                                                                                                                                                                                      |

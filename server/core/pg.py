@@ -1542,14 +1542,30 @@ SELECT age(d.datfrozenxid) AS xid_age, mxid_age(d.datminmxid) AS mxid_age,
   coalesce((SELECT max(age(xmin)) FROM pg_replication_slots), 0) AS replication_slot,
   coalesce((SELECT max(age(transaction)) FROM pg_prepared_xacts
     WHERE database = current_database()), 0) AS prepared_xact,
-  coalesce((SELECT max(age(catalog_xmin)) FROM pg_replication_slots), 0) AS catalog_xmin_age
+  coalesce((SELECT max(age(catalog_xmin)) FROM pg_replication_slots), 0) AS catalog_xmin_age,
+  coalesce((SELECT max(extract(epoch FROM now() - a.xact_start)) FROM pg_stat_activity a
+    WHERE a.datid = d.oid AND a.pid <> pg_backend_pid()
+      AND (a.backend_xmin IS NOT NULL OR a.backend_xid IS NOT NULL)
+      AND a.pid NOT IN (SELECT v.pid FROM pg_stat_progress_vacuum v)
+      AND a.pid NOT IN (SELECT r.pid FROM pg_stat_replication r)
+  ), 0) AS backend_s,
+  coalesce((SELECT max(extract(epoch FROM now() - prepared)) FROM pg_prepared_xacts
+    WHERE database = current_database()), 0) AS prepared_xact_s,
+  (SELECT h.x::text FROM (SELECT xmin AS x FROM pg_replication_slots
+      UNION ALL SELECT backend_xmin FROM pg_stat_replication) h
+    WHERE age(h.x) > (SELECT age(backend_xmin) FROM pg_stat_activity
+      WHERE pid = pg_backend_pid())
+    ORDER BY age(h.x) DESC LIMIT 1) AS replication_xmin
 FROM pg_database d WHERE d.datname = current_database()
 """
 
 
 async def database_stats() -> Any:
     """The current database's transaction id and multixact ages (its oldest table sets
-    both; Postgres stops taking writes near 2^31) and its xmin horizon by holder."""
+    both; Postgres stops taking writes near 2^31), its xmin horizon by holder, and the
+    oldest snapshot's age: a session's open transaction and a prepared one in seconds, and
+    the oldest xmin a replication slot or a standby holds behind this read's own snapshot
+    (`pg_pipeline.database_stats_from` times it)."""
     return await fetchrow(_DATABASE_STATS)
 
 

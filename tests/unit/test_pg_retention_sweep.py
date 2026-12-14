@@ -738,6 +738,10 @@ def test_a_table_row_maps_to_its_gauges() -> None:
     )
 
 
+# A database read where nothing holds a snapshot.
+QUIET = {"backend_s": 0.0, "prepared_xact_s": 0.0, "replication_xmin": None}
+
+
 def test_a_lagging_logical_slot_holds_no_data_horizon() -> None:
     row = {
         "xid_age": 300,
@@ -746,10 +750,52 @@ def test_a_lagging_logical_slot_holds_no_data_horizon() -> None:
         "replication_slot": 0,
         "prepared_xact": 7,
         "catalog_xmin_age": 50_000_000,
+        **QUIET,
     }
     stats = pg_pipeline.database_stats_from(row)
     assert stats.oldest_xmin_age == {"backend": 0, "replication_slot": 0, "prepared_xact": 7}
     assert stats.catalog_xmin_age == 50_000_000 and stats.xid_age == 300
+    assert stats.snapshot_age_s == {"backend": 0.0, "prepared_xact": 0.0, "replication": 0.0}
+
+
+def test_a_slot_or_standby_xmin_is_timed_from_the_first_read_that_found_it_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(pg_pipeline, "time", clock)
+    monkeypatch.setattr(pg_pipeline, "_replication_held", None)
+    row = {
+        "xid_age": 1,
+        "mxid_age": 1,
+        "backend": 0,
+        "replication_slot": 0,
+        "prepared_xact": 0,
+        "catalog_xmin_age": 0,
+        **QUIET,
+        "backend_s": 75.0,
+    }
+
+    def ages(xmin: str | None) -> dict[str, float]:
+        return pg_pipeline.database_stats_from({**row, "replication_xmin": xmin}).snapshot_age_s
+
+    assert ages("900") == {"backend": 75.0, "prepared_xact": 0.0, "replication": 0.0}
+    clock.advance(40)
+    assert ages("900")["replication"] == 40.0
+    clock.advance(30)
+    assert ages("950")["replication"] == 0.0  # the standby's xmin moved on
+    clock.advance(5)
+    assert ages(None)["replication"] == 0.0  # caught up with the running transactions
+    clock.advance(5)
+    assert ages("950")["replication"] == 0.0
+
+
+def test_the_snapshot_read_times_open_transactions_and_compares_xmins_with_its_own() -> None:
+    sql = pg._DATABASE_STATS
+    assert "max(extract(epoch FROM now() - a.xact_start))" in sql
+    assert "max(extract(epoch FROM now() - prepared)) FROM pg_prepared_xacts" in sql
+    assert "SELECT xmin AS x FROM pg_replication_slots" in sql
+    assert "SELECT backend_xmin FROM pg_stat_replication" in sql
+    assert "WHERE pid = pg_backend_pid()" in sql
 
 
 def test_the_horizon_read_leaves_out_vacuums_and_logical_walsenders() -> None:
@@ -780,6 +826,8 @@ async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothin
             "replication_slot": 2,
             "prepared_xact": 3,
             "catalog_xmin_age": 4,
+            **QUIET,
+            "backend_s": 61.5,
         }
 
     monkeypatch.setattr(pg, "table_stats", tables)
@@ -787,6 +835,7 @@ async def test_the_statistics_read_feeds_the_gauges_and_a_failure_records_nothin
     await pg_sweep.read_stats(WORKER, ["idempotency"], database=True)
     assert pg_pipeline._tables["idempotency"][0].dead_tuple_ratio == 0.1
     assert pg_pipeline._database[""][0].oldest_xmin_age["replication_slot"] == 2
+    assert pg_pipeline._database[""][0].snapshot_age_s["backend"] == 61.5
     assert WORKER in pg_pipeline._stats_reads
 
     async def down(*_: Any) -> Any:
@@ -848,7 +897,11 @@ def test_the_horizon_gauge_has_a_point_per_holder(
     gauges = _gauges(monkeypatch)
     pg_pipeline.set_database_stats(
         pg_pipeline.DatabaseStats(
-            9, 8, {"backend": 1, "replication_slot": 0, "prepared_xact": 0}, 4
+            9,
+            8,
+            {"backend": 1, "replication_slot": 0, "prepared_xact": 0},
+            4,
+            {"backend": 61.0, "prepared_xact": 0.0, "replication": 2.0},
         )
     )
     points = gauges["loom.pg.database.oldest_xmin_age"](None)
@@ -856,5 +909,11 @@ def test_the_horizon_gauge_has_a_point_per_holder(
         "backend": 1,
         "replication_slot": 0,
         "prepared_xact": 0,
+    }
+    snapshots = gauges["loom.pg.database.oldest_snapshot_age_s"](None)
+    assert {p.attributes["holder"]: p.value for p in snapshots} == {
+        "backend": 61.0,
+        "prepared_xact": 0.0,
+        "replication": 2.0,
     }
     assert [p.value for p in gauges["loom.pg.database.catalog_xmin_age"](None)] == [4]

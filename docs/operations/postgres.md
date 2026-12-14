@@ -321,9 +321,11 @@ has no cells and no Postgres budget; its limits are in
    refuses an empty `synchronous_standby_names` and warns when fewer standbys are
    attached than it names ([what the boot checks](#what-the-boot-checks)).
 
-Failover, standby placement and the old primary's fencing are the service's. On
-Kubernetes, the chart's `postgres` values set the [settings](#settings) ([ClickHouse Cloud
-and Managed Postgres](clickhouse-cloud.md)).
+Failover, standby placement and the old primary's fencing are the service's; what Loom needs
+after a failover is in [after a Postgres
+failover](backup-and-recovery.md#after-a-postgres-failover). On Kubernetes, the chart's
+`postgres` values set the [settings](#settings) ([ClickHouse Cloud and Managed
+Postgres](clickhouse-cloud.md)).
 
 ## Self-hosted Postgres
 
@@ -569,6 +571,26 @@ slot or a forgotten prepared transaction stops vacuum from removing dead rows in
 and, held long enough, from freezing. End the transaction, drop or advance the slot, or
 commit or roll back the prepared transaction. A running VACUUM and a logical walsender are
 not counted. The reads need no grant beyond the server's role.
+
+## Long transactions
+
+A snapshot held on the primary (an open transaction, a prepared one, or the `xmin` of a
+replication slot or of a standby's feedback) keeps vacuum from removing the dead rows of the
+delivery queues, and the publication lanes' claims read past them and slow down as it ages.
+The retention workers read the oldest one's age in seconds
+(`loom.pg.database.oldest_snapshot_age_s` by `holder`), and `LoomSnapshotHeld` fires past 60
+seconds ([alerts](alerts.md#loomsnapshotheld)). Keep these guards on the cell's primary:
+
+- Every role that connects to the database other than Loom's has a transaction bound, on
+  Postgres 17 and newer `ALTER ROLE <role> SET transaction_timeout = '60s'`, on Postgres 16
+  `ALTER ROLE <role> SET idle_in_transaction_session_timeout = '60s'`, which bounds only the
+  time a session sits idle in a transaction. Each applies to the role's new sessions. Loom's
+  own role is left out: its long transactions, an erasure page or a migration's index build,
+  are bounded by the alert instead.
+- Analytics, `pg_dump` and a replication tool's initial snapshot run against a replica or a
+  restored copy, never the primary: ClickHouse already holds the copies analytics read.
+- Standbys and read replicas run with `hot_standby_feedback = off`, so a query on one holds
+  no snapshot on the primary.
 
 ## Rolling upgrades and rollback
 
