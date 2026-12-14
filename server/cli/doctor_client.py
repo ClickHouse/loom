@@ -1702,11 +1702,11 @@ def code_hook_checks(
     """One `client:code-hook:<client>` line for each client whose code hook `loom install`
     installed, or whose MCP entry it wrote without one; then what the code hook does in
     the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and one copy
-    of the hook (the first installed hook's whose line does not fail, with the Node it runs
-    or, for one that runs in its client's process, the Node 18+ on PATH; else the Claude
-    Code or the Codex plugin's), its lines named `client:code-hook:<line>`. A client's
-    files are found as `loom install` finds them, through HOME and the client's own
-    variables."""
+    of the hook (the copy of the first installed hook whose line does not fail, run with the
+    Node that hook runs or, for one that runs in its client's process, the Node 18+ on PATH;
+    else the Claude Code plugin's, else the Codex plugin's), its lines named
+    `client:code-hook:<line>`. A client's files are found as `loom install` finds them,
+    through HOME and the client's own variables."""
     try:
         shipped = bundle_version()
     except HookInstallError:
