@@ -58,7 +58,7 @@ class _Heads:
                     max((h.anchor for h in live if h.anchor), default=None),
                     max((h.valid for h in live if h.valid), default=None),
                 )
-        return pg_memory.ParentHeads(found, dates)
+        return pg_memory.ParentRead(found, dates)
 
 
 def _head(
