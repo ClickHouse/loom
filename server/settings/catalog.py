@@ -7228,6 +7228,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
+    # one retirement per branch the caller administers
+    "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
@@ -8159,6 +8161,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "namespaces": precedents of named namespaces too, one more search a namespace, run
+    # side by side. Not measured.
+    "decision.precedents": {"namespaces": 1200},
     # "anchored": a write whose anchors were resolved on a repository's code index: the
     # parse, the reads of the parse record, the stored anchors and the index, and one
     # insert per table, on top of the write. Not measured.

@@ -20,6 +20,8 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { humanizeError } from "../../lib/errorWords";
 import { NO_USER, USER, previewNote } from "../../lib/maintenanceWords";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { mergeAdds } from "../../lib/upstream";
+import { useRestingOn } from "../../lib/useRestingOn";
 import { toast } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { Alert, Loading, Panel, SectionHeading } from "../../components/ui";
@@ -136,6 +138,11 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
   /** Clusters with no final answer yet: the ones a checkbox is offered for. */
   const open = hashless ? [] : clusters.filter((c) => !results[hashOf(c)] || notReached(results[hashOf(c)]));
   const chosen = open.filter((c) => ticked.has(hashOf(c)));
+  // How many memories rest on the memories the ticked merges delete.
+  const mergeResting = useRestingOn(
+    scope,
+    chosen.flatMap((c) => c.merged_keys),
+  );
   const busy = previewing || merging;
 
   const tick = (hash: string, on: boolean) =>
@@ -156,7 +163,9 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
       // It deletes the merged memories, so it asks as a deletion does.
       const ok = await confirmAction({
         title: `Merge ${n} ${plural(n, "cluster", "clusters")}?`,
-        message: "Each becomes one merged memory, and the memories merged into it are deleted. No model call is made.",
+        message: `Each becomes one merged memory, and the memories merged into it are deleted. No model call is made.${
+          mergeResting ? ` ${mergeAdds(mergeResting.n, mergeResting.atLeast)}` : ""
+        }`,
         confirmLabel: "Merge",
         danger: true,
       });

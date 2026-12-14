@@ -766,7 +766,11 @@ describe("Assistant: the worklist card", () => {
       ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
-    expect(rowsOf(card, "Upstream changed")).toHaveLength(3);
+    expect(rowsOf(card, "Upstream changes")).toHaveLength(3);
+    // Each opens the Upstream changes tab on its upstream.
+    expect(
+      within(card).getAllByRole("button", { name: "Open the changes to assumption/pg in the Review queue" }),
+    ).toHaveLength(2);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);

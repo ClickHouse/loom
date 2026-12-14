@@ -29,7 +29,18 @@ import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { claudePluginEndpoint, pluginInstallLines } from "../lib/clients";
 import { PopoverTrigger } from "../components/ui/Menu";
-import { fieldError, ListRow, LoadingSkeleton, PageHeader, Summary, TipTarget, Unavailable } from "../components/ui";
+import {
+  Alert,
+  fieldError,
+  ListRow,
+  LoadingSkeleton,
+  PageHeader,
+  Summary,
+  TipTarget,
+  Unavailable,
+} from "../components/ui";
+import { deleteAdds, editAlert, restingNow } from "../lib/upstream";
+import { useRestingOn } from "../lib/useRestingOn";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { useOpReason } from "../lib/useOpReason";
 import { callReason } from "../lib/callReason";
@@ -94,6 +105,11 @@ export function Profile() {
   // which holds only Delete, waits for a role that can.
   const roleRead = useNamespaceRoleRead(identity.namespace);
   const whoami = useStore((s) => s.whoami);
+  // Read when the sections show, so a section's Delete can say what rests on it.
+  useRestingOn(
+    identity,
+    (entries ?? []).map((e) => e.label),
+  );
   const setReason = callReason("profile.set", roleRead, whoami, identity.namespace);
   const deleteReason = callReason("memory.delete", roleRead, whoami, identity.namespace);
   // A reason that appears while the editor is open closes it, so nothing is sent below the gate.
@@ -848,6 +864,8 @@ function SectionEditor({
     (isNew ? labelRef : textRef).current?.focus();
   }, [isNew]);
 
+  // How many memories rest on the section, said before new wording is saved.
+  const resting = useRestingOn(identity, isNew ? [] : [initialLabel]);
   const measuredLen = JSON.stringify(value).length;
   const over = measuredLen > DEFAULT_CHAR_LIMIT;
   const pct = Math.min(100, (measuredLen / DEFAULT_CHAR_LIMIT) * 100);
@@ -916,6 +934,7 @@ function SectionEditor({
         disabled={!isNew}
         {...fieldError("section-label-error", labelError)}
       />
+      {resting && <Alert state="warning" size="small" text={editAlert(resting.n)} />}
       <TextAreaField
         ref={textRef}
         aria-label="Section text"
@@ -950,9 +969,12 @@ function SectionEditor({
 }
 
 async function onDelete(identity: Identity, label: string, refresh: () => void) {
+  const resting = restingNow(identity, [label]);
   const ok = await confirmAction({
     title: `Delete section "${label}"?`,
-    message: "Soft-deleted with a 14-day grace window — restorable from the Memories view.",
+    message: `Soft-deleted with a 14-day grace window — restorable from the Memories view.${
+      resting ? ` ${deleteAdds(resting.n)}` : ""
+    }`,
     confirmLabel: "Delete",
     danger: true,
   });

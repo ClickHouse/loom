@@ -155,7 +155,11 @@ full stop covers it.
    index N records; when they do not, each build restarts the heal onto its own stamp, and
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
-   of the commits N-1 ingests.
+   of the commits N-1 ingests. The edge walk N starts after a walk that re-derived symbols
+   is a record of the same fields whose `stages` name `edge` and `guard`, and it moves no
+   stage key until it completes. N-1 on the same stamp continues and completes it, and a
+   symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
+   from the recorded keys, as it does mid-walk.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -5574,6 +5578,46 @@ full stop covers it.
      rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
      so list what is protected before rolling back
      ([upgrades](../operations/upgrades.md)).
+286. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+     entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
+     row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
+     entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
+     that a member added the namespace from the page. N-1's `code.repo.remove` refuses
+     an operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
+     `code.repo.remove_all`: send either call again through N. N-1's `code.repos`
+     answers no `self_service`, which the dashboard reads as on, so it offers the
+     retirement and N-1 refuses it as above. N refuses both ops to a token narrowed below
+     its namespace; N-1 still serves its `code.repo.remove` to one, so during a rollout
+     such a token with ADMIN can retire a page entry there and erase every user's rows in
+     its namespace, as it can on N-1 alone. No gate holds the rollout, and a rollback
+     keeps the entry retired.
+     `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+286. **Decision provenance is stored by N only** (no migration; three optional fields of
+     the built-in `decision` record schema): N-1 names `answered_via` on
+     `decision.record` in `ignored_args` and stores the decision without it, so an
+     in-session decision a client sends to N-1 is a plain decision. It names
+     `namespaces` on `decision.precedents` in `ignored_args` and searches `namespace`
+     alone; `APPLIED_FIELDS` names the field, so the SDKs raise `NotAppliedError`, and
+     the Python SDK sends it only when it names a namespace. N adds `answered_via`,
+     `addressed_to` and `question_id` to a namespace's active `decision` schema on its
+     next `decision.record` or `decision.outcome` there. N-1's `ensure_schema` leaves an
+     active schema alone, and N-1's record writes, which leave the three fields out,
+     pass its validation against the stored field list. A record N-1 writes in a
+     namespace N has not evolved holds the ten fields N-1 knows, and N's next write
+     there evolves the schema. An outcome N-1 records rewrites the record with the ten
+     fields it knows, so a decision N recorded loses its provenance and reads as
+     unaddressed with no `answered_via`. N-1 answers none of the new fields
+     (`answered_via`, `addressed_to` and `ignored_args` of `decision.record`;
+     `namespace`, `answered_via`, `addressed_to`, `question_id` and `record_id` of a
+     decision row), which a client reads as no value. N declares `decision.record`
+     session content: on a deployment that mirrors sources, N refuses a call without
+     session protection, which N-1 admits. Nothing is erased differently. A rollback
+     leaves the evolved schema and the records that hold the fields; N-1 validates
+     against the stored field list and reads the fields as record fields it does not
+     serve. The mixed-version gate checks that a schema the base build registered gains
+     the fields and that the base build still records into it.
 
 ## What checks them
 
@@ -5648,6 +5692,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
   rule 148). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
+- in a namespace whose `decision` schema the base build registered, this build's
+  `decision.record` and `decision.outcome` leave one schema of the name that holds the
+  provenance fields, and the base build records a decision into it after them. What N
+  reads of its decision after the base build records an outcome on it is printed and not
+  judged: a base build that knows the fields keeps them (`decision_schema_across`,
+  rule 286);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
