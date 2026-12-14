@@ -1187,7 +1187,7 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
     setRead(null);
     setRetry((n) => n + 1);
   };
-  const toCurrent = (
+  const backToCurrent = (
     <Button type="secondary" htmlType="button" onClick={() => navigate("admin:suites", { query: { suite: name } })}>
       {BACK_TO_CURRENT}
     </Button>
@@ -1207,7 +1207,7 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
       return (
         <div className="space-y-3">
           <Alert role="status" state="info" text={noRevision(revision)} />
-          {toCurrent}
+          {backToCurrent}
         </div>
       );
     }
@@ -1215,7 +1215,7 @@ function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: 
       <div className="space-y-5">
         <div className="space-y-3">
           <Alert role="status" state="info" text={readOnlyRevision(revision, head.revision)} />
-          {toCurrent}
+          {backToCurrent}
         </div>
         {read.detail ? (
           <PastRevision name={name} detail={read.detail} current={head.revision} />
@@ -1297,6 +1297,9 @@ function PastRevision({ name, detail, current }: { name: string; detail: SuiteDe
             rows={detail.cases.map((c, i) => {
               const isOpen = open.has(c.case_id);
               const panel = `${panels}case-${i}`;
+              // The detail of a case with no text says nothing more is stored, which is
+              // true only of a case that lists no origin either.
+              const detailed = Boolean(c.expectation || c.withdrawn) || c.origin.length === 0;
               return {
                 id: c.case_id,
                 items: [
@@ -1312,8 +1315,8 @@ function PastRevision({ name, detail, current }: { name: string; detail: SuiteDe
                           {c.prompt}
                         </p>
                         {isOpen && (
-                          <div id={panel} className="space-y-2">
-                            <CaseDetail id={`${panel}-text`} suiteCase={c} />
+                          <div id={panel} className={`space-y-2 ${detailed ? "" : "mt-2"}`}>
+                            {detailed && <CaseDetail id={`${panel}-text`} suiteCase={c} />}
                             <Origins origin={c.origin} />
                           </div>
                         )}

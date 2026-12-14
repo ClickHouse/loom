@@ -6,10 +6,21 @@ import { PageLink, referencePage } from "./PageLink";
 
 const REPORT = "0123456789abcdef0123456789abcdef";
 
+const HERE = "/admin/review_queue?namespace=team&tab=reports";
+
 beforeEach(() => {
-  window.history.replaceState(null, "", "/admin/review_queue?namespace=team&tab=reports");
+  window.history.replaceState(null, "", HERE);
+  // The page shows `team`.
+  useStore.setState({
+    identity: { org: "acme", namespace: "team", agent: "loom-ui" },
+    deniedNamespace: null,
+    view: "admin:review_queue",
+  });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useStore.setState({ identity: null });
+});
 
 describe("a link to a page of the dashboard", () => {
   // Fails when a run or a report reference names another page or loses part of its id, or
@@ -58,5 +69,33 @@ describe("a link to a page of the dashboard", () => {
     expect(useStore.getState().view).toBe("admin:review_queue");
     expect(new URLSearchParams(window.location.search).get("correction")).toBe("cor-1");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("corrections");
+  });
+
+  // Fails when a plain click on a link to another namespace's page is taken as a
+  // navigation: the address would name that namespace while the page that opens reads the
+  // one the header shows, so the run or the report the link names is not found.
+  it("leaves a click on another namespace's page to the browser", async () => {
+    render(
+      <PageLink view="runs" query={{ run: "r-7" }} namespace="other">
+        r-7
+      </PageLink>,
+    );
+    // Read once the click has passed the link's own handler (on the React root), then
+    // stopped: jsdom loads no page.
+    const followed: boolean[] = [];
+    const after = (e: Event) => {
+      followed.push(!e.defaultPrevented);
+      e.preventDefault();
+    };
+    document.addEventListener("click", after);
+    try {
+      await userEvent.click(screen.getByRole("link", { name: "r-7" }));
+    } finally {
+      document.removeEventListener("click", after);
+    }
+    expect(followed).toEqual([true]);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(window.location.pathname + window.location.search).toBe(HERE);
+    expect(useStore.getState().identity?.namespace).toBe("team");
   });
 });

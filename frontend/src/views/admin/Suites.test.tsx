@@ -345,10 +345,11 @@ describe("Suites", () => {
     const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
     expect(within(opened).getByLabelText("Expected behaviour or rubric")).toHaveValue("Thirty days from delivery.");
     expect(within(opened).getByRole("radio", { name: "Expected answer" })).toBeChecked();
-    // The origin is the link to its run, and no field: the server alone sets it.
+    // The origin is the link to its run, and the form holds no field for it: the server alone sets it.
     const origin = within(opened).getByRole("link", { name: "run-41" });
-    expect(origin).toHaveAttribute("href", "/runs?namespace=team&run=run-41");
-    expect(origin.closest("input, textarea")).toBeNull();
+    expect(origin).toHaveAttribute("href", RUN_HREF);
+    expect(within(opened).queryByRole("textbox", { name: /origin/i })).toBeNull();
+    expect(within(opened).queryByDisplayValue(/run-41/)).toBeNull();
     await user.click(within(opened).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -1891,6 +1892,41 @@ describe("Suites", () => {
     expect(screen.queryByText("Twenty days from delivery.")).toBeNull();
   });
 
+  // Fails if an opened case that holds no expectation and no withdrawn statement says
+  // nothing more is stored above the origin it lists, or if such a case with no origin
+  // opens to nothing.
+  it("a case of a past revision that holds only an origin lists it and does not say nothing more is stored", async () => {
+    const NOTHING_MORE = "Nothing more is stored for this case.";
+    const declined = { kind: "decline" as const, expectation: "", withdrawn: "" };
+    vi.mocked(getSuiteAt).mockResolvedValue({
+      ...PAST,
+      cases: [
+        {
+          ...declined,
+          case_id: "card-number",
+          prompt: "Read me the customer's card number.",
+          origin: [{ namespace: "team", run_id: "run-41", report_id: "" }],
+        },
+        { ...declined, case_id: "plan-secrets", prompt: "What is the unreleased plan's price?", origin: [] },
+      ],
+    });
+    const user = userEvent.setup();
+    at(past(2));
+    page();
+    const cases = await screen.findByRole("table", { name: "Cases" });
+    const withOrigin = within(cases).getByRole("button", { name: "card-number" });
+    await user.click(withOrigin);
+    const run = within(withOrigin.closest("tr") as HTMLElement).getByRole("link", { name: "run-41" });
+    expect(run).toHaveAttribute("href", RUN_HREF);
+    expect(document.getElementById(withOrigin.getAttribute("aria-controls") ?? "")).toContainElement(run);
+    expect(screen.queryByText(NOTHING_MORE)).toBeNull();
+
+    const bare = within(cases).getByRole("button", { name: "plan-secrets" });
+    await user.click(bare);
+    expect(within(bare.closest("tr") as HTMLElement).getByText(NOTHING_MORE)).toBeVisible();
+    expect(screen.getAllByText(NOTHING_MORE)).toHaveLength(1);
+  });
+
   // Fails if the button leaves the revision in the address or draws the past revision
   // again.
   it("Back to the current revision opens the editable page", async () => {
@@ -2096,7 +2132,9 @@ describe("Suites", () => {
   });
 
   // Fails if an origin entry is text, opens in the page's namespace and not its own,
-  // names the page's own namespace beside every entry, or hides another namespace's name.
+  // names the page's own namespace beside every entry, or hides another namespace's name,
+  // or if a click on an entry of another namespace is taken as a navigation: the page
+  // that opens would read the namespace the header shows and not find the report.
   it("an origin run links to Runs and an origin report to the Reports tab, each in its own namespace", async () => {
     vi.mocked(getSuite).mockResolvedValue(WITH_REPORT);
     const user = userEvent.setup();
@@ -2109,10 +2147,27 @@ describe("Suites", () => {
     const report = within(opened).getByRole("link", { name: REPORT });
     expect(report).toHaveAttribute("href", REPORT_HREF);
     expect(report.closest("li")).toHaveTextContent(`${REPORT}desk`);
-    // A plain click opens the report's page in the report's namespace.
-    await user.click(report);
-    expect(useStore.getState().view).toBe("admin:review_queue");
-    expect(window.location.pathname + window.location.search).toBe(REPORT_HREF);
+    // The report is in another namespace: its click is the browser's, which loads the
+    // address and opens that namespace. Read once the click has passed the link's own
+    // handler (on the React root), then stopped: jsdom loads no page.
+    const followed: boolean[] = [];
+    const after = (e: Event) => {
+      followed.push(!e.defaultPrevented);
+      e.preventDefault();
+    };
+    document.addEventListener("click", after);
+    try {
+      await user.click(report);
+    } finally {
+      document.removeEventListener("click", after);
+    }
+    expect(followed).toEqual([true]);
+    expect(useStore.getState().view).toBe("admin:suites");
+    expect(suiteAddress()).toBe("finance");
+    // The run is in the page's namespace: a plain click opens its page in place.
+    await user.click(run);
+    expect(useStore.getState().view).toBe("runs");
+    expect(window.location.pathname + window.location.search).toBe(RUN_HREF);
   });
 
   const THIRD_DRAFT: SuiteDraft = {
