@@ -141,23 +141,35 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   setup: ["tab"],
   // The Review queue carries its open tab, the item's key (the pending proposal open on
   // Proposals, the item whose reports the Reports tab lists), the report open on Reports,
-  // the correction open on Corrections, the item the Stewardship tab marks, the name the
-  // Definitions tab's differing names are filtered to (`term`) and the states the Schema
-  // checks tab is filtered to (`check_state`). That item's agent is `target_agent`: Runs
-  // owns `agent`, and a navigation keeps the keys its destination owns.
-  "admin:review_queue": ["tab", "key", "report", "correction", ...STEWARDSHIP_ITEM_KEYS, "term", "check_state"],
+  // the correction open on Corrections, the report the Corrections tab's list is filtered
+  // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
+  // differing names are filtered to (`term`) and the states the Schema checks tab is
+  // filtered to (`check_state`). That item's agent is `target_agent`: Runs owns `agent`,
+  // and a navigation keeps the keys its destination owns.
+  "admin:review_queue": [
+    "tab",
+    "key",
+    "report",
+    "correction",
+    "for_report",
+    ...STEWARDSHIP_ITEM_KEYS,
+    "term",
+    "check_state",
+  ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
   // the memory in the drawer, the document in the preview, the thread and the run in
   // their replays.
   memories: ["memory"],
-  // The Library also carries the place it shows (`?collection=`, or `?place=all`),
-  // whether its Sources section is open (`?sources=open`), how a connection of the person's
-  // own worker account ended (`?worker_account=`, which the section says once and drops),
-  // the list's date range (`from`, `to`) and the filter row of its passage search (the
-  // `passage_` keys).
+  // The Library also carries the marked section a link opens the document at (`?mark=`,
+  // which the page reads once as the document opens and drops), the place it shows
+  // (`?collection=`, or `?place=all`), whether its Sources section is open
+  // (`?sources=open`), how a connection of the person's own worker account ended
+  // (`?worker_account=`, which the section says once and drops), the list's date range
+  // (`from`, `to`) and the filter row of its passage search (the `passage_` keys).
   knowledge: [
     "doc",
+    "mark",
     "collection",
     "place",
     "sources",
@@ -171,6 +183,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "passage_order",
     "passage_match",
     "passage_text",
+    "passage_folder",
   ],
   // Conversations also carries the search hit whose turns are open (`?ref=`).
   sessions: ["thread", "ref", ...HANDOFF_QUERY_KEYS],
@@ -349,10 +362,13 @@ export const SWITCH_CLEARS = [
   // A search hit's turns on Conversations.
   "ref",
   "doc",
+  "mark",
   "task",
   "key",
   "report",
   "correction",
+  // The report a list of corrections is filtered to.
+  "for_report",
   "run",
   "suite",
   "agent",
@@ -613,7 +629,8 @@ export interface AppState {
   /** Navigate to Memories filtered by tag. */
   searchByTag: (tag: string) => void;
   setMemoryTagFilter: (tag: string | null) => void;
-  openDocument: (sourceUri: string) => void;
+  /** Open a document in the Library, at the callout of its open mark `mark` when given. */
+  openDocument: (sourceUri: string, mark?: string) => void;
   clearPendingDoc: () => void;
   /** The Library shows a place other than the header's namespace (a collection, or one it
    *  is confirming), or shows nothing of a namespace that holds no documents: the header's
@@ -828,8 +845,8 @@ export const useStore = create<AppState>((set, get) => ({
     set({ memoryTagFilter: tag });
   },
   setMemoryTagFilter: (tag) => set({ memoryTagFilter: tag }),
-  openDocument: (sourceUri) => {
-    get().navigate("knowledge", { query: { doc: sourceUri } });
+  openDocument: (sourceUri, mark) => {
+    get().navigate("knowledge", { query: { doc: sourceUri, ...(mark ? { mark } : {}) } });
     set({ pendingDocSourceUri: sourceUri });
   },
   clearPendingDoc: () => set({ pendingDocSourceUri: null }),

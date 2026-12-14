@@ -53,11 +53,11 @@ from server.knowledge.api.models_covering import (
     KnowledgeCoveringOutput,
     RepositoryDocumentsOut,
 )
-from server.knowledge.app import check_state, code_readers, marks_read
+from server.knowledge.app import check_state, code_readers, hidden_reads, marks_read
 from server.knowledge.app.hit_documents import page_rows
 from server.knowledge.app.marks_read import Key, ServedDocumentMarks
 from server.knowledge.app.readable import readable_namespaces
-from server.knowledge.domain import mark_notes, source_fields
+from server.knowledge.domain import hidden_text, mark_notes, source_fields
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.anchor_check import CheckState
 from server.knowledge.domain.anchor_grammar import AnchorKind, Channel
@@ -109,6 +109,7 @@ from server.observability import degradations
 from server.operations.base import Role
 
 _OP = "knowledge.covering"
+_HOOK_OP = "memory.for_file"  # the op `hook_documents` answers for
 
 
 @dataclass(frozen=True)
@@ -592,22 +593,9 @@ async def covering_rows(
 def _checked_out(answer: CoveringAnswer, ref: str) -> CheckStateOut:
     repo, state = answer.repo, answer.checked
     if repo is None or state is None:
-        unknown = CheckView(
-            repo_label=ref,
-            state="not_checked",
-            reason="unknown",
-            checked_commit="",
-            lag_s=0,
-            error="",
-            documents_off=False,
-            anchored=False,
-            repo_id="",
-            readable=False,
-        )
-        return marks_read.check_out(unknown)
-    view = marks_read.check_view(state, repo.code_namespace, readable=True)
+        return marks_read.check_out(marks_read.unknown_check(ref))
     return marks_read.check_out(
-        view, name=repo.name, code_namespace=repo.code_namespace, indexed_head=state.indexed_head
+        marks_read.check_view(state, repo.code_namespace, readable=True, name=repo.name)
     )
 
 
@@ -693,13 +681,20 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
 
 
 async def _section_text(org: str, v: CoveringRowView) -> str:
-    """The row's section text as the hook prints it; '' when the document changed between
-    the reads (its hash no longer the row's), so the pointer prints instead."""
+    """The row's section text as the hook prints it, without the passages its original
+    hid and with each hidden slide or sheet it holds led by its label; '' when the
+    document changed between the reads (its hash no longer the row's) or its hidden spans
+    do not verify over the section, so the pointer prints instead. The passages leave
+    after the check: the section's hash covers the stored text, theirs included."""
+    # served: hidden_text.served_slice
     start, end = v.body_span
-    body = await documents.section_slice(org, v.out.namespace, v.out.source_uri, start, end)
-    if body is None or body_sha256(body) != v.out.section_sha256:
+    got = await documents.section_slice(org, v.out.namespace, v.out.source_uri, start, end)
+    if got is None or body_sha256(got.body) != v.out.section_sha256:
         return ""
-    return escape_invisible(hook_text(body))
+    s = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
+    # A stale slice may hold a passage: a record an older build parsed with the passages
+    # in can open a section inside one.
+    return "" if s.stale else escape_invisible(hook_text(hidden_text.labelled(s)))
 
 
 def _local_path(v: CoveringRowView, repo: Repository) -> str:

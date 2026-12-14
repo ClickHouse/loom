@@ -17,6 +17,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from server.code.app.repo_scope import Repository
 from server.knowledge.app import marks_read
 from server.knowledge.app.marks_read import (
     AnchorView,
@@ -25,8 +26,9 @@ from server.knowledge.app.marks_read import (
     SectionIndex,
     ServedDocumentMarks,
 )
-from server.knowledge.domain import mark_notes, marks, sections
+from server.knowledge.domain import hidden_text, mark_notes, marks, sections
 from server.knowledge.domain.anchor_check import CheckState
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store.document_marks import OpenRead
@@ -283,6 +285,29 @@ def test_section_lines_start_a_setext_heading_at_its_title() -> None:
     assert [lines[s.key] for s in keyed] == [5, 10]
 
 
+def test_section_lines_count_the_text_served_without_hidden_passages() -> None:
+    """Fails when a heading after a hidden passage is numbered in the stored text, not in
+    the text `knowledge.get` serves. The first passage's cut takes the separator after
+    it and ends at the heading; the second's takes the one before it."""
+    r = hidden_text.join_parts(
+        [
+            Part("Hidden lead.", "vanish"),
+            Part("# A"),
+            Part("A."),
+            Part("Hidden.", "low_contrast"),
+            Part("# B"),
+            Part("B."),
+        ]
+    )
+    served = hidden_text.served(r.content, hidden_text.spans_json(r.spans, checked=True))
+    shape = hidden_text.blank_ranges(r.content, [(s.start, s.end) for s in r.spans])
+    keyed = sections.keyed(URI, r.content, [], shape=shape)
+    assert [end for _, end in served.cuts] == [r.content.index("# A"), r.spans[1].end]
+    lines = marks_read.section_lines(r.content, _index(secs=tuple(keyed)), hidden=served.cuts)
+    served_lines = served.text.split("\n")
+    assert [served_lines[lines[s.key] - 1] for s in keyed if s.path] == ["# A", "# B"]
+
+
 def test_section_lines_empty_when_record_not_current() -> None:
     doc = _page(index=_index(sha="older"))
     assert marks_read.section_lines(TEXT, doc.trusted(LIVE, 3)) == {}
@@ -454,7 +479,8 @@ async def test_two_dependent_rounds(monkeypatch: Any) -> None:
         "scope_ref": "",
         "sections": sections.to_record(record),
     }
-    monkeypatch.setattr(marks_read, "repo_display_names", lambda _org: {"r1": "widgets"})
+    widgets = Repository("r1", "acme/widgets", "widgets")
+    monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: {"r1": widgets})
     monkeypatch.setattr(
         marks_read.document_marks, "open_reads", step("marks", {KEY: [_read(_mark())]})
     )
@@ -504,8 +530,11 @@ async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
     async def section_index(*_a: Any) -> Any:
         return {KEY: row}
 
-    names = {"r1": "widgets", "r2": "payments"}
-    monkeypatch.setattr(marks_read, "repo_display_names", lambda _org: names)
+    known = {
+        "r1": Repository("r1", "acme/widgets", "widgets"),
+        "r2": Repository("r2", "acme/payments", "payments"),
+    }
+    monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: known)
     monkeypatch.setattr(marks_read.document_marks, "open_reads", open_reads)
     monkeypatch.setattr(marks_read.document_parses, "section_index", section_index)
     monkeypatch.setattr(marks_read.document_anchors, "_default_client", no_statement)
@@ -526,7 +555,7 @@ async def test_an_empty_page_reads_nothing(monkeypatch: Any) -> None:
     def no_read(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("an empty page read something")
 
-    monkeypatch.setattr(marks_read, "repo_display_names", lambda _org: {})
+    monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: {})
     monkeypatch.setattr(marks_read.document_marks, "open_reads", no_read)
     page = await marks_read.marks_for("acme", [])
     assert page.docs == {} and marks_read.served(page) == {}
@@ -641,7 +670,8 @@ async def test_history_reads_the_episodes_beside_the_open_marks(monkeypatch: Any
         "scope_ref": "",
         "sections": sections.to_record(SECTIONS),
     }
-    monkeypatch.setattr(marks_read, "repo_display_names", lambda _org: {"r1": "widgets"})
+    widgets = Repository("r1", "acme/widgets", "widgets")
+    monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: {"r1": widgets})
     monkeypatch.setattr(marks_read.document_marks, "open_reads", step("marks", {}))
     monkeypatch.setattr(
         marks_read.document_marks, "history_reads", step("history", [_read(_mark())])

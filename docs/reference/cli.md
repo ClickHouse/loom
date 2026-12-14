@@ -480,6 +480,10 @@ python scripts/codegen/docs_reference.py
 | `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
 | `loom definitions` | List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`). |  |
 | `loom learnings` | List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`). |  |
+| `loom stewardship` | List who answers for a namespace's shared memories and documents, read one with its reviews, assign a steward, and record a review by the hash of the content read (`loom stewardship --help`). |  |
+| `loom tasks` | List the tasks of an inbox or the ones you posted, read one with a weekly reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`). |  |
+| `loom git-hook` | Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`). |  |
+| `loom runs` | List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served). |  |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: cli -->

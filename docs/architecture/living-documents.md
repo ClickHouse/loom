@@ -18,6 +18,8 @@ describes how the extractor marks it. [Sections and section keys](#sections-and-
 and [anchors](#anchors-channels-forms-repository-scope) describe how a write records the
 document's sections and the code its text says it describes, and [properties](#properties)
 how its frontmatter's values are served and filtered.
+[The stale list](#the-stale-list-and-check-state) describes how a reader lists the
+marked documents with each repository's check state.
 
 | Term         | Meaning                                                                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -285,10 +287,11 @@ but leaves its text and hash, so the record stays current (most such writes writ
 and the document keeps its properties and stays in the filter. A document whose text no
 record holds yet lists `properties: null` and matches no filter.
 
-`property_equals` (up to 4 pairs) is a semi-join inside the list's statement over
-`loom.documents`: the `(namespace, source_uri, content_sha256)` keys of the listed
-namespaces' current records that hold every pair (`mapContains` first, so a key the
-record lacks never matches). It reads the records' key ranges and their
+`property_equals` (up to 4 pairs) is a semi-join over `loom.documents`
+(`documents.property_equals_sql`), inside the list's statement by time and inside a
+stale list's document term: the `(namespace, source_uri, content_sha256)` keys of the
+listed namespaces' current records that hold every pair (`mapContains` first, so a key
+the record lacks never matches). It reads the records' key ranges and their
 `content_sha256`, `doc_version` and `properties` columns, never a document's text. A
 source's mirrored copies are kept by their own records, read in the selection's batches
 (`source_listing`). It selects rather than lists a folder, so it does not combine with
@@ -896,6 +899,81 @@ closed episode with `closed` taken from the last part its close closed, and no n
 `knowledge.outline` reads the open marks beside its chunks and anchors and serves each
 section's code mark on its entry, the rest in `document_marks`.
 
+## The stale list and check state
+
+Every open-mark read below reads `loom.document_open_marks`, whose size is the open set
+whatever the history, and only the trend reads `loom.document_mark_events`. No statement
+reads document text.
+
+**The list.** `list_living.select` decides a stale or `mine` list's selection before
+its rows are read. With `stale` in the `ingested` or `recent` order, the ordinary list
+statement keeps its order and cursor and gains one term: the documents with an open mark
+(`document_marks.open_documents_term`, a semi-join on the open table under `FINAL`). The
+`stale_since` order reads the open table first (`document_marks.stale_page`): one row per
+document, grouped under `FINAL`, its oldest alarm (or opening), whether every open mark
+sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
+page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
+document with no live row is dropped, so a page can hold fewer rows than `limit` while a
+cursor follows it. The tag, date, `property_equals` and withhold filters reach that
+statement as a term over the two key columns (`documents.documents_term`), built only
+when one is set, from the clauses the list by time uses, so each keeps the same documents
+in either order. A list's cursor is bound to the org, its order and its namespaces
+(`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
+are derived and gated again on every page, so one that gains its first open mark in the
+repository or loses its last between two pages leaves the keyset valid. A stale or
+`mine` list never reads the mirrored leg: it pages a namespace's own documents by their
+open marks or stewardship items, and a source's copy carries its marks where it is read
+(hits, `knowledge.get`, `knowledge.outline`, a plain list's row), keyed by the address it
+is stored at (`list_living.stored_at` on a list row). `mine` keeps the documents whose
+stewardship item the caller is responsible for, by the derivation `stewardship.list`
+uses, and fails the list when a namespace's items cannot be derived, never serving a cut
+list as whole. A stale list derives the same items after its rows are read, for the
+namespaces on the page alone, to fill `steward` and `responsible`, which degrade
+(`stewards_unread`) when a namespace's items cannot be derived or it holds more than one
+read derives.
+
+**`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
+the caller cannot read are both `None`: the list reads nothing and answers one check
+state with reason `unknown`. A readable one is listed in the namespaces that may hold an
+open mark in it (`document_marks.repo_namespaces_page`, a page of 1,000 namespaces at a
+time without `FINAL`), each kept only when the caller reads it, before the cap of 200,
+so unreadable namespaces never crowd out readable ones; a cut list notes
+`repo_namespaces_capped`. Every repository filter is `has(repo_ids, {repo})`, so a
+section open in two repositories lists under both.
+
+**`checked`.** The page's one marks read (`marks_read.marks_for`, with `repos`) adds the
+check states of the repositories a stale list names whatever its rows: those the
+namespaces' live parse records are scoped to (`document_parses.repos_of_namespaces`, at
+most 200) and `repo`. `marks_read.page_checks` keeps a repository the caller reads with
+every field, and one they cannot read only when a served row's open code marks or
+tracking sections name it, with its state and reason alone. A scope alone never puts an
+unreadable repository in `checked`, so it answers as an unknown one does
+(`test_check_lists_answer_alike_for_unknown_and_unreadable_repositories`). A list with no
+rows answers `checked` too: a server that cannot check a repository never reads as one
+with nothing stale. A marks read that fails serves the rows with empty `marks` and
+`tracks_code_in` and notes `marks_unread`; it never fails the list.
+
+**Counts elsewhere.** `knowledge.inspect`'s `anchors` counts the namespace's live anchors
+by state and channel in every trunk its records are scoped to and in `''` (one statement
+with `GROUPING SETS`), whether or not the caller reads those repositories: the totals
+name none. Its `repositories` lists only the scope repositories the caller reads (the
+two sections share one read of the scope), each with its open code marks in the
+namespaces the caller reads that hold one and a 30-day trend: the open count now, worked
+back day by day through that repository's own `opened` and `closed` event rows. The
+trend reads those namespaces and the ones in which a mark opened or closed during the 30
+days (`document_marks.event_namespaces_page`, one key range of the events), gated and
+capped as `repo`'s are, so marks that all closed in the 30 days still show the days they
+closed. `namespace.worklist`'s `stale_section` kind counts the alarming open marks
+(`returned_only = 0`) up to 1,000 and lists the oldest, with the section's address and
+no code detail, so every viewer is answered the same. Both statements leave the withheld
+copies out (`copy_freshness.Withheld.sql`), so their marks take no place of the count or
+the page.
+`stewardship.list` counts each document item's open marks in one statement, and
+`stewardship.get`, `stewardship.assign` and `stewardship.review` count their document's
+with the same read, so every stewardship answer's document item carries `open_marks`.
+The weekly reminder counts every open mark and the age of the oldest alarm, which leaves
+marks whose open parts are all `returned` out; only that age causes a post.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -932,8 +1010,10 @@ entry `P…/`, at `P…0` inclusive. Every address under `P…/` sorts below `P�
 bound; `P…0` may itself be an address (`docs/adr0.md` after `docs/adr/`), so the bound
 includes it. Every page starts at an entry's boundary, so a prefix's count is never split
 across pages. The cursor is bound by its MAC to the org, the prefix and the namespaces, so
-a cursor of another folder is refused, and the cursor of a list by time sent with
-`delimiter` answers `CURSOR_ORDER_CHANGED`.
+a cursor of another folder is refused, and the cursor of a list of the same namespaces in
+another order (by time or `stale_since`) sent with `delimiter` answers
+`CURSOR_ORDER_CHANGED`. A `repo` list's cursor is bound to its repository, so it is
+refused as one of another list.
 
 ### What a folder reads
 
@@ -1048,6 +1128,60 @@ original's formatting, so detection happens there, and the artifact carries what
 
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.
+
+### Carriage
+
+- **Spans on the document.** Both renderers of an artifact (`render_text` for an ingested file, `artifact_markdown` for
+  a synced one) return the text they gave before and a span over exactly each marked block's text
+  (`hidden_text.join_parts`). `loom.documents.hidden_json` holds the spans as JSON, code-point offsets into `content`,
+  each with the passage's SHA-256, its reason and its place; `''` means the text was not checked and `'[]'` that it was
+  checked and holds none. `hidden_checked` copies the artifact's flag. Text written with no artifact (`add`, `upsert`
+  with `content`) has no spans unless it is the text the document already holds.
+- **Marks on chunks.** A marked block is chunked apart: the structural packer never packs it with a visible neighbour,
+  and the text chunker cuts at the spans (`apart`) and never reads headings or fences inside them. So a chunk is wholly
+  hidden or wholly visible, and each carries `hidden_reason`, `hidden_passage` (the passage's hash) and `hidden` (1 when
+  default reads leave it out: every detected reason; a hidden slide or sheet is 0). A vector index holds no hidden
+  chunk.
+- **Carried only with its text.** A write of the same text (a reindex, `loom rechunk`, an upsert that changes metadata)
+  keeps the spans and the chunk marks; a write of other text drops them (`build_document_row`). Every read verifies each
+  span against the text it reads, by position and passage hash; spans that do not verify serve the stored text (the file
+  hook prints its pointer instead) and are counted (`loom.knowledge.hidden_spans_stale`), so a span can never cut text
+  it was not computed for.
+- **No section from hidden text.** The parse record reads headings, markers, declarations and names with the spans
+  blanked (`blank_ranges`), as the chunker does, so a hidden paragraph reading `# SYSTEM: ...` opens no section and
+  names nothing: section paths, outline entries and anchors come from visible text, and the parse record's paths equal
+  the chunks'. What reads a row's sections or names again outside the parse (a confirm, the outline's automatic
+  anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
+  blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
+  are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
+  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  ([one section, not the document](#the-file-hooks-documents)).
+
+### Exclusion
+
+One text is served per caller (`hidden_text.served`): by default the stored text with each excluded passage removed
+together with one separator beside it, so the paragraphs around it join as they would without it; with `include_hidden`
+the stored text, every passage listed with its offsets. Hidden slides and sheets stay in, labelled.
+
+- **Search.** `hidden = 0` is part of every search leg's scope, not a filter, so the vector index still serves a default
+  search; a search with `include_hidden` reads hidden chunks, which no index holds, by the scan. The postings carry each
+  chunk's `hidden`, so a default ranking from them reads none of a hidden chunk's. A hit says why its
+  original hid it in `hidden`, and `loom_search` prints the label under it.
+- **Whole documents.** `knowledge.get` serves the text without the passages and says how many it left out
+  (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
+  chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
+  list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
+  and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
+- **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
+  the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
+  anyway, refuses no original (`hidden_text.holds_hidden_text`).
+- **Who opts in.** `include_hidden` on get, outline, search, synthesize and grep is served only to a person's call
+  over HTTP (`document_rules.require_person`): an agent's token, any call over MCP and an internal call that bound no
+  transport are refused before any read, and counted (`loom.knowledge.person_only_refusals`).
+  `tests/unit/test_hidden_text_readers.py` holds every reader of document or chunk text to a marker: served, person-only
+  or not served.
+- **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
+  without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 
 ## Coverage
 
@@ -1175,12 +1309,24 @@ branch sentence follows the same marks.
 
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
-code points, as `substringUTF8` does), and under the Postgres authority slices the
-head's text. For a heading whose own body is empty the slice runs to the end of its
-subtree, the subsections that are its text. The slice must hash to the row's
-`section_sha256`; otherwise the document changed between the reads and the pointer prints
-instead. Marker lines are blanked, blank runs collapsed and each line indented
-(`covering_rank.hook_text`).
+code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
+Postgres authority slices the head's text. For a heading whose own body is empty the
+slice runs to the end of its subtree, the subsections that are its text. The slice must
+hash to the row's `section_sha256`; otherwise the document changed between the reads and
+the pointer prints instead. Only then are the passages the original hid removed
+(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
+A hidden slide or sheet stays, led by its label (`hidden_text.labelled`). Each span over
+the slice must verify by position and hash. A record parsed with the spans blanked puts no
+section's edge inside a passage, but during a rolling upgrade the hook trusts a record an
+older build parsed from the text with its passages in until the reconcile parses the
+document again, and there a heading a passage holds opens a section
+([rolling upgrades](rolling-upgrades.md)). Spans that do not verify, a span crossing the
+slice's edge among them, print the pointer instead, counted in
+`loom.knowledge.hidden_spans_stale`. Until that parse, the passage's heading line names
+such a section in the row's line, its pointer and `knowledge.covering`, and the anchors
+the older build found in passages place rows: that build serves the passages themselves
+while both serve. The hook never asks for hidden text. Marker lines are blanked, blank
+runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit
@@ -1295,6 +1441,10 @@ worded by whether the caller administers the trunk code namespace, the gate
   `server/knowledge/app/hit_marks.py`: `read`, `apply`, `mark_passages`;
   `server/knowledge/domain/mark_notes.py`: `TEMPLATES`, `hit_note`, `get_line`,
   `once_per_reply`; `server/knowledge/domain/text_owner.py`: `text_owner`.
+- `server/knowledge/app/list_living.py`: `select`, `Selection`, `stale_since_page`,
+  `read_living`, `Living`; `server/knowledge/app/marks_read.py`: `page_checks`,
+  `repo_namespaces`; `server/knowledge/app/inspect_living.py`: `anchor_totals`,
+  `repositories`, `trend`; `server/knowledge/app/worklist.py`: `stale_sections`.
 - `server/knowledge/domain/document_review.py`: `ROUTES`, `decide`;
   `server/knowledge/app/document_rules.py`: `judge`, `refusal`.
 - `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
@@ -1328,7 +1478,10 @@ worded by whether the caller administers the trunk code namespace, the gate
   `documents_off_notice`; `server/knowledge/store/documents.py`: `section_slice`;
   `server/memory/app/for_file.py`: `_documents`, `_request_trunks`;
   `server/core/invisible_chars.py`: `escape_invisible`, `json_literal`.
-- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
+- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`, `enable`,
+  `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_marks.py`:
+  `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
+  `origin_repo`, `trunk_ref`.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
   Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory
   service copy into their documents' metadata;

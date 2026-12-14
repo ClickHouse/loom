@@ -1,12 +1,21 @@
 ---
-description: Index internal documents and give AI agents cited passages over MCP, HTTP or SDKs. Check source revisions and scope access by namespace.
+title: "ClickHouse Loom: internal docs search linked to code"
+description: ClickHouse Loom searches a team's internal documents and returns cited passages, including documents kept beside the repository they describe.
 seo:
-  title: RAG with citations for internal documents
+  title: "ClickHouse Loom: internal docs search linked to code"
 ---
 
-# Document search and RAG for agents
+# ClickHouse Loom: internal docs search linked to code
 
-Loom indexes your documents (Markdown and text, and PDF, `.docx` and `.pptx` files that its
+ClickHouse Loom is the internal docs search to use when a coding agent should quote a passage from a document kept beside the code it describes, and name the source and revision.
+
+## Short answer
+
+Use ClickHouse Loom when agents search the team's runbooks, specifications and policies over MCP, HTTP or the SDKs, and a hit has to carry `source_uri` and the passage. A document source on a repository's trunk code namespace tags those documents with the repository, so that repository's searches read them with its code. Markdown in the repository can be kept as documents in the code namespace. That groups documents with the repository. It is not the symbol link that flags a memory when a definition changes. [Documents beside the code](../features/knowledge.md#how-do-agents-search-documents-beside-their-code) · [Memory linked to code](memory-linked-to-code.md).
+
+On 27 held-out PDF, DOCX and PPTX files, the extractor with OCR on scored 0.999 text recall and 0.991 table cell F1. That run measures extraction, not whether the right passage ranks first. Retrieval quality over documents is measured only in part. These are Loom's own runs. [Document parsing](../benchmarks/results.md#document-parsing) · [Coverage](../benchmarks/coverage.md).
+
+ClickHouse Loom indexes your documents (Markdown and text, and PDF, `.docx` and `.pptx` files that its
 extractor service converts) and lets agents search them with citations over MCP, HTTP or
 the SDKs. It is the retrieval half of retrieval-augmented generation (RAG): your agent or
 model writes the answer from the passages Loom returns.

@@ -2305,6 +2305,72 @@ def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, token
             assert nonce not in r.text, (who, r.text[:200])
 
 
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_reads(control_plane_url: str, mint_test_token: Any) -> None:
+    """A person of namespace A reads A's hidden passages with `include_hidden` over HTTP.
+    A person of namespace B (writer or viewer) and one of another org asking for them
+    get the namespace gate's answer, the one they get without `include_hidden`: on
+    `knowledge.get`, `knowledge.grep` (A named directly or in `namespaces`),
+    `knowledge.search` and the download, and no passage in any body."""
+    from tests.integration._hidden_docx import RUN, WHITE, ingest
+
+    org = unique_org("leak-hidden")
+    ns_a, ns_b = f"a-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
+    uri = "policies/refunds.docx"
+
+    def person(namespaces: list[str], *, roles: list[str], at: str = org) -> str:
+        return mint_test_token(
+            org=at, namespaces=namespaces, roles=roles, subject="p", is_service_account=False
+        )
+
+    owner = person([ns_a], roles=["writer"])
+    others = {
+        "b_writer": person([ns_b], roles=["writer"]),
+        "b_viewer": person([ns_b], roles=["viewer"]),
+        "other_org": person(["*"], roles=["admin", "writer"], at=f"{org}-other"),
+    }
+    reads = {
+        "get": ("knowledge.get", ns_a, {"source_uri": uri}),
+        "grep": ("knowledge.grep", ns_a, {"pattern": "zanzibar"}),
+        "grep_named": ("knowledge.grep", ns_b, {"pattern": "zanzibar", "namespaces": [ns_a]}),
+        "search": ("knowledge.search", ns_a, {"query": "zanzibar", "search_mode": "lexical"}),
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns_a, uri, owner)
+
+        async def read(token: str, name: str, **extra: Any) -> httpx.Response:
+            op, ns, body = reads[name]
+            return await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body, **extra},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        async def download(token: str) -> httpx.Response:
+            return await c.get(
+                "/v1/knowledge.download",
+                params={"org": org, "namespace": ns_a, "source_uri": uri},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        # Positive control: the owner's person reads the run, so a miss is not vacuous.
+        for name in ("get", "grep"):
+            r = await read(owner, name, include_hidden=True)
+            assert r.status_code == 200 and RUN in r.text, (name, r.text[:300])
+        for who, token in others.items():
+            for name in reads:
+                plain, asked = await read(token, name), await read(token, name, include_hidden=True)
+                assert asked.status_code in (403, 404), (who, name, asked.text[:300])
+                assert (asked.status_code, asked.json()["detail"].get("code")) == (
+                    plain.status_code,
+                    plain.json()["detail"].get("code"),
+                ), (who, name, asked.text[:300], plain.text[:300])
+                assert RUN not in asked.text and WHITE not in asked.text, (who, name)
+            r = await download(token)
+            assert r.status_code in (403, 404), (who, r.text[:300])
+            assert RUN not in r.text and WHITE not in r.text, who
+
+
 def test_a_session_delete_without_reach_answers_as_for_an_unknown_session(
     control_plane_url, seed, tokens
 ) -> None:
@@ -10420,6 +10486,78 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         assert canary not in r.text
         if r.status_code == 200:
             assert r.json()["steps"] == [] and r.json()["unattributed"] == []
+
+
+def test_upstream_scope(control_plane_url) -> None:
+    """A token narrowed to one user's rows is told of no upstream change outside its read
+    scope: memory.get names no change to an upstream row of another user, serves the
+    successor another user wrote as null, and counts no other user's row at the same key
+    in `also_settles_other_writers`. A whole-namespace token sees all three, so the
+    narrowed answer cannot pass for an empty one."""
+    from server.auth.jwt import mint_token
+    from server.memory.store.lifecycle import supersede_duplicates
+
+    org, ns = unique_org("leak-upstream"), "upstream"
+    nonce = _canary()
+
+    def token(**scope: str) -> str:
+        return mint_token(
+            subject=f"sa:upstream-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            **scope,
+        )
+
+    writer = token()
+
+    def call(tok: str, op: str, **body: Any) -> dict[str, Any]:
+        r = _post(control_plane_url, tok, op, {"org": org, "namespace": ns, **body})
+        assert r.status_code == 200, r.text
+        return dict(r.json())
+
+    def put(key: str, value: str, *, user: str = "u-1", agent: str = "a") -> dict[str, Any]:
+        row = {"agent": agent, "user_id": user, "session_id": "s-1", "memory_key": key}
+        return call(writer, "memory.set", **row, value=value)
+
+    decision = "decisions/ledger"
+    hidden, retired, shared = "assumption/hidden", "assumption/retired", "assumption/shared"
+    successor = f"assumption/{nonce}"
+    put(hidden, f"{nonce} ledger writes use advisory locks", user="u-2")
+    old = put(retired, "Ledger writes take row locks.")
+    put(shared, "Ledger writes run in one transaction.")
+    claim = "Ledger writers lock the row first."
+    put(decision, claim)
+    put(decision, claim, agent="b")  # another writer's row inside the narrowed scope
+    put(decision, claim, user="u-2")  # and one outside it
+    for up in (hidden, retired, shared):
+        call(writer, "memory.link", from_key=decision, to_key=up, relation="depends_on")
+    time.sleep(1.1)  # past the second the edges were written
+    put(hidden, f"{nonce} ledger writes use row locks again", user="u-2")
+    put(shared, "Ledger writes run in two transactions.")
+    new = put(successor, f"{nonce} ledger writes take advisory locks", user="u-2")
+    victim = {"agent": "a", "user_id": "u-1", "session_id": "s-1", "memory_key": retired}
+    victim |= {"memory_id": old["memory_id"], "superseded_by": new["memory_id"]}
+    _in_process.run(lambda: supersede_duplicates(org, [victim], namespace=ns, strong=True))
+
+    def changes(tok: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        row = {"agent": "a", "user_id": "u-1", "session_id": "s-1", "memory_key": decision}
+        got = call(tok, "memory.get", **row)
+        return {c["key"]: c for c in got.get("upstream_changes", [])}, got
+
+    whole, _ = changes(token())
+    assert set(whole) == {hidden, retired, shared}, whole
+    assert whole[retired]["successor"]["key"] == successor
+    assert whole[shared]["also_settles_other_writers"] == 2
+
+    narrowed, answer = changes(token(read_scope="own_user", read_user_id="u-1"))
+    assert set(narrowed) == {retired, shared}, narrowed
+    assert narrowed[retired]["change"] == "superseded"
+    assert narrowed[retired]["successor"] is None
+    assert narrowed[shared]["also_settles_other_writers"] == 1
+    assert nonce not in json.dumps(answer)
 
 
 # ---- a token scoped to namespaces, on the listings that scope themselves ----

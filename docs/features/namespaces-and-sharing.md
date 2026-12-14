@@ -919,7 +919,9 @@ The `review` kind is the items under
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
-([below](#memories-contradicted-by-users-in-the-worklist)), the `report`
+([below](#memories-contradicted-by-users-in-the-worklist)), the `stale_section` kind the
+document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
+the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -928,8 +930,8 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts, then corrections, so
+changed evidence, stale document sections, reports, stale verifications, reviews,
+proposals, drafted answers, skill drafts, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -1139,6 +1141,23 @@ A fact leaves the kind when a writer reads the document and saves the fact's tex
 (`settle_op: memory.update_by_id`, `settle_role: writer`), changed or not: the save
 stands behind the text as it is. A deleted fact is not listed.
 
+#### Stale document sections in the worklist
+
+The `stale_section` kind lists the namespace's document sections with an open mark that
+alarms: code the section is anchored to changed, moved or went, or a document it was
+built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
+whose open parts are all back to the text the section was written against is not listed.
+Every viewer is answered the same, the oldest mark first. Each one is an entry: its
+`target_key` is the document's address, `ref` the mark's id, `state` the mark's worst
+state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
+`knowledge.get`'s `stale_sections` names it (at most 120 characters), or
+`(whole document)`, and `waiting_since` when the mark first alarmed. An entry
+names no commit, author, path or name of the code; `knowledge.get` serves those to a
+caller who reads the repository. A copy of a source that is withheld is neither listed
+nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
+by fixing the text where it is owned, or by confirming the mark with
+`knowledge.update_metadata` after reading the change.
+
 #### Reports in the worklist
 
 The `report` kind lists the namespace's
@@ -1284,6 +1303,7 @@ loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
 loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # the disputed names
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
+loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
@@ -1716,6 +1736,15 @@ the ladder below counts them, as rows the ledger records under the agent.
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
+
+`planes` lists every plane the mentor knows: its name, the agent's calls to it in the window,
+whether the namespace has it (`available`; `null` when the mentor could not tell: a fact it could
+not read, and always for `tasks`, since the profile reads no inbox and
+[`inbox.list`](../reference/operations/inbox.md#inboxlist) answers that) and one line on when to
+use it. The mentor has a rule for a plane with `mentored: true`. The others (`skills`, `tasks`,
+`conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
+unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
+them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server

@@ -7,6 +7,9 @@ call names before it stores the namespace (`rules_change`), then sets those that
 under the namespace's rules lease and records who switched automatic anchors; the anchor
 worker's reconcile leg then brings the namespace's documents to the new rules, closing
 the marks of anchors the switch turned off in that setter's name.
+
+The acts only a person may take (reading hidden text with `include_hidden`) pass one
+test, `require_person`: the acting actor is a person and the call came over HTTP.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from server.code.app.repo_scope import repositories_by_id
 from server.code.domain.index.remote import written_ref
@@ -22,7 +25,12 @@ from server.code.domain.index.repos import RegistryUnread
 from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import DocumentLockedError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    DocumentLockedError,
+    OverloadedError,
+    ValidationError,
+)
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
 from server.knowledge.domain import document_review, mark_notes
@@ -31,9 +39,16 @@ from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_rules
 from server.knowledge.store.document_rules import RULES_LEASE, RulesRow
 from server.knowledge.store.documents import DocumentRow
+from server.memory.app.provenance import acting_actor
+from server.memory.domain import review_policy
+from server.observability import invocation, metrics
 
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
+
+# The acts only a person may take, and the refusal each answers.
+PersonAct = Literal["include_hidden"]
+PersonRefusal = Literal["include_hidden_person_only"]
 
 
 @dataclass(frozen=True)
@@ -261,3 +276,24 @@ def judge(
     refused = refusal(route_name, org=org, uri=uri, actor=actor, prior=prior, write_tags=write_tags)
     if refused is not None:
         raise refused
+
+
+def review_actor() -> str:
+    """The actor every person or agent test reads: who acts for the call
+    (`provenance.acting_actor`), the single user's person or agent included."""
+    return acting_actor()
+
+
+def require_person(act: PersonAct, *, reason: PersonRefusal) -> None:
+    """403 AUTH_INSUFFICIENT with `reason` unless a person takes `act` over HTTP: an agent
+    actor (`review_policy.is_person` false) and any call not served over HTTP (MCP, or an
+    internal call that bound no transport) are refused, whatever the token. Runs before
+    any read the act makes; counted in `loom.knowledge.person_only_refusals`."""
+    if not review_policy.is_person(review_actor()):
+        why = "agent"
+    elif invocation.call_transport() != "http":
+        why = "mcp"
+    else:
+        return
+    metrics.record_person_only_refusal(act=act, why=why)
+    raise AuthInsufficientError(mark_notes.refusal_text(reason, act=act), reason=reason)

@@ -1,14 +1,21 @@
 """knowledge.list / get / outline: reads of a namespace's documents (a list also reads
 several), `document_chunks`, a document's served chunks in order (knowledge.synthesize
 and `loom decisions extract` read through it), and `document_heads`, the stored hash of
-each live document (stewardship reads a document target's head through it)."""
+each live document (stewardship reads a document target's head through it).
+
+Every text these reads serve leaves out the passages the original file hid
+(`hidden_text.served` for a document's text, the `hidden` flag for its chunks), unless
+a person asks for them with `include_hidden` (`document_rules.require_person`)."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+from bisect import bisect_right
+from collections.abc import Mapping, Sequence
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -29,6 +36,7 @@ from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import (
+    HiddenPassageOut,
     KnowledgeGetInput,
     KnowledgeGetOutput,
     KnowledgeListInput,
@@ -42,18 +50,29 @@ from server.knowledge.api.models_knowledge import (
 from server.knowledge.app import (
     anchor_views,
     copy_freshness,
+    document_rules,
+    hidden_reads,
+    list_living,
     marks_read,
     pg_serving,
     source_publication,
 )
-from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.code_readers import readable_repo, repo_display_names
 from server.knowledge.app.document_rules import text_owner_of
+from server.knowledge.app.list_living import Living, Selection, StaleBound
 from server.knowledge.app.marks_read import PageMarks
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import doc_lines, list_filters, list_order, mark_notes, source_fields
+from server.knowledge.domain import (
+    doc_lines,
+    hidden_text,
+    list_filters,
+    list_order,
+    mark_notes,
+    source_fields,
+)
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -68,15 +87,29 @@ from server.observability import degradations
 from server.operations.read_projection import resolve as _resolve_projection
 
 if TYPE_CHECKING:
+    from server.knowledge.app.copy_freshness import Withheld
     from server.knowledge.store.documents import DocumentHead, DocumentListRow, DocumentRow
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings and the properties come with a list row whatever
-# `fields` names: a reader that asked for one by name would get a 422 from a replica still
-# on a build without it. A projected row carries no key for one that is None or a count of
-# 0; `properties` is `{}`, not None, for a document parsed with no property.
-_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings", "properties")
+# A link, a date, anchor warnings, the properties and the living fields come with a list
+# row whatever `fields` names: a reader that asked for one by name would get a 422 from a
+# replica still on a build without it. A projected row carries no key for one that is
+# None, a count of 0 or an empty list; `properties` is `{}`, not None, for a document
+# parsed with no property.
+_LIST_WHEN_SET = (
+    "source_link",
+    "source_modified_at",
+    "anchor_warnings",
+    "properties",
+    "text_owner",
+    "marks",
+    "tracks_code_in",
+    "steward",
+    "responsible",
+)
+# The orders of a list: a cursor reads back only in the one it was made in.
+_ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -135,28 +168,53 @@ class ListRequest:
     input: KnowledgeListInput
     namespaces: tuple[str, ...]
     cursor: Position | None
+    # The `repo` filter's repository; `repo_unknown` when `repo` names none the caller
+    # reads (the namespaces are then empty).
+    repo_id: str = ""
+    repo_unknown: bool = False
+    stale_after: StaleBound | None = None  # the stale_since order's cursor
 
 
 async def resolve_list(input: KnowledgeListInput) -> ListRequest:
     """Resolve authorized namespaces and the bound cursor before composing read plans."""
     date_range(input.since, input.until)  # refuses `until` earlier than `since`
+    list_living.refuse_unpaired(input)
     input = input.model_copy(deep=True)
-    namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
-    cursor = (
-        _list_position(input.cursor, input.org, namespaces, input.order) if input.cursor else None
-    )
-    return ListRequest(input, tuple(namespaces), cursor)
+    repo_id, namespaces = "", []
+    if input.repo:
+        ref = await readable_repo(input.org, input.repo)
+        if ref is None:
+            return ListRequest(input, (), None, repo_unknown=True)
+        repo_id = ref.repo_id
+        namespaces = await marks_read.repo_namespaces(input.org, repo_id, op="knowledge.list")
+    else:
+        namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
+    if not input.cursor:
+        return ListRequest(input, tuple(namespaces), None, repo_id)
+    if input.order == list_living.STALE_SINCE:
+        after = _stale_position(input.cursor, input.org, namespaces, repo_id)
+        return ListRequest(input, tuple(namespaces), None, repo_id, stale_after=after)
+    cursor = _list_position(input.cursor, input.org, namespaces, input.order, repo_id)
+    return ListRequest(input, tuple(namespaces), cursor, repo_id)
 
 
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
     parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
+    living: Living | None = None
+    stale_cursor: str | None = None  # the stale_since order's cursor past the page
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request, self.parsed)
+        return _list_output(
+            self.selected(ordinary, mirrored),
+            self.request,
+            self.parsed,
+            self.living,
+            self.stale_cursor,
+        )
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -255,14 +313,20 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    plan = await source_access.prepare(request.input.org, list(request.namespaces))
+    if input.stale or input.mine:  # lists the namespaces' own documents: no mirrored leg
+        return await run_checked_list(request, ReadPlan(input.org))
+    plan = await source_access.prepare(input.org, list(request.namespaces))
     return await run_checked_list(request, plan)
 
 
-async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
+async def run_checked_list(
+    request: ListRequest, plan: ReadPlan, *, living: bool = True
+) -> CheckedList:
+    """The checked list `request` asks for under `plan`. `living` False reads none of the
+    rows' living fields (where the text is changed, marks, stewards, `checked`): for an
+    in-process caller that serves none of them."""
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_listing
-    from server.knowledge.store import documents as documents_repo
 
     input = request.input
     if input.org != plan.org:
@@ -270,22 +334,12 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
     # Whatever the mirror plan does: the copies of an assigned source nobody verified
     # within the bound are left out of the namespaces' own documents.
     withheld = await copy_freshness.withheld(input.org, request.namespaces)
+    selection = await list_living.select(
+        input, request.namespaces, repo_id=request.repo_id, unknown=request.repo_unknown
+    )
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
-            ordinary = await documents_repo.list_with_chunk_counts(
-                input.org,
-                list(request.namespaces),
-                include_superseded=input.include_superseded,
-                tag_filter=list_tag_filter(input.tags, every=input.tags_every),
-                tags_none=input.tags_none,
-                dated=date_range(input.since, input.until),
-                uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
-                order=input.order,
-                cursor=request.cursor,
-                limit=input.limit + 1,
-                exclude=withheld.sql,
-                property_equals=input.property_equals,
-            )
+            ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
             parsed = await list_parses(input.org, ordinary)
         proofs = None
         mirrored = []
@@ -295,13 +349,19 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request, parsed)
+        renderer = _ListRenderer(request, parsed, stale_cursor=stale_cursor)
+        merged = renderer.selected(ordinary, mirrored)
+        if living:
+            served = _servable(ordinary, merged, input.limit)
+            renderer = replace(
+                renderer, living=await list_living.read_living(input.org, served, selection)
+            )
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
                 {
                     (row["namespace"], row["source_uri"])
-                    for row in renderer.selected(ordinary, mirrored)
+                    for row in merged
                     if id(row) in mirrored_rows
                 }
             )
@@ -318,6 +378,57 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
+def _servable(
+    ordinary: list[DocumentListRow], merged: list[DocumentListRow], limit: int
+) -> list[DocumentListRow]:
+    """The rows a page of `limit` can serve: the merged page's, and the namespaces' own
+    page's, served in its place when the mirrored leg is lost."""
+    own = ordinary[:limit]
+    listed = {id(row) for row in own}
+    return [*own, *(row for row in merged[:limit] if id(row) not in listed)]
+
+
+async def _ordinary_rows(
+    request: ListRequest, selection: Selection, withheld: Withheld
+) -> tuple[list[DocumentListRow], str | None]:
+    """The namespaces' own rows of the page (one more than `limit` by time), and for the
+    stale_since order the cursor past them."""
+    # served: hidden_text.served
+    from server.knowledge.store import documents as documents_repo
+
+    input, namespaces = request.input, list(request.namespaces)
+    if selection.nothing:
+        return [], None
+    if input.order == list_living.STALE_SINCE:
+        addresses, cursor = await list_living.stale_since_page(
+            input,
+            namespaces,
+            selection,
+            after=request.stale_after,
+            withheld=withheld,
+            scope=_cursor_scope(input.org, namespaces, list_living.STALE_SINCE, request.repo_id),
+        )
+        at = await documents_repo.list_rows_at(
+            input.org, addresses, include_superseded=input.include_superseded
+        )
+        return list_living.in_order(at, addresses), cursor
+    rows = await documents_repo.list_with_chunk_counts(
+        input.org,
+        namespaces,
+        include_superseded=input.include_superseded,
+        tag_filter=list_tag_filter(input.tags, every=input.tags_every),
+        tags_none=input.tags_none,
+        dated=date_range(input.since, input.until),
+        uri_prefixes=list(input.uri_prefix) if input.uri_prefix else None,
+        order=input.order,
+        cursor=request.cursor,
+        limit=input.limit + 1,
+        exclude=selection.exclude(input.org, namespaces, withheld.sql),
+        property_equals=input.property_equals,
+    )
+    return rows, None
+
+
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
     """What the parse records of the live rows of `rows` add to them, read whatever
     `fields` names (`_LIST_WHEN_SET`): the anchor warning counts, of the warnings each
@@ -329,23 +440,38 @@ async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.
 
 
 def _list_output(
-    raw_rows: list[DocumentListRow], request: ListRequest, parsed: document_parses.PageParses
+    raw_rows: list[DocumentListRow],
+    request: ListRequest,
+    parsed: document_parses.PageParses,
+    living: Living | None = None,
+    stale_cursor: str | None = None,
 ) -> KnowledgeListOutput:
+    """The answer for `raw_rows` (one more than a page by time); a stale_since page's
+    cursor is `stale_cursor`."""
     input = request.input
     page = raw_rows[: input.limit]
-    next_cursor = (
-        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
-        if page and len(raw_rows) > input.limit
-        else None
+    next_cursor = stale_cursor
+    if page and len(raw_rows) > input.limit:
+        next_cursor = _list_cursor(
+            page[-1], input.org, list(request.namespaces), input.order, request.repo_id
+        )
+    keys = [list_living.stored_at(r) for r in page]
+    return KnowledgeListOutput(
+        rows=list_entries(page, input, parsed, living),
+        next_cursor=next_cursor,
+        checked=living.checked(keys) if living is not None else [],
+        mine_note=living.selection.mine_note if living is not None else "",
     )
-    return KnowledgeListOutput(rows=list_entries(page, input, parsed), next_cursor=next_cursor)
 
 
 def list_entries(
-    page: list[DocumentListRow], input: KnowledgeListInput, parsed: document_parses.PageParses
+    page: list[DocumentListRow],
+    input: KnowledgeListInput,
+    parsed: document_parses.PageParses,
+    living: Living | None = None,
 ) -> list[_KnowledgeListEntry]:
-    """The answer rows of `page`, in its order, each kept to the fields `input` names,
-    with what `parsed` (`list_parses`) adds to them."""
+    """The answer rows of `page`, in its order, each kept to the fields `input` names, with
+    what `parsed` (`list_parses`) adds to them and what `living` read of their marks."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -361,11 +487,14 @@ def list_entries(
             blob_size=int(r.get("blob_size") or 0),
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
-            content_preview=(r.get("content_preview") or "").strip(),
+            content_preview=hidden_text.preview(
+                r.get("content_preview") or "", r.get("hidden_json") or ""
+            ).strip(),
             source_link=link,
             source_modified_at=date,
             anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
             properties=parsed.properties.get((r["namespace"], r["source_uri"])),
+            **(living.fields(r) if living is not None else {}),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
@@ -373,80 +502,115 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0)}
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0, [])}
     return rows
 
 
 def _list_cursor(
-    last: DocumentListRow, org: str, namespaces: list[str], order: str = "ingested"
+    last: DocumentListRow,
+    org: str,
+    namespaces: list[str],
+    order: str = "ingested",
+    repo_id: str = "",
 ) -> str:
     """Position after `last` in a list in `order`. By write time: the plain `<ts>|<uri>`
     cursor for one namespace, else a bound one; a build without `order` issues and reads
     both. By date: a bound one for any number of namespaces, whose scope names the
-    order."""
+    order. A `repo` list's is bound to the repository (`_cursor_scope`)."""
     at: datetime = cast("dict[str, Any]", last)[list_order.keys(order)[0]]
-    if order == "ingested" and len(namespaces) == 1:
+    if order == "ingested" and len(namespaces) == 1 and not repo_id:
         return encode_cursor(at, last["source_uri"])
     return encode_bound_cursor(
-        _cursor_scope(org, namespaces, order),
+        _cursor_scope(org, namespaces, order, repo_id),
         at,
         json.dumps([last["namespace"], last["source_uri"]]),
     )
 
 
 def _list_position(
-    cursor: str, org: str, namespaces: list[str], order: str = "ingested"
+    cursor: str, org: str, namespaces: list[str], order: str = "ingested", repo_id: str = ""
 ) -> Position:
     """`_list_cursor` read back, for the same namespaces and `order`. A cursor made under
-    the other order names a place in another list: it is refused as that, never read as
-    a place in this one. A cursor that names no order is one by write time."""
+    another order names a place in another list: it is refused as that, never read as a
+    place in this one. A cursor that names no order is one by write time."""
     try:
-        return _read_cursor(cursor, org, namespaces, order)
+        return _read_cursor(cursor, org, namespaces, order, repo_id)
     except ValidationError:
-        other = "recent" if order == "ingested" else "ingested"
-        try:
-            _read_cursor(cursor, org, namespaces, other)
-        except ValidationError:
-            pass
-        else:
-            raise CursorOrderChangedError(
-                "Start again without a cursor to change the order."
-            ) from None
+        _refuse_other_order(cursor, org, namespaces, order, repo_id)
         raise
 
 
-def time_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
-    """Whether `cursor` is one of a list by time, in either order, of these namespaces."""
-    for order in ("ingested", "recent"):
-        with suppress(ValidationError):
-            _read_cursor(cursor, org, namespaces, order)
-            return True
+def _stale_position(cursor: str, org: str, namespaces: list[str], repo_id: str) -> StaleBound:
+    """A stale_since cursor read back, refused as `_list_position` refuses one."""
+    try:
+        return _read_stale_cursor(cursor, org, namespaces, repo_id)
+    except ValidationError:
+        _refuse_other_order(cursor, org, namespaces, list_living.STALE_SINCE, repo_id)
+        raise
+
+
+def _refuse_other_order(
+    cursor: str, org: str, namespaces: list[str], order: str, repo_id: str
+) -> None:
+    """CURSOR_ORDER_CHANGED when `cursor` reads back under another order of this list."""
+    if any(_reads_in(cursor, org, namespaces, o, repo_id) for o in _ORDERS if o != order):
+        raise CursorOrderChangedError("Start again without a cursor to change the order.")
+
+
+def list_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
+    """Whether `cursor` is one of a list of these namespaces, in any order."""
+    return any(_reads_in(cursor, org, namespaces, order) for order in _ORDERS)
+
+
+def _reads_in(cursor: str, org: str, namespaces: list[str], order: str, repo_id: str = "") -> bool:
+    """Whether `cursor` reads back as one of this list in `order`."""
+    with suppress(ValidationError):
+        if order == list_living.STALE_SINCE:
+            _read_stale_cursor(cursor, org, namespaces, repo_id)
+        else:
+            _read_cursor(cursor, org, namespaces, order, repo_id)
+        return True
     return False
 
 
-def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
-    if order == "ingested" and len(namespaces) == 1:
+def _read_cursor(
+    cursor: str, org: str, namespaces: list[str], order: str, repo_id: str = ""
+) -> Position:
+    if order == "ingested" and len(namespaces) == 1 and not repo_id:
         at, uri = decode_cursor(cursor)
         return at, namespaces[0], uri
-    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order))
+    at, extra = decode_bound_cursor(cursor, _cursor_scope(org, namespaces, order, repo_id))
     namespace, uri = json.loads(extra)
     return at, namespace, uri
 
 
-def _cursor_scope(org: str, namespaces: list[str], order: str) -> list[str]:
+def _read_stale_cursor(cursor: str, org: str, namespaces: list[str], repo_id: str) -> StaleBound:
+    scope = _cursor_scope(org, namespaces, list_living.STALE_SINCE, repo_id)
+    return list_living.read_stale_cursor(cursor, scope)
+
+
+def _cursor_scope(org: str, namespaces: list[str], order: str, repo_id: str = "") -> list[str]:
     """What a bound cursor holds for: the op, in its order when that is not the default,
-    the org and the namespaces listed."""
+    the org, and the namespaces listed or, for a `repo` list, the repository. A `repo`
+    list derives and gates its namespaces again on every page, so its cursor holds while
+    they change."""
     op = "knowledge.list" if order == "ingested" else f"knowledge.list:{order}"
+    if repo_id:
+        return [f"{op}:repo", org, repo_id]
     return [op, org, *sorted(namespaces)]
 
 
 async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOutlineOutput:
-    """A document's current admitted sections, including chunks awaiting embedding."""
+    """A document's current admitted sections, including chunks awaiting embedding; the
+    chunks whose text the original hid are left out unless a person asked for them."""
+    # served: hidden_text.served
     from server.core.ch import own_write_reads
     from server.knowledge.app import source_access, source_documents
     from server.knowledge.store import chunks as knowledge_repo
     from server.knowledge.store import documents as documents_repo
 
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     plan = await source_access.prepare(input.org, [input.namespace])
     doc = None
     # A withheld copy is not read: the outline goes on as for an address that holds
@@ -466,8 +630,11 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
             _outline_marks(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
-        chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
-        output = _outline_output(input, doc.title or "", chunks)
+        shown = [r for r in rows if input.include_hidden or not r.hidden]
+        chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in shown]
+        labels = {r.chunk_idx: r.hidden_reason for r in shown if r.hidden_reason}
+        output = _outline_output(input, doc.title or "", chunks, labels)
+        output.hidden_omitted = len(rows) - len(shown)
         return await anchor_views.outline(output, doc, chunks, anchors, marks)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
@@ -477,17 +644,24 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
     admitted = await source_documents.chunks(plan, checked, model=get_embedder().model_name)
     if admitted is None:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
+    kept = [item for item in admitted if input.include_hidden or not item.row["hidden"]]
     chunks = [
         _outline_chunk(
             int(item.admitted.candidate["chunk_idx"]),
             str(item.row["content"] or ""),
             str(item.row["chunk_metadata"] or "{}"),
         )
-        for item in admitted
+        for item in kept
     ]
+    labels = {
+        int(item.admitted.candidate["chunk_idx"]): str(item.row["hidden_reason"])
+        for item in kept
+        if item.row["hidden_reason"]
+    }
     from server.knowledge.app.source_search_proofs import SearchProofs
 
-    output = _outline_output(input, checked.row.title or "", chunks)
+    output = _outline_output(input, checked.row.title or "", chunks, labels)
+    output.hidden_omitted = len(admitted) - len(kept)
     source_publication.retain_document(plan, checked)
     source_publication.retain(
         SearchProofs(
@@ -528,8 +702,10 @@ def _outline_chunk(idx: int, content: str, metadata: str) -> Chunk:
 
 
 def _outline_output(
-    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk]
+    input: KnowledgeOutlineInput, title: str, chunks: list[Chunk], labels: Mapping[int, str]
 ) -> KnowledgeOutlineOutput:
+    """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
+    chunk index -> reason) is led by its label on a line of its own."""
     from server.knowledge.domain.chunking import outline
 
     by_idx = {c.idx: c for c in chunks}
@@ -553,7 +729,12 @@ def _outline_output(
             ):
                 section_idxs.append(c.idx)
         if section_idxs:
-            section_content = "\n\n".join(by_idx[i].text for i in section_idxs)
+            section_content = "\n\n".join(
+                f"{hidden_text.label(labels[i])}\n{by_idx[i].text}"
+                if i in labels
+                else by_idx[i].text
+                for i in section_idxs
+            )
     return KnowledgeOutlineOutput(
         found=True,
         source_uri=input.source_uri,
@@ -572,6 +753,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     recorded then (`past_time.get_past`)."""
     from server.knowledge.app import past_time, source_access, source_documents
 
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     past = input.known_as_of is not None or input.revision is not None
     if input.lines is not None:
         if past:
@@ -594,14 +777,20 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
                     revision=row.revision,
                     doc_version=row.version,
                 )
-            output = _get_output(row, input.source_uri, lines=input.lines)
+            output = _get_output(
+                row, input.source_uri, lines=input.lines, include_hidden=input.include_hidden
+            )
         else:
             checked = await source_documents.get(plan, input.namespace, input.source_uri)
             if checked is not None:
                 source_publication.retain_document(plan, checked)
             row = checked.row if checked else None
             output = _get_output(
-                row, input.source_uri, mirrored=checked is not None, lines=input.lines
+                row,
+                input.source_uri,
+                mirrored=checked is not None,
+                lines=input.lines,
+                include_hidden=input.include_hidden,
             )
         if row is not None and row.superseded_at is None:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
@@ -657,9 +846,8 @@ def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
         return
     doc = marks_read.served(page)[(row.namespace, row.source_uri)]
     index = doc.trusted(row.content_sha256, row.version)
-    output.stale_sections = marks_read.mark_outs(
-        doc, owner=owner, mode=mode, lines=marks_read.section_lines(row.content, index)
-    )
+    lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
+    output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
 
 
 async def document_copy(
@@ -733,6 +921,7 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
+    # served: hidden_text.served
     from server.knowledge.store import documents as documents_repo
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
@@ -753,18 +942,27 @@ def _get_output(
     *,
     mirrored: bool = False,
     lines: LineRange | None = None,
+    include_hidden: bool = False,
 ) -> KnowledgeGetOutput:
+    """The answer of a read of `row`: the one place a row's text is served, without the
+    passages the original hid unless `include_hidden` (a person's read); `lines` cut
+    and counted on that text."""
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
-    content = row.content
+    s = hidden_reads.served(
+        row.content, row.hidden_json, op="knowledge.get", include=include_hidden
+    )
+    content = s.text
+    passages = list(s.passages)
     line_count: int | None = None
     if lines is not None:
-        content, line_count = doc_lines.select_lines(row.content, lines.start, lines.end)
+        content, line_count = doc_lines.select_lines(s.text, lines.start, lines.end)
+        passages = _in_lines(s.text, passages, lines.start, lines.end)
     metadata = json_object(row.metadata)
     link, date = source_fields.served(
         metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
     )
-    return KnowledgeGetOutput(
+    output = KnowledgeGetOutput(
         found=True,
         source_uri=source_uri,
         title=row.title,
@@ -784,35 +982,117 @@ def _get_output(
         content_sha256=row.content_sha256 or None,
         source_link=link,
         source_modified_at=date,
+        hidden_omitted=s.omitted,
+        hidden_note=mark_notes.hidden_omitted_note(s.omitted),
+        hidden_passages=[
+            HiddenPassageOut(
+                passage_sha256=p.passage_sha256,
+                reason=p.reason,
+                label=p.label,
+                place=p.place,
+                start=p.start,
+                end=p.end,
+                excluded=p.excluded,
+            )
+            for p in passages
+        ],
     )
+    output._hidden_cuts = s.cuts
+    return output
 
 
-async def document_chunks(org: str, namespace: str, source_uri: str) -> list[CorpusChunk]:
+def _in_lines(
+    text: str, passages: Sequence[hidden_text.ServedPassage], start: int, end: int
+) -> list[hidden_text.ServedPassage]:
+    """The passages of `text` that lie in its lines `start`..`end`, cut to them, offsets
+    into those lines as `doc_lines.select_lines` joins them."""
+    if not passages:
+        return []
+    lines = doc_lines.split_lines(text)
+    first, last = start - 1, min(end, len(lines)) - 1
+    if first > last:
+        return []
+    starts = [0]  # each line's offset in `text`, up to `last`: a line ends in '\n' or '\r\n'
+    for line in lines[:last]:
+        at = starts[-1] + len(line)
+        starts.append(at + 1 + (text[at] == "\r"))
+    base = {}
+    at = 0
+    for k in range(first, last + 1):
+        base[k] = at
+        at += len(lines[k]) + 1
+
+    def joined(p: int) -> int:
+        k = min(max(bisect_right(starts, p) - 1, first), last)
+        return base[k] + min(max(p - starts[k], 0), len(lines[k]))
+
+    lo, hi = starts[first], starts[last] + len(lines[last])
+    out = []
+    for p in passages:
+        if p.end <= lo or p.start >= hi:
+            continue
+        a, b = joined(max(p.start, lo)), joined(min(p.end, hi))
+        if a < b:
+            out.append(dataclasses.replace(p, start=a, end=b))
+    return out
+
+
+async def document_chunks(
+    org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
+) -> list[CorpusChunk]:
+    """`served_chunks`' chunks alone."""
+    return (await served_chunks(org, namespace, source_uri, include_hidden=include_hidden))[0]
+
+
+async def served_chunks(
+    org: str, namespace: str, source_uri: str, *, include_hidden: bool = False
+) -> tuple[list[CorpusChunk], int]:
     """The document's served chunks for the current embedding model, in document order, each
-    with its section path, the revision it was written as and its locator. Empty for a
-    document chunked under another model, until `loom rechunk`, and for a copy of an
-    assigned source nobody verified within the bound."""
+    with its section path, the revision it was written as and its locator; and how many
+    chunks the original hid were left out. A chunk the original hid is read only with
+    `include_hidden` (a person's read), and any chunk with a hidden-text reason is led by
+    its label for the model. Empty for a document chunked under another model, until
+    `loom rechunk`, and for a copy of an assigned source nobody verified within the
+    bound."""
+    # served: hidden_text.served
     from server.knowledge.store import chunks as knowledge_repo
-    from server.memory.domain.corpus_synthesis import CorpusChunk
 
     if await copy_freshness.hidden(org, namespace, source_uri):
-        return []
+        return [], 0
 
     listed = await knowledge_repo.list_for_doc(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
-    out: list[CorpusChunk] = []
-    for r in rows:
-        meta = read_structure(r.chunk_metadata)
-        out.append(
-            CorpusChunk(
-                source_uri=source_uri,
-                idx=int(r.chunk_idx),
-                text=str(r.content or ""),
-                section_path=meta.section_path,
-                revision=meta.revision,
-                locator=meta.locator,
-            )
-        )
-    return out
+    shown = [r for r in rows if include_hidden or not r.hidden]
+    out = [
+        corpus_chunk(source_uri, r.chunk_idx, r.content, r.chunk_metadata, r.hidden_reason)
+        for r in shown
+    ]
+    return out, len(rows) - len(shown)
+
+
+def corpus_chunk(
+    source_uri: str,
+    idx: int,
+    content: object,
+    chunk_metadata: object,
+    hidden_reason: str,
+    *,
+    stored_at: tuple[str, str] | None = None,
+) -> CorpusChunk:
+    """One chunk as a model reads it: its text, led by its hidden-text label when the
+    original hid it. `stored_at`: a mirrored copy's mirror row (`CorpusChunk.stored_at`)."""
+    from server.memory.domain.corpus_synthesis import CorpusChunk
+
+    meta = read_structure(chunk_metadata)
+    text = str(content or "")
+    return CorpusChunk(
+        source_uri=source_uri,
+        idx=int(idx),
+        text=f"{hidden_text.label(hidden_reason)}\n{text}" if hidden_reason else text,
+        section_path=meta.section_path,
+        revision=meta.revision,
+        locator=meta.locator,
+        stored_at=stored_at,
+    )

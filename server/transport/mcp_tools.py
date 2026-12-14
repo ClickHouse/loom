@@ -19,7 +19,7 @@ from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
-from server.knowledge.domain import mark_notes
+from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     MORE_TURNS,
@@ -909,7 +909,13 @@ _WHY_LABELS: dict[str, str] = {
 }
 # Base scores, not reasons (a reranked row's own fused score among them), and a move
 # printed in places.
-_WHY_SKIP = {"rank_score_raw", "rank_score", "rank_score_pre_rerank", "code_changed_places"}
+_WHY_SKIP = {
+    "rank_score_raw",
+    "rank_score",
+    "rank_score_pre_rerank",
+    "code_changed_places",
+    "upstream_changed_places",
+}
 
 
 def why_note(hit: dict[str, Any]) -> str:
@@ -927,10 +933,14 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code changed was moved down
-        stale = comps.get("code_changed_places")
-        if isinstance(stale, int | float) and stale:
-            parts.append(f"code_changed{int(stale):+d}")
+        # places a memory whose code or upstream changed was moved down
+        for term, label in (
+            ("code_changed_places", "code_changed"),
+            ("upstream_changed_places", "upstream_changed"),
+        ):
+            stale = comps.get(term)
+            if isinstance(stale, int | float) and stale:
+                parts.append(f"{label}{int(stale):+d}")
         ranked = sorted(
             ((str(k), float(v)) for k, v in comps.items() if isinstance(v, int | float)),
             key=lambda kv: -abs(kv[1]),
@@ -996,11 +1006,12 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared. An undecided or out-of-date hit's line carries its
-    label (`served_label.line_label`) before its served text and no `[use: …]`, under
-    the legend of the labels printed (`served_label.legend`). An out-of-date line prints
-    no code note, and names the writer of a row the caller did not write (`by=`, from
-    its event's `writer`, set only on a server with sign-in).
+    sentence on what was compared. An undecided, out-of-date or upstream-changed hit's
+    line carries its label (`served_label.line_label`) before its served text and no
+    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    out-of-date or upstream-changed line prints no code note, and an out-of-date one
+    names the writer of a row the caller did not write (`by=`, from its event's
+    `writer`, set only on a server with sign-in).
 
     The block prints the other claims of a disputed definition under its paragraph
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
@@ -1049,6 +1060,7 @@ def _memory_section_lines(
             h.get("said_by") or "",
             event,
             contradicted_on=h.get("contradicted_by_user") or "",
+            upstream=h.get("upstream_change"),
             scope=h.get("fact_scope_label") or "",
         )
         for h, event in zip(shown, events, strict=True)
@@ -1078,8 +1090,10 @@ def _memory_section_lines(
         )
         excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        # An event's label is the line's one parenthetical: no code note beside it.
-        code = "" if event else code_change.hit_note(h)
+        # An event's or an upstream label is the line's one parenthetical: no code note
+        # beside it.
+        quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
+        code = "" if quiet else code_change.hit_note(h)
         by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
@@ -1179,6 +1193,27 @@ def _conversation_lines(
     return []
 
 
+def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
+    """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
+    the original hid and the age of an imported copy."""
+    uri = h.get("source_uri") or "-"
+    excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
+    guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
+    # The document's title, link and source date, then the passage.
+    shown = " ".join(part for part in (document_part(h), excerpt) if part)
+    # what changed in the code its section describes, before the guidance
+    note = str(h.get("stale_note") or "")
+    lines = [f"  - [{uri}] {shown}".rstrip() + note + guidance]
+    if h.get("hidden"):
+        # The passage was hidden in the original (a hidden slide or sheet).
+        lines.append(f"    {hidden_text.label(str(h['hidden']))}")
+    if synced := h.get("synced_from"):
+        # An imported copy (an assigned source's upload or an MCP worker copy):
+        # how old its text may be, and the id that reads the current document.
+        lines.append(f"    {imported_line(synced, _now())}")
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
@@ -1231,18 +1266,7 @@ def search_answer(
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
         for h in know_hits[:top_k]:
-            uri = h.get("source_uri") or "-"
-            excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
-            guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
-            # The document's title, link and source date, then the passage.
-            shown = " ".join(part for part in (document_part(h), excerpt) if part)
-            # what changed in the code its section describes, before the guidance
-            note = str(h.get("stale_note") or "")
-            lines.append(f"  - [{uri}] {shown}".rstrip() + note + guidance)
-            if synced := h.get("synced_from"):
-                # An imported copy (an assigned source's upload or an MCP worker copy):
-                # how old its text may be, and the id that reads the current document.
-                lines.append(f"    {imported_line(synced, _now())}")
+            lines.extend(_knowledge_hit_lines(h, show_body=show_body))
         once = mark_notes.once_per_reply(know_hits[:top_k])
         if indexed_said:  # said once per reply: the memory section printed it
             once = once.replace(code_change.INDEXED + ".", "").strip()

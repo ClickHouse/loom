@@ -59,6 +59,9 @@ class SearchHit:
     text_owner: TextOwner | None = None
     # What to do before relying on the hit; None when the server sent no guidance.
     use_guidance: UseGuidance | None = None
+    # Why the original file hid the chunk's text: `hidden_slide` or `hidden_sheet` on any
+    # hit, any other reason only with include_hidden; '' for none.
+    hidden: str = ""
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         stale_note=str(payload.get("stale_note") or ""),
         text_owner=payload.get("text_owner") or None,
         use_guidance=payload.get("use_guidance") or None,
+        hidden=str(payload.get("hidden") or ""),
     )
 
 
@@ -338,6 +342,7 @@ class KnowledgeClient:
         lines: tuple[int, int] | None = None,
         known_as_of: datetime | str | None = None,
         revision: int | None = None,
+        include_hidden: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing.
 
@@ -351,7 +356,10 @@ class KnowledgeClient:
         published revision. With either one the whole answer is returned, never None:
         `as_recorded` says whether it is the current text or an earlier ingestion's
         `passages`, and `history_coverage` what the read covers. The server refuses the
-        two together, and either one with `include_superseded` or `lines`."""
+        two together, and either one with `include_superseded` or `lines`.
+
+        `include_hidden` also returns the passages the original file hid (a person's
+        token over HTTP only; anyone else gets a 403)."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -363,6 +371,8 @@ class KnowledgeClient:
             )
         if revision is not None:
             payload["revision"] = revision
+        if include_hidden:
+            payload["include_hidden"] = True
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
         if not result.get("found") and not at_a_time:
@@ -549,18 +559,21 @@ class KnowledgeClient:
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
-        order: Literal["ingested", "recent"] = "ingested",
+        order: Literal["ingested", "recent", "stale_since"] = "ingested",
         delimiter: Literal["/"] | None = None,
         tags_none: list[str] | None = None,
+        stale: bool = False,
+        repo: str = "",
+        mine: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
-        Returns {"rows": [...], "next_cursor": str | None}; each row names its
-        namespace. Walk pages by threading next_cursor back in, with the same
-        `order`: the default lists newest first by write time, and
-        `order="recent"` by the document's date (the one `since` compares). A
-        server that does not know `order` names it in the answer's `ignored_args`
-        and lists by write time. `namespaces`
+        Returns {"rows": [...], "next_cursor": str | None, "checked": [...],
+        "mine_note": str}; each row names its namespace. Walk pages by threading
+        next_cursor back in, with the same `order`: the default lists newest first by
+        write time, and `order="recent"` by the document's date (the one `since`
+        compares). A server that does not know `order` names it in the answer's
+        `ignored_args` and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
         documents whose `source_uri` starts with one of them (up to 8), and
@@ -574,8 +587,22 @@ class KnowledgeClient:
         `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
         path order: `rows` holds the documents directly under it and `prefixes` each
         next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
-        does not combine with `order`. Raises `NotAppliedError` when the server that
-        answered does not know `delimiter`."""
+        does not combine with `order`, `stale` or `mine`.
+
+        `stale=True` keeps the documents with a section that may be stale (its code
+        changed, moved or went, or a document it was built from changed); with it,
+        `order="stale_since"` lists the oldest open mark first, and a page can then hold
+        fewer rows than `limit` while a cursor follows. `repo` (a repository's id,
+        owner/name or code namespace; only with `stale`) lists that repository's stale
+        sections in every namespace you can read, in place of `namespaces`. `mine=True`
+        keeps the documents you are responsible for under stewardship; when none is,
+        `mine_note` says why. Every row carries its `text_owner` (where its text is
+        changed) and open `marks`, and with `stale` or `mine` its `steward` and
+        `responsible`. `checked` holds the check state of each repository the rows name
+        and, with `stale`, of each one the namespaces' documents describe that you can
+        read, or of `repo`: answered with no rows too, so an empty list never reads as
+        nothing stale. Raises `NotAppliedError` when the server that answered does not
+        know `delimiter`, `stale`, `repo` or `mine`."""
         payload = self._scope()
         payload.update(
             {
@@ -600,6 +627,12 @@ class KnowledgeClient:
             payload["delimiter"] = delimiter
         if tags_none:
             payload["tags_none"] = list(tags_none)
+        if stale:
+            payload["stale"] = True
+        if repo:
+            payload["repo"] = repo
+        if mine:
+            payload["mine"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 
@@ -614,19 +647,23 @@ class KnowledgeClient:
         context: int = 0,
         limit: int = 100,
         cursor: str | None = None,
+        include_hidden: bool = False,
     ) -> dict[str, Any]:
         """One page of the lines of this namespace's documents that hold `pattern`, a
         literal string, or an RE2 regular expression with `mode="regex"`.
 
         Returns {"lines": [...], "truncated": bool, "scanned_documents": int,
         "next_cursor": str | None}; each line is {"namespace", "source_uri", "line",
-        "text", "context_before", "context_after"}, in path order, then line order.
+        "text", "context_before", "context_after", "hidden"}, in path order, then line
+        order; `hidden` names why the original hid the passage the line lies in.
         `uri_prefix` keeps the documents whose `source_uri` starts with one of them (up
         to 8), `namespaces` greps those too (each must be readable), `ignore_case`
         matches regardless of case and `context` adds up to 3 lines around each match.
         While `truncated` is true, send `next_cursor` back as `cursor` with the same
-        pattern, mode, ignore_case, uri_prefix and namespaces: an empty page can still be
-        truncated. A server without the op answers `NotFound`."""
+        pattern, mode, ignore_case, uri_prefix, namespaces and include_hidden: an empty
+        page can still be truncated. `include_hidden` also greps the passages the
+        original file hid (a person's token over HTTP only; anyone else gets a 403). A
+        server without the op answers `NotFound`."""
         payload = self._scope()
         payload["pattern"] = pattern
         if mode != "literal":
@@ -643,6 +680,8 @@ class KnowledgeClient:
             payload["limit"] = limit
         if cursor is not None:
             payload["cursor"] = cursor
+        if include_hidden:
+            payload["include_hidden"] = True
         return await self._agent.transport.post("/v1/knowledge.grep", payload)
 
     async def delete(
@@ -699,6 +738,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        include_hidden: bool = False,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -717,8 +757,10 @@ class KnowledgeClient:
         page with its cursor). `match="all"` keeps the chunks that hold every
         word of the query, and `contains` those whose text holds that exact
         string in any case (an error code, an id, a quoted line); with
-        `order="recent"` and `contains` the query may be empty. `**extra` rides
-        the body as-is: any field the server accepts is reachable without an
+        `order="recent"` and `contains` the query may be empty. `include_hidden`
+        also searches the text the original file hid, each such hit naming why in
+        `hidden` (a person's token over HTTP only; anyone else gets a 403). `**extra`
+        rides the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
@@ -736,6 +778,7 @@ class KnowledgeClient:
             cursor=cursor,
             match=match,
             contains=contains,
+            include_hidden=include_hidden,
             **extra,
         )
         return page.hits
@@ -755,6 +798,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        include_hidden: bool = False,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -784,6 +828,8 @@ class KnowledgeClient:
             payload["match"] = match
         if contains is not None:
             payload["contains"] = contains
+        if include_hidden:
+            payload["include_hidden"] = True
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

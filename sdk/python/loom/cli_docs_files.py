@@ -5,7 +5,8 @@
   loom docs grep <pattern> [<prefix> ...] [-E] [-i] [-C N] [--in NS ...] [--limit N] [--json]
 
 A path is a document's source_uri, or `knowledge:<namespace>/<source_uri>` when the command
-reads more than one namespace (`--in`); `cat` reads either. `cat -n` and `grep` print a line
+reads more than one namespace (`--in`); `cat` reads either, and without --namespace a file
+of the current checkout as its repository's document. `cat -n` and `grep` print a line
 as `path:line:text`; `grep` prints a context line as `path-line-text` and `--` between
 groups of lines that do not touch. A path may hold ':' (`https://…`): split a line at the
 first `:<digits>:`. On a terminal, a character that is not printable is shown escaped;
@@ -30,10 +31,13 @@ from loom.cli_docs import (
     EXIT_FAILED,
     EXIT_NEGATIVE,
     EXIT_OK,
+    add_command,
     address,
     line,
+    positive,
     refuse_not_applied,
     resolve_document,
+    warn,
 )
 from loom.errors import NotFound
 
@@ -48,13 +52,7 @@ GREP_PAGE = 1_000  # matching lines one knowledge.grep call returns at most
 
 
 def _command(actions: Any, common: argparse.ArgumentParser, name: str, help_text: str) -> Any:
-    return actions.add_parser(
-        name,
-        parents=[common],
-        help=help_text,
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
+    return add_command(actions, common, name, help_text, description=__doc__)
 
 
 def _namespaces_option(p: argparse.ArgumentParser, what: str) -> None:
@@ -91,6 +89,7 @@ def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="lines A to B, from 1 (A: to the end, A alone: that line)",
     )
     p.add_argument("-n", dest="numbered", action="store_true", help="print path:line:text")
+    _include_hidden_option(p)
 
 
 def add_grep_parser(actions: Any, common: argparse.ArgumentParser) -> None:
@@ -113,10 +112,19 @@ def add_grep_parser(actions: Any, common: argparse.ArgumentParser) -> None:
     _namespaces_option(p, "grep")
     p.add_argument(
         "--limit",
-        type=_positive,
+        type=positive,
         default=GREP_MAX_LINES,
         metavar="N",
         help=f"print at most N matching lines (default {GREP_MAX_LINES})",
+    )
+    _include_hidden_option(p)
+
+
+def _include_hidden_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--include-hidden",
+        action="store_true",
+        help="also read the passages the original file hid (a person's token only)",
     )
 
 
@@ -131,13 +139,6 @@ def _line_range(text: str) -> tuple[int, int | None]:
     if start < 1 or (end is not None and end < start):
         raise argparse.ArgumentTypeError(f"lines start at 1 and end at or after A: {text!r}")
     return start, end
-
-
-def _positive(text: str) -> int:
-    value = int(text)
-    if value < 1:
-        raise argparse.ArgumentTypeError("expected a number of 1 or more")
-    return value
 
 
 async def run_ls(args: argparse.Namespace, agent: Agent) -> int:
@@ -192,9 +193,11 @@ def _ls_line(entry: Mapping[str, Any], *, qualified: bool, long: bool) -> str:
 
 async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
     """The document as stored, or with --lines or -n a range of its lines."""
-    agent.namespace, source_uri = resolve_document(args.address, namespace=agent.namespace)
+    agent.namespace, source_uri = await resolve_document(
+        agent, args.address, cmd="cat", namespace=args.namespace or ""
+    )
     if args.lines is None and not args.numbered:
-        doc = await agent.knowledge.get(source_uri)
+        doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
         if doc is None:
             return _no_such_document(args.address)
         content = str(doc.get("content") or "")
@@ -212,7 +215,9 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     at, printed = start, 0
     while True:
         last = at + CAT_PAGE_LINES - 1 if end is None else min(end, at + CAT_PAGE_LINES - 1)
-        doc = await agent.knowledge.get(source_uri, lines=(at, last))
+        doc = await agent.knowledge.get(
+            source_uri, lines=(at, last), include_hidden=args.include_hidden
+        )
         if doc is None:
             return _no_such_document(args.address)
         count = int(doc.get("line_count") or 0)
@@ -235,7 +240,7 @@ def _range_lines(content: str, start: int, end: int) -> list[str]:
 
 
 def _no_such_document(target: str) -> int:
-    print(CLI_TEXT["cli.files.no_such_document"].format(address=line(target)), file=sys.stderr)
+    warn("cli.no_such_document", cmd="cat", address=target)
     return EXIT_FAILED
 
 
@@ -255,6 +260,7 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
                 context=args.context,
                 limit=min(GREP_PAGE, args.limit - len(found)),
                 cursor=cursor,
+                include_hidden=args.include_hidden,
             )
         except NotFound as e:
             # The operation's route is missing: a refusal of the operation names a code.

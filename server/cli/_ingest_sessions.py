@@ -9,6 +9,7 @@ import hashlib
 import math
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -104,10 +105,6 @@ EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .
 
 def new_batch_id() -> str:
     return "imp_" + secrets.token_hex(8)
-
-
-def undo_line(batch: str, namespace: str) -> str:
-    return f"undo: loom ingest-transcript --undo {batch} --namespace {namespace}"
 
 
 # ---- the status line -------------------------------------------------------------------
@@ -265,6 +262,12 @@ class ImportTarget:
     agent: str
     batch: str
     token: str = field(default="", repr=False)
+    profile: str = ""  # the `--profile` the run was given
+
+
+def _token_org(token: str) -> str:
+    """The org a call signed by `token` names when no `--org` is given."""
+    return str(jwt_claims(token).get("org") or "") or "dev"
 
 
 def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTarget:
@@ -275,12 +278,29 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         base=str(args.server_url).rstrip("/"),
         headers=headers,
         # The token's org: authz checks the body's org against it.
-        org=str(_arg(args, "org") or "") or str(jwt_claims(token).get("org") or "") or "dev",
+        org=str(_arg(args, "org") or "") or _token_org(token),
         namespace=str(_arg(args, "namespace") or ""),
         agent=str(_arg(args, "agent") or "ingest-cli"),
         batch=batch,
         token=token,
+        profile=str(_arg(args, "profile") or ""),
     )
+
+
+def undo_line(target: ImportTarget) -> str:
+    """The `undo:` line of a run: the `--undo` of its batch as any shell runs it. The
+    server is always named, since a shell given none resolves its own, from its
+    `LOOM_BASE_URL`, its `loom login` session or its config file. The `--profile` is
+    named when the import was given one, so the undo signs with that session on its
+    server, and the org when it is not the token's. The line holds no token, and no
+    `--apply`: as printed it counts the batch's turns."""
+    argv = ["loom", "ingest-transcript", "--undo", target.batch, "--namespace", target.namespace]
+    argv += ["--server-url", target.base]
+    if target.profile:
+        argv += ["--profile", target.profile]
+    if target.org != _token_org(target.token):
+        argv += ["--org", target.org]
+    return "undo: " + shlex.join(argv)
 
 
 @dataclass
@@ -437,7 +457,7 @@ def interrupted(target: ImportTarget, tally: Tally) -> int:
     post in flight may have been stored (exit 130)."""
     print(f"interrupted after {tally.written} new turn(s)")
     if tally.sent:
-        print(undo_line(target.batch, target.namespace))
+        print(undo_line(target))
     return 130
 
 
@@ -453,7 +473,7 @@ def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: 
     if unembedded := unembedded_line(tally, use_import=use_import):
         print(unembedded)
     if tally.written:
-        print(undo_line(target.batch, target.namespace))
+        print(undo_line(target))
     return tally.rc
 
 
@@ -793,7 +813,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
                 if total.written:
-                    print(undo_line(t.batch, t.namespace))
+                    print(undo_line(t))
                 return total.rc
             new = total.written - before.written
             stored += new > 0
@@ -811,7 +831,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if unembedded_note := unembedded_line(total, use_import=True):
         print(unembedded_note)
     if total.written:
-        print(undo_line(t.batch, t.namespace))
+        print(undo_line(t))
     _old_sessions_hint(imported)
     return 0
 

@@ -4,11 +4,11 @@
 of the string catalogue; the functions below pick and fill them: how a write that stored
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
-`mark_note`), a repository's check state (`check_line`), an anchor warning
-(`warning_text`), how a line names a section (`location`) and the file hook's lines
-(`hook_row_lines`, `edit_line`, `checkout_lines`, `overflow_line`,
-`documents_off_notice`). A template's `[...]` part is printed only when every value it
-names is set (`_fill`). Pure: no I/O."""
+`mark_note`), a repository's check state (`check_line`), what turning its documents on
+does (`documents_enable_effects`), an anchor warning (`warning_text`), how a line names a
+section (`location`) and the file hook's lines (`hook_row_lines`, `edit_line`,
+`checkout_lines`, `overflow_line`, `documents_off_notice`). A template's `[...]` part is
+printed only when every value it names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -166,6 +166,11 @@ TEMPLATES: dict[str, str] = {
     "reason.behind": "checks trail the indexed code",
     "reason.failing": "the last checks failed",
     "reason.backfilling": "existing documents are still being anchored",
+    # A `mine` list with nothing to list (`mine_none`).
+    "mine_none": (
+        "Nothing listed is yours to act on: no document of {namespaces} names you as its "
+        "steward or fallback steward."
+    ),
     # What is wrong with an anchor a write could not track (`warning_text`).
     "warning.bad_syntax": "`{declared}` is not an anchor: {detail}",
     "warning.bad_loom_repo": (
@@ -295,19 +300,29 @@ TEMPLATES: dict[str, str] = {
         "  {n} more marked sections: loom_op knowledge.outline "
         "{{namespace: {ns}, source_uri: {uri}}}"
     ),
-    # What a person is told once when a repository's own Markdown files are not documents
-    # (`documents_off_notice`), the same for every client; the agent's own instruction is
-    # served apart (`DOCUMENTS_OFF_AGENT`), never in the relayed text.
+    # What turning a repository's own Markdown files into documents does, for the person who
+    # decides (`documents_enable_effects`), and what a person is told once while they are not
+    # (`documents_off_notice`), which words the effects as one more thing it does ({also}):
+    # the same for every client; the agent's own instruction is served apart
+    # (`DOCUMENTS_OFF_AGENT`), never in the relayed text.
+    "documents_enable_effects": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search and the file hook for "
+        "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
+        "commit)."
+    ),
     "documents_off_notice": (
-        "Loom can mark docs in {repo} when the code they describe changes. Turning it on also "
-        "puts {poss_repo} Markdown in loom_search and the file hook for everyone who reads "
-        "{repo}, and makes Loom's copies read-only (you edit the file and commit). "
+        "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
     "documents_off.can_enable": "Run loom docs enable --repo {repo_arg} in your terminal.",
     "documents_off.ask_admin": "Ask an admin of {repo} to run loom docs enable --repo {repo_arg}.",
     "documents_off.agent": (
         "Don't run loom docs enable yourself or call code.repo.set_documents: only a person "
         "turns repository documents on, from their own terminal."
+    ),
+    # A read that left hidden passages out of the text it served (`hidden_omitted_note`).
+    "hidden.omitted": (
+        "{n} hidden passage{s} of the original {was_were} left out of this text; a whole-text "
+        "write built on it removes them."
     ),
 }
 
@@ -366,6 +381,21 @@ REFUSALS: dict[str, str] = {
     "confirm_seen_commit_required": (
         "confirm[{index}]: send seen_commit, the commit you read the change at."
     ),
+    # knowledge.list `repo` or `order: "stale_since"` without `stale: true` (422).
+    "repo_needs_stale": "repo lists a repository's stale sections: send it with stale: true.",
+    "stale_since_needs_stale": (
+        "order stale_since lists stale sections: send it with stale: true."
+    ),
+    # `include_hidden` from an agent or over MCP (403).
+    "include_hidden_person_only": (
+        "Hidden passages are served only to a person. Work from the visible text; tell the "
+        "user if you need the hidden part."
+    ),
+    # A download of an original that holds hidden text, by an agent or over MCP (403).
+    "download_hidden": (
+        "This original holds text hidden from agents; read it with knowledge.get, which "
+        "leaves the hidden passages out."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -414,6 +444,15 @@ def conflict_note(source_uri: str, current: DocumentCurrent, *, expected: int) -
         actor_label=label,
         written_when=written_when(current.written_at),
         expected=expected,
+    )
+
+
+def hidden_omitted_note(n: int) -> str:
+    """The sentence of a read that left `n` hidden passages out of its text; '' for 0."""
+    if not n:
+        return ""
+    return TEMPLATES["hidden.omitted"].format(
+        n=n, s="" if n == 1 else "s", was_were="was" if n == 1 else "were"
     )
 
 
@@ -542,6 +581,11 @@ class CheckView:
     anchored: bool  # the trunk holds a live anchor
     repo_id: str
     readable: bool
+    # owner/name, trunk code namespace and indexed head; '' for a caller who cannot read
+    # the repository
+    name: str = ""
+    code_namespace: str = ""
+    indexed_head: str = ""
 
 
 # ---- Where a section is ----
@@ -937,6 +981,11 @@ def check_line(check: CheckView) -> str:
     return f"{_state_line(check)}; {off}" if check.anchored else off
 
 
+def mine_none(namespaces: Sequence[str]) -> str:
+    """Why a `mine` list lists nothing."""
+    return TEMPLATES["mine_none"].format(namespaces=", ".join(namespaces))
+
+
 # ---- Anchor warnings ----
 
 
@@ -1167,18 +1216,29 @@ def marks_overflow_line(n: int, namespace: str, source_uri: str) -> str:
     return TEMPLATES[key].format(n=n, ns=json_literal(namespace), uri=json_literal(source_uri))
 
 
-def _poss(name: str) -> str:
-    """`widgets'` for `widgets`, `payments-svc's` for `payments-svc`."""
-    return f"{name}'" if name.endswith("s") else f"{name}'s"
+def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
+    """`repo` (a display name) as the documents sentences print it: as is, possessive
+    (`widgets'`, `payments-svc's`), and quoted for a shell command; `also` words the
+    effects as one more thing turning it on does."""
+    poss = f"{repo}'" if repo.endswith("s") else f"{repo}'s"
+    return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
+
+
+def documents_enable_effects(repo: str) -> str:
+    """What turning on the repository's own Markdown files as documents does, for the
+    person who decides."""
+    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
 
 
 def documents_off_notice(repo: str, *, can_enable: bool) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
     (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
-    fields = {"repo": repo, "poss_repo": _poss(repo), "repo_arg": shlex.quote(repo)}
+    fields = _documents_fields(repo, also="also ")
+    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
-    return TEMPLATES["documents_off_notice"].format_map(fields) + TEMPLATES[tail].format_map(fields)
+    notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
+    return notice + TEMPLATES[tail].format_map(fields)
 
 
 DOCUMENTS_OFF_AGENT = TEMPLATES["documents_off.agent"]

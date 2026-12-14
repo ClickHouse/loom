@@ -217,8 +217,12 @@ async def _captured(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str
     captured: list[dict[str, Any]] = []
 
     class _Policy:
-        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> None:
+        async def record_postgres(self, _conn: Any, rows: Any, **_scope: Any) -> list[Any]:
             captured.extend(dict(r) for r in rows)
+            return []
+
+        async def insert_clickhouse(self, _ch: Any, rows: Any) -> None:
+            assert rows == []
 
     monkeypatch.setattr(consent, "_policy", _Policy())
     ids = [MEMORY_ID, OTHER_ID]

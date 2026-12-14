@@ -25,9 +25,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
-    # `line_count` null whether or not `lines` was applied.
-    "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": "", "property_equals": ""},
+    # `line_count` null whether or not `lines` was applied, and a document without
+    # hidden passages answers alike with or without `include_hidden`.
+    "knowledge.get": {"include_hidden": "", "lines": ""},
+    "knowledge.grep": {"include_hidden": ""},
+    "knowledge.list": {
+        "delimiter": "",
+        "mine": "",
+        "property_equals": "",
+        "repo": "",
+        "stale": "",
+    },
+    "knowledge.outline": {"include_hidden": ""},
+    "knowledge.search": {"include_hidden": ""},
+    "knowledge.synthesize": {"include_hidden": ""},
     # A server that confirms answers `confirm_results`.
     "knowledge.update_metadata": {
         "auto_anchors": "",

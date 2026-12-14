@@ -133,6 +133,7 @@ export interface ReportFilters {
   /** One revision of `targetKey`, as the decimal text the server served. */
   targetVersion?: string;
   assignedToMe?: boolean;
+  filedByMe?: boolean;
   limit: number;
 }
 
@@ -150,13 +151,14 @@ function queueBody(id: Scope, opts: ReportFilters) {
     // The text as served: a number would round a memory version.
     ...(opts.targetVersion ? { target_version: opts.targetVersion } : {}),
     ...(opts.assignedToMe ? { assigned_to_me: true } : {}),
+    ...(opts.filedByMe ? { filed_by_me: true } : {}),
   };
 }
 
 /** POST /v1/knowledge.reports.list (viewer): the namespace's reports for an administrator,
  *  the reports the caller filed for anyone else, the latest change first. Every filter runs
  *  on the server, which also decides whose reports the caller reads: no person is named
- *  here, and `assignedToMe` is the token's own person. */
+ *  here, and `assignedToMe` and `filedByMe` are the token's own person. */
 export async function listReports(id: Scope, opts: ReportFilters & RequestOpts): Promise<ReportList> {
   return post<ReportList>("/v1/knowledge.reports.list", queueBody(id, opts), opts.signal);
 }
@@ -184,43 +186,84 @@ export async function getReport(
 }
 
 /** The search a new report with no target names, within what the server takes: the id of
- *  the search's response, its verdict and the memories it served. It holds no query. */
+ *  the search's response, the op that searched, the verdict a memory search answered and
+ *  the memories or documents it served. It holds no query and no filter. */
 export interface NewReportSearch {
   request_id: string;
-  op: "memory.search";
+  op: "memory.search" | "knowledge.search";
   abstain_code?: string;
   term_leg?: string;
   retrieval_risk?: string;
   degraded: string[];
-  hits: { kind: "memory"; key: string; version?: string }[];
+  hits: { kind: "memory" | "document"; key: string; version?: string }[];
 }
 
-/** What a report of missing knowledge says of a `memory.search` answer and the
- *  `X-Request-Id` of its response: the verdict, up to 8 degraded notes and up to 20 of the
- *  memories served, each at the version the search read. */
+/** The longest key the server takes in a hit of a search reference. */
+export const HIT_KEY_MAX = 512;
+
+/** A `memory.search` answer, as far as a reference reads it. */
+interface MemoryAnswer {
+  results: { memory_key: string; version_text?: string }[];
+  abstain_code?: string;
+  term_leg?: string;
+  retrieval_risk?: string;
+  degraded?: string[];
+}
+
+/** A `knowledge.search` answer, as far as a reference reads it. */
+interface DocumentAnswer {
+  results: { source_uri: string; revision?: number }[];
+  degraded?: string[];
+}
+
+/** The documents a `knowledge.search` answer served, one hit a document in the order served,
+ *  each at the revision its passage was read from. The server counts a reference's hits
+ *  before it drops repeats, and a search serves several passages of one document. An
+ *  address longer than a hit's key is left out: one refused hit refuses the report. */
+function documentHits(results: DocumentAnswer["results"]): NewReportSearch["hits"] {
+  const seen = new Set<string>();
+  return results.flatMap((hit) => {
+    if (seen.has(hit.source_uri) || hit.source_uri.length > HIT_KEY_MAX) return [];
+    seen.add(hit.source_uri);
+    return [
+      {
+        kind: "document" as const,
+        key: hit.source_uri,
+        ...(hit.revision && hit.revision > 0 ? { version: String(hit.revision) } : {}),
+      },
+    ];
+  });
+}
+
+/** What a report of missing knowledge says of a search's answer and the `X-Request-Id` of
+ *  its response: the op, up to 8 degraded notes and up to 20 hits. A `memory.search` answer
+ *  gives its verdict and the memories served, each at the version the search read; a
+ *  `knowledge.search` answer has no verdict and gives the documents served. */
+export function searchReference(requestId: string, op: "memory.search", answer: MemoryAnswer): NewReportSearch;
+export function searchReference(requestId: string, op: "knowledge.search", answer: DocumentAnswer): NewReportSearch;
 export function searchReference(
   requestId: string,
-  answer: {
-    results: { memory_key: string; version_text?: string }[];
-    abstain_code?: string;
-    term_leg?: string;
-    retrieval_risk?: string;
-    degraded?: string[];
-  },
+  op: NewReportSearch["op"],
+  answer: MemoryAnswer | DocumentAnswer,
 ): NewReportSearch {
+  // The overloads tie the answer to the op.
+  const memory = op === "memory.search" ? (answer as MemoryAnswer) : null;
+  const hits = memory
+    ? memory.results.map((hit) => ({
+        kind: "memory" as const,
+        key: hit.memory_key,
+        // The decimal text the search served: a number would round it.
+        ...(hit.version_text ? { version: hit.version_text } : {}),
+      }))
+    : documentHits((answer as DocumentAnswer).results);
   return {
     request_id: requestId,
-    op: "memory.search",
-    ...(answer.abstain_code ? { abstain_code: answer.abstain_code } : {}),
-    ...(answer.term_leg ? { term_leg: answer.term_leg } : {}),
-    ...(answer.retrieval_risk ? { retrieval_risk: answer.retrieval_risk } : {}),
+    op,
+    ...(memory?.abstain_code ? { abstain_code: memory.abstain_code } : {}),
+    ...(memory?.term_leg ? { term_leg: memory.term_leg } : {}),
+    ...(memory?.retrieval_risk ? { retrieval_risk: memory.retrieval_risk } : {}),
     degraded: (answer.degraded ?? []).slice(0, 8).map((note) => note.slice(0, 200)),
-    hits: answer.results.slice(0, 20).map((hit) => ({
-      kind: "memory",
-      key: hit.memory_key,
-      // The decimal text the search served: a number would round it.
-      ...(hit.version_text ? { version: hit.version_text } : {}),
-    })),
+    hits: hits.slice(0, 20),
   };
 }
 
@@ -265,6 +308,11 @@ export const CLOSED_STATES: readonly string[] = ["resolved", "dismissed"];
 export const PROBLEM_MAX = 2000;
 export const CORRECTION_MAX = 4000;
 
+/** The most characters the server takes as the reason of a change to a report, and as a
+ *  report's id. */
+export const REASON_MAX = 2000;
+export const REPORT_ID_MAX = 64;
+
 /** A maintainer's action on a report that names no revision and no item. */
 export type ReportAction = "take" | "release" | "request_evidence" | "dismiss" | "reopen";
 
@@ -277,10 +325,11 @@ export type ReportResolution =
   | { resolution_kind: "shared" | "document"; resolution_key: string }
   | { resolution_kind: "memory"; resolution_key: string; resolution_agent: string };
 
-/** One change to a report: an action with its reason, report ids to link, or a resolve. */
+/** One change to a report: an action with its reason, report ids to link, or a resolve,
+ *  with the maintainer's note as its reason when one is given. */
 export type ReportChange =
   | { action?: ReportAction; reason?: string; related?: string[] }
-  | ({ action: "resolve" } & ReportResolution);
+  | ({ action: "resolve"; reason?: string } & ReportResolution);
 
 /** What a write to a report answers: its state and version after the write. */
 export interface ReportWritten {
@@ -303,7 +352,8 @@ export async function updateReport(
 }
 
 /** POST /v1/knowledge.reports.evidence (writer): the reporter adds evidence references
- *  (`run:<id>`, `gap:<id>`) to their own report. Any other caller is answered 404. */
+ *  (`run:<id>`, `gap:<id>`, `reflection:<id>`) to their own report. Any other caller is
+ *  answered 404. */
 export async function addEvidence(id: Scope, reportId: string, evidence: string[]): Promise<ReportWritten> {
   return post("/v1/knowledge.reports.evidence", {
     org: id.org,

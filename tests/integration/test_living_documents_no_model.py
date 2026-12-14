@@ -2,7 +2,8 @@
 on each call's `loom.agent_events` row (`llm_calls`, `model`, the token counts) at zero; a
 document write that anchors its sections, the `code_doc_anchors` follow pass that marks
 one, and the reads of the document ask the model provider for nothing (`anchored_repo`
-records and refuses every completion).
+records and refuses every completion). Hidden text is detected, carried and served with
+no model either.
 
 The anchoring case runs its handlers in-process; it skips without LOOM_CH_HOST (house
 rule).
@@ -69,11 +70,12 @@ def repository() -> Iterator[tuple[str, str]]:
     _in_process.run(unregister)
 
 
-def test_browse_grep_covering_and_the_file_hook_call_no_model(
+def test_document_reads_and_the_file_hook_call_no_model(
     control_plane_url: str, mint_test_token: Any, ch_client: Any, repository: tuple[str, str]
 ) -> None:
-    """A folder listing, a line range, a grep, a coverage lookup and a file read with its
-    documents each record a request row with no model, no completion and no embedded or
+    """A folder listing, a line range, a grep, a coverage lookup, a file read with its
+    documents, the stale list (by time and by `stale_since`), a `mine` list and an
+    inspection each record a request row with no model, no completion and no embedded or
     generated token. Fails when one of them reaches an LLM or an embedder."""
     org, rid = repository
     ns = f"kb-{uuid.uuid4().hex[:8]}"
@@ -93,40 +95,48 @@ def test_browse_grep_covering_and_the_file_hook_call_no_model(
         return r
 
     post("knowledge.add", source_uri="docs/adr/0001.md", content="# ADR\nKeep the token.\n")
-    reads = {
-        "knowledge.list": post("knowledge.list", uri_prefix=["docs/"], delimiter="/"),
-        "knowledge.get": post(
-            "knowledge.get", source_uri="docs/adr/0001.md", lines={"start": 1, "end": 2}
+    calls: dict[str, tuple[str, dict[str, Any]]] = {
+        "folder": ("knowledge.list", {"uri_prefix": ["docs/"], "delimiter": "/"}),
+        "lines": (
+            "knowledge.get",
+            {"source_uri": "docs/adr/0001.md", "lines": {"start": 1, "end": 2}},
         ),
-        "knowledge.grep": post("knowledge.grep", pattern="token", mode="regex", ignore_case=True),
-        "knowledge.covering": post("knowledge.covering", repo=rid, path="src/a.py"),
-        "memory.for_file": post(
-            "memory.for_file", path="src/a.py", include_documents=True, tags=[f"repo:{rid}"]
+        "grep": ("knowledge.grep", {"pattern": "token", "mode": "regex", "ignore_case": True}),
+        "covering": ("knowledge.covering", {"repo": rid, "path": "src/a.py"}),
+        "file": (
+            "memory.for_file",
+            {"path": "src/a.py", "include_documents": True, "tags": [f"repo:{rid}"]},
         ),
+        "stale": ("knowledge.list", {"stale": True}),
+        "stale_since": ("knowledge.list", {"stale": True, "order": "stale_since"}),
+        "mine": ("knowledge.list", {"mine": True}),
+        "inspect": ("knowledge.inspect", {}),
     }
-    assert reads["knowledge.grep"].json()["lines"], reads["knowledge.grep"].text
-    assert reads["knowledge.covering"].json()["code_namespace"], reads["knowledge.covering"].text
+    reads = {name: post(op, **body) for name, (op, body) in calls.items()}
+    assert reads["grep"].json()["lines"], reads["grep"].text
+    assert reads["covering"].json()["code_namespace"], reads["covering"].text
     # the documents leg ran: it answered the repository's documents notice, or its deadline
     # cut it (a leg that failed is noted with its error instead)
-    hook = reads["memory.for_file"].json()
+    hook = reads["file"].json()
     cut = "memory.for_file: documents_dropped (TimeoutError)" in hook.get("degraded", [])
     assert "repository_documents" in hook or cut, hook
+    by_request = {r.headers["X-Request-Id"]: name for name, r in reads.items()}
 
     def recorded() -> dict[str, tuple] | None:
         rows = ch_client.query(
-            "SELECT operation, model, llm_calls, input_tokens, output_tokens, embedding_tokens"
-            " FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND request_id IN {rids:Array(String)}",
-            parameters={
-                "org": org,
-                "ns": ns,
-                "rids": [r.headers["X-Request-Id"] for r in reads.values()],
-            },
+            "SELECT request_id, operation, model, llm_calls, input_tokens, output_tokens,"
+            " embedding_tokens FROM loom.agent_events WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND request_id IN {rids:Array(String)}",
+            parameters={"org": org, "ns": ns, "rids": list(by_request)},
         ).result_rows
-        return {row[0]: tuple(row[1:]) for row in rows} if len(rows) == len(reads) else None
+        return (
+            {by_request[row[0]]: tuple(row[1:]) for row in rows}
+            if len(rows) == len(reads)
+            else None
+        )
 
-    spent = wait_until(recorded, description="the event rows of the five reads")
-    assert spent == dict.fromkeys(reads, ("", 0, 0, 0, 0)), spent
+    spent = wait_until(recorded, description="the event rows of the reads")
+    assert spent == {name: (op, "", 0, 0, 0, 0) for name, (op, _) in calls.items()}, spent
 
 
 @pytest.fixture
@@ -163,3 +173,62 @@ async def test_writes_passes_and_reads_make_no_model_call(anchored: Anchored) ->
         listed = await handle_knowledge_list(KnowledgeListInput(org=ORG, namespace=ns))
     assert [d.source_uri for d in listed.rows] == [uri]
     assert anchored.model_calls == []
+
+
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_ingest_and_reads_call_no_model(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Detecting hidden text and carrying it to the document, its chunks and its reads
+    calls no LLM (FR-78): the ingest job runs in this process with every LLM client
+    refused, and each read that leaves the passages out, or serves them to a person,
+    records a request row with no model and no token."""
+    from server.llm import client as llm_client
+    from tests.integration._hidden_docx import RUN, ingest
+
+    def refused(*_: Any, **__: Any) -> Any:
+        raise AssertionError("hidden-text ingest asked for an LLM client")
+
+    llm_client.reset()
+    monkeypatch.setattr(llm_client, "_build_llm_client", refused)
+    org, ns = unique_org("hidden-no-model"), f"kb-{uuid.uuid4().hex[:8]}"
+    agent = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="no-model")
+    person = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject="ana", is_service_account=False
+    )
+    uri = "policies/refunds.docx"
+    lexical = {"query": "zanzibar refund", "search_mode": "lexical", "namespace_scope": "this"}
+    calls = [
+        (agent, "knowledge.get", {"source_uri": uri}),
+        (agent, "knowledge.outline", {"source_uri": uri}),
+        (agent, "knowledge.grep", {"pattern": "refund", "ignore_case": True}),
+        (agent, "knowledge.search", lexical),
+        (person, "knowledge.get", {"source_uri": uri, "include_hidden": True}),
+        (person, "knowledge.search", {**lexical, "include_hidden": True}),
+    ]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns, uri, agent)
+        answers = []
+        for token, op, body in calls:
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, f"{op}: {r.text[:400]}"
+            answers.append(r)
+    # The person's two reads serve the run, so the reads ran over the hidden passages.
+    assert all(RUN in a.text for a in answers[-2:]), [a.text[:300] for a in answers[-2:]]
+    rids = [a.headers["X-Request-Id"] for a in answers]
+
+    def recorded() -> list[tuple] | None:
+        rows = ch_client.query(
+            "SELECT model, llm_calls, input_tokens, output_tokens, embedding_tokens"
+            " FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND request_id IN {rids:Array(String)}",
+            parameters={"org": org, "ns": ns, "rids": rids},
+        ).result_rows
+        return [tuple(row) for row in rows] if len(rows) == len(rids) else None
+
+    spent = wait_until(recorded, description="the event rows of the hidden-text reads")
+    assert spent == [("", 0, 0, 0, 0)] * len(rids), spent

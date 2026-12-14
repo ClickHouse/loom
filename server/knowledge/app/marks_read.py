@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import Literal, cast
 
+from server.auth.authz import CachedGate, row_reach
+from server.auth.context import current_auth
+from server.core.datetimes import as_aware_utc
 from server.knowledge.api.models_anchors import (
     CheckStateOut,
     CloseOut,
@@ -28,7 +31,7 @@ from server.knowledge.api.models_anchors import (
     ServedCloseHow,
 )
 from server.knowledge.app import check_state
-from server.knowledge.app.code_readers import CodeReaders, repo_display_names
+from server.knowledge.app.code_readers import CodeReaders, configured_repositories, display_names
 from server.knowledge.domain import mark_notes, marks
 from server.knowledge.domain.anchor_check import CheckState, CheckStateName, NotCheckedReason
 from server.knowledge.domain.mark_notes import (
@@ -47,6 +50,8 @@ from server.knowledge.store import document_anchors, document_marks, document_pa
 from server.knowledge.store.document_marks import OpenRead
 from server.knowledge.store.document_parses import SectionIndexRow
 from server.memory.domain.use_guidance import CodeState
+from server.observability import degradations
+from server.operations.base import Role
 
 Key = tuple[str, str]  # (namespace, source_uri) of the stored row
 HISTORY_MAX = 200  # not a setting: the episodes a document's history serves
@@ -133,6 +138,7 @@ class PageMarks:
     code_reads: Mapping[str, bool]  # code namespace -> the caller reads it
     checks: Mapping[str, CheckState]  # repo id -> its check state
     names: Mapping[str, str]  # repo id -> its display name (trunk code namespace)
+    owners: Mapping[str, str] = field(default_factory=dict)  # repo id -> owner/name
 
 
 @dataclass(frozen=True)
@@ -174,17 +180,22 @@ async def marks_for(
     *,
     tracking: bool = True,
     history: bool = False,
+    repos: Collection[str] = (),
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
-    `docs`, in two dependent rounds of concurrent statements. Without `tracking` (a get,
-    an outline or a history, whose answer names no tracking section) round two reads only
-    for the repositories the code marks name; a page where nothing names a repository has
-    no round two. With `history`, each document's marks are its episodes, open and closed,
-    newest first, at most HISTORY_MAX + 1 (`with_history`)."""
+    `docs`, in two dependent rounds of concurrent statements; `repos` adds repositories
+    whose check state and readability are read with no document naming them. Without
+    `tracking` (a get, an outline or a history, whose answer names no tracking section)
+    round two reads only for the repositories the code marks name and `repos`; a page
+    where nothing names a repository has no round two. With `history`, each document's
+    marks are its episodes, open and closed, newest first, at most HISTORY_MAX + 1
+    (`with_history`)."""
     keys = sorted(set(docs))
-    names = repo_display_names(org)
-    if not keys:
-        return PageMarks(org, {}, {}, {}, names)
+    known = configured_repositories(org)
+    names = display_names(known)
+    owners = {rid: repo.name for rid, repo in known.items()}
+    if not keys and not repos:
+        return PageMarks(org, {}, {}, {}, names, owners)
     reads = [
         document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
         for ns, uri in (keys if history else ())
@@ -201,7 +212,7 @@ async def marks_for(
     index = {k: SectionIndex.of(r) for k, r in rows_p.items()}
     scoped = [k for k in keys if k in index and index[k].repo_ids] if tracking else []
     code = [r.mark for rs in rows_m.values() for r in rs if r.mark.cause == "code"]
-    repo_ids = {rid for k in scoped for rid in index[k].repo_ids}
+    repo_ids = {rid for k in scoped for rid in index[k].repo_ids} | set(repos)
     repo_ids.update(rid for m in code for rid in m.repo_ids)
     trunks = {names[rid] for rid in repo_ids if rid in names}
     marked = {cns for m in code for cns in m.code_namespaces if cns}
@@ -228,6 +239,7 @@ async def marks_for(
         code_reads=code_reads,
         checks=checks,
         names=names,
+        owners=owners,
     )
 
 
@@ -294,18 +306,23 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
     named.update(r for a in doc.tracking for r in a.repo_ids)
     checks: dict[str, CheckView] = {}
     for rid, state in page.checks.items():
-        readable = _reads(page, state.code_namespace)
-        if readable:
-            checks[rid] = check_view(state, page.names.get(rid, rid), readable=True)
+        if _reads(page, state.code_namespace):
+            checks[rid] = _reader_view(page, state)
         elif rid in named:  # never one only the document's scope names
             label = declared_label(doc.index, rid)
             checks[rid] = check_view(state, label, readable=False)
     return ServedDocumentMarks(doc.key, doc.index, tuple(served_marks), doc.tracking, checks)
 
 
-def check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
-    """`state` as a note words it: `label` names the repository, and a caller who cannot
-    read it is told no commit, lag, error or documents switch."""
+def _reader_view(page: PageMarks, state: CheckState) -> CheckView:
+    rid = state.repo_id
+    return check_view(state, page.names.get(rid, rid), readable=True, name=page.owners.get(rid, ""))
+
+
+def check_view(state: CheckState, label: str, *, readable: bool, name: str = "") -> CheckView:
+    """`state` as a note words it: `label` names the repository and `name` is its
+    owner/name; a caller who cannot read it is told no commit, lag, error, documents
+    switch, name, code namespace or indexed head."""
     return CheckView(
         repo_label=label,
         state=state.state,
@@ -317,7 +334,49 @@ def check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
         anchored=bool(state.anchored) if readable else False,
         repo_id=state.repo_id,
         readable=readable,
+        name=name if readable else "",
+        code_namespace=state.code_namespace if readable else "",
+        indexed_head=state.indexed_head if readable else "",
     )
+
+
+def page_checks(
+    page: PageMarks, docs: Iterable[ServedDocumentMarks], repo_ids: Iterable[str]
+) -> list[CheckView]:
+    """The check views of `repo_ids`, by label: a reader's from `page`; for a repository
+    the caller cannot read, the view of the first of `docs` that has one (one whose open
+    code marks or tracking sections name it), else none."""
+    served_docs = list(docs)
+    views: list[CheckView] = []
+    for rid in sorted(set(repo_ids)):
+        state = page.checks.get(rid)
+        if state is not None and _reads(page, state.code_namespace):
+            views.append(_reader_view(page, state))
+        elif view := next((d.checks[rid] for d in served_docs if rid in d.checks), None):
+            views.append(view)
+    return sorted(views, key=lambda v: (v.repo_label, v.repo_id))
+
+
+def unknown_check(ref: str) -> CheckView:
+    """The check view of a repository reference this server does not know or the caller
+    cannot read, alike."""
+    return CheckView(
+        repo_label=ref,
+        state="not_checked",
+        reason="unknown",
+        checked_commit="",
+        lag_s=0,
+        error="",
+        documents_off=False,
+        anchored=False,
+        repo_id=ref,
+        readable=False,
+    )
+
+
+def tracks_code_in(doc: ServedDocumentMarks) -> list[str]:
+    """The repositories whose code the sections of `doc` track."""
+    return sorted({rid for a in doc.tracking for rid in a.repo_ids})
 
 
 def _place(p: Place | None) -> ServedPlace | None:
@@ -387,7 +446,7 @@ def _served_mark(
         mark_id=m.mark_id,
         cause=m.cause,
         section_key=m.section_key,
-        section=marks.section_address(m, lookup),
+        section=marks.section_address(m.section_key, m.section_path, lookup),
         section_path=m.section_path,
         repo_ids=m.repo_ids,
         code_namespaces=m.code_namespaces,
@@ -606,21 +665,18 @@ def mark_outs(
     ]
 
 
-def check_out(
-    view: CheckView, *, name: str = "", code_namespace: str = "", indexed_head: str = ""
-) -> CheckStateOut:
+def check_out(view: CheckView) -> CheckStateOut:
     """A repository's check state on the wire, its reason and its line worded by
-    `mark_notes`. The repository's name, code namespace and indexed head are the caller's
-    to pass: '' for a caller who cannot read it."""
+    `mark_notes`."""
     return CheckStateOut(
         repo=view.repo_id or view.repo_label,
         state=cast(CheckStateName, view.state),
         reason=cast(NotCheckedReason, view.reason),
         reason_text=mark_notes.reason_words(view.state, view.reason),
-        name=name,
-        code_namespace=code_namespace,
+        name=view.name,
+        code_namespace=view.code_namespace,
         checked_commit=view.checked_commit,
-        indexed_head=indexed_head,
+        indexed_head=view.indexed_head,
         lag_s=view.lag_s,
         error=view.error,
         documents_off=view.documents_off,
@@ -628,14 +684,25 @@ def check_out(
     )
 
 
-def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
+def check_outs(views: Iterable[CheckView]) -> list[CheckStateOut]:
+    """Check views on the wire (`check_out`), in order."""
+    return [check_out(v) for v in views]
+
+
+def section_lines(
+    text: str, index: SectionIndex | None, *, hidden: Sequence[tuple[int, int]] = ()
+) -> dict[str, int]:
     """section key -> the line its heading starts on in `text`, from the record `index`
     when it is current for `text` (`ServedDocumentMarks.trusted`); {} for None. The
-    preamble's is line 1. One pass over `text`: the sections are in document order."""
+    preamble's is line 1. `hidden`: the ranges of `text` the read left out
+    (`hidden_text.Served.cuts`, in order): lines count the text served, and a heading
+    inside one gets 0. One pass over `text`: the sections are in document order."""
     if index is None:
         return {}
     out: dict[str, int] = {}
     line, counted = 1, 0
+    cuts = iter(hidden)
+    cut = next(cuts, None)
     for sec in index.sections:
         if not sec.path:  # the preamble
             out[sec.key] = 1
@@ -643,5 +710,90 @@ def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
         at = heading_start(text, sec.start)
         line += text.count("\n", counted, at)
         counted = at
-        out[sec.key] = line
+        while cut is not None and cut[1] <= at:  # a cut wholly before the heading
+            line -= text.count("\n", *cut)
+            cut = next(cuts, None)
+        out[sec.key] = 0 if cut is not None and cut[0] < at else line
     return out
+
+
+# ---- Counts (knowledge.list, inspect, stewardship, the reminder) ----
+
+REPO_NAMESPACES_MAX = 200  # not a setting: the namespaces a `repo` list reads
+
+
+async def open_counts(org: str, namespace: str, uris: Sequence[str]) -> dict[str, int]:
+    """source_uri -> the open marks of each of `uris` that has one: stewardship's read of
+    the count, since another plane's app reads no store of this one. A failed read raises:
+    the caller decides what a count it could not read does."""
+    return await document_marks.open_counts(org, namespace, uris)
+
+
+async def open_summary(org: str, namespace: str, now: datetime) -> tuple[int, int]:
+    """How many marks are open in the namespace, and the whole days since the earliest
+    opening of an open part that is not back to the text, as of `now` (0 when none)."""
+    count, oldest = await document_marks.open_summary(org, namespace)
+    if oldest is None:
+        return count, 0
+    return count, max((as_aware_utc(now) - as_aware_utc(oldest)).days, 0)
+
+
+async def repo_namespaces(org: str, repo_id: str, *, op: str) -> list[str]:
+    """The namespaces the caller reads that hold an open mark in `repo_id`, in order, at
+    most REPO_NAMESPACES_MAX: candidates are read a page at a time and the unreadable ones
+    dropped before the cap, so they never crowd out readable ones. A cut list is noted
+    under `op`, the op reading them."""
+    return await _readable_namespaces(
+        org,
+        repo_id,
+        lambda after: document_marks.repo_namespaces_page(org, repo_id, after=after),
+        op=op,
+    )
+
+
+async def event_namespaces(
+    org: str, repo_id: str, *, first: date, last: date, op: str
+) -> list[str]:
+    """The namespaces the caller reads in which a code mark opened or closed in `repo_id`
+    from `first` to `last` (UTC days), gated and capped as `repo_namespaces` does."""
+    return await _readable_namespaces(
+        org,
+        repo_id,
+        lambda after: document_marks.event_namespaces_page(
+            org, repo_id, first=first, last=last, after=after
+        ),
+        op=op,
+    )
+
+
+async def _readable_namespaces(
+    org: str, repo_id: str, page_after: Callable[[str], Awaitable[list[str]]], *, op: str
+) -> list[str]:
+    """The namespaces the caller reads among the pages `page_after` reads (each after the
+    last namespace of the one before), at most REPO_NAMESPACES_MAX; a cut list is noted
+    under `op` with `repo_id`."""
+    readable = _namespace_reader(org)
+    found: list[str] = []
+    after = ""
+    while True:
+        page = await page_after(after)
+        found += [ns for ns in page if await readable(ns)]
+        if len(found) > REPO_NAMESPACES_MAX:
+            degradations.partial(op, "repo_namespaces_capped", repo_id)
+            return found[:REPO_NAMESPACES_MAX]
+        if len(page) < document_marks.NAMESPACES_PAGE:
+            return found
+        after = page[-1]
+
+
+def _namespace_reader(org: str) -> Callable[[str], Awaitable[bool]]:
+    """Whether the caller reads a namespace, through one cached gate for the token."""
+    auth = current_auth()
+    if auth is None:  # auth off: the gate's own rules, with no grant to cache
+        return lambda ns: _reach(org, ns)
+    gate = CachedGate(auth, org)
+    return lambda ns: gate.admits(ns, Role.VIEWER)
+
+
+async def _reach(org: str, namespace: str) -> bool:
+    return bool(await row_reach(org, namespace, Role.VIEWER))

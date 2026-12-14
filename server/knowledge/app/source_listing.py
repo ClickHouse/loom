@@ -275,6 +275,7 @@ async def finish(
 
 
 async def _materialize(plan: ReadPlan, items: list[Admitted], input: KnowledgeListInput) -> Listing:
+    # served: hidden_text.served
     out = []
     for item in items:
         fresh = await renew(plan, [item])
@@ -320,10 +321,19 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "hidden_json": row.get("hidden_json") or "",  # `list_entries` cuts the preview
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
         "version": int(item.document["version"]),
         "content_sha256": item.document["content_sha256"] or "",
+        # What decides where the copy's text is changed (`text_owner`): the served address
+        # names no source, so a source's copy is told by the sync's actor and its name.
+        "actor": row.get("actor") or "",
+        "format": row.get("format") or "",
+        "ingestion_id": row.get("ingestion_id") or "",
+        "source_name": row.get("source_name") or "",
+        "repo_path": row.get("repo_path") or "",
+        "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
     }
 
 

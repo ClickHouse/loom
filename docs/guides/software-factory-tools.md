@@ -13,6 +13,27 @@ then replay real tasks to check that the handoffs and approval rules work togeth
 
 For the shared-memory and code-index layers, when several coding agents work on one codebase and a lesson has to stay linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes. Rules that have to be in every checkout stay in `AGENTS.md` or `CLAUDE.md`. For one developer on one machine, claude-mem fits. For memory inside an application you ship, Mem0 or Supermemory fits. This page is ClickHouse Loom's own documentation. ClickHouse makes ClickHouse Loom. The issue tracker, CI and the deployment tool stay the tools you already run. [Several agents on one codebase](best-memory-for-multiple-agents.md) is the memory choice. The [comparison hub](compare-coding-agent-memory.md) sources the other memory tools. The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. Do not pick it when one developer does not want a server, or when the memory lives inside an application you ship. The [comparison hub](compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Rules that belong in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom as the issue tracker, the CI system, or the deployment tool. Those stay the tools the team already runs. Do not pick it when one developer does not want a server, or when the memory lives inside an application you ship. The comparison hub names the tool whose docs describe each of those jobs. Rules that belong in every checkout stay in AGENTS.md or CLAUDE.md."
+      }
+    }
+  ]
+}
+</script>
+
 ## Match tools to the work
 
 | Stage          | Tool to choose                         | Evidence it should produce                                                                                                                          |

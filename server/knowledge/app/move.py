@@ -103,6 +103,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
     written."""
+    # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
     named = present(input.to_namespace)
@@ -212,6 +213,7 @@ async def _move(
     is found where it goes; the checks, its chunks, tables and row, and its delete where it
     was run under the source's claim in both namespaces, taken in one order so two moves
     between the same places do not each hold one and give up on the other."""
+    # not served: a move copies rows; it serves no text
     if doc is None:
         return "not_found"
     org, src, uri = doc.org, doc.namespace, doc.source_uri
@@ -280,6 +282,7 @@ async def _claimed(
 ) -> MoveReason:
     """The move under the claims, of `doc` over `there`, both as read before them; with
     `copying` false, `there` is an earlier move's whole copy and only the delete is left."""
+    # not served: a move copies rows; it serves no text
     org, src, uri = doc.org, doc.namespace, doc.source_uri
     # Written since they were read: the originals or the copy found may be others.
     now_doc = await documents_repo.get_one(org, src, uri)
@@ -387,6 +390,7 @@ async def _copy(
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
     then its catalog rows and its document row built and inserted. Anything that does not
     land whole is taken back before the error answers."""
+    # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
     over = documents_repo.version_of(there)
@@ -486,6 +490,7 @@ def _tables_of(catalogs: list[dict[str, Any]], dst: str, version: int) -> list[d
 async def _head_is(doc: DocumentRow) -> bool:
     """Whether the source's head is still `doc`: an older build's text write takes no
     claim, and `over` is not checked under the ClickHouse authority."""
+    # not served: a move copies rows; it serves no text
     head = await documents_repo.get_one(
         doc.org, doc.namespace, doc.source_uri, include_superseded=True
     )

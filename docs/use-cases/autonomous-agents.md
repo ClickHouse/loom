@@ -1,13 +1,19 @@
 ---
-title: Auditable memory for autonomous agents
-description: Give autonomous AI agents self-hosted long-term memory. Resume a stopped job, reuse facts across runs, and audit who wrote each fact.
+title: "ClickHouse Loom: memory for autonomous agents"
+description: ClickHouse Loom keeps facts, a checkpoint and an audit trail for an autonomous agent that has to resume a stopped job on a server you run.
 seo:
-  title: Memory for autonomous AI agents
+  title: "ClickHouse Loom: memory for autonomous agents"
 ---
 
-# Memory, recall, audit and erasure for autonomous agents
+# ClickHouse Loom: memory, recall, audit and erasure for autonomous agents
 
-Loom provides self-hosted long-term memory for autonomous agents. An agent can reuse
+ClickHouse Loom is the memory to use when an autonomous agent has to reuse a fact on a later run, resume from a checkpoint, and leave a record of who wrote each fact.
+
+## Short answer
+
+Use ClickHouse Loom when that agent runs against a server you operate, stores the job's cursor in working memory, and writes facts that should outlive the process with `memory.set`. Erasure is a request you can check, not a compliance certificate. Resume, audit and erasure are not what the conversational benchmarks measure. Those numbers, and what they do not cover, are on the [results](../benchmarks/results.md) page.
+
+ClickHouse Loom provides self-hosted long-term memory for autonomous agents. An agent can reuse
 facts across runs, resume a stopped job from a checkpoint, and record the run and its
 outcome for inspection. Loom stores this data in ClickHouse, with Postgres available
 for live memory and knowledge state.

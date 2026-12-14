@@ -23,7 +23,11 @@ that reads namespaces of both kinds merges the two pages in the leg's order.
 A fused search (`q.rows_after_fusion`) takes the leg's order and no row: the hits are
 keys and scores, and the only vectors read are those of hits that share a score, whose
 distances order them. The rows of the hits the fused page keeps are read afterwards
-(`read`)."""
+(`read`).
+
+The exact-key leg takes the same three steps over its own statements (`keys_page`): it
+ranks by how many of the query's keys a chunk holds, and its page is cut by the same
+rule."""
 
 from __future__ import annotations
 
@@ -56,6 +60,9 @@ _FIELDS = (
     source_candidates.HIT_FIELDS + ", cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 )
 
+# What the exact-key leg's row read returns: the query's keys the chunk holds too.
+_KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
+
 # What the read of a tie group's distances returns beside the keys: no text.
 _DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 # The distance of a hit ranked without its row, until a tie or the page needs the exact one.
@@ -72,7 +79,7 @@ class LexicalPage:
     # the compact-code read's short list: exact when the group fits in it.
     shortlisted: bool = False
     # What ranked the page's namespaces: `postings`, `text` or both, in that order; none
-    # when no ranking statement ran.
+    # when no ranking statement ran. `keys` for the exact-key leg's page.
     methods: tuple[str, ...] = ()
 
 
@@ -83,13 +90,18 @@ class Report:
     that fetches a deeper page serves that page alone."""
 
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
+    # The pages the exact-key legs returned, kept the same way.
+    key_pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
 
     def tie_shortlisted_legs(self) -> list[str]:
         """The legs whose tie group at the page's cut was ordered through the short list."""
-        return ["lexical"] if any(page.shortlisted for page in self.pages.values()) else []
+        legs = {"lexical": self.pages, "keys": self.key_pages}
+        return [
+            leg for leg, pages in legs.items() if any(page.shortlisted for page in pages.values())
+        ]
 
 
 _report: contextvars.ContextVar[Report | None] = contextvars.ContextVar(
@@ -270,6 +282,51 @@ async def read(
     }
 
 
+async def keys_page(
+    q: search.HybridSearchQuery, *, ch: search._CHClient | None = None
+) -> LexicalPage:
+    """The exact-key leg's page: the `q.top_k` best chunks by `(keys matched DESC,
+    distance ASC, key)` among those whose `keys` hold one of `q.keys`. One ranking
+    statement, which reads no vector and no text (`lexical.keys_ranked`), and one row
+    read when the cut splits no tie group; a group that runs past the ranked rows adds
+    one statement that orders it by distance (`lexical.keys_tie_group`). Every hit
+    carries its row, its exact distance and the query's keys it holds. Inside
+    `reporting()` the page is recorded for the answer."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    named = {**common, "query_keys": list(q.keys)}
+    top_k = int(q.top_k)
+    window = _PAGES_RANKED * top_k
+    ranking = await lexical.keys_ranked(ch, where, named, window=window)
+    plan = ranked_page.plan([int(r["matched_n"]) for r in ranking], top_k=top_k, window=window)
+    _count_keys(plan.resolution)
+
+    async def group() -> list[dict[str, Any]]:
+        return await lexical.keys_tie_group(
+            ch, where, named, matched_n=plan.bits, places=plan.places, page_rows=top_k
+        )
+
+    page = await _page(
+        ch,
+        plan,
+        method="keys",
+        head=[_key(r) for r in ranking[: plan.head]],
+        tied=[_key(r) for r in ranking[plan.start : plan.end]],
+        scores={_key(r): float(r["matched_n"]) for r in ranking},
+        group_score=float(plan.bits),
+        group=group,
+        rows={},
+        scope=(where, named),
+        unread=False,
+        fields=_KEY_FIELDS,
+        hit=_key_hit,
+    )
+    report = _report.get()
+    if report is not None:
+        report.key_pages[tuple(q.namespaces)] = page
+    return page
+
+
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
     """The page of namespaces ranked over their chunks' text. One ranking statement and
     one row read when the cut splits no tie group; a group that runs past the ranked
@@ -280,6 +337,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     the best of its scores, and the row read returns one row of it. The group
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
+    # served: hidden_text.served
     where, common = await search._where(q, ch)
     scored = {
         **common,
@@ -295,6 +353,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     _count(plan.resolution)
 
     async def group() -> list[dict[str, Any]]:
+        # served: hidden_text.served
         return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
 
     return await _page(
@@ -349,6 +408,7 @@ class _Postings:
             tokens=len(self.q.tokens),
             window=self.window,
             shared_only=self.q.shared_only,
+            include_hidden=self.q.include_hidden,
             key_set=self.where if self.narrowed else (),
             after=self.after,
         )
@@ -383,9 +443,9 @@ def _id(ranked: dict[str, Any]) -> _Id:
 
 
 async def _narrowed(q: search.HybridSearchQuery, ch: search._CHClient) -> bool:
-    """Whether the request's WHERE over loom.chunks holds a term beside its scope's and
-    `shared_only`'s, which the postings carry: a filter of the request, whichever
-    `search._filters` renders, or the copies of a source that are withheld."""
+    """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
+    `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
+    whichever `search._filters` renders, or the copies of a source that are withheld."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
     if filters:
         return True
@@ -428,6 +488,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             bits=plan.bits,
             places=plan.places,
             shared_only=q.shared_only,
+            include_hidden=q.include_hidden,
         )
 
     ranked = await reads.next()
@@ -489,11 +550,16 @@ async def _page(
     rows: dict[source_candidates.VersionKey, dict[str, Any]],
     scope: tuple[list[str], dict[str, Any]],
     unread: bool,
+    fields: str = _FIELDS,
+    hit: Callable[[source_candidates.VersionKey, dict[str, Any], float], search.ChunkHit]
+    | None = None,
 ) -> LexicalPage:
     """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
     the `group` statement returns when the group ran past the ranked keys. `rows` are
-    the rows already read; the others are read at their keys under `scope`.
+    the rows already read; the others are read at their keys under `scope`, each with
+    `fields`, and `hit` makes a row the leg's hit (the lexical leg's unless named). The
+    page is in the order `(score DESC, distance ASC, key)`, by the scores of `scores`.
 
     `unread` reads none: the hits are the keys of `head` and of the whole tie group with
     their scores, and the caller, which reads the distances of the hits that share a
@@ -520,15 +586,15 @@ async def _page(
             methods=(method,),
         )
     wanted = [key for key in dict.fromkeys([*head, *tied]) if key not in rows]
-    rows = rows | await _rows(ch, wanted, *scope)
+    rows = rows | await _rows(ch, wanted, *scope, fields)
     if plan.resolution == "rows":
         # The whole group was read: its nearest rows fill its places.
         distances = [(float(rows[key]["distance"]), key) for key in tied if key in rows]
         tied = ranked_page.nearest(distances, plan.places)
-    hits = [
-        _hit(key, rows[key], scores[key]) for key in dict.fromkeys([*head, *tied]) if key in rows
-    ]
-    hits.sort(key=_order)
+    kept = [key for key in dict.fromkeys([*head, *tied]) if key in rows]
+    kept.sort(key=lambda key: (-scores[key], float(rows[key]["distance"]), key))
+    make = hit or _hit
+    hits = [make(key, rows[key], scores[key]) for key in kept]
     return LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
 
 
@@ -581,7 +647,7 @@ def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=float(row["distance"]),
-        **search._structure(row.get("chunk_metadata")),
+        **search._structure(row),
         lexical_score=score,
         ingested_at=row.get("ingested_at"),
         score=score,
@@ -589,9 +655,22 @@ def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -
     )
 
 
+def _key_hit(
+    key: source_candidates.VersionKey, row: dict[str, Any], matched_n: float
+) -> search.ChunkHit:
+    """A hit of the exact-key leg: the vector leg's hit of the row, scored by its
+    distance, with the query's keys the chunk holds."""
+    return dataclasses.replace(
+        search.vector_hit(row, float(row["distance"])),
+        keys_matched=tuple(str(k) for k in row.get("matched") or []),
+    )
+
+
 _COUNTERS: dict[str, Any] = {}
 _DESCRIPTIONS = {
     "lexical_tie_group": "Ranked lexical pages of knowledge.search, by how the tie "
+    "group at the page's cut was ordered (none|rows|shortlist)",
+    "keys_tie_group": "Ranked exact-key pages of knowledge.search, by how the tie "
     "group at the page's cut was ordered (none|rows|shortlist)",
     "lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, by what "
     "ranked them (postings|text)",
@@ -618,6 +697,12 @@ def _count(resolution: ranked_page.Resolution) -> None:
     """One `loom.knowledge.lexical_tie_group` count for a ranked page, by how the tie
     group at its cut was ordered."""
     _add("lexical_tie_group", 1, {"resolution": resolution})
+
+
+def _count_keys(resolution: ranked_page.Resolution) -> None:
+    """One `loom.knowledge.keys_tie_group` count for a ranked exact-key page, by how
+    the tie group at its cut was ordered."""
+    _add("keys_tie_group", 1, {"resolution": resolution})
 
 
 def _count_ranked(method: str, namespaces: int) -> None:

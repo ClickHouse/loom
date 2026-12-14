@@ -50,9 +50,26 @@ The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no u
 
 To share the namespace with Codex or Cursor, point those clients at the same server and give each person a token for that namespace. [Share a team namespace](../getting-started/connect-a-coding-agent.md#share-a-team-namespace-with-separate-credentials).
 
-## Where another tool fits
+## When not to pick ClickHouse Loom
 
 Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want Mem0's Claude Code plugin and its platform API key. Stay with Supermemory when you want its memory API or the hosted plugin's project container. Keep standing rules in `CLAUDE.md` or `AGENTS.md`. ClickHouse Loom stores what agents learn while they work. It does not replace those files.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want Mem0's Claude Code plugin and its platform API key. Stay with Supermemory when you want its memory API or the hosted plugin's project container. Keep standing rules in CLAUDE.md or AGENTS.md. ClickHouse Loom stores what agents learn while they work. It does not replace those files."
+      }
+    }
+  ]
+}
+</script>
 
 ## Sources
 

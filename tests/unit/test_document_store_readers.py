@@ -77,6 +77,7 @@ READS: dict[str, frozenset[str]] = {
             "list_with_chunk_counts",
             "live_versions",
             "ordinary_live_source_uris",
+            "owner_rows_at",
             "page_documents",
             "publication_may_land",
             "publications_owed",
@@ -85,6 +86,7 @@ READS: dict[str, frozenset[str]] = {
             "retag_candidates",
             "revision_by_ingestion",
             "revision_heads",
+            "section_slice",
             "shared_document_exists",
             "written_since",
         }
@@ -159,11 +161,13 @@ READS: dict[str, frozenset[str]] = {
 NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
+            "addresses_term",  # a term over the key columns, no statement
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "document_orgs",  # the orgs that hold a document row, no address
             "build_document_row",
             "carry_sticky",
             "check_storable",
+            "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
             "insert_many",
@@ -172,6 +176,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "new_source",
             "path_after_sql",
             "prefixes_sql",
+            "property_equals_sql",
             "publish",
             "row_of",
             "serves_original",
@@ -226,16 +231,19 @@ APPLIES = frozenset(
         "knowledge.app.citations._compared",
         "knowledge.app.citations._identified",
         "knowledge.app.covering._read_page",
+        "knowledge.app.covering._rows",
+        "knowledge.app.covering.covering_rows",
+        "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets.handle_knowledge_dataset_approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.document_reads._ordinary_get_row",
-        "knowledge.app.document_reads.document_chunks",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
         "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.grep.run_grep",
@@ -243,6 +251,7 @@ APPLIES = frozenset(
         "knowledge.app.hit_documents.fill",
         "knowledge.app.hit_documents.page_rows",
         "knowledge.app.hit_documents.source_states",
+        "knowledge.app.inspect._Inspect.document_living",
         "knowledge.app.inspect._Inspect.extraction",
         "knowledge.app.inspect._Inspect.findings",
         "knowledge.app.inspect._Inspect.hides",
@@ -291,8 +300,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.anchor_reconcile._wave": "writer",
     # the heads of a covering page only drop the rows `page_rows` read
     "knowledge.app.covering._deleted_at_head": ("inner", "knowledge.app.covering._read_page"),
+    # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
+    "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
     "knowledge.app.document_gate.admit": "writer",
+    "knowledge.app.document_reads._ordinary_rows": (
+        "inner",
+        "knowledge.app.document_reads.run_checked_list",
+    ),
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
@@ -310,6 +325,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.inspect._Inspect.history": ("inner", "knowledge.app.inspect._Inspect.one"),
     "knowledge.app.inspect._Inspect.served": ("inner", "knowledge.app.inspect._Inspect.listed"),
     "knowledge.app.inspect._Inspect.unpublished": "count",
+    "knowledge.app.inspect_living.document_living": (
+        "inner",
+        "knowledge.app.inspect._Inspect.document_living",
+    ),
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
