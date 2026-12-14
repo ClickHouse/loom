@@ -12431,6 +12431,47 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.set":                     {idempotent: true, readOnly: false},
 }
 
+// Session-content operations: the client refuses to send one on its own once the
+// session protection store reads anything but clean.
+var sessionContentOperations = map[string]bool{
+	"code.diagram":              true,
+	"code.edit_context":         true,
+	"code.enclosing":            true,
+	"code.hook_events":          true,
+	"code.impact":               true,
+	"code.outcome":              true,
+	"code.outline":              true,
+	"code.read":                 true,
+	"code.search":               true,
+	"code.symbol":               true,
+	"code.test_gate":            true,
+	"context.pack":              true,
+	"conversation.append":       true,
+	"conversation.create":       true,
+	"conversation.import":       true,
+	"conversation.save_message": true,
+	"conversation.update":       true,
+	"cost.record_turns":         true,
+	"knowledge.search":          true,
+	"memory.append_batch":       true,
+	"memory.bulk_set":           true,
+	"memory.for_file":           true,
+	"memory.instructions_plan":  true,
+	"memory.search":             true,
+	"memory.set":                true,
+	"memory.set_from_messages":  true,
+	"namespace.validate":        true,
+	"observe.crystallize":       true,
+	"observe.record":            true,
+	"run.begin":                 true,
+	"run.complete":              true,
+	"session.brief_save":        true,
+	"tracker.duplicate_check":   true,
+	"ui.vitals":                 true,
+	"working_memory.append":     true,
+	"working_memory.set":        true,
+}
+
 // Operations whose answer carries the coverage block: the request fields that ask
 // for another time, and the answer field that holds the block.
 var pastTimeOperations = map[string]pastTimeOperation{

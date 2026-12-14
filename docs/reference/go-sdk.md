@@ -86,6 +86,8 @@ Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_K
 | `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                                                                                  |
 | `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                                                                     |
 | `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                                                                          |
+| `SessionProtection`         | No store: the client observes nothing.                                                                                                |
+| `DeclareSessionProtection`  | No header is sent.                                                                                                                    |
 
 The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
 
@@ -131,6 +133,81 @@ Both fields are needed to disable ordinary retries and automatic 429 waiting. Pr
 A timeout does not tell you whether a write took effect. To recover across separate calls, supply and reuse a key with `loom.WithIdempotencyKey(ctx, key)` on an operation covered by the [HTTP idempotency contract](http-api.md#idempotency). When a call with an automatically generated key returns `*loom.Error` after an uncertain write result, that error has `Retryable: false`: another call would generate a different key and might repeat the write. Context cancellation and deadline errors wrap `context.Canceled` or `context.DeadlineExceeded` and have no SDK retry metadata. `Retryable` describes whether another call can recover; it does not mean the SDK has more attempts left.
 
 The client also exposes grouped methods for the operation registry, such as `client.Context.Pack` and `client.Code.Repos`. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for method signatures, request types, and tests.
+
+## Declare session protection
+
+A deployment with mirrored sources on answers a session-content operation, such as `memory.set`, `memory.search` or `context.pack`, and the worker source methods only to a client that sends one `X-Loom-Session-Protection: v1` header. The header is a promise: text of a private source reaches nothing the client sends later on its own ([the session rule](../architecture/document-sources.md#the-session-rule)). The Go client makes the promise when the application gives it a store that keeps it:
+
+```go
+client := loom.New(loom.Config{
+	Org: "acme", Namespace: "support", Agent: "assistant",
+	SessionProtection:        store,
+	DeclareSessionProtection: true,
+})
+```
+
+`SessionProtection` is a `loom.SessionProtectionStore`, the durable state of one logical conversation:
+
+```go
+type SessionProtectionStore interface {
+	Read() (SessionProtectionState, error)
+	Mark() error
+}
+```
+
+- The application owns the store and shares one store among every client of the conversation.
+- `Read` returns `loom.SessionClean` or `loom.SessionProtected`. It returns an error for a missing, damaged or unreadable state and never reads such a state as clean.
+- `Mark` returns only after the protected state is durably stored.
+- The state only moves from clean to protected. The interface has no reset.
+- Neither method calls a client that holds the store: the client holds a lock while it calls the store, so such a call never returns.
+
+This store keeps the state in the application's own database. The application inserts the row when the conversation starts, and a missing row is an error:
+
+```go
+type conversationStore struct {
+	db *sql.DB
+	id string
+}
+
+func (s conversationStore) Read() (loom.SessionProtectionState, error) {
+	var protected bool
+	// A missing row returns sql.ErrNoRows: it is never read as clean.
+	err := s.db.QueryRow(`SELECT protected FROM conversations WHERE id = $1`, s.id).Scan(&protected)
+	if err != nil {
+		return "", err
+	}
+	if protected {
+		return loom.SessionProtected, nil
+	}
+	return loom.SessionClean, nil
+}
+
+func (s conversationStore) Mark() error {
+	_, err := s.db.Exec(`UPDATE conversations SET protected = TRUE WHERE id = $1`, s.id)
+	return err
+}
+```
+
+What the client does with a store:
+
+- **The header.** With `DeclareSessionProtection` also set, each attempt of every operation call, upload and download carries the header. A store alone sends no header.
+- **Marked answers.** The client checks each answer for `"mirrored": true` before it returns it. A marked answer is returned only after `Mark` returned and `Read` then answered `loom.SessionProtected`.
+- **Answers it cannot check.** A body that is not one JSON object (a proxy's page, a body cut short) or a mark that is not a Boolean is withheld. The client marks the store and does not retry the call.
+- **Calls the application sends on its own.** `loom.WithAutomaticCapture(ctx)` marks the calls made with the returned context as sent by the application on its own (a hook, a callback, a background flush), not chosen by an agent. Before each attempt of such a call of a session-content operation or a file route the client reads the store, and it refuses the send once the store reads anything but clean, and always on a client with no store. A call without the mark is sent whatever the store reads, and its answer is still checked.
+
+```go
+automatic := loom.WithAutomaticCapture(ctx)
+_, err := client.Set(automatic, "last_topic", topic, nil)
+if errors.Is(err, loom.ErrAutomaticCaptureSuppressed) {
+	// The conversation is protected: nothing was sent.
+}
+```
+
+The two errors are `loom.ErrSessionProtectionUnavailable`, for an answer that was withheld and for a marked call on a client with no store, and `loom.ErrAutomaticCaptureSuppressed`, for a marked call that was not sent. Match them with `errors.Is`. They are not `*loom.Error`: they carry no status, code or response text, and the SDK does not retry them.
+
+`DeclareSessionProtection` without a store fails every call of the client, and of the clients `WithRun` returns from it, before a request is sent.
+
+The store is bound when the client is built. A service that serves several conversations builds one client for each, with that conversation's store; clients built with one `HTTPClient` share its connections.
 
 ## Label calls with a run
 
