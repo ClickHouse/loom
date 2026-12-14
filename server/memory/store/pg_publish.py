@@ -74,10 +74,10 @@ def partition_of(key: str) -> Partition | None:
     return partition
 
 
-async def read_partitions(ch: _CHClient | None = None) -> dict[str, Partition | None]:
+async def read_partitions() -> dict[str, Partition | None]:
     """Each sent table's partition, from its live partition key (`system.tables`): what
     the publication lanes read once at their start."""
-    rows = await (ch or _default_client()).query_all(
+    rows = await _default_client().query_all(
         "SELECT name, partition_key FROM system.tables "
         "WHERE database = currentDatabase() AND name IN {tables:Array(String)}",
         {"tables": list(SENT_TABLES)},
@@ -463,14 +463,6 @@ async def held_document_keys(
         "keys",
     )
     return {document_key(r) for r in rows}
-
-
-async def held_documents(
-    org: str, namespace: str, doc_ids: Sequence[tuple[Any, ...]], *, ch: _CHClient
-) -> set[tuple[Any, ...]]:
-    """`held_document_keys` within one namespace, by `document_id`."""
-    held = await held_document_keys([(org, namespace, *i) for i in doc_ids], ch=ch)
-    return {k[2:] for k in held}
 
 
 async def commit_and_publish(

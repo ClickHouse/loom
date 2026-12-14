@@ -1,10 +1,11 @@
-"""The publication lanes against Postgres, on a database of the test's own (LOOM_PG_DSN), and
-this process's ClickHouse client: a lane pass publishes what a writer left, with the
+"""The publication lanes against Postgres, on a database of the test's own (LOOM_PG_DSN),
+and this process's ClickHouse client: a lane pass publishes what a writer left, with the
 vectors it staged, and raises the write stamp the evidence rule reads; the delivery's
 completion drops its staged vectors and the retention sweep the ones no delivery owes; the
 statements that hand back a send with no answer (fenced, isolated, counted) or a claim held
-back unsent, and a claim that leaves out the deliveries sent alone; parked deliveries are
-released with their attempts at 0; and two processes share the lane slots
+back unsent, and a claim that takes no more deliveries to send alone than it has room for;
+suspects beside a revision that hangs land; an admission's help ends with its wait; parked
+deliveries are released with their attempts at 0; and two processes share the lane slots
 (server/memory/app/pg_lanes.py)."""
 
 from __future__ import annotations
@@ -133,12 +134,13 @@ async def _claim(org: str) -> pg_memory.Claimed:
     return claim
 
 
-async def _delivery(org: str) -> dict[str, Any]:
+async def _delivery(org: str, namespace: str = "ns0") -> dict[str, Any]:
     row = await pg.fetchrow(
         "SELECT held, attempts, isolate, last_error, fenced_until, "
         "extract(epoch FROM lease_until - now()) AS due_in "
-        "FROM loom.memory_deliveries WHERE org = $1",
+        "FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2",
         org,
+        namespace,
     )
     return dict(row)
 
@@ -157,7 +159,7 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
     assert 0 < after["due_in"] <= 0.2
     await asyncio.sleep(0.3)
     # Isolated now: a claim that takes none to send alone leaves it.
-    assert await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"), alone=False) == []
+    assert await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"), alone=0) == []
     again = await _claim(org)
     assert again.suspect and again.isolate and again.attempts == 1
     # Held back unsent: due in 0.2 s, nothing counted, no fence moved.
@@ -165,6 +167,74 @@ async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_un
     unsent = await _delivery(org)
     assert unsent["attempts"] == 1 and unsent["fenced_until"] == after["fenced_until"]
     assert 0 < unsent["due_in"] <= 0.2
+
+
+async def test_a_claim_takes_no_more_to_send_alone_than_it_has_room_for(stores: None) -> None:
+    org = (await _stage(6))[0]["org"]
+    claims = await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"))
+    await pg_memory.release_unanswered(claims[:4], isolate=[True] * 4, counted=[False] * 4)
+    await pg_memory.hold_back(claims[4:])
+    await asyncio.sleep(0.3)
+    again = await pg_memory.claim_due(10, refused=[], alone=1)
+    (alone,) = [c.seq for c in again if c.isolate]
+    assert len(again) == 3 and alone in {c.seq for c in claims[:4]}
+    await pg_memory.hold_back(again)
+    await asyncio.sleep(0.3)
+    left = await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"), alone=0)
+    assert len(left) == 2 and not any(c.isolate for c in left)
+
+
+async def test_suspects_beside_a_revision_that_hangs_land(
+    stores: None, monkeypatch: pytest.MonkeyPatch, ch_client: Any
+) -> None:
+    """Three suspects, one of which ClickHouse never answers: the two others land in the
+    first pass, and the silent one counts nothing."""
+    org = unique_org("lanes")
+    committed = await drain.stage([(org, f"ns{i}") for i in range(3)], 3)
+    claims = await pg_memory.claim_due(10, refused=[])
+    await pg_memory.release_unanswered(claims, isolate=[False] * 3, counted=[False] * 3)
+    await asyncio.sleep(0.3)
+    publish = pg_delivery._publish
+
+    async def hangs_on_ns0(claims: list[Any], **kw: Any) -> int:
+        if any(c.namespace == "ns0" for c in claims):
+            raise TimeoutError
+        return await publish(claims, **kw)
+
+    monkeypatch.setattr(pg_delivery, "_publish", hangs_on_ns0)
+    done = await pg_delivery.lane_pass()
+    assert (done.claimed, done.published, done.failed, done.unanswered) == (3, 2, 0, 1)
+    versions = {
+        (r["org"], r["namespace"], r["memory_key"]): int(r["version"])
+        for r in committed
+        if r["namespace"] != "ns0"
+    }
+    assert drain.verify(ch_client, org, versions) == {
+        "missing": {"memory": 0, "memory_embeddings": 0}
+    }
+    silent = await _delivery(org)
+    assert silent["attempts"] == 0 and silent["fenced_until"] is not None
+
+
+async def test_an_admission_helping_is_cut_at_its_wait(
+    stores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import pg_admission
+
+    org = (await _stage(1))[0]["org"]
+
+    async def hangs(claims: list[Any], **kw: Any) -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    monkeypatch.setattr(pg_delivery, "_publish", hangs)
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 300)
+    started = time.monotonic()
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await pg_admission.wait_searchable(org, "ns0", 2**62)
+    assert time.monotonic() - started < 2
+    released = await _delivery(org)
+    assert not released["held"] and released["attempts"] == 0
 
 
 async def test_a_parked_delivery_is_released_with_its_attempts_at_0(stores: None) -> None:

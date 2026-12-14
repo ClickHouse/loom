@@ -127,9 +127,10 @@ async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
 
 
 async def newest_age() -> float | None:
-    """Seconds since any namespace's stamp was last raised, on Postgres's clock: how long
-    ago ClickHouse last took rows, from any process, give or take `SLACK_S`. None before
-    the first stamp. It reads every row, one a namespace."""
+    """Seconds since any namespace's stamp was last raised, on Postgres's clock, give or
+    take `SLACK_S`. Any clear of a searched target raises one, from any process: mostly
+    after ClickHouse took rows, but also for a document it already held or a claim settled
+    unsent. None before the first stamp. It reads every row, one a namespace."""
     from server.core import pg
 
     age = await pg.fetchval(

@@ -240,13 +240,13 @@ def _claim(seq: int) -> Any:
 async def test_a_process_keeps_at_most_four_sends_alone_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each isolated claim goes in a task beside the pass; past four in flight the rest
-    are handed back unsent, due again soon, uncounted, and while four are in flight a pass
-    claims none to send alone."""
+    """Each isolated claim goes in a task beside the pass, at most four in flight a process:
+    a pass claims no more to send alone than there is room for, and hands back unsent, due
+    again soon and uncounted, any that another pass took the room from."""
     hang = asyncio.Event()
     started: list[int] = []
     held_back: list[int] = []
-    alone: list[bool] = []
+    alone: list[int] = []
 
     async def beside(c: Any, refused: Any) -> None:
         started.append(c.seq)
@@ -257,18 +257,20 @@ async def test_a_process_keeps_at_most_four_sends_alone_in_flight(
 
     async def claim_due(limit: int, **kw: Any) -> list[Any]:
         alone.append(kw["alone"])
-        return [_claim(seq) for seq in range(6)] if kw["alone"] else []
+        return [_claim(seq) for seq in range(min(kw["alone"], 6))]
 
     monkeypatch.setattr(pg_delivery, "_beside", beside)
     monkeypatch.setattr(pg_memory, "hold_back", hold_back)
     monkeypatch.setattr(pg_memory, "claim_due", claim_due)
     done = await pg_delivery.lane_pass()
     await asyncio.sleep(0)
-    assert done.claimed == 6 and started == [0, 1, 2, 3]
-    assert held_back == [4, 5]
+    assert done.claimed == 4 and started == [0, 1, 2, 3] and held_back == []
     # With four in flight, the next pass claims none to send alone.
     assert (await pg_delivery.lane_pass()).claimed == 0
-    assert alone == [True, False]
+    assert alone == [4, 0]
+    # Claims another pass took the room from are handed back.
+    await pg_delivery._publish_pass([_claim(4), _claim(5)], refused=[], worker=True, beside=True)
+    assert held_back == [4, 5] and started == [0, 1, 2, 3]
     hang.set()
     await pg_delivery.drain_alone(1)
     assert not pg_delivery._alone

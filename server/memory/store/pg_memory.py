@@ -1693,7 +1693,7 @@ async def claim_due(
     refused: Sequence[str],
     scope: tuple[str, str] | None = None,
     seqs: Sequence[int] | None = None,
-    alone: bool = True,
+    alone: int | None = None,
 ) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
     lease token each, skipping locked and parked ones and those of the `refused` orgs
@@ -1701,8 +1701,9 @@ async def claim_due(
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order, and of `seqs` alone when given (`seqs` needs a `scope`). `alone`
-    False: none that is sent alone, isolated or taken over from a publish that stopped."""
+    journal order, and of `seqs` alone when given (`seqs` needs a `scope`). Those sent
+    alone, isolated or taken over from a publish that stopped, come on top: up to `alone` of
+    them (None: any number) among the oldest `limit` due."""
     started = time.monotonic()
     args: list[Any] = [
         limit,
@@ -1728,21 +1729,32 @@ async def claim_due(
         if seqs is not None:
             args.append(list(seqs))
             where += f" AND d.seq = ANY(${len(args)}::bigint[])"
-    if not alone:
-        where += " AND NOT d.isolate AND NOT d.held"
+    args.append(alone)
+    columns = (
+        f"org, namespace, seq, held, {order} AS claim_order, "
+        f"{pg.LEASE_LEFT_S} AS replaced_lease_s, attempts + held::int >= $3 "
+        f"AND (targets & {SEARCHED} <> {SEARCH_DOC} OR (held AND attempts >= $3)) AS parks"
+    )
+    # The alone ones are looked for only up to the newest of the oldest `limit` due, so a
+    # backlog with none of them is not read to its end.
     rows = await pg.fetch(
         f"""
-        WITH due AS (
-            SELECT org, namespace, seq, held, {order} AS claim_order,
-                   {pg.LEASE_LEFT_S} AS replaced_lease_s,
-                   attempts + held::int >= $3
-                   AND (targets & {SEARCHED} <> {SEARCH_DOC} OR (held AND attempts >= $3)) AS parks
-            FROM loom.memory_deliveries d
-            WHERE {where}
+        WITH together AS (
+            SELECT {columns} FROM loom.memory_deliveries d
+            WHERE {where} AND NOT d.isolate AND NOT d.held
             ORDER BY {order}
             LIMIT $1
             FOR UPDATE SKIP LOCKED
-        )
+        ), alone AS (
+            SELECT {columns} FROM loom.memory_deliveries d
+            WHERE {where} AND (d.isolate OR d.held)
+              AND d.{order} <= (SELECT max(w.{order}) FROM (
+                  SELECT d.{order} FROM loom.memory_deliveries d
+                  WHERE {where} ORDER BY d.{order} LIMIT $1) w)
+            ORDER BY {order}
+            LIMIT ${len(args)}
+            FOR UPDATE SKIP LOCKED
+        ), due AS (SELECT * FROM together UNION ALL SELECT * FROM alone)
         , claimed AS (
         UPDATE loom.memory_deliveries d
         SET lease_token = d.lease_token + 1,

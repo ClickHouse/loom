@@ -1243,8 +1243,9 @@ the next token, with `FOR UPDATE SKIP LOCKED`, by:
 
 - the publication lanes (`server.memory.app.pg_lanes`), oldest lease first;
 - an admission that needs the namespace's backlog published
-  (`pg_admission.wait_searchable`), for its own namespace, leaving the deliveries sent
-  alone (isolated or taken over) to the lanes, since one may run to its claim's deadline.
+  (`pg_admission.wait_searchable`), for its own namespace, leaving the deliveries sent alone
+  (isolated or taken over) to the lanes. Its help ends with its wait: a send still out then
+  is cut and its claims released, which the lanes take once their leases end.
 
 **Lanes.** The publication lanes are the cell's delivery worker: it runs
 `LOOM_PG_PUBLISH_LANES` of them (2). A lane is a slot, a row of `loom.leases`
@@ -1255,15 +1256,15 @@ more, so no process holds every slot while another holds none. Any lane claims a
 delivery, so a dead process strands only the deliveries it claimed, for their lease, and its
 slots free at their TTL. A lane passes every `LOOM_PG_PUBLISH_INTERVAL_MS`, at least 50 ms
 apart, and claims up to `LOOM_PG_DELIVERY_BATCH_ROWS` deliveries under
-`LOOM_PG_DELIVERY_LEASE_SECONDS`. A pass that
-lands nothing and gets no outcome puts the lane in outage mode, a tenth of the rows once a
-second, until a pass lands, so re-claims stay near lanes × a tenth of a batch a second
-whatever the backlog. On a stop each lane ends its pass and the process deletes its rows.
-Each check also reads `synchronous_standby_names` and logs an error when the standbys it
-named are dropped; the lanes keep publishing. Before its first pass a process reads each
-sent table's partition key (`system.tables`): a partitioned table's rows go in blocks of at
-most 100 partitions, which is all one insert may span on ClickHouse Cloud, and an
-unpartitioned one's in one insert. A process that runs no background work
+`LOOM_PG_DELIVERY_LEASE_SECONDS`, and on top as many to send alone as its process has room
+for (below). A pass that lands nothing and gets no outcome puts the lane in outage mode, a
+tenth of the rows once a second, until a pass lands, so re-claims stay near lanes × a tenth
+of a batch a second whatever the backlog. On a stop each lane ends its pass and the process
+deletes its rows. Each check also reads `synchronous_standby_names` and logs an error when
+the standbys it named are dropped; the lanes keep publishing. Before its first pass a
+process reads each sent table's partition key (`system.tables`): a partitioned table's rows
+go in blocks of at most 100 partitions, which is all one insert may span on ClickHouse
+Cloud, and an unpartitioned one's in one insert. A process that runs no background work
 (`LOOM_BACKGROUND_WORKERS` `off`, or `auto` outside the deployment) runs no lanes.
 
 **A send** publishes from the committed revision: the memory row, the audit row and, for a
@@ -1286,31 +1287,38 @@ the age of its version: `embedding_worker`'s orphan scan reads from Postgres, in
 statement for its batch, the keys whose search document a delivery that is not parked still
 owes, and queues no stub for them, so the document lands with its conflict mark.
 
-**Outcomes.** A pass sends its claims of every namespace in one send, the suspects (a
-delivery sent before with no outcome, or with an attempt counted) in a second, and each
-isolated or taken-over delivery alone, in a task beside the pass, at most four in flight a
-process; the rest wait 0.2 s for a later pass, and while four are in flight the lane claims
-none to send alone. A send that ClickHouse or an erasure refuses goes again as two sends of
-half its namespaces each, down to one namespace, then one by one, so a revision ClickHouse
-keeps refusing holds back only itself. Each send is cut at its claims' deadline. A send with
-no outcome (a state that clears on its own, no answer, a send cut at its deadline) is handed
-back uncounted, fenced (`fenced_until`) at its claim's lease end, which an erasure, a
-redaction and the next claim's audit deferral wait out, and due again a quarter of its age
-later, 0.2 s to 5 s. Whether it counts is the evidence rule: a write stamp of any namespace
-raised since it started (`loom.namespace_write_stamps`, raised once ClickHouse took a
-namespace's rows, by any process) shows that ClickHouse takes inserts, so a suspect silent
-again is isolated from then on, and a delivery sent alone silent again counts an attempt
-(`last_error` "no answer to a send of this row alone while other inserts landed"). Without
-that evidence, as when ClickHouse is down or hangs every insert, or nothing else lands
-meanwhile, nothing counts. A healthy revision sent beside one that hangs is never counted
-for it; a ClickHouse that times out one revision alone again and again while it lands every
-other insert parks that revision. An erasure's refusal lock, or its unfinished ledger row
-over the whole namespace, holds the namespace's claims back uncounted; a session erasure's
-row releases each claim it reaches alone. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` counted
-failures (a refused row, a refused Postgres statement, a send alone with no outcome beside
-evidence) a delivery owing its search document and not its memory row publishes a stub the
-embedding worker fills; any other is parked: no longer claimed, left out of the published
-watermark, and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
+**Outcomes.** A pass sends its fresh claims of every namespace in one send, the suspects (a
+delivery sent before with no outcome, or with an attempt counted) in two sends at once, half
+the namespaces each, or half the claims of one namespace, and each isolated or taken-over
+delivery alone, in a task beside the pass, at most four in flight a process. A pass claims
+no more of those than its process has room for; one whose room another lane's pass took
+first waits 0.2 s for a later pass. A send that ClickHouse or an erasure refuses goes again
+as two sends of half its namespaces each, down to one namespace, then one by one, so a
+revision ClickHouse keeps refusing holds back only itself. Each send is cut at its claims'
+deadline. A send with no outcome (a state that clears on its own, no answer, a send cut at
+its deadline) is handed back uncounted, fenced (`fenced_until`) at its claim's lease end,
+which an erasure, a redaction and the next claim's audit deferral wait out, and due again a
+quarter of its age later, 0.2 s to 5 s. Its suspects go again next pass, split again, so one
+revision that hangs among n is alone in about log2 n passes while the rest land. Whether a
+send with no outcome counts is the evidence rule: a write stamp of any namespace raised
+since it started (`loom.namespace_write_stamps`) shows that ClickHouse takes inserts. Any
+clear of a searched target raises one, by any process: mostly once ClickHouse took rows, but
+also for a document it already held or a claim settled unsent. With that evidence a delivery
+sent alone silent again counts an attempt (`last_error` "no answer to a send of this row
+alone while other inserts landed"), and a suspect silent again is isolated from then on when
+its send held only it, or when neither half of the suspects landed (two revisions that hang,
+one in each half). Without it, as when ClickHouse is down or hangs every insert, or nothing
+else lands meanwhile, nothing counts or is isolated: a revision that hangs alone in a quiet
+cell is retried uncounted, and so are the suspects of two that hang, one in each half, until
+something else lands. A healthy revision sent beside one that hangs is never counted for it;
+a ClickHouse that times out one revision alone again and again while it lands every other
+insert parks that revision. An erasure's refusal lock, or its unfinished ledger row over the
+whole namespace, holds the namespace's claims back uncounted; a session erasure's row
+releases each claim it reaches alone. At `LOOM_PG_DELIVERY_MAX_ATTEMPTS` counted failures (a
+refused row, a refused Postgres statement, a send alone with no outcome beside evidence) a
+delivery owing its search document and not its memory row publishes a stub the embedding
+worker fills; any other is parked: no longer claimed, left out of the published watermark,
+and counted by `GET /v1/health?include=postgres` (`postgres.parked_deliveries`);
 `loom deliveries release` makes them due again ([Postgres
 operations](../operations/postgres.md#what-the-boot-checks)). A delivery whose revision's
 payload was cleared ([payload clearing](#payload-clearing)) sends its key's head row when
