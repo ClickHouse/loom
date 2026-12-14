@@ -981,7 +981,7 @@ The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, 
 
 | `verdict`            | Meaning                                                                                                                                                                      |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`                                                                              |
+| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`; a TypeScript or JavaScript plan never answers it                            |
 | `review_unresolved`  | apply the diff, then fix each `unresolved` site                                                                                                                              |
 | `capped`             | the rename is too large for one plan (files, edits, candidate files, bytes or unresolved sites)                                                                              |
 | `invalid_identifier` | `new_name` is not a name the definition can take; the cause says why                                                                                                         |
@@ -1002,11 +1002,16 @@ edits, and its other sites are listed as `file_not_edited`: a partly renamed fil
 parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that names
 the definition is listed as an unresolved site and never edited. In TypeScript and
 JavaScript, a name the plan cannot prove is another binding is a site too: a free name, a
-member read through a value whose type it does not read, a property an object literal
-names, `{ name }` in an assignment's pattern, a name in a declaration file or JavaScript
-file beside the definition's file that does not declare the definition, or any name in a
-file with a `declare module "name"` or `declare global` block, whose declarations merge
-into bindings outside the file.
+member read through a value whose type it does not read or through a namespace import of
+another repository module, a property an object literal names, `{ name }` in an
+assignment's pattern, a read in an enum's body of a name the enum declares as a member, a
+name in a declaration file or JavaScript file beside the definition's file that does not
+declare the definition, or any name in a file with a `declare module "name"` or
+`declare global` block, whose declarations merge into bindings outside the file. A JSX tag
+that starts with a lowercase letter (`<title>`) names an element by a string, so it is a
+mention. Scope rules bind a TypeScript or JavaScript plan, not a type checker, so it is
+never `complete`: its causes hold `scope_only`, and after applying it you run the
+project's type check and tests.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

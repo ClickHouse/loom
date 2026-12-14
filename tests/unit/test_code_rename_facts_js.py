@@ -172,6 +172,33 @@ def test_member_key_and_shorthand() -> None:
     ]
 
 
+@pytest.mark.parametrize("path", ["src/Head.tsx", "src/Head.jsx"])
+def test_a_lowercase_jsx_tag_names_an_element_and_reads_no_variable(path: str) -> None:
+    """`<title>` is `createElement("title")`, and `<svg:title>` and `xlink:title` pass
+    strings too: those tags are mentions, and only the call reads the import. A tag that
+    starts with a capital reads its variable."""
+    title = Def("src.strings::title", "title", "function", "src/strings.ts", 1, 1, ("t",))
+    files = {
+        "src/strings.ts": "export function title(s: string) {}\n",
+        path: (
+            'import { title } from "./strings";\n'
+            'export const Head = () => <title>{title("Home")}</title>;\n'
+            'export const Icon = () => <svg:title xlink:title="x" />;\n'
+        ),
+    }
+    sites = _sites(files, title, "pageTitle")
+    assert sites.edits == {
+        "src/strings.ts": [(1, 16, 21, "pageTitle")],
+        path: [(1, 9, 14, "pageTitle"), (2, 34, 39, "pageTitle")],
+    }
+    assert sites.unresolved == []
+    assert sorted(sites.mentions) == [(path, 2), (path, 3)]
+    assert (
+        _occs("<Foo />;\n<Foo></Foo>;\n", path=path)
+        == [(1, "ref", "free")] + [(2, "ref", "free")] * 2
+    )
+
+
 def test_a_type_and_a_value_of_one_name_are_two_variables() -> None:
     source = (
         "interface Foo {}\nconst Foo = 1;\nlet x: Foo = Foo;\nclass Bar {}\nlet y: Bar = Bar;\n"
@@ -467,13 +494,15 @@ def test_a_barrel_with_its_own_export_of_the_name_hands_out_no_target() -> None:
 def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
     """`({ Foo } = m)` reads `m.Foo` and writes the variable Foo; `window.Foo` reads a
     global, which a free `Foo` may be too, and `o.Foo` a variable no type is read for,
-    which may hold a module: none is proven another binding. `this.Foo` in a method
-    reads its class's object."""
+    which may hold a module: none is proven another binding. `this.Foo` in a class's
+    method reads its class's object; in an object literal's method it reads the object,
+    which may spread the module."""
     files = {
         "src/models.ts": "export class Foo {}\n",
         "src/use.ts": (
             'import * as m from "./models";\nlet Foo;\n({ Foo } = m);\nFoo;\nwindow.Foo;\n'
             "const o = { a: 1 };\no.Foo;\nclass C {\n  run() { return this.Foo; }\n}\n"
+            "export const facade = { ...m, run() { return this.Foo(); } };\n"
         ),
         "src/global.ts": "new Foo();\n",
     }
@@ -482,6 +511,7 @@ def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
         ("src/use.ts", 3): "unbound_import",
         ("src/use.ts", 5): "unbound_import",
         ("src/use.ts", 7): "unbound_import",
+        ("src/use.ts", 11): "unbound_import",
         ("src/global.ts", 1): "unbound_import",
     }
 
@@ -497,18 +527,21 @@ def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
         # what a call returns, whatever its root: a package's import proves only itself
         ('import { vi } from "vitest";\nvi.mocked(m).Foo;\n', "unbound_import"),
         ('import * as lib from "lib";\nlib.wrap(m).Foo;\n', "unbound_import"),
-        # a typed root, a package's import, and a namespace import of a module the set
-        # read and holds outside it
+        # a namespace import of a repository module outside the set, which may hand the
+        # set's module out in a way the set does not read
+        ('import * as o from "./other";\no.Foo;\n', "unbound_import"),
+        ('import * as api from "./cjs";\napi.Foo();\n', "unbound_import"),
+        # a typed root, and a package's import
         ("const b = new Map();\nb.Foo;\n", ""),
         ("function run(x: Bar) {\n  x.Foo();\n}\n", ""),
         ('import * as lib from "lib";\nlib.Foo;\n', ""),
-        ('import * as o from "./other";\no.Foo;\n', ""),
     ],
 )
 def test_a_module_read_needs_a_receiver_proven_no_module(use: str, label: str) -> None:
     files = {
         "src/models.ts": "export class Foo {}\n",
         "src/other.ts": "export class Foo {}\n",
+        "src/cjs.js": 'module.exports = require("./models");\n',
         "src/use.ts": f'import * as m from "./models";\n{use}',
     }
     line = 1 + next(n for n, text in enumerate(use.splitlines(), 1) if ".Foo" in text)
@@ -552,22 +585,45 @@ def test_a_declaration_twin_the_set_loses_keeps_the_name_for_the_agent(
     assert _plan(files, foo) == {(target, 1): "edit", (twin, 1): "unbound_import"}
 
 
-def test_an_enum_body_read_of_a_member_is_no_outer_binding() -> None:
-    """`All = Read | Write` reads the enum's own `Read`: a module target `Read` leaves it,
-    and a member target `Perm.Read` renames it, unless an outer `Read` may be meant."""
-    enum = "enum Perm { Read = 1, Write = 2, All = Read | Write }\n"
+def test_an_enum_body_read_of_a_member_of_the_enum_is_the_agents() -> None:
+    """TypeScript reads `Read` in `All = Read | 2` as the member of the merged enum, which
+    any declaration of the enum may declare: that read is `rebound_name` whatever the
+    target, and its file keeps none of its edits."""
     read = Def("src.models::Read", "Read", "function", "src/models.ts", 1, 1, ("r",))
-    files = {"src/models.ts": f"export function Read() {{}}\n{enum}"}
-    assert _plan(files, read, "Grant") == {("src/models.ts", 1): "edit"}
-    owner = Def("src.models::Perm", "Perm", "enum", "src/models.ts", 1, 1, ("p",))
-    member = Def("src.models::Perm::Read", "Read", "field", "src/models.ts", 1, 1, ("m",))
-    files = {"src/models.ts": f"{enum}Perm.Read;\n"}
-    assert _plan_member(files, member, owner) == {
-        ("src/models.ts", 1): "edit",
-        ("src/models.ts", 2): "edit",
+    files = {
+        "src/models.ts": "export function Read() {}\n",
+        "src/perm.ts": (
+            'import { Read } from "./models";\nenum Perm { Read = 1 }\n'
+            "enum Perm { All = Read | 2 }\nRead();\n"
+        ),
     }
-    files = {"src/models.ts": f"{enum}const Read = 0;\n"}
-    assert _plan_member(files, member, owner)[("src/models.ts", 1)] == "rebound_name"
+    assert _plan(files, read, "Grant") == {
+        ("src/models.ts", 1): "edit",
+        ("src/perm.ts", 1): "file_not_edited",
+        ("src/perm.ts", 3): "rebound_name",
+        ("src/perm.ts", 4): "file_not_edited",
+    }
+    owner = Def("src.models::Perm", "Perm", "enum", "src/models.ts", 1, 4, ("p",))
+    member = Def("src.models::Perm::Read", "Read", "field", "src/models.ts", 2, 2, ("m",))
+    files = {"src/models.ts": "enum Perm {\n  Read = 1,\n  All = Read | 2,\n}\nPerm.Read;\n"}
+    assert _plan_member(files, member, owner) == {
+        ("src/models.ts", 2): "file_not_edited",
+        ("src/models.ts", 3): "rebound_name",
+        ("src/models.ts", 5): "file_not_edited",
+    }
+    # the second body's `Read` is the first's member, and no read of the `const`; the
+    # owner two declarations bind is not proven either
+    files = {
+        "src/models.ts": (
+            "enum Perm {\n  Read = 1,\n}\nenum Perm { All = Read | 2 }\nconst Read = 0;\n"
+            "Perm.Read;\n"
+        )
+    }
+    assert _plan_member(files, member, owner) == {
+        ("src/models.ts", 2): "file_not_edited",
+        ("src/models.ts", 4): "rebound_name",
+        ("src/models.ts", 6): "dynamic_dispatch",
+    }
 
 
 def test_a_shorthand_edit_keeps_its_key() -> None:

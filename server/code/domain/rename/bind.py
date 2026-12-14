@@ -327,6 +327,8 @@ class _File:
     rivals: frozenset[int]
     # a module target: what facts do not read may bind any name here (`binds_unseen`)
     binds_unseen: bool
+    # (enum, member) of each member an enum here declares under a searched name
+    enum_members: frozenset[tuple[str, str]]
 
     def module_var(self, name: str) -> Variable | None:
         found = self.by_scope.get((0, name), ())
@@ -411,6 +413,7 @@ def bind(
             by_scope=by_scope,
             rivals=_rivals(plan, path, ff, by_scope, mine) if module else frozenset(),
             binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
+            enum_members=_enum_members(ff),
         )
         _bind_file(f, states.get(path, ""), sites)
     whole = [u for u in whole if plan.can_name(u.path)]
@@ -690,6 +693,27 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
         sites.targets[f.path] = f.targets | renamed
 
 
+def _enum_members(ff: FileFacts) -> frozenset[tuple[str, str]]:
+    """(enum, member) of each member a TypeScript enum in `ff` declares under a searched
+    name."""
+    return frozenset(
+        (ff.scopes[v.scope].owner, v.name) for v in ff.variables if "enum_member" in v.kinds
+    )
+
+
+def _enum_read(f: _File, o: Occ) -> bool:
+    """Whether `o` is a read in an enum's body of a name that an enum of the same name in
+    the file declares as a member. TypeScript reads the merged enum's member there, which
+    facts bind only in the body that declares it (`enum E { A = 1 }`, then
+    `enum E { B = A }`, in one scope or in two blocks of one namespace)."""
+    members = f.enum_members
+    if not members or o.role not in RESOLVED:
+        return False
+    return any(
+        s.kind == "class" and (s.owner, o.name) in members for s in chain(f.ff.scopes, o.scope)
+    )
+
+
 def _answers(o: Occ) -> list[Occ]:
     """`o` read through each other binding it may find (`Occ.also`)."""
     if o.role == "member":
@@ -701,7 +725,10 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
     """What `o` becomes (`_classified`), unless one of the other bindings it may find,
     read as `answers`, makes it something else: past a class or module binding that may
     not run, or by position in an annotation an eager evaluation reads. Then which
-    binding it reads is the agent's (`rebound_name`)."""
+    binding it reads is the agent's (`rebound_name`), as it is for a read in an enum's
+    body of a member of the enum (`_enum_read`)."""
+    if _enum_read(f, o):
+        return SITE, "rebound_name"
     got = _classified(f, i, o)
     if any(_classified(f, i, a)[0] != got[0] for a in answers):
         return SITE, "rebound_name"
@@ -748,15 +775,17 @@ def _proven_other(f: _File, o: Occ) -> bool:
 
 def _no_module(f: _File, o: Occ) -> bool:
     """Whether the receiver of `o`, a member read the module classifier found reads no
-    module of the set, is proven no module: `this` in a method, its class's object; or,
-    read by its own name, a variable typed by its annotation or a `new`, a package's
-    import, or a namespace import whose module the set read and holds outside it (one it
-    did not read is an unbound site already). Any other receiver may hold a module of the
-    set: a parameter or an untyped variable (`const api = m`), an object's member
-    (`s.m.Foo`), or what a call returns (`wrap().Foo`), a package's call too
-    (`lib.wrap(m).Foo`)."""
-    if method_of(f.ff, o) is not None:
-        return True
+    module of the set, is proven no module: `this` in a class's method, its class's
+    object; or, read by its own name, a variable typed by its annotation or a `new`, or
+    an import whose every module is a package's. Any other receiver may hold a module of
+    the set: `this` in an object literal's method (`{ ...models, run() { this.Foo } }`),
+    a parameter or an untyped variable (`const api = m`), an object's member
+    (`s.m.Foo`), what a call returns (`wrap().Foo`), a package's call too
+    (`lib.wrap(m).Foo`), or a namespace import of a repository module, which may hand
+    the set's module out in a way the set does not read
+    (`module.exports = require("./models")`)."""
+    if (method := method_of(f.ff, o)) is not None:
+        return class_of(f.ff, method).kind == "class"
     if o.receiver_var < 0:
         return False
     v = f.ff.variables[o.receiver_var]
@@ -764,16 +793,9 @@ def _no_module(f: _File, o: Occ) -> bool:
         return False
     if v.value_type:
         return True
-    p = f.plan
-    return (
-        bool(v.imports)
-        and imported_only(v)
-        and all(
-            imp.kind == "namespace_import"
-            or p.resolve(f.path, imp.module_spec, f.ff.grammar).kind == "external"
-            for imp in v.imports
-        )
-    )
+    resolve = f.plan.resolve
+    external = (resolve(f.path, i.module_spec, f.ff.grammar).kind == "external" for i in v.imports)
+    return bool(v.imports) and imported_only(v) and all(external)
 
 
 def _object_member(ff: FileFacts, o: Occ) -> bool:

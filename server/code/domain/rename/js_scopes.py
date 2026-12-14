@@ -18,7 +18,9 @@ enum's member is read by its name inside the enum's body too (`All = Read | Writ
 it binds there as a type and a value. A JavaScript `export * from` re-exports its
 module's names and binds none in the file (`facts.star_binds`). CommonJS (`require`,
 `module.exports`, `exports.X`) and a dynamic `import()`, with the parameters of its
-`.then` callback, are `commonjs` sites, which the plan leaves to the agent. An ambient
+`.then` callback, are `commonjs` sites, which the plan leaves to the agent. A JSX tag
+that starts with a lowercase letter or holds a `-` (`<title>`), and a namespaced JSX name,
+is a `string`: JSX passes it to `createElement` as one, and reads no variable. An ambient
 module or an augmentation (`declare module "./m" {}`, `declare global {}`) merges its
 declarations into bindings outside the file, so its file is read as one a `with` makes
 dynamic.
@@ -148,6 +150,10 @@ _TEXT_TYPES: dict[str, Role] = {
     "html_comment": "comment",
     "jsx_text": "jsx_text",
 }
+# A JSX element's tags, and a namespaced tag or attribute name (`<svg:rect>`, `xlink:href`):
+# the node types the `typescript` grammar lacks and the `tsx` one has.
+_JSX_TAGS = frozenset({"jsx_opening_element", "jsx_closing_element", "jsx_self_closing_element"})
+JSX_ONLY = _JSX_TAGS | {"jsx_namespace_name"}
 _OTHER_TYPES = frozenset(
     "program type_parameters import_statement import_specifier import_clause"
     " namespace_import named_imports import_require_clause export_statement"
@@ -174,6 +180,7 @@ NODE_TYPES = IDENT_TYPES.union(
     _WRAPPERS,
     _STRING_PARTS,
     _TEXT_TYPES,
+    JSX_ONLY,
     _OTHER_TYPES,
 )
 # The node types and fields the JavaScript grammar lacks: TypeScript's types, signatures
@@ -582,7 +589,20 @@ def _nested_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
     return ("ref" if parent.named_children[0] == node else "member"), None
 
 
+def _jsx_tag_role(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
+    """A JSX tag that starts with a lowercase letter or holds a `-` (`<title>`, `<my-el>`)
+    names an element by a string, as `createElement("title")`, and reads no variable;
+    any other tag reads its variable (`<Title>`)."""
+    if not _is(parent, "name", node):
+        return None
+    text = _text(node)
+    return ("string", None) if "a" <= text[:1] <= "z" or "-" in text else None
+
+
 _IDENT_RULES: dict[str, Callable[[Any, Any], tuple[Role, VarKind | None] | None]] = {
+    **dict.fromkeys(_JSX_TAGS, _jsx_tag_role),
+    # JSX passes a namespaced name to `createElement` as a string too
+    "jsx_namespace_name": lambda parent, node: ("string", None),
     "import_specifier": _import_role,
     "export_specifier": _export_role,
     "import_clause": lambda parent, node: ("decl", "default_import"),

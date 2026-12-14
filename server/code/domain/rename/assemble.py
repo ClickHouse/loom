@@ -119,8 +119,9 @@ class Reads:
     # files outside the index its denylist refuses -> (reason, content): mentions
     denied: Mapping[str, tuple[str, bytes]]
     late: tuple[str, ...]  # files not parsed by the deadline: a `parse_deadline` site each
-    # plan causes the build met: candidates_from_index, mentions_capped, and edges_capped for
-    # an include-edge read of the module set's importers cut at its bound
+    # plan causes the build met: scope_only for a TypeScript or JavaScript target,
+    # candidates_from_index, mentions_capped, and edges_capped for an include-edge read of
+    # the module set's importers cut at its bound
     causes: tuple[str, ...]
 
 

@@ -108,7 +108,7 @@ def test_every_listed_node_type_and_field_exists_in_the_python_grammar() -> None
 @pytest.mark.parametrize(
     ("grammar", "absent", "absent_fields"),
     [
-        ("typescript", js_scopes.JS_ONLY, frozenset()),
+        ("typescript", js_scopes.JS_ONLY | js_scopes.JSX_ONLY, frozenset()),
         ("tsx", js_scopes.JS_ONLY, frozenset()),
         ("javascript", js_scopes.TS_ONLY, js_scopes.TS_ONLY_FIELDS),
     ],

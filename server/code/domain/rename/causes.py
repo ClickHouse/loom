@@ -60,9 +60,17 @@ SITE_CAUSES = frozenset(
 CAPPED = frozenset(
     {"files_capped", "edits_capped", "candidates_capped", "bytes_capped", "unresolved_capped"}
 )
-# The plan keeps its diff, but evidence was cut short, so it is never `complete`.
+# The plan keeps its diff, but it is never `complete`: evidence was cut short, or a
+# TypeScript or JavaScript plan is bound by scope rules and the index, which structural
+# typing, declaration merging and module interop can get past (`scope_only`).
 BLOCKING = frozenset(
-    {"candidates_from_index", "edges_capped", "name_too_common", "new_name_too_common"}
+    {
+        "candidates_from_index",
+        "edges_capped",
+        "name_too_common",
+        "new_name_too_common",
+        "scope_only",
+    }
 )
 # Stored with the plan: true of every page.
 PLAN_CAUSES = CAPPED | BLOCKING | {"mentions_capped"}
@@ -156,6 +164,8 @@ NEXT_STEP: dict[str, str] = {
     " the target's own edges were read; review the diff before applying it.",
     "new_name_too_common": "Too many definitions share <new> to check each for a collision;"
     " check the owner's classes and fixtures for <new> before applying.",
+    "scope_only": "This plan is bound by scope, not by a type checker: run the project's"
+    " type check and tests after applying.",
     "mentions_capped": "More mentions exist than the reply lists; after applying,"
     " run local_check or grep for the old name.",
     "mentions_unlisted": "Comments, strings or docs still name it;"

@@ -1128,7 +1128,8 @@ def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel
 ) -> None:
     """A barrel's other `export *`, or an `export *` beside a named re-export of the
     target, makes the shadowing check read the census, since it may reach a module
-    defining the new name; one `export *`, or a named re-export alone, does not."""
+    defining the new name; one `export *`, or a named re-export alone, does not. Either
+    way the TypeScript plan keeps its diff and is not complete (`scope_only`)."""
     _add(
         world,
         {
@@ -1147,14 +1148,16 @@ def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel
     out = _call(name="Widget", new_name="Gadget")
     assert out.target is not None and out.target.scope == "module"
     assert ("new_name_too_common" in out.causes) == census, (out.causes, out.unresolved)
-    assert out.verdict == ("review_unresolved" if census else "complete")
+    assert out.verdict == "review_unresolved" and out.causes[0] == "scope_only"
     assert {f.path for f in out.files} == {"src/w.ts", "src/use.ts"} | (
         {"src/index.ts"} if "{ Widget }" in barrel else set()
     )
     _apply(world, out.diff)
 
 
-@pytest.mark.parametrize(("defines", "verdict"), [("Gadget", "shadowing"), ("Gizmo", "complete")])
+@pytest.mark.parametrize(
+    ("defines", "verdict"), [("Gadget", "shadowing"), ("Gizmo", "review_unresolved")]
+)
 def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
     world: World, monkeypatch: pytest.MonkeyPatch, defines: str, verdict: str
 ) -> None:
@@ -1184,7 +1187,12 @@ def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
     assert out.verdict == verdict, (out.causes, out.unresolved)
     if verdict == "shadowing":
         assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
-    else:
+    else:  # no site, but scope rules bind a TypeScript plan, not a type checker
+        assert out.causes == ["scope_only"] and out.unresolved == []
+        assert out.next_steps["scope_only"] == (
+            "This plan is bound by scope, not by a type checker:"
+            " run the project's type check and tests after applying."
+        )
         _apply(world, out.diff)
 
 
@@ -1233,6 +1241,32 @@ def test_a_barrel_no_candidate_imports_through_is_read_for_its_other_export_star
     out = _call(name="Widget", new_name="Gadget")
     assert out.verdict == "shadowing", (out.causes, out.unresolved)
     assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
+
+
+def test_a_component_file_that_names_a_typescript_definition_is_a_site_and_never_edited(
+    world: World,
+) -> None:
+    """The plan parses no `.vue` file: one that names the target is an `unsupported_file`
+    site at its first line that does, and the diff leaves it alone."""
+    _add(
+        world,
+        {
+            "src/models.ts": b"export class Widget {}\n",
+            "src/use.ts": b'import { Widget } from "./models";\nnew Widget();\n',
+            "src/App.vue": (
+                b'<script setup lang="ts">\nimport { Widget } from "./models";\n'
+                b"const w = new Widget();\n</script>\n"
+            ),
+        },
+    )
+    world.rows["Widget"] = [_row("src.models::Widget", "class", "src/models.ts", 1, 1)]
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ('src/App.vue:2:import { Widget } from "./models";', "unsupported_file")
+    ]
+    assert [f.path for f in out.files] == ["src/models.ts", "src/use.ts"]
+    _apply(world, out.diff)
 
 
 def _parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:

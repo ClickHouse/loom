@@ -338,6 +338,8 @@ async def build(req: Request, t: Target, head: str) -> tuple[Plan, dict[str, byt
         degradations.unkeepable()
         return assemble.refusal("mirror_behind" if git_dir else "no_mirror", head, t.info), {}
     b = _Build(req, t, head, git_dir, cfg)
+    if is_script(t.grammar):  # scope rules bind it, no type checker: never complete
+        b.causes.append("scope_only")
     plan = await _plan(b)
     return plan, {oid: data for oid, data in b.sources.values()}
 
