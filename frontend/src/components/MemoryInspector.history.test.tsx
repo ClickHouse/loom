@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage, Identity, MemoryDetail, MemoryHistoryEntry, MyNamespaceEntry, WhoAmI } from "../api";
@@ -663,6 +663,47 @@ describe("MemoryInspector history paging and rows", () => {
     await userEvent.click(olderButton());
     await waitFor(() =>
       expect(vi.mocked(memoryHistory).mock.calls.at(-1)).toEqual([identity, "k2", 20, { cursor: "other" }]),
+    );
+  });
+
+  it("an older page asked for while a write's re-read is in flight is dropped once the list is replaced", async () => {
+    serve(HEAD.content_sha256 ?? "");
+    const answer: Record<string, (page: Page) => void> = {};
+    const hold = (name: string) =>
+      new Promise<Page>((resolve) => {
+        answer[name] = resolve;
+      });
+    let firstReads = 0;
+    vi.mocked(memoryHistory).mockImplementation(async (_id, _key, _limit, period) => {
+      if (period?.cursor === "c1") return hold("older");
+      if (period?.cursor) return { rows: [] };
+      firstReads += 1;
+      return firstReads === 1 ? NEWEST_20 : hold("reread");
+    });
+    await openList("writer", HEAD);
+    // A restore writes a new version, and the drawer reads the list again.
+    await userEvent.click(historyRow("m-long:24") as HTMLElement);
+    await userEvent.click(await restoreButton());
+    const dialog = await screen.findByRole("dialog", { name: RESTORE });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: RESTORE })).toBeNull());
+    expect(answer.reread).toBeDefined();
+    // That read is still in flight: the button sends the cursor of the list on screen.
+    await userEvent.click(olderButton());
+    await waitFor(() => expect(answer.older).toBeDefined());
+    // The list is replaced by one that starts a version higher; then the older page answers.
+    const replaced = { rows: versions(20, 26), next_cursor: "c2" };
+    await act(async () => answer.reread(replaced));
+    await waitFor(() => expect(historyRow("m-long:26")).not.toBeNull());
+    await act(async () => answer.older(OLDEST_5));
+    // Appended, that page would leave version 6 out between 7 and 5 and take the cursor.
+    expect(historyRows().map((el) => el.dataset.historyRow)).toEqual(
+      replaced.rows.map((h) => `m-long:${h.version_text}`),
+    );
+    expect(olderButton()).not.toHaveAttribute("aria-busy");
+    await userEvent.click(olderButton());
+    await waitFor(() =>
+      expect(vi.mocked(memoryHistory).mock.calls.at(-1)).toEqual([identity, "k", 20, { cursor: "c2" }]),
     );
   });
 

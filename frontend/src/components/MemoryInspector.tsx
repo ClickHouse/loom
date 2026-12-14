@@ -955,8 +955,10 @@ export function MemoryInspector({
 
   // A write changed the versions: the list is read again, unless the drawer moved off the
   // memory this closure was made for. One read asks for as many versions as were shown, so
-  // a version changed on a later page stays on screen. The count of reads drops an older
-  // page still in flight, whose button would stay busy: its state is cleared here.
+  // a version changed on a later page stays on screen. The count of reads moves when the
+  // read starts and when its answer replaces the list, so an older page asked for before
+  // either is dropped: its cursor follows a list no longer shown. A dropped page would
+  // leave its button busy, so that state is cleared with each move.
   const rereadHistory = () => {
     if (!showing()) return;
     const mine = inspection.current;
@@ -965,7 +967,10 @@ export function MemoryInspector({
     setOlder(OLDER_IDLE);
     loadHistory(memoryKey, Math.min(HISTORY_REREAD_MAX, Math.max(HISTORY_PAGE, history?.length ?? 0)))
       .then((page) => {
-        if (inspection.current === mine && historyReads.current === read) showHistory(page);
+        if (inspection.current !== mine || historyReads.current !== read) return;
+        historyReads.current += 1;
+        setOlder(OLDER_IDLE);
+        showHistory(page);
       })
       .catch(() => {});
   };
