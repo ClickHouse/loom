@@ -174,17 +174,10 @@ async def _expand_impact(
     for _hop in range(max(1, min(depth, 2))):
         if not frontier:
             break
-        rows = await repo.edges_for_symbols(
-            org,
-            ns,
-            frontier,
-            direction="callers",
-            edge_kinds=_GRAPH_EDGE_KINDS,
-            limit=read_limit,
+        rows, hop_capped = await _caller_rows(
+            repo, org, ns, frontier, read_limit=read_limit, overlay=overlay
         )
-        capped = capped or len(rows) >= read_limit
-        rows = _prefer_scip_edges(rows)
-        rows = _with_overlay_rows(rows, overlay, frontier, direction="callers")
+        capped = capped or hop_capped
         frontier = []
         for r in rows:
             sid = str(r["from_symbol_id"])
@@ -201,6 +194,45 @@ async def _expand_impact(
                     impacted[sid]["via"] = "registration"
                 frontier.append(sid)
     return impacted, capped
+
+
+async def _caller_rows(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    frontier: list[str],
+    *,
+    read_limit: int,
+    overlay: PrOverlay | None,
+) -> tuple[list[dict[str, Any]], bool]:
+    """One hop of reverse edges (callers/inherits/overrides) into `frontier`, scip
+    preferred, with `overlay`'s edges merged over them, and whether the read hit
+    `read_limit`."""
+    rows = await repo.edges_for_symbols(
+        org,
+        ns,
+        frontier,
+        direction="callers",
+        edge_kinds=_GRAPH_EDGE_KINDS,
+        limit=read_limit,
+    )
+    capped = len(rows) >= read_limit
+    rows = _prefer_scip_edges(rows)
+    return _with_overlay_rows(rows, overlay, frontier, direction="callers"), capped
+
+
+async def callers_depth1(
+    repo: CodeRepo, org: str, ns: str, seed_ids: list[str], *, read_limit: int = 200
+) -> tuple[list[dict[str, Any]], bool]:
+    """The edges into `seed_ids` from their direct callers, one row an edge with the
+    caller (`from_qualified_name`, `path`) and the seed it reaches (`to_symbol_id`,
+    `to_qualified_name`), and whether the read hit `read_limit`. A caller that is itself a
+    seed is left out."""
+    if not seed_ids:
+        return [], False
+    rows, capped = await _caller_rows(repo, org, ns, seed_ids, read_limit=read_limit, overlay=None)
+    seeds = set(seed_ids)
+    return [r for r in rows if str(r["from_symbol_id"]) not in seeds], capped
 
 
 def _with_overlay_rows(

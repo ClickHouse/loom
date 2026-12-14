@@ -17,12 +17,14 @@
 -- CI verifies this file matches what migrations would produce.
 --
 -- Counts: 249 tables + 6 views + 26 materialized views.
+-- Counts: 248 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
 -- Tables (249)
+-- Tables (248)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5388,6 +5390,35 @@ ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ran_at)
 ORDER BY (org, namespace, run_id, check_id)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.run_intents
+CREATE TABLE IF NOT EXISTS loom.run_intents
+(
+    `org` LowCardinality(String),
+    `repo_id` String,
+    `path` String,
+    `symbol` String DEFAULT '',
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `source` LowCardinality(String),
+    `kind` LowCardinality(String),
+    `agent` SimpleAggregateFunction(any, String),
+    `user_id` SimpleAggregateFunction(any, String),
+    `session_id` SimpleAggregateFunction(any, String),
+    `actor` SimpleAggregateFunction(any, String),
+    `source_class` SimpleAggregateFunction(any, String),
+    `branch` SimpleAggregateFunction(anyLast, String),
+    `summary` SimpleAggregateFunction(anyLast, String),
+    `subagent` SimpleAggregateFunction(anyLast, String),
+    `first_seen` SimpleAggregateFunction(min, DateTime64(3)) DEFAULT now64(3),
+    `last_seen` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3),
+    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMMDD(last_seen)
+ORDER BY (org, repo_id, path, symbol, namespace, run_id, source, kind)
+TTL toDateTime(last_seen) + toIntervalDay(30)
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1;
 
 -- loom.run_state
 CREATE TABLE IF NOT EXISTS loom.run_state

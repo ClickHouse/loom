@@ -16187,6 +16187,15 @@ export interface CheckRowView {
   actor?: string;
 }
 
+export interface IntentView {
+  path: string;
+  symbol?: string;
+  source: string;
+  kind: string;
+  first_seen: string;
+  last_seen: string;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -16206,6 +16215,8 @@ export interface RunGetOutput {
   own?: boolean;
   checks?: CheckSummaryView[];
   check_runs?: CheckRowView[];
+  intents?: IntentView[];
+  intents_expired?: boolean;
 }
 
 export interface RunGradeInput {
@@ -16233,6 +16244,57 @@ export interface RunGradeOutput {
   unchanged?: number;
   memories_counted?: number;
   proposals_decided?: RunGradeProposal[];
+}
+
+export interface RunIntentInput {
+  org: string;
+  namespace: string;
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+  run_id?: string;
+  repo?: string;
+  branch?: string;
+  paths?: string[];
+  symbols?: string[];
+  diff?: string;
+  summary?: string;
+  source?: "edited" | "declared";
+  subagent?: string;
+}
+
+export interface Overlap {
+  kind: "same_path" | "same_symbol" | "radius";
+  direction?: "" | "calls" | "called_by";
+  path?: string;
+  symbol?: string;
+  hidden?: boolean;
+  presence_only?: boolean;
+  run_id?: string | null;
+  namespace?: string | null;
+  agent?: string | null;
+  client?: string | null;
+  actor?: string | null;
+  branch?: string | null;
+  last_activity_at?: string | null;
+  their_paths?: string[] | null;
+  summary?: string | null;
+  own?: boolean | null;
+}
+
+export interface TrunkChange {
+  path: string;
+  pr_number?: number;
+  merged_at?: string;
+}
+
+export interface RunIntentOutput {
+  recorded?: number;
+  run_id: string;
+  overlaps?: Overlap[];
+  changed_on_trunk?: TrunkChange[];
+  cause?: "" | "repo_not_indexed" | "no_repository" | "run_not_active" | "off_record";
+  truncated?: boolean;
 }
 
 export interface RunListInput {
@@ -18499,6 +18561,7 @@ export type OpName =
   | "run.complete"
   | "run.get"
   | "run.grade"
+  | "run.intent"
   | "run.list"
   | "run.progress"
   | "run.reliance"
@@ -19017,6 +19080,7 @@ export interface OpMap {
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
+  "run.intent": { input: RunIntentInput; output: RunIntentOutput };
   "run.list": { input: RunListInput; output: RunListOutput };
   "run.progress": { input: RunProgressInput; output: RunProgressOutput };
   "run.reliance": { input: RunRelianceInput; output: RunRelianceOutput };
@@ -19535,6 +19599,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "run.intent", group: "run", method: "intent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "run.list", group: "run", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "run.progress", group: "run", method: "progress", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },

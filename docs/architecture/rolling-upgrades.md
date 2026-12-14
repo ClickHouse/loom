@@ -5686,6 +5686,19 @@ full stop covers it.
      serves none of them. A rollback leaves the drafts stored and serves none of them,
      and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
      before rolling back ([upgrades](../operations/upgrades.md)).
+292. **Intents are recorded by N only, and the plugins call `run.intent` only when health
+     advertises it** (`loom.run_intents`, migration `243_run_intents.sql`): N-1 serves no
+     `run.intent` and answers it 404, reads no `X-Loom-Run-Id` claim, and answers
+     `run.get` with no `intents`. A coding plugin calls `run.intent` only while
+     `GET /v1/health` answers `run_intent_hook: true` and reads a missing key (an N-1
+     answer) as off, and any client treats a 404 from a call that reached N-1 as no
+     overlap: an intent is advisory, and the next call on N records it again. N-1's
+     erasure has no step for `loom.run_intents`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the rows
+     in its scope. A rollback leaves the rows, which N-1 neither reads nor writes and
+     which expire 30 days after a key was last reported. `tests/unit/test_run_intent.py`
+     checks the answer of a run with no live-state row; the mixed-version gate does not
+     check this rule.
 
 292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
      404 to it, which a client reads as a server that predates the op. N reads the

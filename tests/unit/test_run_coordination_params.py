@@ -20,7 +20,7 @@ from server.core.repo_base import query_all_sliced
 from server.memory.store import records
 from server.tasks.api.models_run import RunActiveInput
 from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL, TASK_ID_CHARS
-from server.tasks.store import run_checks, run_state
+from server.tasks.store import run_checks, run_intents, run_state
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import RecordingCH
 
@@ -210,4 +210,61 @@ async def test_the_fleet_read_binds_each_list_in_one_field() -> None:
     )
     (statement,) = ch.statements()
     assert {"nss", "actors", "clients", "repo_ids"} <= set(statement.params)
+
+# What one run.intent call can read: its 200 paths plus the definition files and callers
+# the code index adds (950 paths of 512 bytes), and its declared and touched symbols.
+INTENT_PATHS = [f"src/{i:04d}/".ljust(512, "p") for i in range(950)]
+INTENT_SYMBOLS = [f"pkg.mod{i:03d}.".ljust(300, "s") for i in range(300)]
+
+
+@pytest.mark.asyncio
+async def test_the_overlap_read_binds_its_paths_and_symbols_a_slice_at_a_time() -> None:
+    ch = RecordingCH().on("FROM loom.run_intents", [])
+    await run_intents.overlap_hits(
+        ch,
+        "o",
+        "a" * 10,
+        ["a" * 10, "b" * 10],
+        INTENT_PATHS,
+        INTENT_SYMBOLS,
+        ns="n",
+        run_id="r" * 128,
+    )
+    statements = ch.statements()
+    by_path = [s for s in statements if "paths" in s.params]
+    by_symbol = [s for s in statements if "symbols" in s.params]
+    assert len(by_path) > 1 and len(by_symbol) > 1
+    assert [p for s in by_path for p in s.params["paths"]] == INTENT_PATHS
+    assert [p for s in by_symbol for p in s.params["symbols"]] == INTENT_SYMBOLS
+    assert _widest_field(ch) <= FIELD_BYTES
+    # One row a key, and a key holds one sliced value: a slice's own keys fit its LIMIT.
+    assert all(
+        len(s.params.get("paths", s.params.get("symbols"))) <= run_intents.OVERLAP_ROWS
+        for s in statements
+    )
+
+
+# A declared call's trunk read: its 200 paths and the files defining its symbols (250),
+# 512 bytes each.
+TRUNK_PATHS = [f"src/{i:04d}/".ljust(512, "p") for i in range(450)]
+
+
+@pytest.mark.asyncio
+async def test_the_trunk_read_binds_its_paths_a_slice_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app.symbol import radius
+    from server.code.store.index import CodeRepo
+
+    ch = (
+        RecordingCH()
+        .on("toUnixTimestamp(max(merged_at))", [{"landed": 1_900_000_000}])
+        .on("hasAny(files", [])
+    )
+    monkeypatch.setattr(radius.settings, "code_pr_history_enabled", True)
+    monkeypatch.setattr(radius, "CodeRepo", lambda: CodeRepo(ch))
+    await radius.trunk_changes("o", "code-acme-app", "a" * 40, TRUNK_PATHS)
+    reads = ch.statements("hasAny(files")
+    assert len(reads) > 1
+    assert [p for s in reads for p in s.params["paths"]] == TRUNK_PATHS
     assert _widest_field(ch) <= FIELD_BYTES

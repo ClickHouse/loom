@@ -455,6 +455,7 @@ module ClickHouse
         "run.complete" => OpSpec.new("run.complete", "run", "complete", false, false, "writer", "stable", %w[org namespace user_id session_id run_id status final_response confidence memories_used used_versions memories_delivered recalled_keys outcome weight duration_ms metadata reflection retain summary checks].freeze, %w[org namespace run_id status].freeze),
         "run.get" => OpSpec.new("run.get", "run", "get", true, true, "viewer", "stable", %w[org namespace run_id].freeze, %w[org namespace run_id].freeze),
         "run.grade" => OpSpec.new("run.grade", "run", "grade", true, false, "writer", "experimental", %w[org namespace run_id session_id grade source reason ref].freeze, %w[org namespace grade].freeze),
+        "run.intent" => OpSpec.new("run.intent", "run", "intent", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id repo branch paths symbols diff summary source subagent].freeze, %w[org namespace].freeze),
         "run.list" => OpSpec.new("run.list", "run", "list", true, true, "viewer", "stable", %w[org namespace agent session_id status limit offset order_by q memory_activity grade served_key served_kind fields].freeze, %w[org namespace].freeze),
         "run.progress" => OpSpec.new("run.progress", "run", "progress", true, false, "writer", "experimental", %w[org namespace user_id session_id run_id doing turn_open waiting signal_seq last_action repo branch head_sha base_commit task_id checks].freeze, %w[org namespace run_id].freeze),
         "run.reliance" => OpSpec.new("run.reliance", "run", "reliance", true, true, "viewer", "experimental", %w[org namespace run_id request_id namespaces include_content keys].freeze, %w[org namespace].freeze),
@@ -590,6 +591,7 @@ module ClickHouse
         "observe.record",
         "run.begin",
         "run.complete",
+        "run.intent",
         "run.progress",
         "session.brief_save",
         "tracker.duplicate_check",
@@ -3613,6 +3615,13 @@ module ClickHouse
         # Required: org, namespace, grade.
         def grade(body = nil, request_options: nil, **fields)
           call_op("run.grade", body, fields, request_options)
+        end
+
+        # `run.intent` (writer, writes, Idempotency-Key, experimental).
+        # Record what a run is changing (files, symbols, a diff) and hear of the other active
+        # Required: org, namespace.
+        def intent(body = nil, request_options: nil, **fields)
+          call_op("run.intent", body, fields, request_options)
         end
 
         # `run.list` (viewer, read-only).

@@ -2187,6 +2187,10 @@
               "body",
               "options"
             ],
+            "intent": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -4385,6 +4389,17 @@
           "source",
           "reason",
           "ref"
+        ],
+        "intent": [
+          "run_id",
+          "paths",
+          "symbols",
+          "diff",
+          "summary",
+          "source",
+          "repo",
+          "branch",
+          "subagent"
         ],
         "list": [
           "agent",

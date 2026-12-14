@@ -1868,6 +1868,9 @@ type InstructionsSyncInput = wire.InstructionsSyncInput
 // InstructionsSyncOutput is a model used by Loom operations.
 type InstructionsSyncOutput = wire.InstructionsSyncOutput
 
+// IntentView is a model used by Loom operations.
+type IntentView = wire.IntentView
+
 // InventoryCapability is a model used by Loom operations.
 type InventoryCapability = wire.InventoryCapability
 
@@ -3833,6 +3836,9 @@ type OutlineHub = wire.OutlineHub
 // OutlineSession is a model used by Loom operations.
 type OutlineSession = wire.OutlineSession
 
+// Overlap is a model used by Loom operations.
+type Overlap = wire.Overlap
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow
 
@@ -4276,6 +4282,12 @@ type RunGradeOutput = wire.RunGradeOutput
 
 // RunGradeProposal is a model used by Loom operations.
 type RunGradeProposal = wire.RunGradeProposal
+
+// RunIntentInput is the request to run.intent.
+type RunIntentInput = wire.RunIntentInput
+
+// RunIntentOutput is the response from run.intent.
+type RunIntentOutput = wire.RunIntentOutput
 
 // RunListInput is the request to run.list.
 type RunListInput = wire.RunListInput
@@ -4987,6 +4999,9 @@ type TransferListOutput = wire.TransferListOutput
 
 // TraversalNode is a model used by Loom operations.
 type TraversalNode = wire.TraversalNode
+
+// TrunkChange is a model used by Loom operations.
+type TrunkChange = wire.TrunkChange
 
 // TuneApply is a model used by Loom operations.
 type TuneApply = wire.TuneApply
@@ -11464,6 +11479,22 @@ func (s RunService) Grade(ctx context.Context, grade string, opts ...Option[RunG
 	return callOperation[RunGradeOutput](s.client, ctx, "run.grade", in)
 }
 
+// Intent calls run.intent.
+// Use WithInput to supply additional request fields.
+func (s RunService) Intent(ctx context.Context, opts ...Option[RunIntentInput]) (*RunIntentOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunIntentOutput](s.client, ctx, "run.intent", in)
+}
+
 // List calls run.list.
 // Use WithInput to supply additional request fields.
 func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*RunListOutput, error) {
@@ -12941,6 +12972,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.complete":                           {idempotent: false, readOnly: false},
 	"run.get":                                {idempotent: true, readOnly: true},
 	"run.grade":                              {idempotent: true, readOnly: false},
+	"run.intent":                             {idempotent: true, readOnly: false},
 	"run.list":                               {idempotent: true, readOnly: true},
 	"run.progress":                           {idempotent: true, readOnly: false},
 	"run.reliance":                           {idempotent: true, readOnly: true},
@@ -13052,6 +13084,7 @@ var sessionContentOperations = map[string]bool{
 	"observe.record":            true,
 	"run.begin":                 true,
 	"run.complete":              true,
+	"run.intent":                true,
 	"run.progress":              true,
 	"session.brief_save":        true,
 	"tracker.duplicate_check":   true,

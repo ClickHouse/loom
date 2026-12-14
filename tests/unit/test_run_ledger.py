@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import NotFoundError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.tasks.api.models_run import RunBeginInput, RunCompleteInput, RunGetInput, RunListInput
@@ -992,6 +993,66 @@ def test_a_failed_live_state_read_answers_none_and_says_so(env, monkeypatch) -> 
     out = _get_with(env, _run_row(), cost=0.0)
     assert out.found and out.state is None and out.own is False
     assert noted == [("run_get", "state_failed")]
+
+
+def test_get_lists_the_runs_intents_in_its_repository(env, monkeypatch) -> None:
+    from server.tasks.app import run_progress
+
+    asked: list[tuple[str, ...]] = []
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(ch: Any, org: str, repo_id: str, ns: str, run_id: str) -> Any:
+        asked.append((org, repo_id, ns, run_id))
+        seen = {"seen_first": T0, "seen_last": T0 + timedelta(minutes=5)}
+        return [{"path": "src/a.py", "symbol": "", "source": "edited", "kind": "path", **seen}]
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    out = _get_with(env, _run_row(), cost=0.0)
+    assert [i.model_dump() for i in out.intents] == [
+        {
+            "path": "src/a.py",
+            "symbol": "",
+            "source": "edited",
+            "kind": "path",
+            "first_seen": "2026-09-11T12:00:00.000Z",
+            "last_seen": "2026-09-11T12:05:00.000Z",
+        }
+    ]
+    assert not out.intents_expired
+    assert asked == [("o", "aaaaaaaaaa", "n", "r1")]
+
+
+@pytest.mark.parametrize(("days", "expired"), [(40, True), (1, False)])
+def test_a_run_older_than_its_intents_says_they_expired(env, days: int, expired: bool) -> None:
+    started = naive_utc_now_ms() - timedelta(days=days)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is expired
+
+
+@pytest.mark.parametrize("unread", ["state", "intents"])
+def test_intents_that_could_not_be_read_never_read_as_expired(env, monkeypatch, unread) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        if unread == "state":
+            raise RuntimeError("run_state unreadable")
+        return {"repo_id": "aaaaaaaaaa", "actor": ""}
+
+    async def for_run(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("run_intents unreadable")
+
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    monkeypatch.setattr(run_progress.intent_store, "for_run", for_run)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    started = naive_utc_now_ms() - timedelta(days=40)
+    out = _get_with(env, _run_row(started_at=started), cost=0.0)
+    assert out.intents == [] and out.intents_expired is False
+    assert noted == [("run_get", f"{unread}_failed")]
 
 
 def test_get_missing_run(env) -> None:

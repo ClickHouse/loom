@@ -2382,6 +2382,55 @@ def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
             assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
 
 
+def test_an_intent_names_no_run_of_a_namespace_the_caller_cannot_read(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.intent names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist. And B's own run, changing the file A's run changes in the same
+    repository, hears of no overlap: A's run is in a namespace B cannot read."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "paths": ["src/canary.py"]}
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.intent",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    repo = f"github.com/acme/intents-{uuid.uuid4().hex[:8]}"
+    runs = {}
+    for who, namespace in (("a_writer", seed.ns_a), ("b_writer", seed.ns_b)):
+        begun = _post(
+            control_plane_url,
+            tokens[who],
+            "run.begin",
+            {"org": seed.org, "namespace": namespace, "agent": "a", "goal": "g", "repo": repo},
+        )
+        assert begun.status_code == 200, begun.text[:200]
+        runs[who] = begun.json()["run_id"]
+    for who, namespace in (("a_writer", seed.ns_a), ("b_writer", seed.ns_b)):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.intent",
+            {
+                "org": seed.org,
+                "namespace": namespace,
+                "run_id": runs[who],
+                "paths": ["src/shared.py"],
+            },
+        )
+        assert r.status_code == 200, r.text[:200]
+    assert r.json()["overlaps"] == [], r.text[:300]
+    assert runs["a_writer"] not in r.text and not seed.leaked(r.text)
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with

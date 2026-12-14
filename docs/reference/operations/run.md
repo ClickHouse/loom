@@ -197,6 +197,8 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
 | `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
 | `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
+| `intents` | `list[IntentView]` | What the run reported changing in its repository (run.intent), the most recently reported first, at most 500. |
+| `intents_expired` | `bool` | True when the run began more than 30 days ago and lists no intents: they expired. |
 
 ## `run.grade`
 
@@ -223,6 +225,38 @@ A verdict on a CLOSED run, usually days after it — a maintainer confirmed the 
 | `unchanged` | `int` | Closed runs that already carried this grade, source, reason and ref. |
 | `memories_counted` | `int` | Distinct memories the graded runs relied on (memories_used). |
 | `proposals_decided` | `list[RunGradeProposal]` | Proposals the owner-set `auto` policy rejected on this grade, each at `reject_after_fails` failed graded runs; no policy accepts a proposal. |
+
+## `run.intent`
+
+Record what a run is changing (files, symbols, a diff) and hear of the other active runs on the same code: the same file, the same symbol, or a caller of a changed symbol.
+
+`POST /v1/run.intent` · MCP `loom_run_intent` · role `writer` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `agent` | `str` | `''` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
+| `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
+| `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run; "" names the run the X-Loom-Run-Id header names (the coding plugins send it), which must be active in this namespace. |
+| `repo` | `str` | `''` | The repository: owner/name, a remote URL or `repo:<id>`; "" is the run's. |
+| `branch` | `str` | `''` | The branch the change is on; "" is the run's. |
+| `paths` | `list[str]` | *(computed)* | Repository-relative paths of the files being changed. |
+| `symbols` | `list[str]` | *(computed)* | Qualified names of the symbols the run plans to change. |
+| `diff` | `str` | `''` | A unified diff of the change, as code.impact takes it: the definitions its hunks touch and their callers are recorded too. |
+| `summary` | `str` | `''` | What the run plans to change, one sentence; stored on declared intents only. |
+| `source` | `Literal['edited', 'declared']` | `'edited'` | `declared` for what the run plans (the answer then also lists `changed_on_trunk`), `edited` for what it has changed. |
+| `subagent` | `str` | `''` | The host's id of the subagent that made the change; "" for the main agent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `recorded` | `int` | The intent rows written: one per file, symbol and caller. |
+| `run_id` | `str` | The run the intents were recorded under. |
+| `overlaps` | `list[Overlap]` | The other active runs on the same code, the closest first, at most 20. |
+| `changed_on_trunk` | `list[TrunkChange]` | On a `declared` call, your files that changed on trunk since the run's base commit, at most 20. |
+| `cause` | `Literal['', 'repo_not_indexed', 'no_repository', 'run_not_active', 'off_record']` | Why less was done: `off_record` (the run records nothing), `run_not_active`, `no_repository` (neither the call nor the run names a repository): nothing recorded; `repo_not_indexed`: files and named symbols recorded; no diff, caller or… |
+| `truncated` | `bool` | True when an overlap read reached its row limit: the least recently seen intents of other runs were left out. |
 
 ## `run.list`
 

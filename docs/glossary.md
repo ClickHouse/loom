@@ -112,6 +112,10 @@ See [identities and namespaces](concepts/identities-and-namespaces.md).
 **Inbox** — a named queue of tasks owned by a namespace (`task.*`, `inbox.*`).
 See [tasks and decisions](features/tasks-and-decisions.md).
 
+**Intent** — what an active run reports it is changing, recorded by `run.intent` in
+`loom.run_intents`: the files, the symbols, and the files that call a changed symbol,
+each `edited` or `declared`. See [intents and overlaps](features/runs.md#intents-and-overlaps).
+
 **Knowledge document** — a document added with `knowledge.add`, chunked and embedded for
 retrieval. Distinct from a memory: it is reference material, not a belief.
 See [knowledge documents](features/knowledge.md).
@@ -159,6 +163,11 @@ served at `POST /v1/<op>`, as an MCP tool and through the SDKs.
 See [operations reference](reference/operations.md).
 
 **Org** — the top-level tenant; the first element of the identity tuple.
+
+**Overlap** — another active run whose intents meet a run's on the same code: the same
+file (`same_path`), the same symbol (`same_symbol`), or a file that calls a symbol the
+other changes (`radius`). Advisory: Loom never locks a file. See
+[intents and overlaps](features/runs.md#intents-and-overlaps).
 
 **Pinned** — a memory marked by `memory.pin`. A conflicting write against a pinned memory
 is rejected with `409 PINNED_CONFLICT`.
