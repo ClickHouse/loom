@@ -30,16 +30,23 @@ finishes what the tombstone left, and a later export reads the tombstone as that
 whatever value and version it keeps. Every other version drops the marker, as it does
 memory.delete_version's.
 
-No caller may write any of the five prefixes.
+memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
+object naming the source row's id and key (`MOVE_MARK`). The upstream rule reads the
+source's history through it, so a move neither raises nor settles an upstream note.
+
+No caller may write any of the five prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
+
+import json
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
 RESTORE_CARRY_TRACE = "restore-carry:"
+MOVE_MARK = "\nmoved:"
 
 
 def delete_version_trace(version: int) -> str:
@@ -102,6 +109,23 @@ def is_amend(trace: str | None) -> bool:
     return (trace or "").startswith(AMEND_TRACE)
 
 
+def moved_from(trace: str | None) -> tuple[str, str] | None:
+    """The `(memory_id, memory_key)` of the source row the trace's last move marker names;
+    None for a trace with no well-formed marker."""
+    trace = trace or ""
+    at = trace.rfind(MOVE_MARK)
+    if at < 0:
+        return None
+    try:
+        source = json.loads(trace[at + len(MOVE_MARK) :])
+    except ValueError:
+        return None
+    if not isinstance(source, dict):
+        return None
+    memory_id, key = source.get("id"), source.get("key")
+    return (memory_id, key) if isinstance(memory_id, str) and isinstance(key, str) else None
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
     reserved_prefixes = (
@@ -114,6 +138,8 @@ def caller_trace(trace: str) -> str:
     for reserved in reserved_prefixes:
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
+    if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:
+        raise ValueError(f"`source_trace` may not hold the move marker {MOVE_MARK.strip()!r}")
     return trace
 
 

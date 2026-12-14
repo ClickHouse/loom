@@ -89,6 +89,7 @@ def add_cat_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="lines A to B, from 1 (A: to the end, A alone: that line)",
     )
     p.add_argument("-n", dest="numbered", action="store_true", help="print path:line:text")
+    _include_hidden_option(p)
 
 
 def add_grep_parser(actions: Any, common: argparse.ArgumentParser) -> None:
@@ -115,6 +116,15 @@ def add_grep_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         default=GREP_MAX_LINES,
         metavar="N",
         help=f"print at most N matching lines (default {GREP_MAX_LINES})",
+    )
+    _include_hidden_option(p)
+
+
+def _include_hidden_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--include-hidden",
+        action="store_true",
+        help="also read the passages the original file hid (a person's token only)",
     )
 
 
@@ -187,7 +197,7 @@ async def run_cat(args: argparse.Namespace, agent: Agent) -> int:
         agent, args.address, cmd="cat", namespace=args.namespace or ""
     )
     if args.lines is None and not args.numbered:
-        doc = await agent.knowledge.get(source_uri)
+        doc = await agent.knowledge.get(source_uri, include_hidden=args.include_hidden)
         if doc is None:
             return _no_such_document(args.address)
         content = str(doc.get("content") or "")
@@ -205,7 +215,9 @@ async def _cat_lines(args: argparse.Namespace, agent: Agent, source_uri: str) ->
     at, printed = start, 0
     while True:
         last = at + CAT_PAGE_LINES - 1 if end is None else min(end, at + CAT_PAGE_LINES - 1)
-        doc = await agent.knowledge.get(source_uri, lines=(at, last))
+        doc = await agent.knowledge.get(
+            source_uri, lines=(at, last), include_hidden=args.include_hidden
+        )
         if doc is None:
             return _no_such_document(args.address)
         count = int(doc.get("line_count") or 0)
@@ -248,6 +260,7 @@ async def run_grep(args: argparse.Namespace, agent: Agent) -> int:
                 context=args.context,
                 limit=min(GREP_PAGE, args.limit - len(found)),
                 cursor=cursor,
+                include_hidden=args.include_hidden,
             )
         except NotFound as e:
             # The operation's route is missing: a refusal of the operation names a code.

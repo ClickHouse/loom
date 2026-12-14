@@ -2694,7 +2694,11 @@ not syncing** when the hit's `use_guidance.freshness.source` is `not_syncing`.
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
 mode the query's identifiers are looked up in them, and the chunks that name the most
-rank first in a third leg; a hit from it reports `keys_matched`. A term counts as an
+rank first in a third leg; a hit from it reports `keys_matched`. Chunks that name
+equally many are ordered by distance, nearest first, and chunks equal in both by their
+address. When more chunks name that many at the end of the leg's list than the ranking
+read (twice the list), the nearest of them are taken through the vector read's short
+list and the answer names `keys` in `tie_shortlisted_legs`. A term counts as an
 identifier when it cannot be a plain word (an underscore, a dot, a `$` or a digit, or a
 capital after a lowercase letter: `orders_daily`, `server.port`, `userId`; the acronyms
 `ID` and `TTL` are not), or when it is the whole query, and a dash joins the segments of
@@ -2816,15 +2820,16 @@ words and keeps the chunks the filter holds
 
 The answer says what ranked the leg:
 
-| Field                  | Holds                                                                                                                                                                                                                 |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`). |
-| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`. Empty when there is none.             |
+| Field                  | Holds                                                                                                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lexical_methods`      | What ranked the lexical leg: `postings` (stored term counts), `text` (the chunks' text) or both, when the search read namespaces in both states. Empty when no lexical leg ranked (`semantic` mode, `order: recent`).     |
+| `tie_shortlisted_legs` | The legs whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds: `lexical`, `keys` or both. Empty when there is none. |
 
 Both fields are on every answer. `postings` says the ranking read the stored counts of
 the query's words alone, and `text` that it read the chunks' text. A leg named in
 `tie_shortlisted_legs` returned the short list's nearest chunks of that score, which
-are the nearest of all of them only when the short list holds every one.
+are the nearest of all of them only when the short list holds every one. The exact-key
+leg's score is the number of the query's keys a chunk holds.
 
 A retention TTL that drops chunks leaves their postings until the postings worker
 removes them, and a search skips each one it ranks. A search that reads its
@@ -2936,6 +2941,49 @@ namespace and appends the passages as a citable block (per request `knowledge=fa
 opts out), and routes a summary-shaped question to `knowledge.synthesize` when the
 knowledge search concentrates on a few documents. See
 [search and ask](./memory/search-and-ask.md).
+
+### Hidden text
+
+A file can hold text its reader never sees: a Word run set hidden, white text on a white
+page, an HTML element styled `display:none`, invisible PDF text. An extractor that
+declares `hidden_text` (the reference extractor does) checks every DOCX, HTML and PDF
+file it extracts and marks such passages by their formatting alone; nothing reads what
+they say. Agents never read a marked passage:
+
+- `knowledge.search`, `loom_search` and the context pack leave its chunks out.
+- `knowledge.get` serves the text without it, as if the paragraphs around it were
+  written next to each other, and says so: `hidden_omitted` counts the passages left out
+  and `hidden_note` is the sentence to show. A whole-text write built on that read
+  removes them. `lines` and `knowledge.grep` number the lines of that text.
+- `knowledge.outline` and `knowledge.synthesize` leave its chunks out and count them in
+  `hidden_omitted`; a quote check compares against the text without it, and a list
+  preview stops before it.
+- `GET /v1/knowledge.download` serves anyone but a person the text without it
+  (`X-Loom-Hidden-Omitted: <n>`) and refuses them the original file of a document that
+  holds hidden text; a hidden slide or sheet refuses no original.
+- The coding plugins' file hook (`memory.for_file`) prints a covering section's text
+  without it.
+
+A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
+passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`
+prints `[hidden in the original: hidden slide]` under the hit).
+
+A person can read the hidden passages with `include_hidden: true` on `knowledge.get`,
+`knowledge.outline`, `knowledge.search`, `knowledge.synthesize` and `knowledge.grep`
+(`loom docs cat --include-hidden`, `loom docs grep --include-hidden`; in the Python SDK,
+`include_hidden=True` on `get`, `grep` and `search`). `knowledge.get` then lists each one
+in `hidden_passages` with its reason, its label, where it sits in the original (`place`)
+and its offsets in `content`; a search hit, a grep line and each of the `passages` a
+`knowledge.get` at a past time or revision answers say why in `hidden`, and an outline
+leads each hidden chunk's text in `section_content` with its label. Only a person's
+token over HTTP gets them: an agent's token, and any call over MCP, is refused with 403
+`include_hidden_person_only`, since there the text reaches a model. Text a file hides
+in a way the extractor cannot judge
+(a colour over an image, a style it does not follow) is served as written, and a
+document extracted by a service without the capability is not checked:
+[`/v1/health`](../operations/monitoring.md) warns about such a route. How the passages
+are carried and served is in
+[living documents](../architecture/living-documents.md#hidden-text).
 
 ## Browsing documents like files
 

@@ -3007,7 +3007,8 @@ full stop covers it.
      undid is lost once the saga has run the ClickHouse steps after the captures
      (`memory_versions.delete` among them), and so is every refusal a completed erasure
      recorded after the restore's point, since its Postgres-restore replay runs no
-     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
+     265's twin gives those back for every capture page that a build writing it recorded.
      N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
      after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
      `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
@@ -5145,8 +5146,91 @@ full stop covers it.
      `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
      on an answer that did not apply them. A rollback leaves nothing behind.
 
-265. **A session erasure's audit rows around its ledger rows** (migration
-     `227_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+265. **The refusal twin** (Postgres authority; no migration, no setting and no gate): each
+     page of N's `memory.refusals` and `memory.refusals.delivered` also writes its refusal
+     rows to ClickHouse's `loom.memory_refusals` once its Postgres transaction has
+     committed, before the step's checkpoint, and each page of N's `pg_memory.delete` before
+     it commits, since that commit removes the history its refusals come from. N's
+     `loom reconcile --restored postgres` copies the rows of each erasure it lists, and of
+     each abandoned since the point or left pending by a replay, back into Postgres before
+     any step runs again. The table is migration 115's, which N-1 writes only under the
+     ClickHouse authority and does not read under the Postgres one, so N's rows change
+     nothing N-1 serves. A page N-1 captured has no twin row: after a Postgres restore to a
+     point before N first ran, an erasure N-1 completed after that point loses its refusals
+     as rule 153 says, until no restore point predates the upgrade. Under [the full
+     stop](../operations/upgrades.md#the-full-stop-from-14) that holds for every erasure a
+     1.4 process captured. Nothing writes the twin again after a ClickHouse restore: its
+     reconcile's captures record only what the restored ClickHouse holds, so a memory
+     written and erased after that restore's point has its refusals in Postgres alone, and a
+     later Postgres restore to a point between that write and its erasure loses them as rule
+     153 says. `tests/unit/test_memory_refusals.py` checks a page's order (its commit, its
+     twin rows, then the next page; the twin rows of a page of `pg_memory.delete` before its
+     commit) and the rows a copy reads, `tests/unit/test_restore_reconcile.py` that the copy
+     runs before any erasure and that its failure runs none, and
+     `tests/integration/test_restore_reconcile.py` an erased value refused again after a
+     Postgres restore; the mixed-version gate does not check this rule.
+
+266. **Hidden passages marked on chunks and left out of agent reads**
+     (`loom.chunks.hidden_reason`, `hidden_passage`, `hidden` and
+     `loom.documents.hidden_checked`, `hidden_json`, migration
+     `227_hidden_text_marks.sql`): nothing is gated. N-1 reads no extractor mark, so it
+     stores none: its chunks take the defaults (`hidden = 0`), and its search legs and
+     reads ignore the columns. While both serve, an N-1 replica serves the passages of a
+     document N ingested to agents, in search, reads, downloads and the file hook's
+     section text; a rollback after marks exist does the same until the documents are
+     written by N again. A text write N-1 serves over a document with spans keeps
+     `hidden_json` through `rmt_carry` onto the new text: N verifies each span by its
+     position and passage hash at every read, and serves the stored text when they do
+     not hold (counted in `loom.knowledge.hidden_spans_stale`). An N-1 move writes the
+     destination's row without `hidden_json` while its chunk copy (`SELECT *`) keeps the
+     chunk marks. N writes no vector index row for a hidden chunk; N-1's index fill, its
+     fill of a document's versions and a move's index copy write one for each hidden
+     chunk they find. N's keyed read leaves those chunks out again (`hidden = 0`), so
+     they serve nothing, but each takes a candidate place a default search then drops,
+     which costs a spare key or a fallback to the scan, and
+     `knowledge.vector_search_status` counts it in `chunks_indexed` and not in
+     `chunks_live`. They stay until their version retires and the build counts them
+     dead, or until the namespace's index is built again once N serves alone:
+     `loom knowledge vector-search set --namespace <ns> brute_force --apply`, then the
+     same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
+     record written at 2 again; a document without spans parses to the same record (its
+     spans are a parse input only when it holds some), so the two builds agree on every
+     document N-1 can have written. While both serve, N-1 and N each parse again, in
+     turn, a document N wrote with spans: N-1's digest of the parse inputs leaves the
+     spans out, and it parses the text with the passages in, so a heading a passage holds
+     can open a section and an anchor declared or a name cited in a passage is read. N
+     trusts that record until its reconcile parses the document again. Its file hook
+     prints the pointer, not the text, of a section whose spans do not verify over its
+     slice, but the passage's heading line names that section in the hook's line, the
+     pointer and `knowledge.covering`, and `knowledge.covering` serves the anchors N-1
+     read in passages. N's `include_hidden` on get, outline, search,
+     synthesize and grep is a field N-1 does not know: it names it in `ignored_args` and
+     serves the stored text, and `APPLIED_FIELDS` names it, so the SDKs raise
+     `NotAppliedError`. N's `hidden_omitted`, `hidden_note`, `hidden_passages`, a hit's
+     or a grep line's `hidden`, `ops.capabilities` `extractors` and
+     `hidden_text_unchecked` and the `extractor_hidden_text_missing` problem are absent
+     from N-1's answers, and a client reads an absent field as not served. A rollback
+     leaves the columns, which N-1 ignores.
+
+267. **Identity decisions and the alias map's projection** (migration
+     `228_entity_decisions.sql`): nothing is gated. N-1 ignores `loom.entity_decisions`,
+     and its inserts into `loom.entity_canonical_map` fill the `by_canonical` projection
+     as N's do, since ClickHouse keeps a projection on every insert. In this release only
+     `loom instance import` writes decisions. An erasure N-1 runs knows neither the
+     decisions nor the `entity_names.prune` step: a namespace erasure leaves the
+     namespace's decisions, and a user erasure leaves the user's principal and words on
+     the decisions they made or revoked, and in the alias map the names only their rows
+     held, as an erasure did before this release. A completed saga is not run again by
+     `loom erasure-re-verify`, so where an import landed decisions while N-1 served, file
+     those erasures again once every process runs N: that reaches the decisions, not the
+     names of rows already gone. An instance bundle is version 2, with an
+     `entity_decisions` section: each build refuses the other's bundle, naming its
+     version, and the operator exports again from a source on N
+     ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
+     the projection, which N-1 ignores.
+
+268. **A session erasure's audit rows around its ledger rows** (migration
+     `229_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -5156,7 +5240,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 226: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 228: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window, the shutdown drain and the 7 days a session
@@ -5384,8 +5468,4 @@ behind does not check:
   without `code`, from N-1, is shown by its `reason`.
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
-  serve, decide a key that several pending proposals hold only once every server is on N;
-  the dashboard offers no decision for a key that several of the proposals it lists hold.
-  A page listed oldest first (`order="oldest"`, the dashboard's **Oldest first**) can hold
-  a key's older proposal while the key's newest lies past the page, and nothing on that
-  page shows the key is shared. While both builds serve, reject from the newest order.
+  serve, decide a key that several pending proposals hold only once every server is on N.

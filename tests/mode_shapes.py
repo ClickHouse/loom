@@ -471,12 +471,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.census.table_residue",
                 "corrections",
+                "entity_decisions",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "learnings_queue",
                 "learnings_supporters",
             ),
+            *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",

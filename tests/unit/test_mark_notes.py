@@ -528,6 +528,7 @@ _CATALOGUE = frozenset(
         "hook.documents_header",
         "hook.marks_header",
         "hook.mark_line",
+        "hidden.omitted",
         "once.indexed",
         "reason.backfilling",
         "reason.behind",
@@ -563,6 +564,8 @@ _CATALOGUE = frozenset(
         "conflict_no_actor",
         "conflict_nothing_live",
         "conflict_unnumbered",
+        "download_hidden",
+        "include_hidden_person_only",
         "mirrored_from_repository",
     }
 )

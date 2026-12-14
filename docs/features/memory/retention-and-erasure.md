@@ -484,10 +484,10 @@ the lasting record. The request writes the first before the saga's `in_progress`
 one not written fails the request before any delete. The saga writes the second before its
 completed row, and a write that fails fails the saga, which the recovery worker runs
 again, so a session erasure its saga completed has it. A build from migration
-`205_session_erasure.sql` to 226 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 228 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from 7 days after the last time such a build ran, or an older
-build ran after migration 205: a session saga a build from 205 to 226 requested may run
+build ran after migration 205: a session saga a build from 205 to 228 requested may run
 on under a later build for that long.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
@@ -664,6 +664,25 @@ flowchart TD
   census counts such unsupported candidates across the org, not only the erased user's,
   so a saga can fail on a candidate that another erasure in the org left mid-step; its
   reopened step cleans it.
+- **Entity names and identity decisions.** The alias map (`loom.entity_canonical_map`)
+  holds names taken from memories; a namespace erasure deletes its rows. A user
+  erasure's `entity_names.prune` step runs before the user's graph links and memory rows
+  go. It reads the names those rows hold and keeps the ones another writer's row or a
+  person's identity decision still names. A row of a user whose own erasure will still
+  run holds no name, so two users erased at once do not keep the names only they shared.
+  It points each mention mapped onto a removed name back at itself, and deletes every map
+  row, of any version, that names one, with the one-time upgrade pass's entries for it.
+  It then counts those names in the map and fails while one is left: the census counts
+  the map by namespace only, as it counts `entity_edges`, so this check stands in for a
+  user count. A mention the user wrote that older storage replaced by its canonical name
+  cannot be traced to them and stays; a mention whose only other holder is another
+  writer's older row storing its canonical name is removed, and the next write naming it
+  maps it again. The identity decisions people make about names (`loom.entity_decisions`)
+  outlive a user erasure, so which decisions are in force does not change:
+  `entity_decisions.scrub` sets the principal that made or revoked a decision to
+  `<erased>` and empties its words, matched by the user's spellings case-folded as for
+  usage labels, and the census counts what is left across the org. A namespace erasure
+  deletes the namespace's decisions.
 
 ### The federated cascade
 

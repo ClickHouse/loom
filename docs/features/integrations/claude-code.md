@@ -1070,6 +1070,14 @@ Markdown Claude Code does not load by itself, you see the server's notice on how
 them on once per repository on this machine, as a message from the hook that the model
 does not see. `LOOM_FILE_CONTEXT_DOCS=off` turns all of this off.
 
+A section of your checkout's own repository is compared with your copy of its file
+before it prints ([checking a section against your checkout](../living-documents.md#checking-a-section-against-your-checkout)).
+When the copy matches trunk's text, or the hook does not read the file, the section prints
+as served. When it differs, the hook prints no trunk text: a marked section gets one line
+saying that your branch changes it, that your copy still names the symbol the mark says is
+gone, or that your checkout predates the change, unless git did not answer in time. A
+comparison runs at most four local git calls, each given up after 1 s.
+
 The blast-radius hook runs on `PostToolUse` after `Edit`, `Write` and `MultiEdit`.
 It stays quiet for untracked files, empty diffs, repeated impact results, an unavailable
 index or a failed request. Edits performed through `Bash`, including scripts using

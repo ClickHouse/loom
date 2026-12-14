@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks`:
+stewardship | tasks | git-hook | runs`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -114,6 +114,15 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 `dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
 (`loom tasks --help`).
 
+`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that
+writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
+`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
+installed (`loom git-hook --help`).
+`loom runs list` prints a namespace's runs, `loom runs show` prints one with its
+figures, its grade and, with `--served`, what it was served, `loom runs grade` records
+whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
+memory credit (`loom runs --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -174,6 +183,7 @@ from loom import (
     cli_definitions,
     cli_docs,
     cli_fields,
+    cli_git_hook,
     cli_history,
     cli_instructions,
     cli_learnings,
@@ -183,6 +193,7 @@ from loom import (
     cli_proposals,
     cli_repo_groups,
     cli_reports,
+    cli_runs,
     cli_skill,
     cli_stewardship,
     cli_suites,
@@ -236,6 +247,8 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
+    ("git-hook", cli_git_hook),
+    ("runs", cli_runs),
 )
 
 COMMANDS = (
