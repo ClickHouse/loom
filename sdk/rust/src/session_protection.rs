@@ -31,9 +31,10 @@ pub enum SessionProtectionState {
 ///
 /// The client waits for `mark` before it returns an answer it marked or withheld.
 /// One mark is not awaited by the caller: when a call or a stream is dropped after
-/// its answer began, or a stream passes its total deadline, the client stops its own
-/// automatic sends at once and hands `mark` to the blocking pool, or calls it on the
-/// dropping thread where no runtime is entered.
+/// its answer began, a stream passes its total deadline, or the client stops a
+/// stream at an event it checked (the text limit, an event of a known kind it cannot
+/// read), the client stops its own automatic sends at once and hands `mark` to the
+/// blocking pool, or calls it on the dropping thread where no runtime is entered.
 pub trait SessionProtectionStore: Send + Sync + 'static {
     /// The stored state. Return an error for a missing, damaged or unreadable state;
     /// never report such a state as clean.
@@ -161,9 +162,10 @@ impl SessionProtection {
 ///
 /// Armed once a response head has arrived on a client with a store, and disarmed when
 /// the answer was checked or refused. Dropped while armed (a call or a stream the
-/// caller drops, a stream past its total deadline) it sets the latch at once, so no
-/// clone sends on its own after it, and hands the store's mark to the runtime's
-/// blocking pool. Where no runtime is entered it marks on the dropping thread.
+/// caller drops, a stream past its total deadline, a stream the client stops at an
+/// event it checked) it sets the latch at once, so no clone sends on its own after
+/// it, and hands the store's mark to the runtime's blocking pool. Where no runtime is
+/// entered it marks on the dropping thread.
 pub(crate) struct Unchecked(Option<Arc<SessionProtection>>);
 
 impl Unchecked {
@@ -479,6 +481,23 @@ mod tests {
         assert_eq!(store.marks.load(Ordering::SeqCst), 0);
         assert!(!protection.tainted.load(Ordering::Acquire));
 
+        drop(Unchecked::armed(Some(&protection)));
+        assert!(protection.tainted.load(Ordering::Acquire));
+        assert_eq!(store.marks.load(Ordering::SeqCst), 1);
+    }
+
+    /// A runtime that has shut down drops the blocking task it is handed without
+    /// running it. The mark is made where the task is dropped, before the guard's
+    /// drop returns.
+    #[test]
+    fn an_armed_guard_marks_where_the_runtime_has_shut_down() {
+        let (store, protection) = latch();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let handle = runtime.handle().clone();
+        drop(runtime);
+        let _entered = handle.enter();
         drop(Unchecked::armed(Some(&protection)));
         assert!(protection.tainted.load(Ordering::Acquire));
         assert_eq!(store.marks.load(Ordering::SeqCst), 1);

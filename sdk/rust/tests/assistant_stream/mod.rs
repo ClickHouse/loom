@@ -1525,6 +1525,32 @@ mod blocking_tests {
         assert!(peer.closed.take().unwrap().blocking_recv().unwrap());
     }
 
+    /// Dropping the last client ends the runtime thread, which drops its tasks and
+    /// then its blocking pool. The mark is made by then: nothing is left to wait for.
+    #[test]
+    fn a_blocking_stream_and_its_last_client_dropped_mark_the_store() {
+        let mut peer = Peer::new();
+        let store = session_protection::TestStore::clean();
+        let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+            .base_url(&peer.url)
+            .api_key("token")
+            .session_protection(store.clone())
+            .build()
+            .unwrap();
+        let mut stream = client.assistant().stream("q").unwrap();
+        peer.send(delta("first"));
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            AssistantEvent::Text(_)
+        ));
+        drop(stream);
+        drop(client);
+        assert!(store.is_protected());
+        assert_eq!(store.marks(), 1);
+        peer.commands.send(Action::Close).unwrap();
+        assert!(peer.closed.take().unwrap().blocking_recv().unwrap());
+    }
+
     #[test]
     fn error_body_chunks_share_one_timeout_budget() {
         let mut peer = Peer::with_status(503);

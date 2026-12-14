@@ -424,8 +424,9 @@ fn failure(error: Error, metadata: &CallMetadata) -> CallFailure {
 /// Drop closes the body; no background reads run.
 ///
 /// On a client with a session protection store, a stream that is dropped or passes
-/// its total deadline before its end marks the store: the rest of the answer was
-/// not checked.
+/// its total deadline before its end, or that the client stops at an event it
+/// checked (the text limit, an event of a known kind it cannot read), marks the
+/// store: the rest of the answer was not checked.
 pub struct AssistantStream {
     inner: Option<Output>,
     run_permit: Option<crate::run::RunPermit>,

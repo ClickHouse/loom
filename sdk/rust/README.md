@@ -265,7 +265,8 @@ With a store, the client:
   total deadline, and a stream the client stops reading at an event it checked
   (the text limit, an event of a known kind it cannot read). The caller does not
   wait for this mark: the client holds back its own automatic sends at once and
-  hands `mark` to the blocking pool;
+  hands `mark` to the blocking pool or, where no Tokio runtime is entered on the
+  thread that drops it, calls `mark` on that thread before the drop returns;
 - marks nothing for a stream that ends between events: at `[DONE]`, at the
   server's error event, or where the body ends before `[DONE]`, which returns
   `AssistantStreamError::Incomplete`;
