@@ -763,6 +763,13 @@ def _union_str(new: list[str], old: list[str], cap: int) -> list[str]:
     return out[:cap]
 
 
+def added_history(old: list[Any], cur: list[Any], attr: str) -> list[Any]:
+    """The items of the history section `cur` that `old` lacks, by the key
+    `_append_history` merges on: what one revision added, in order."""
+    seen = {_key(getattr(x, attr)) for x in old}
+    return [x for x in cur if _key(getattr(x, attr)) not in seen]
+
+
 def _append_history(old: list[Any], new: list[Any], attr: str, cap: int) -> list[Any]:
     """History sections only grow; the oldest items leave when over cap."""
     seen = {_key(getattr(x, attr)) for x in old}

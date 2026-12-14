@@ -75057,6 +75057,30 @@ pub struct RunBeginOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct Requirement {
+    pub id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub text: Option<String>,
+}
+impl Requirement {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: None,
+        }
+    }
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunBeginInput {
     #[serde(
         default,
@@ -75149,6 +75173,12 @@ pub struct RunBeginInput {
         deserialize_with = "present_value"
     )]
     pub budget_seconds: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub requirements: Option<Vec<Requirement>>,
 }
 impl RunBeginInput {
     pub fn new(goal: impl Into<String>) -> Self {
@@ -75169,6 +75199,7 @@ impl RunBeginInput {
             metadata: None,
             budget_usd: None,
             budget_seconds: None,
+            requirements: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -75229,6 +75260,10 @@ impl RunBeginInput {
     }
     pub fn budget_seconds(mut self, budget_seconds: impl Into<Integer>) -> Self {
         self.budget_seconds = Some(budget_seconds.into());
+        self
+    }
+    pub fn requirements(mut self, requirements: Vec<Requirement>) -> Self {
+        self.requirements = Some(requirements);
         self
     }
     pub async fn send(
@@ -75774,6 +75809,44 @@ pub enum RunCompleteInputRetain {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunSummary {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub done: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dropped: Option<Vec<String>>,
+}
+impl Default for RunSummary {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl RunSummary {
+    pub fn new() -> Self {
+        Self {
+            done: None,
+            dropped: None,
+        }
+    }
+    pub fn done(mut self, done: impl Into<String>) -> Self {
+        self.done = Some(done.into());
+        self
+    }
+    pub fn dropped(mut self, dropped: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.dropped = Some(dropped.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunCompleteInput {
     #[serde(
         default,
@@ -75873,6 +75946,12 @@ pub struct RunCompleteInput {
         deserialize_with = "present_value"
     )]
     pub retain: Option<RunCompleteInputRetain>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub summary: Option<Option<RunSummary>>,
 }
 impl RunCompleteInput {
     pub fn new(run_id: impl Into<String>, status: RunCompleteInputStatus) -> Self {
@@ -75895,6 +75974,7 @@ impl RunCompleteInput {
             metadata: None,
             reflection: None,
             retain: None,
+            summary: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -75978,6 +76058,14 @@ impl RunCompleteInput {
     }
     pub fn retain(mut self, retain: RunCompleteInputRetain) -> Self {
         self.retain = Some(retain);
+        self
+    }
+    pub fn summary(mut self, summary: RunSummary) -> Self {
+        self.summary = Some(Some(summary));
+        self
+    }
+    pub fn summary_null(mut self) -> Self {
+        self.summary = Some(None);
         self
     }
     pub async fn send(
@@ -76180,6 +76268,25 @@ pub enum RunGetOutputOverBudgetItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunGetOutputRunSummary {
+    #[serde(default = "default_run_get_output_run_summary_done")]
+    pub done: String,
+    #[serde(default = "default_run_get_output_run_summary_dropped")]
+    pub dropped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RequirementView {
+    pub id: String,
+    #[serde(default = "default_requirement_view_text")]
+    pub text: String,
+    #[serde(default = "default_requirement_view_covered")]
+    pub covered: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunGetOutput {
     pub found: bool,
     #[serde(default = "default_run_get_output_run")]
@@ -76202,6 +76309,12 @@ pub struct RunGetOutput {
     pub elapsed_seconds: Integer,
     #[serde(default = "default_run_get_output_over_budget")]
     pub over_budget: Vec<RunGetOutputOverBudgetItem>,
+    #[serde(default = "default_run_get_output_summary")]
+    pub summary: Option<RunGetOutputRunSummary>,
+    #[serde(default = "default_run_get_output_requirements")]
+    pub requirements: Vec<RequirementView>,
+    #[serde(default = "default_run_get_output_decisions")]
+    pub decisions: Vec<DecisionRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97403,6 +97516,27 @@ fn default_run_get_output_elapsed_seconds() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_get_output_over_budget() -> Vec<RunGetOutputOverBudgetItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_get_output_run_summary_done() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_get_output_run_summary_dropped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_get_output_summary() -> Option<RunGetOutputRunSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_requirement_view_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_requirement_view_covered() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_get_output_requirements() -> Vec<RequirementView> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_get_output_decisions() -> Vec<DecisionRow> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_grade_output_graded() -> Integer {

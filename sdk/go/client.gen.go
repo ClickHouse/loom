@@ -3971,6 +3971,12 @@ type ReportCoverage = wire.ReportCoverage
 // RepositoryDocumentsOut is a model used by Loom operations.
 type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
 
+// Requirement is a model used by Loom operations.
+type Requirement = wire.Requirement
+
+// RequirementView is a model used by Loom operations.
+type RequirementView = wire.RequirementView
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
 
@@ -4093,6 +4099,9 @@ type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
+
+// RunSummary is a model used by Loom operations.
+type RunSummary = wire.RunSummary
 
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant = wire.SQLAccessGrant

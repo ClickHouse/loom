@@ -28009,6 +28009,12 @@ class RunBeginInput(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    requirements: NotRequired[list["Requirement"]]
+
+
+class Requirement(TypedDict, total=False):
+    id: Required[str]
+    text: NotRequired[str]
 
 
 class RunBeginBody(TypedDict, total=False):
@@ -28028,6 +28034,7 @@ class RunBeginBody(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+    requirements: NotRequired[list["Requirement"]]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -28180,6 +28187,7 @@ class RunCompleteInput(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
+    summary: NotRequired[Optional["RunSummary"]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -28193,6 +28201,11 @@ class RunReflection(TypedDict, total=False):
     confidence: NotRequired[float]
     evidence: NotRequired[list[str]]
     expires_in_days: NotRequired[int]
+
+
+class RunSummary(TypedDict, total=False):
+    done: NotRequired[str]
+    dropped: NotRequired[list[str]]
 
 
 class RunCompleteBody(TypedDict, total=False):
@@ -28214,6 +28227,7 @@ class RunCompleteBody(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
+    summary: NotRequired[Optional["RunSummary"]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -28259,6 +28273,9 @@ class RunGetOutput(TypedDict, total=False):
     cost_usd: NotRequired[float]
     elapsed_seconds: NotRequired[int]
     over_budget: NotRequired[list[Literal["cost", "time"]]]
+    summary: NotRequired[Optional["RunSummary"]]
+    requirements: NotRequired[list["RequirementView"]]
+    decisions: NotRequired[list["DecisionRow"]]
 
 
 class RunRow(TypedDict, total=False):
@@ -28289,6 +28306,12 @@ class RunRow(TypedDict, total=False):
     metadata: NotRequired[dict[str, Any]]
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
+
+
+class RequirementView(TypedDict, total=False):
+    id: Required[str]
+    text: NotRequired[str]
+    covered: NotRequired[bool]
 
 
 class RunGradeInput(TypedDict, total=False):
