@@ -505,16 +505,16 @@ three such asks, and the run exits 1 with what it made left on the partition: it
 and tables at the swap, its tables at the drop, where its copy table holds the old file.
 The step compares the partition's file before and after each run, whatever its exit code.
 A changed file means the rewrite ran: the swap dropped the trigger, so nothing on the
-partition writes to what the run left, and the step drops it without the partition's lock,
-failing if the drop does, as the old file still holds the erased keys. Unchanged, the step
-drops what the run left, its trigger under the partition's exclusive lock (three tries of
-a second each), and runs `pg_repack` again, up to three runs one to four seconds apart,
-before it fails and the saga runs it again. What it could not drop waits for the
-partition's next rewrite. Only a copy that starts after the delete committed leaves the
-key out: the erasures waiting on one partition take turns under a session advisory lock,
-which each tries again every half second rather than waits for, since a session waiting
-for it would hold a transaction open that the holder's `pg_repack` waits on before its
-swap. One whose ask came before the start of the last finished rewrite
+partition writes to what the run left, and the step drops it without the partition's lock
+(three tries of a second each), failing if it cannot, as the old file still holds the
+erased keys. Unchanged, the step drops what the run left, its trigger under the
+partition's exclusive lock, and runs `pg_repack` again, up to three runs one to four
+seconds apart, before it fails and the saga runs it again. What it could not drop waits
+for the partition's next rewrite. Only a copy that starts after the delete committed
+leaves the key out: the erasures waiting on one partition take turns under a session
+advisory lock, which each tries again every half second rather than waits for, since a
+session waiting for it would hold a transaction open that the holder's `pg_repack` waits
+on before its swap. One whose ask came before the start of the last finished rewrite
 (`loom.content_key_rewrites`) is served by it, so they share one. A rewrite cut off is
 interrupted and waited for, as only an interrupt makes `pg_repack` drop its trigger and
 tables; a run killed outright leaves them, copying every key a commit inserts, and the
