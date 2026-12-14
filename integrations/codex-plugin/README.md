@@ -99,7 +99,7 @@ server URL is fixed in `.mcp.json` and `plugin-defaults.json`
 `~/.codex/config.toml`, or `loom install --client codex`).
 `plugin-defaults.json` also holds `code_primer_bundle`, the token budget of the
 session primer's bundle of the repository's indexed files (`0`, off; at most
-64,000), which `LOOM_CODE_PRIMER_BUNDLE` overrides.
+2,500), which `LOOM_CODE_PRIMER_BUNDLE` overrides.
 
 Where the Loom the session talks to holds the checkout's own
 repository (the one at its `origin` remote) in its code index, each prompt is

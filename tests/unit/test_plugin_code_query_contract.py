@@ -38,7 +38,7 @@ from server.code.domain import bundle, deadline
 from server.code.domain.extract import lang_detect, treesitter
 from server.code.domain.extract.chunker import chunk_file
 from server.code.domain.index import verdicts
-from server.code.domain.units import CodeUnit
+from server.code.domain.units import CHARS_PER_TOKEN, CodeUnit
 from server.settings import Settings
 
 _PLUGIN = Path(__file__).resolve().parents[2] / "integrations/claude-code-plugin"
@@ -400,11 +400,12 @@ def test_the_skill_applies_a_rename_plan_by_the_fields_the_plan_serves():
 
 def test_the_primer_bundle_sends_what_code_read_takes_and_reads_what_it_serves():
     """The session-start hook asks code.read for a count, then a bundle, of the whole
-    repository within a budget held to the bounds the request schema publishes, and
-    prints the bundle's summary and files."""
+    repository within a budget the request schema takes, at most what the primer's
+    text can hold at 4 characters a token, and prints the bundle's summary and files."""
     lib = (_PLUGIN / "lib/session-start.mjs").read_text()
     least, most = _js_number(lib, "PRIMER_BUNDLE_MIN"), _js_number(lib, "PRIMER_BUNDLE_MAX")
-    assert (least, most) == (bundle.MIN_BUDGET, bundle.HTTP_MAX)
+    assert least == bundle.MIN_BUDGET < most <= bundle.HTTP_MAX
+    assert most * max(CHARS_PER_TOKEN.values()) == _js_number(lib, "PRIMER_TEXT_MAX")
     hook = (_PLUGIN / "hooks/loom-session-start.mjs").read_text()
     asked = re.search(r"async function primerBundle\(.*?\n\}\n", hook, re.S)
     assert asked

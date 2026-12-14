@@ -57,6 +57,6 @@ export function parse(payload) {
   return { ...call, cwd, tool, kind: "shell", shell: { command: commandText(input), cwd } };
 }
 
-export function reply(verdict, call) {
-  return hookOutput(verdict, ALLOW_OUTPUT, call);
+export function reply(verdict) {
+  return hookOutput(verdict, ALLOW_OUTPUT);
 }

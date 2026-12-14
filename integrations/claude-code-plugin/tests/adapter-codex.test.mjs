@@ -115,14 +115,14 @@ test("a Codex call of the Loom rename-plan tool is a rename_plan, and its filled
       rename_plan: { input },
     });
   }
-  const verdict = { action: "rewrite", input: { ...input, changed_paths: ["a.py"] }, events: [] };
-  const { stdout } = reply(verdict, { kind: "rename_plan" });
+  const verdict = { action: "rewrite", input: { ...input, changed_paths: ["a.py"] }, events: [], decision: "allow" };
+  const { stdout } = reply(verdict);
   assert.equal(
     stdout,
     '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",' +
       '"updatedInput":{"name":"Store.put","new_name":"Store.save","changed_paths":["a.py"]}}}',
   );
-  assert.deepEqual(reply(verdict, { kind: "rename_plan" }), claudeReply(verdict, { kind: "rename_plan" }));
+  assert.deepEqual(reply(verdict), claudeReply(verdict));
 });
 
 test("Codex reads Claude Code's output, with its own allow output", () => {

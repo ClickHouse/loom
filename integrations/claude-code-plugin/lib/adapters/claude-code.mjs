@@ -142,15 +142,13 @@ export function parse(payload) {
 
 /** The hook output Claude Code and Codex read for a verdict: `allow` for a
  *  call that runs, a permission decision for deny, the replaced tool input
- *  for rewrite. A rename plan's input runs allowed: a rewrite with no
- *  decision can be refused in auto mode, and Codex 0.177.3 was recorded
- *  applying the input only with one. The plan is a read that edits nothing. */
-export function hookOutput(verdict, allow, call) {
+ *  for rewrite, with the rewrite's permission decision when it has one. */
+export function hookOutput(verdict, allow) {
   const hookSpecificOutput = { hookEventName: "PreToolUse" };
   if (verdict.action === "deny") {
     Object.assign(hookSpecificOutput, { permissionDecision: "deny", permissionDecisionReason: verdict.text });
   } else if (verdict.action === "rewrite") {
-    if (call?.kind === "rename_plan") hookSpecificOutput.permissionDecision = "allow";
+    if (verdict.decision) hookSpecificOutput.permissionDecision = verdict.decision;
     hookSpecificOutput.updatedInput = verdict.input;
   } else {
     return { stdout: allow, exitCode: 0 };
@@ -158,6 +156,6 @@ export function hookOutput(verdict, allow, call) {
   return { stdout: JSON.stringify({ hookSpecificOutput }), exitCode: 0 };
 }
 
-export function reply(verdict, call) {
-  return hookOutput(verdict, ALLOW_OUTPUT, call);
+export function reply(verdict) {
+  return hookOutput(verdict, ALLOW_OUTPUT);
 }

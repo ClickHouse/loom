@@ -1055,8 +1055,9 @@ so one spelling names the same scope in both ops.
   hand-written file of short declarations between blank lines can have no chunk at 40
   characters or more too, and comes back as its outline. Without a mirror, the bundle
   holds outlines only.
-- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
-  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+- **Budget.** The default is 16,000 estimated tokens; HTTP and the SDK take up to 64,000,
+  filled whole, and the session primer's bundle at most 2,500, what session start can
+  carry. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
   past which an MCP client may save a result to a file.
 - **Cost model.** A whole file costs

@@ -143,7 +143,7 @@ async function main() {
     if (verdict) return finish(adapter.reply(verdict).stdout);
   }
   const { judge } = await import("../lib/code-policy.mjs");
-  return finish(adapter.reply(await judge(call, ctx), call).stdout);
+  return finish(adapter.reply(await judge(call, ctx)).stdout);
 }
 
 /** The end of a session: flush its event spools while the code plane runs

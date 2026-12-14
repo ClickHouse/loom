@@ -142,17 +142,14 @@ test("a call of the Loom rename-plan tool is a rename_plan, its input whole, und
   }
 });
 
-test("a rename plan's filled input runs allowed: the exact output Claude Code reads", () => {
-  const call = { kind: "rename_plan" };
-  const verdict = { action: "rewrite", input: { name: "f", new_name: "g", changed_paths: ["a.py"] }, events: [] };
-  assert.deepEqual(reply(verdict, call), {
+test("a rewrite with a decision runs with it: the exact output Claude Code reads", () => {
+  const input = { name: "f", new_name: "g", changed_paths: ["a.py"] };
+  assert.deepEqual(reply({ action: "rewrite", input, events: [], decision: "allow" }), {
     stdout:
       '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",' +
       '"updatedInput":{"name":"f","new_name":"g","changed_paths":["a.py"]}}}',
     exitCode: 0,
   });
-  // Allow is the allow output, whatever the call.
-  assert.deepEqual(reply({ action: "allow", events: [] }, call), { stdout: ALLOW_OUTPUT, exitCode: 0 });
 });
 
 test("what Claude Code shows of one call: a Read to 25,000 tokens, a refused Read of over 256 KB, a Bash output to 30,000 characters", () => {

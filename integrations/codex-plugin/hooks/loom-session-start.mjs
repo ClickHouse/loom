@@ -22,7 +22,8 @@
 // with no memory to prime, prints nothing. The code block also names the
 // repository groups that hold the repository and, with a primer bundle
 // budget set (LOOM_CODE_PRIMER_BUNDLE), holds the repository's indexed files
-// when they fit it, less the files the checkout changed. With
+// when they fit it and the primer stays within what the client shows whole,
+// less the files the checkout changed. With
 // `record_sessions` on, the hook also turns recording on in an own namespace
 // whose switch nobody ever set (`recordOnce`).
 // Before any of it the hook saves the token
@@ -408,6 +409,7 @@ async function main() {
     repo: memory && !codeIndex?.bound ? scope.repo : null,
     rendered: result && typeof result.rendered === "string" ? result.rendered : "",
     codeBlock: codeIndex?.text || "",
+    bundle: codeIndex?.bundle || "",
     lines: [taskLine, briefsLine, collectionsText, memory && switches ? SWITCHES_LINE : ""],
     // Without a namespace.get answer, the flusher's last append verdict. A
     // toolset without the conversation tools still hears how to stop
@@ -704,8 +706,9 @@ async function lookupCheckout(token, cwd) {
   return { root, remotes, entry, status };
 }
 
-/** The primer's code block as {text, indexed, entry, bound, notices}, from the
- *  promise of `lookupCheckout`: `indexed` is true when this hook's lookup found
+/** The primer's code block as {text, bundle, indexed, entry, bound, notices},
+ *  from the promise of `lookupCheckout`: `bundle` is the primer bundle's text
+ *  (primerBundle), `indexed` is true when this hook's lookup found
  *  the checkout in an index, `entry` that lookup's answer (what
  *  `promptsGetPointers` reads), `bound` when the MCP connection carries that
  *  repository (`project`: null unless `headerMay`), `notices` the code hook's
@@ -732,19 +735,21 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
     return { text, indexed: false };
   }
   if (!entry.indexed) return { text: notIndexedLine(remotes, entry), indexed: false };
-  // The bundle is the developer's choice, and stands down with the code hook
-  // in local-first mode, where the working tree is what is searched.
+  // The bundle is the developer's choice, of an index with a commit, and
+  // stands down with the code hook in local-first mode, where the working
+  // tree is what is searched.
   const budget = localFirstOn() ? 0 : primerBundleBudget();
-  const local = localState(root, entry, budget > 0);
+  const bundleOn = budget > 0 && Boolean(status?.git_head);
+  const local = localState(root, entry, bundleOn);
   // An index that is not ready says so, also on a connection that carries it.
   const [block, { on, state }, bundle] = await Promise.all([
     indexedBlock(scope, token, { entry, status, remotes, bound, endpoint }),
     local,
-    budget && status?.git_head ? primerBundle(token, entry, budget, local) : "",
+    bundleOn ? primerBundle(token, entry, budget, local) : "",
   ]);
-  const text = [[block, buildingLine(entry)].filter(Boolean).join("\n"), bundle].filter(Boolean).join("\n\n");
+  const text = [block, buildingLine(entry)].filter(Boolean).join("\n");
   const notices = [indexedRecordingNotice(entry), on ? codeBaseNotice(root, state) : null];
-  return { text, indexed: true, entry, bound, notices: notices.filter(Boolean) };
+  return { text, bundle, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 
 /** The checkout's local changes against the indexed commit

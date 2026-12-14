@@ -538,13 +538,16 @@ in.
   (`code.index_status` `groups`: three by name, then how many more) and says
   to pass `repo_group` to look across one, also on a connection that carries
   the checkout; with a primer bundle budget (`LOOM_CODE_PRIMER_BUNDLE`, the
-  Codex plugin's `code_primer_bundle`: 500 to 64,000 tokens, 0 or unset is
+  Codex plugin's `code_primer_bundle`: 500 to 2,500 tokens, 0 or unset is
   off), one `code.read` count of the repository's indexed files and, when they
   fit, one `code.read` bundle of them, less the files the checkout changed
   since the indexed commit, which one `read locally:` line names, or else one
   sentence that the repository is over the budget (no bundle in local-first
   mode, where the checkout's changes cannot be told, or when a request fails
-  or times out); the task inbox line
+  or times out); a bundle that would take the whole text past 10,000
+  characters, which Claude Code shows only as a saved file and its first
+  2,000, gives way to one sentence naming `loom_code_read` with `prefix=""`;
+  the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line
   (`LOOM_COLLECTIONS_LINE=off`); the setup line (`LOOM_SETUP_LINE=off`); for
@@ -1113,8 +1116,9 @@ in.
   `"timeout": 5`). The call runs with its `changed_paths` set to the sorted
   union of the caller's list and the files the checkout changed since the
   indexed commit: the committed part the hook keeps for its other calls and
-  `git status --porcelain=v1 -z --untracked-files=all --ignored=no`, so the
-  plan never edits a file that differs locally. The output is
+  `git --no-optional-locks status --porcelain=v1 -z --no-renames
+--untracked-files=all --ignored=no` (a renamed file under both its paths),
+  so the plan never edits a file that differs locally. The output is
   `permissionDecision: "allow"` with `updatedInput`, which also approves the
   call: the op is a read that edits nothing. The call runs as sent when its
   `namespace` or `org` names another repository than the checkout's, when the
@@ -3084,7 +3088,7 @@ Switches read on/true/1/yes and off/false/0/no. Defaults in parentheses.
 | `LOOM_INJECT_CONTEXT` (on)                                                                                                                    | session-start                                                       | the primer                                                                                                                                           |
 | `LOOM_CONTEXT_TOKEN_BUDGET` (1200), `LOOM_CONTEXT_RUNS` (off), `LOOM_CONTEXT_RUNS_LIMIT` (8)                                                  | session-start                                                       | primer budget, kept within the 200 to 12,000 `context.pack` takes, and the runs shortlist                                                            |
 | `LOOM_CODE_MAP` (on), `LOOM_CODE_MAP_TOKEN_BUDGET` (0 = no map)                                                                               | session-start                                                       | the repo map                                                                                                                                         |
-| `LOOM_CODE_PRIMER_BUNDLE` (0 = off; the Codex plugin's `code_primer_bundle`)                                                                  | session-start                                                       | the primer bundle's token budget, held to 500–64,000: the repository's indexed files when they fit, less the files the checkout changed              |
+| `LOOM_CODE_PRIMER_BUNDLE` (0 = off; the Codex plugin's `code_primer_bundle`)                                                                  | session-start                                                       | the primer bundle's token budget, 500–2,500: the indexed files, less those the checkout changed, kept while the primer is within 10,000 characters   |
 | `LOOM_TASK_INBOX_LINE` (on)                                                                                                                   | session-start                                                       | the task inbox line                                                                                                                                  |
 | `LOOM_COLLECTIONS_LINE` (on)                                                                                                                  | session-start                                                       | the collections line                                                                                                                                 |
 | `LOOM_SETUP_LINE` (on)                                                                                                                        | session-start                                                       | the setup line                                                                                                                                       |

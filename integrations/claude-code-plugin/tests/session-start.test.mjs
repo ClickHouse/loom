@@ -13,6 +13,7 @@ import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
+  BUNDLE_PAST_TEXT_LINE,
   bundleBlock,
   codeArbitration,
   codeBaseNotice,
@@ -29,6 +30,7 @@ import {
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
+  PRIMER_TEXT_MAX,
   primerBundleBudget,
   recallFollows,
   renderPrimer,
@@ -2649,14 +2651,20 @@ test("the taught routing names the rename plan, the directory read and the diagr
   );
 });
 
-test("the primer bundle is off unless a budget is set, which code.read's bounds hold", () => {
-  assert.deepEqual([PRIMER_BUNDLE_MIN, PRIMER_BUNDLE_MAX], [500, 64_000]);
+test("the primer bundle is off unless a budget is set, held to what the primer can carry", () => {
+  assert.deepEqual([PRIMER_BUNDLE_MIN, PRIMER_BUNDLE_MAX], [500, PRIMER_TEXT_MAX / 4]);
   for (const value of [undefined, "", "0", "-5", "off", "abc"]) {
-    assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: value }), 0, String(value));
+    assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: value }, {}), 0, String(value));
   }
-  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "100" }), 500);
-  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: " 8000 " }), 8000);
-  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "200000" }), 64_000);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "100" }, {}), 500);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: " 2000 " }, {}), 2000);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "200000" }, {}), 2_500);
+  // The Codex plugin's plugin-defaults.json, under the environment.
+  assert.equal(primerBundleBudget({}, { code_primer_bundle: 2000 }), 2000);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "0" }, { code_primer_bundle: 2000 }), 0);
+  assert.equal(primerBundleBudget({}, { code_primer_bundle: 0 }), 0);
+  // The Claude Code plugin ships no defaults file.
+  assert.equal(primerBundleBudget({}), 0);
   assert.equal(
     overBundleLine(123456),
     "# Loom code bundle: the repository is over the primer bundle budget (123,456 tokens).",
@@ -2693,13 +2701,15 @@ function committedCheckout(t) {
 }
 
 /** A fake Loom whose index of x/y is at `head`, with `groups`, and whose
- *  code.read answers a count with `counts` and a bundle with `bundle`. */
-function bundleLoom(head, { counts, bundle, groups, delays } = {}) {
+ *  code.read answers a count with `counts` and a bundle with `bundle`;
+ *  `pack` and `answers` as fakeLoom's. */
+function bundleLoom(head, { counts, bundle, groups, delays, pack, answers = {} } = {}) {
   const loom = fakeLoom({
     repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
     status: { git_head: head, ...(groups ? { groups } : {}) },
     delays,
-    answers: { "code.read": () => read() },
+    pack,
+    answers: { ...answers, "code.read": () => read() },
   });
   let server;
   const read = () => (server.bodies["code.read"].count_only ? { counts } : { bundle });
@@ -2731,7 +2741,7 @@ test("a repository within the bundle budget is in the primer, less the files the
   fs.writeFileSync(path.join(dir, "src", "b.py"), "def b():\n    return 1\n");
   const loom = await bundleLoom(head, { counts: { fits: true, total_tokens: 40 }, bundle: BUNDLE });
   t.after(loom.close);
-  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "8000" } });
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
   assert.match(
     out,
     /\n\n# Loom code bundle: 2 files whole, 40 tokens\nread locally: src\/b\.py\n==> src\/a\.py <==\ndef a\(\):\n {4}pass\n/,
@@ -2745,7 +2755,7 @@ test("a repository within the bundle budget is in the primer, less the files the
     org: "o",
     namespace: "code-x",
     prefix: "",
-    token_budget: 8000,
+    token_budget: 2000,
     consumer: "claude-code-session-start",
   });
 });
@@ -2754,13 +2764,35 @@ test("a repository over the bundle budget is said in one sentence, and no bundle
   const { home, dir, head } = committedCheckout(t);
   const loom = await bundleLoom(head, { counts: { fits: false, total_tokens: 120_000 }, bundle: BUNDLE });
   t.after(loom.close);
-  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "8000" } });
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
   assert.match(out, /\n\n# Loom code bundle: the repository is over the primer bundle budget \(120,000 tokens\)\.\n/);
   assert.deepEqual(
     loom.ops.filter((op) => op === "code.read"),
     ["code.read"],
   );
   assert.equal(loom.bodies["code.read"].count_only, true);
+});
+
+test("a bundle that would take the primer past what Claude Code shows whole gives way to one sentence", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const text = "def a():\n" + "    x = 1\n".repeat(1200);
+  const loom = await bundleLoom(head, {
+    counts: { fits: true, total_tokens: 1990 },
+    bundle: { summary: "1 file whole, 1,990 tokens", files: [{ path: "src/a.py", mode: "full", text }] },
+    pack: () => ({ rendered: "Deploys go out on Tuesdays." }),
+    answers: { health: () => ({ extraction_queue_enabled: false, fake_llm: true }) },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(text.length > PRIMER_TEXT_MAX);
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.ok(out.includes(`\n\n${BUNDLE_PAST_TEXT_LINE}\n\n`));
+  assert.doesNotMatch(out, /==> src\/a\.py/);
+  assert.match(
+    out,
+    /\n\n# Loom memory primer — project: [^\n]+\n\n<loom-recalled-data [^\n]+\n[^\n]+\nDeploys go out on Tuesdays\.\n/,
+  );
+  assert.match(out, /\n\n## Loom: needs attention\nunavailable: session search over extracted turns/);
 });
 
 test("a bundle that does not answer in time leaves the primer as it is without one", async (t) => {
@@ -2775,7 +2807,7 @@ test("a bundle that does not answer in time leaves the primer as it is without o
   const without = await startSession(loom.url, dir, home, { client: "codex", env });
   const timedOut = await startSession(loom.url, dir, home, {
     client: "codex",
-    env: { ...env, LOOM_CODE_PRIMER_BUNDLE: "8000" },
+    env: { ...env, LOOM_CODE_PRIMER_BUNDLE: "2000" },
   });
   assert.ok(loom.ops.includes("code.read"));
   assert.doesNotMatch(timedOut, /Loom code bundle/);

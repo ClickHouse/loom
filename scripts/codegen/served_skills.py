@@ -214,6 +214,10 @@ SERVED: dict[str, dict[str, Served]] = {
                     "",
                 ),
                 (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
+                (
+                    " (the code hook adds the files your checkout changed as `changed_paths`)",
+                    ", and the files your checkout changed as `changed_paths`",
+                ),
             ),
         ),
     },

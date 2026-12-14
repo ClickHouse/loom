@@ -173,6 +173,10 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             until="`git config loom.codeShunt off` turns it off.",
         ),
         Edit(" The code hook answers\n  only for files unchanged since `as_of`.", ""),
+        Edit(
+            " (the code hook adds the files your checkout changed as `changed_paths`)",
+            ", and the files your checkout changed as `changed_paths`",
+        ),
     ),
     "loom-status/SKILL.md": (
         Edit(

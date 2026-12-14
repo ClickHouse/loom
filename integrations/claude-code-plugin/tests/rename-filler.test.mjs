@@ -133,6 +133,7 @@ test("a rename plan runs with the checkout's committed, modified and untracked f
         action: "rewrite",
         input: { ...input, changed_paths: [".gitignore", "a.py", "b.py", "c.py", "new dir/d.py", "z.py"] },
         events: [],
+        decision: "allow",
       });
     }
     // The checkout holds the indexed commit: git alone answers, and nothing is recorded.
@@ -147,6 +148,7 @@ test("a clean checkout at the indexed commit sends the caller's list as given, a
       action: "rewrite",
       input: { name: "a", new_name: "b", changed_paths: [] },
       events: [],
+      decision: "allow",
     });
     const v = await plan(dir, { name: "a", new_name: "b", changed_paths: ["b.py", "a.py", "b.py"] });
     assert.deepEqual(v.input.changed_paths, ["a.py", "b.py"]);

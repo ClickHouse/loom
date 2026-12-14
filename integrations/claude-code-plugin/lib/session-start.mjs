@@ -161,7 +161,8 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * session in an indexed checkout whose connection carries the checkout,
  * with no memory to prime):
  * first-session, server-version and duplicate-mount notices, the checkout's
- * line (its code namespace, then its memory tag), the memory primer under a
+ * line (its code namespace, then its memory tag), the primer bundle
+ * (`bundle`, bundleBlock or overBundleLine), the memory primer under a
  * heading when context.pack rendered one, then the task, brief, collections
  * and recording lines, and last the "needs attention" section
  * (lib/attention.mjs). What holds in every session (how to route a lookup,
@@ -174,14 +175,22 @@ export function repoTagLine(repo, { ownEntry = false } = {}) {
  * already over the budget without the section (the pack serves some sections
  * on top of its `token_budget`, and the hook adds its own lines) loses only
  * the section's size: the section never costs the session more of its pack
- * than it adds.
+ * than it adds. A bundle that takes the text past PRIMER_TEXT_MAX characters
+ * gives way to BUNDLE_PAST_TEXT_LINE, so the rest of the primer is shown
+ * whole.
  */
-export function renderPrimer({
+export function renderPrimer(parts) {
+  const text = primerText(parts);
+  return parts.bundle && text.length > PRIMER_TEXT_MAX ? primerText({ ...parts, bundle: BUNDLE_PAST_TEXT_LINE }) : text;
+}
+
+function primerText({
   notices = [],
   project,
   repo,
   rendered = "",
   codeBlock = "",
+  bundle = "",
   lines = [],
   recordingLine = "",
   ownEntry = false,
@@ -200,7 +209,7 @@ export function renderPrimer({
       : [code, tag && `# Loom memory primer: ${tag}`].filter(Boolean).join("\n\n");
   const render = (primer, section = attention) => {
     const memory = primer ? `# Loom memory primer — project: ${project}\n\n${recalledDataBlock(primer)}` : "";
-    const parts = [...notices, checkout, memory, ...lines, recordingLine, section].filter(Boolean);
+    const parts = [...notices, checkout, bundle, memory, ...lines, recordingLine, section].filter(Boolean);
     return parts.length ? `${parts.join("\n\n")}\n` : "";
   };
   const packLines = rendered.trim() ? rendered.trim().split("\n") : [];
@@ -481,16 +490,30 @@ export function groupsLine(status) {
 // The repository's indexed files, read as one `code.read` bundle, when they fit
 // a token budget the developer set; files the checkout changed are left out.
 
-/** The budget code.read takes for a bundle over HTTP: at least, at most. */
+// Not a setting: Claude Code shows a hook's text whole up to 10,000 characters
+// and a longer one only as a saved file and its first 2,000 (bench/agent_arms.py
+// HOOK_PREVIEW_CHARS); Codex spills hook text over 2,500 tokens, about as long,
+// to a file. The primer holds its bundle only within it (renderPrimer).
+export const PRIMER_TEXT_MAX = 10_000;
+
+/** The sentence in place of a bundle that would take the primer past
+ *  PRIMER_TEXT_MAX. */
+export const BUNDLE_PAST_TEXT_LINE =
+  "# Loom code bundle: the repository's files are more than session start can carry; " +
+  'loom_code_read with prefix="" reads them.';
+
+/** The bundle's budget: code.read's least, and at most PRIMER_TEXT_MAX / 4, past
+ *  which a bundle, at code.read's 4 characters a token for source, is longer
+ *  than the primer can be on its own. */
 export const PRIMER_BUNDLE_MIN = 500;
-export const PRIMER_BUNDLE_MAX = 64_000;
+export const PRIMER_BUNDLE_MAX = 2_500;
 
 /** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, else the
- *  plugin's `code_primer_bundle` (the Codex plugin's plugin-defaults.json);
- *  0, unset or not a number turns the bundle off, and any other value is held
- *  to code.read's bounds. */
-export function primerBundleBudget(env = process.env) {
-  const raw = String(env.LOOM_CODE_PRIMER_BUNDLE ?? "").trim() || String(pluginDefaults().code_primer_bundle ?? "");
+ *  plugin's `code_primer_bundle` (`defaults`, the Codex plugin's
+ *  plugin-defaults.json); 0, unset or not a number turns the bundle off, and
+ *  any other value is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
+export function primerBundleBudget(env = process.env, defaults = pluginDefaults()) {
+  const raw = String(env.LOOM_CODE_PRIMER_BUNDLE ?? "").trim() || String(defaults.code_primer_bundle ?? "");
   const n = Math.round(Number(raw));
   return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
 }

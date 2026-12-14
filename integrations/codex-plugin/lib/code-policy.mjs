@@ -7,7 +7,8 @@
 // A verdict is {action: "allow" | "deny" | "rewrite", events, scope}: `events`
 // holds one event per read or search judged (none for a call that is neither),
 // each in the server's CodeHookEvent shape, `text` the refusal of a deny,
-// `input` the tool input a rewrite runs with. A deny carries the index's
+// `input` the tool input a rewrite runs with, and `decision` a rewrite's
+// permission decision when it has one. A deny carries the index's
 // answer: the declarations of the lines a read asked for, or a symbol's
 // definition.
 //
@@ -697,7 +698,9 @@ async function fillRenamePlan(call, ctx) {
   const given = Array.isArray(input.changed_paths) ? input.changed_paths.map(String) : [];
   const paths = [...new Set([...state.committed, ...worktree, ...given])].sort();
   if (paths.length > RENAME_CHANGED_PATHS_MAX) return ALLOW;
-  return { action: "rewrite", input: { ...input, changed_paths: paths }, events: [] };
+  // Allowed: a rewrite with no decision can be refused in auto mode, and Codex
+  // 0.177.3 was recorded applying the input only with one. The plan edits nothing.
+  return { action: "rewrite", input: { ...input, changed_paths: paths }, events: [], decision: "allow" };
 }
 
 /**
