@@ -760,17 +760,21 @@ async def _probe_postgres(
     length: `_PG_PROBE` per `_PG_PAIRS` of each, so the anchors take no round trip of
     their own."""
     org, ns, user = key
+    fingerprints = [(user, item) for item in candidates]
+    digests = [(user, (digest,)) for digest in anchors]
+    # All of them are the user's own: a point deletion's row refuses them unless the
+    # check is erasure-only.
+    pairs = dict.fromkeys([*fingerprints, *digests], not erasure_only)
     hits: set[tuple[int, str]] = set()
-    for start in range(0, max(len(candidates), len(anchors)), _PG_PAIRS):
-        fingerprints = candidates[start : start + _PG_PAIRS]
-        digests = [(digest,) for digest in anchors[start : start + _PG_PAIRS]]
+    for start in range(0, max(len(fingerprints), len(digests)), _PG_PAIRS):
+        end = start + _PG_PAIRS
         rows = await conn.fetch(
             _PG_PROBE,
             org,
             ns,
-            *_key_legs(user, fingerprints, held, width=3, erasure_only=erasure_only),
+            *_legs(pairs, fingerprints[start:end], held, width=3),
             longest,
-            *_key_legs(user, digests, held, width=1, erasure_only=erasure_only),
+            *_legs(pairs, digests[start:end], held, width=1),
         )
         if any(r["found"] for r in rows):
             return True, hits
@@ -1317,12 +1321,12 @@ def _columns(rows: Sequence[tuple[Any, ...]], width: int) -> list[list[Any]]:
 
 
 def _legs(
-    pairs: dict[_Pair, bool], chunk: list[_Pair], held: set[tuple[str, str]]
+    pairs: dict[_Pair, bool], chunk: Sequence[_Pair], held: set[tuple[str, str]], *, width: int
 ) -> list[list[Any]]:
-    """The arrays `_PG_CANDIDATES` and `_PG_ANCHORS` bind for `chunk`, only in the scopes
-    `held` names as holding a row, each (held_kind, holder) as `_PG_SIZES` read them. A
-    scope that holds nothing binds empty arrays."""
-    width = len(chunk[0][1])
+    """The arrays `_PG_CANDIDATES` and `_PG_ANCHORS` bind for `chunk`, whose items are
+    `width` columns each, only in the scopes `held` names as holding a row, each
+    (held_kind, holder) as `_PG_SIZES` read them. A scope that holds nothing, or an
+    empty `chunk`, binds empty arrays."""
     own = [
         ("erased_identity", user, *item)
         for user, item in chunk
@@ -1342,23 +1346,6 @@ def _legs(
     return _columns(own, 2 + width) + _columns(wide, 1 + width) + _columns(shared, width)
 
 
-def _key_legs(
-    user: str,
-    items: Sequence[tuple[Any, ...]],
-    held: set[tuple[str, str]],
-    *,
-    width: int,
-    erasure_only: bool,
-) -> list[list[Any]]:
-    """`_legs` for one user's `items`, each `width` columns: bound only in the scopes
-    `held` names, and in the point deletions' scope only when not `erasure_only`."""
-    kinds = ["erased_identity"] if erasure_only else ["erased_identity", "identity"]
-    own = [(kind, user, *item) for kind in kinds if (kind, user) in held for item in items]
-    wide = [(user, *item) for item in items] if ("user_id", user) in held else []
-    shared = list(items) if ("namespace", "") in held else []
-    return _columns(own, 2 + width) + _columns(wide, 1 + width) + _columns(shared, width)
-
-
 async def _found_many_postgres(
     conn: Any,
     probes: Sequence[ReadProbe],
@@ -1373,7 +1360,8 @@ async def _found_many_postgres(
     pairs = _pairs(probes, own)
     found: set[int] = set()
     for chunk in _chunked(pairs):
-        for r in await conn.fetch(_PG_CANDIDATES, *org_ns, *_legs(pairs, chunk, held)):
+        legs = _legs(pairs, chunk, held, width=3)
+        for r in await conn.fetch(_PG_CANDIDATES, *org_ns, *legs):
             fingerprint = (str(r["kind"]), int(r["units"]), str(r["digest"]))
             found.update(
                 at
@@ -1404,7 +1392,7 @@ async def _matched_many_postgres(conn: Any, probes: Sequence[ReadProbe]) -> list
     anchors = _pairs(probes, [[(digest,) for digest in _anchors(own)] for own in unmatched])
     hits: list[set[tuple[int, str]]] = [set() for _ in probes]
     for chunk in _chunked(anchors):
-        legs = _legs(anchors, chunk, held)
+        legs = _legs(anchors, chunk, held, width=1)
         for r in await conn.fetch(_PG_ANCHORS, *org_ns, params["max"], *legs):
             for at in _reached(probes, str(r["held_kind"]), str(r["holder"])):
                 hits[at].update((int(units), str(r["digest"])) for units in r["units"])

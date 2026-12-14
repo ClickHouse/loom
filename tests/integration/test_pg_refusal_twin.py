@@ -299,7 +299,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     (chunk,) = refusals._chunked(pairs)
     held = _every_scope(probes)
     candidates = await _plan(
-        conn, refusals._PG_CANDIDATES, "o", "ns", *refusals._legs(pairs, chunk, held)
+        conn, refusals._PG_CANDIDATES, "o", "ns", *refusals._legs(pairs, chunk, held, width=3)
     )
     by_index = {n["Index Name"]: n for n in candidates}
     assert set(by_index) == {"memory_refusals_pkey", "memory_refusals_by_fingerprint"}
@@ -313,7 +313,7 @@ async def test_every_lookup_is_an_index_equality(conn: Any) -> None:
     digests = [[("a" * 64,), ("b" * 64,)]] * len(probes)
     anchor_pairs = refusals._pairs(probes, digests)
     (chunk,) = refusals._chunked(anchor_pairs)
-    legs = refusals._legs(anchor_pairs, chunk, held)
+    legs = refusals._legs(anchor_pairs, chunk, held, width=1)
     anchors = await _plan(conn, refusals._PG_ANCHORS, "o", "ns", ANCHOR + 4, *legs)
     assert len(anchors) == 3
     for node in anchors:
@@ -339,17 +339,19 @@ async def test_a_writes_check_reads_each_scope_through_its_index(conn: Any) -> N
         "memory_refusals_pkey",
         "memory_refusals_by_fingerprint",
     }
-    fingerprints = refusals._candidates(refusals._scans(list(probe.inspected), [3]))
-    digests = [("a" * 64,), ("b" * 64,)]
+    candidates = refusals._candidates(refusals._scans(list(probe.inspected), [3]))
+    fingerprints = [(user, fingerprint) for fingerprint in candidates]
+    digests = [(user, ("a" * 64,)), (user, ("b" * 64,))]
+    pairs = dict.fromkeys([*fingerprints, *digests], True)
     held = _every_scope([probe])
     scans = await _plan(
         conn,
         refusals._PG_PROBE,
         "o",
         "ns",
-        *refusals._key_legs(user, fingerprints, held, width=3, erasure_only=False),
+        *refusals._legs(pairs, fingerprints, held, width=3),
         ANCHOR + 4,
-        *refusals._key_legs(user, digests, held, width=1, erasure_only=False),
+        *refusals._legs(pairs, digests, held, width=1),
     )
     assert sorted(n["Index Name"] for n in scans) == [
         *["memory_refusals_by_anchor"] * 3,
