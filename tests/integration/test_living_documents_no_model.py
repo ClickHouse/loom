@@ -1,9 +1,9 @@
-"""Living documents call no model. Reading documents as files leaves the provider counters
-on each call's `loom.agent_events` row (`llm_calls`, `model`, the token counts) at zero; a
-document write that anchors its sections, the `code_doc_anchors` follow pass that marks
-one, and the reads of the document ask the model provider for nothing (`anchored_repo`
-records and refuses every completion). Hidden text is detected, carried and served with
-no model either.
+"""Living documents call no model. Reading and checking documents leaves the provider
+counters on each call's `loom.agent_events` row (`llm_calls`, `model`, the token counts)
+at zero; a document write that anchors its sections, the `code_doc_anchors` follow pass
+that marks one, and the reads of the document ask the model provider for nothing
+(`anchored_repo` records and refuses every completion). Hidden text is detected, carried
+and served with no model either.
 
 The anchoring case runs its handlers in-process; it skips without LOOM_CH_HOST (house
 rule).
@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.knowledge.domain.check_rules import CODES
 from tests.integration import _in_process
 from tests.integration._anchored_repo import Anchored, anchored_repo
 from tests.integration._eventually import registry_change_adopted, wait_until
@@ -75,8 +76,9 @@ def test_document_reads_and_the_file_hook_call_no_model(
 ) -> None:
     """A folder listing, a line range, a grep, a coverage lookup, a file read with its
     documents, the stale list (by time and by `stale_since`), a `mine` list and an
-    inspection each record a request row with no model, no completion and no embedded or
-    generated token. Fails when one of them reaches an LLM or an embedder."""
+    inspection running every document-check code each record a request row with no model,
+    no completion and no embedded or generated token. Fails when one of them reaches an
+    LLM or an embedder."""
     org, rid = repository
     ns = f"kb-{uuid.uuid4().hex[:8]}"
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="no-model")
@@ -120,6 +122,8 @@ def test_document_reads_and_the_file_hook_call_no_model(
     hook = reads["file"].json()
     cut = "memory.for_file: documents_dropped (TimeoutError)" in hook.get("degraded", [])
     assert "repository_documents" in hook or cut, hook
+    findings = {f["code"] for f in reads["inspect"].json()["findings"]}
+    assert set(CODES) <= findings, reads["inspect"].text[:400]
     by_request = {r.headers["X-Request-Id"]: name for name, r in reads.items()}
 
     def recorded() -> dict[str, tuple] | None:

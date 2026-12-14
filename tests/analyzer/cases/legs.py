@@ -383,6 +383,8 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         else WHOLE_NAMESPACE
     )
     await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
+    # Every stored column of the watched edges out of one key, for an edge write to copy.
+    await operator_edges.watched_edge_rows(ORG, NS, "k1", ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
 
 

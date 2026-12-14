@@ -279,7 +279,8 @@ def test_the_journal_files() -> None:
         "227_hidden_text_marks.sql",
         "228_entity_decisions.sql",
         "229_document_links.sql",
-        "230_session_erasure_receipts.sql",
+        "230_document_parses_links.sql",
+        "231_session_erasure_receipts.sql",
     ]
 
 

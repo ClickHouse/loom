@@ -23,6 +23,7 @@ from server.knowledge.api.models_inspect import (
 )
 from server.knowledge.app import anchor_views, list_living, marks_read
 from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.domain.check_rules import PRECISION_WINDOW_DAYS
 from server.knowledge.domain.mark_notes import CheckView
 from server.knowledge.store import document_anchors, document_marks
 from server.knowledge.store import documents as documents_repo
@@ -31,7 +32,6 @@ TREND_DAYS = 30  # not a setting: the days a repository's trend covers
 # Repositories totalled at once, each holding up to two statements, so a namespace scoped
 # to many keeps the process's ClickHouse slots for other requests.
 REPOSITORY_CONCURRENCY = 4  # not a setting: bounds this read's concurrent statements
-_OP = "knowledge.inspect"  # the op a capped namespace list is noted under
 
 
 async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorTotals:
@@ -61,24 +61,32 @@ async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> An
     )
 
 
-async def repositories(org: str, repo_ids: Sequence[str], today: date) -> list[RepoAnchorTotals]:
+async def repositories(
+    org: str, repo_ids: Sequence[str], today: date, namespaces: marks_read.MarkNamespaces
+) -> list[RepoAnchorTotals]:
     """Each repository the caller reads of the namespace's scope (`repo_ids`), by name,
     with its check state, its open code marks and their last `TREND_DAYS` UTC days
-    (ending `today`) across the namespaces the caller reads."""
+    (ending `today`) across the namespaces the caller reads (`namespaces`, which the
+    report's flag precision shares)."""
     page = await marks_read.marks_for(org, [], repos=repo_ids)
     views = marks_read.page_checks(page, [], repo_ids)  # a reader's only: no document names one
-    return await bounded_gather(REPOSITORY_CONCURRENCY, (_repository(org, v, today) for v in views))
+    return await bounded_gather(
+        REPOSITORY_CONCURRENCY, (_repository(org, v, today, namespaces) for v in views)
+    )
 
 
-async def _repository(org: str, view: CheckView, today: date) -> RepoAnchorTotals:
+async def _repository(
+    org: str, view: CheckView, today: date, namespaces: marks_read.MarkNamespaces
+) -> RepoAnchorTotals:
     """The open code marks of the namespaces the caller reads that hold one in the
     repository, and the trend over those and the ones a mark opened or closed in during
     the days, so marks that all closed still show the days they closed."""
     repo_id = view.repo_id
     first = today - timedelta(days=TREND_DAYS - 1)
-    holding, active = await asyncio.gather(
-        marks_read.repo_namespaces(org, repo_id, op=_OP),
-        marks_read.event_namespaces(org, repo_id, first=first, last=today, op=_OP),
+    # over the flag precision's days, which hold the trend's: the report's document check
+    # read them already
+    holding, active = await namespaces.of(
+        repo_id, first=min(first, today - timedelta(days=PRECISION_WINDOW_DAYS)), last=today
     )
     open_now, events = await asyncio.gather(
         document_marks.repo_open_count(org, holding, repo_id),

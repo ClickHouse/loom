@@ -261,6 +261,8 @@ async def test_repos_of_namespaces_and_anchor_totals(ch: KeptCH) -> None:
         " ('acme', 'docs', 'doc://b.md', ['r1'], 1), ('acme', 'other', 'doc://c.md', ['r3'], 1)"
     )
     assert await document_parses.repos_of_namespaces("acme", ["docs"], ch=ch) == ["r1", "r2"]
+    # a cut list keeps the first by id, the same at every read
+    assert await document_parses.repos_of_namespaces("acme", ["docs"], limit=1, ch=ch) == ["r1"]
     await ch.execute(
         "INSERT INTO loom.document_anchors (org, code_namespace, path, qualified_name,"
         " namespace, source_uri, anchor_key, channel, state, tracks, version) VALUES"

@@ -23,6 +23,7 @@ from typing import Literal, cast
 
 from server.auth.authz import CachedGate, row_reach
 from server.auth.context import current_auth
+from server.core.background import gather_or_cancel
 from server.core.datetimes import as_aware_utc
 from server.knowledge.api.models_anchors import (
     CheckStateOut,
@@ -808,6 +809,29 @@ async def event_namespaces(
         ),
         op=op,
     )
+
+
+class MarkNamespaces:
+    """`repo_namespaces` and `event_namespaces` of each repository, kept once read: one
+    knowledge.inspect asks for them from its flag precision and again from its repository
+    totals. A read that fails keeps nothing."""
+
+    def __init__(self, org: str, *, op: str) -> None:
+        self.org = org
+        self.op = op
+        self._read: dict[tuple[str, date, date], tuple[list[str], list[str]]] = {}
+
+    async def of(self, repo_id: str, *, first: date, last: date) -> tuple[list[str], list[str]]:
+        """The namespaces the caller reads that hold an open mark in `repo_id`, and those
+        in which a code mark opened or closed in it from `first` to `last` (UTC days)."""
+        key = (repo_id, first, last)
+        if key not in self._read:
+            holding, active = await gather_or_cancel(
+                repo_namespaces(self.org, repo_id, op=self.op),
+                event_namespaces(self.org, repo_id, first=first, last=last, op=self.op),
+            )
+            self._read[key] = (holding, active)
+        return self._read[key]
 
 
 async def _readable_namespaces(
