@@ -707,6 +707,25 @@ describe("WorkersPanel state, mode and details", () => {
     expect(within(embedding).getByText("queue_depth")).toHaveClass("font-mono");
   });
 
+  it("a stored pass's counts are not drawn as the pass this process ran", async () => {
+    // `counts` are the newest stored pass's. On a row whose pass this process ran, that
+    // stored pass is an older one.
+    const counts = { lag_seconds: 7200, pending_windows: 2, windows_closed: 3 };
+    const ran = { ...on, state: "healthy", source: "registry" };
+    await show({
+      audit_verifier: { ...ran, last_outcome: { rows_checked: 10, windows_closed: 5 }, counts },
+      // Nothing of its own pass to list: the stored counts alone open no panel.
+      embedding_worker: { ...ran, last_outcome: {}, counts: { queue_depth: 7 } },
+    });
+    const panel = open("audit_verifier");
+    expect(listed(panel)).toEqual([
+      ["rows_checked", "10"],
+      ["windows_closed", "5"],
+    ]);
+    expect(panel).toHaveTextContent(/^rows_checked10windows_closed5$/);
+    expect(details("embedding_worker")).toBeNull();
+  });
+
   it("Details open and close, and say so", async () => {
     await show({ embedding_worker: { ...stored, items_done: 3 } });
     const button = details("embedding_worker")!;

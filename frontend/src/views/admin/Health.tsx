@@ -439,22 +439,26 @@ function OffBadge({ w }: { w: WorkerRow }) {
 
 /**
  * Behind "Details", what the row's last pass counted: why the worker is off, for one that
- * is; the pass's counts and its outcome; the counts the server answers for the worker. It
- * draws nothing for a row with no pass and for a pass with nothing to list.
+ * is; the pass's counts and its outcome; on a stored pass, the counts the server answers
+ * for the worker. It draws nothing for a row with no pass and for a pass with nothing to
+ * list.
  */
 function WorkerDetails({ w }: { w: WorkerRow }) {
   const [open, setOpen] = useState(false);
   if (!w.last_run_at) return null;
   const why = w.effective ? undefined : w.disabled_detail;
   const { outcome, asSent } = passOutcome(w);
+  // `counts` are the newest stored pass's, so they are this row's pass only on a stored
+  // row: a pass the answering process ran is listed by its own outcome alone.
+  const passCounts = w.source === "store" ? (w.counts ?? {}) : {};
   // A count the list, a sentence or the row says is not an outcome row as well.
-  const skip = new Set(Object.keys(w.counts ?? {}));
+  const skip = new Set(Object.keys(passCounts));
   for (const key of ["items_planned", "items_done", "rows_written"] as const) {
     if (w[key] !== undefined) skip.add(key);
   }
   const outcomes = outcome ? workerWords.outcomeRows(w.name, outcome, skip) : [];
   // The retirement worker's counts are in its row.
-  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : (w.counts ?? {}));
+  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : passCounts);
   const calls = w.llm_calls ?? 0;
   const spent = w.spent_usd ?? 0;
   const failures = w.partial_failures ?? 0;
