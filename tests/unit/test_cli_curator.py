@@ -334,8 +334,8 @@ def test_status_prints_the_withheld_count_and_lines(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a withheld opinion has no line, which reads as a proposal no model was
-    asked about, when the count is the cut list's length, or when a line carries a
-    verdict."""
+    asked about, when the count is the cut list's length, when a cut list does not say
+    how many of the total it shows, or when a line carries a verdict."""
     withheld = [
         _entry("standup-time", "proposal_changed", "Text changed since opinion"),
         _entry("pager-rota", "evidence_changed", "Guide changed since opinion"),
@@ -359,7 +359,8 @@ def test_status_prints_the_withheld_count_and_lines(
     assert out.splitlines() == [
         *ASSIST_HEAD,
         *SERVED,
-        "needs a new opinion: 5, 3 listed",
+        "needs a new opinion: 5",
+        "  showing the first 3 of 5; --limit N lists up to 50 a section",
         *lines,
         *REPORT[1:],
     ]
@@ -582,8 +583,8 @@ def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_
         "2 calls, $0.0013",
     ]
     assert out.splitlines()[8] == (
-        "budget: the curator spent $0.0013 of its $1.2500 share in 24 hours; "
-        "the namespace $0.7500 of its $5.0000 daily cost cap"
+        "budget: the curator spent $0.0013 of its $1.2500 share over the current hour and "
+        "the 24 before it; the namespace $0.7500 of its $5.0000 daily cost cap"
     )
     assert out.splitlines()[9:] == REPORT
 
@@ -607,8 +608,8 @@ def test_status_prints_what_is_not_met_after_the_state_and_the_budget_after_the_
         (
             {**ASSIST, "last_pass": None, "budget": {**BUDGET, "cap_usd": 0, "curator_cap_usd": 0}},
             [
-                "budget: the curator spent $0.0013 of the namespace's $0.7500 in 24 hours; "
-                "the namespace has no daily cost cap"
+                "budget: the curator spent $0.0013 of the namespace's $0.7500 over the "
+                "current hour and the 24 before it; the namespace has no daily cost cap"
             ],
         ),
         (
@@ -741,6 +742,14 @@ STEWARDSHIP = {
     },
     "unavailable": "",
 }
+TASK = STEWARDSHIP["last_reminder"]["task_id"]
+LAST_REMINDER = f"  last reminder: 2026-W11, blocked, posted 2026-03-09T00:05:07.123Z, task {TASK}"
+# The newest reminder with the commands that read and close it, as `python -m loom` runs.
+REMINDER = [
+    LAST_REMINDER,
+    f"  read it with `python -m loom tasks show {TASK} --namespace support`",
+    f"  close it with `python -m loom tasks dismiss {TASK} --namespace support --reason TEXT`",
+]
 
 
 @pytest.fixture
@@ -765,7 +774,7 @@ def test_status_prints_the_stewardship_counts_and_the_inbox(
     assert _stewardship_lines(wire, capsys, STEWARDSHIP) == [
         "stewardship: 3 overdue, 1 due, 2 with nobody to act",
         "reminders: inbox support-reviews",
-        "  last reminder: 2026-W11, blocked",
+        *REMINDER,
     ]
     # The states the command orders are the server's, less `current`; a state a later
     # server adds is printed after them, its underscores as spaces.
@@ -784,7 +793,7 @@ def test_status_prints_the_stewardship_counts_and_the_inbox(
         *REPORT[:-1],
         "stewardship: 3 overdue, 1 due, 2 with nobody to act",
         "reminders: inbox support-reviews",
-        "  last reminder: 2026-W11, blocked",
+        *REMINDER,
         REPORT[-1],
     ]
     # An inbox name is its writer's text: a line break in it stays on its line.
@@ -826,7 +835,8 @@ def test_status_says_the_inbox_is_not_the_namespaces(
     assert _stewardship_lines(wire, capsys, lost) == [
         "stewardship: 3 overdue, 1 due, 2 with nobody to act",
         "reminders: not posted, the inbox is not this namespace's",
-        "  last reminder: 2026-W11, blocked",
+        # No command: the task is in an inbox this namespace does not own.
+        LAST_REMINDER,
     ]
 
 
@@ -839,7 +849,7 @@ def test_status_prints_not_computed_for_the_section(
     assert _stewardship_lines(wire, capsys, large) == [
         "stewardship: not computed (too_large)",
         "reminders: inbox support-reviews",
-        "  last reminder: 2026-W11, blocked",
+        *REMINDER,
     ]
     unread = {
         "by_state": {},
@@ -1274,6 +1284,19 @@ DRAFTED = {
     ],
     "unavailable": "",
 }
+DRAFT_IDS = [item["candidate_id"] for item in DRAFTED["items"]]
+DRAFT_LINES = [
+    f"  {DRAFT_IDS[0]}  curator/gap/3f9a1c20b7d4: question current, evidence found",
+    # A key is its writer's text: a line break in it is shown escaped.
+    f"  {DRAFT_IDS[1]}  curator/gap/a81c\\n04e2f6b9: question expired, "
+    "evidence unchecked (superseded)",
+]
+# The commands that read the drafts, as `python -m loom` runs.
+_DRAFT_SCOPE = "--namespace support --source-kind curator_draft"
+DRAFT_POINTER = [
+    f"  read one with `python -m loom learnings show ID {_DRAFT_SCOPE}`",
+    f"  list them with `python -m loom learnings list {_DRAFT_SCOPE}`",
+]
 
 
 def test_a_draft_line_names_its_report(
@@ -1296,8 +1319,9 @@ def test_a_draft_line_names_its_report(
         "drafts: 2 of 20 waiting for review",
         # Every served string is printed through `_line`: a line break in the id is shown
         # escaped.
-        "  curator/report/7c1d0a9e44b2: report rep-7c1d\\n, evidence found",
-        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+        f"  {DRAFT_IDS[0]}  curator/report/7c1d0a9e44b2: report rep-7c1d\\n, evidence found",
+        DRAFT_LINES[1],
+        *DRAFT_POINTER,
         "",
     ]
 
@@ -1337,9 +1361,8 @@ def test_a_draft_value_is_printed_only_as_json(
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         "drafts: 2 of 20 waiting for review",
-        "  curator/gap/3f9a1c20b7d4: question current, evidence found",
-        # A key is its writer's text: a line break in it is shown escaped.
-        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+        *DRAFT_LINES,
+        *DRAFT_POINTER,
         "",
     ]
     first = DRAFTED["items"][0]
@@ -2090,7 +2113,8 @@ def test_status_prints_the_draft_decisions_line() -> None:
     counted = {**DRAFTED, "accepted_30d": 1, "rejected_30d": 1, "rewritten_30d": 1}
     line = "  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days"
     lines = _draft_lines(counted)
-    assert lines[:2] == ["drafts: 2 of 20 waiting for review", line] and len(lines) == 4
+    # The section line, the decided line, a line a draft and the two that name the commands.
+    assert lines[:2] == ["drafts: 2 of 20 waiting for review", line] and len(lines) == 6
     # Decided drafts are printed for a namespace where none waits.
     none_waits = {**counted, "open": 0, "items": [], "rejected_30d": 4, "rewritten_30d": 0}
     assert _draft_lines(none_waits) == [
@@ -2119,5 +2143,362 @@ def test_status_prints_the_draft_decisions_line() -> None:
 def test_no_draft_decisions_line_from_a_server_that_sends_no_counts() -> None:
     """Fails when a server one build behind gets a line of zeros with its drafts."""
     lines = _draft_lines(DRAFTED)
-    assert lines[0] == "drafts: 2 of 20 waiting for review" and len(lines) == 3
+    assert lines[0] == "drafts: 2 of 20 waiting for review" and len(lines) == 5
     assert not any("decided" in line for line in lines)
+
+
+# ------------------------------------------------------- chosen sections and the limit
+
+REPO = Path(__file__).resolve().parents[2]
+CUT_MORE = "; --limit N lists up to 50 a section"
+CUT_MOST = "; 50 is the most a call lists"
+
+
+def test_section_and_limit_are_sent_only_when_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section given twice is sent twice, when the order given is lost,
+    when the limit is not sent, or when the command sends an id list nobody named."""
+    from server.memory.api.models_curator import CuratorStatusInput
+
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    chosen = ("--section", "flagged", "--section", "stale", "--section", "flagged")
+    code, _, err = _status(capsys, "--org", "acme", *chosen, "--limit", "50")
+    assert (code, err) == (0, "")
+    (sent,) = wire.bodies
+    assert sent["sections"] == ["flagged", "stale"] and sent["limit"] == 50
+    assert not {"memory_ids", "candidate_ids"} & set(sent)
+    # The server's model reads the two fields as they were sent.
+    read = CuratorStatusInput.model_validate(
+        {name: sent[name] for name in ("org", "namespace", "sections", "limit")}
+    )
+    assert (read.org, read.namespace) == ("acme", "support")
+    assert (read.sections, read.limit) == (["flagged", "stale"], 50)
+
+
+def test_the_section_names_and_the_limits_are_the_servers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when the server computes a section `--section` refuses, when the limit the
+    cut line compares with or names is not the operation's, when the pointer names a
+    producer the drafts are not stored under, or when a mistyped flag reaches the
+    server."""
+    import pydantic
+
+    from server.memory.api.models_curator import CuratorStatusInput
+    from server.memory.domain import curator as codes
+    from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+
+    assert cli_curator.STATUS_SECTIONS == codes.STATUS_SECTIONS
+    assert cli_curator.LIMIT_DEFAULT == CuratorStatusInput.model_fields["limit"].default
+    assert cli_curator.LIMIT_DEFAULT == codes.PASS_SECTION_LIMIT
+    most = CuratorStatusInput(org="acme", namespace="support", limit=cli_curator.LIMIT_MAX)
+    assert most.limit == 50
+    with pytest.raises(pydantic.ValidationError):
+        CuratorStatusInput(org="acme", namespace="support", limit=cli_curator.LIMIT_MAX + 1)
+    assert cli_curator.DRAFT_SOURCE_KIND == CURATOR_DRAFT_KIND
+    wire = _wired(monkeypatch, tmp_path, _Wire(ANSWER))
+    for flags in (["--section", "nosuch"], ["--limit", "many"]):
+        with pytest.raises(SystemExit) as refused:
+            cli.main(["curator", "status", "--namespace", "support", *flags])
+        assert refused.value.code == 2
+    assert wire.bodies == []
+
+
+def test_a_chosen_section_prints_its_lines_and_no_other(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section the call did not ask for prints a line, when the state
+    lines are dropped with a choice, or when the budget line is printed without its
+    section or left out with it."""
+    # As the server answers `--section stewardship`: every other section is null.
+    chosen = {**dict.fromkeys(cli_curator.STATUS_SECTIONS), **ASSIST, "stewardship": STEWARDSHIP}
+    wire.reply = chosen
+    code, out, err = _status(capsys, "--section", "stewardship")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        *ASSIST_HEAD[:3],
+        "stewardship: 3 overdue, 1 due, 2 with nobody to act",
+        "reminders: inbox support-reviews",
+        *REMINDER,
+    ]
+    assert wire.bodies[-1]["sections"] == ["stewardship"]
+    wire.reply = {**chosen, "budget": BUDGET}
+    _, out, _ = _status(capsys, "--section", "stewardship", "--section", "budget")
+    assert [line.partition(":")[0] for line in out.splitlines()[:5]] == [
+        "curator",
+        "last pass",
+        "model",
+        "budget",
+        "stewardship",
+    ]
+    assert wire.bodies[-1]["sections"] == ["stewardship", "budget"]
+
+
+def _listing(count: int) -> dict[str, Any]:
+    """A section that lists `count` findings."""
+    items = [_item(f"fact-{n}", "harm_reported", "Reported harmful") for n in range(count)]
+    return {"items": items, "unavailable": ""}
+
+
+def _lines(answer: dict[str, Any], limit: int | None = None) -> list[str]:
+    """The lines the command prints for `answer` at CLOCK, under `--limit` when given."""
+    printed = cli_curator.render(answer, "loom curator status", "support", now=CLOCK, limit=limit)
+    return printed.split("\n")
+
+
+def test_a_list_as_long_as_the_limit_says_it_may_be_cut() -> None:
+    """Fails when a list the answer cut at the limit reads as the whole list, when a
+    shorter one says it was cut, when the line names the default while `--limit` asked
+    for another number, when it offers `--limit` at the most a call lists, or when it
+    is not under what the section says of itself."""
+    more = f"  showing the first 20, and there may be more{CUT_MORE}"
+    full = _lines({"flagged": _listing(20)})
+    assert full[:3] == [
+        "flagged: 20",
+        more,
+        "  Reported harmful: fact-0  fix with memory.update_by_id",
+    ]
+    assert not any("showing" in line for line in _lines({"flagged": _listing(19)}))
+    assert _lines({"flagged": _listing(5)}, limit=5)[1] == (
+        f"  showing the first 5, and there may be more{CUT_MORE}"
+    )
+    assert _lines({"stale": _listing(50)}, limit=50)[1] == (
+        f"  showing the first 50, and there may be more{CUT_MOST}"
+    )
+    stale = {**_listing(20), "citing_unavailable": "too_large"}
+    assert _lines({"stale": stale})[:3] == [
+        "stale: 20",
+        "  facts that cite a document: not computed (too_large)",
+        more,
+    ]
+    # The reported documents are cut at the same limit: the line follows the last one,
+    # also under a flagged section that was not computed.
+    documents = [
+        {"source_uri": f"kb://doc-{n}.md", "count": 1, "ref": f"rep-{n}"} for n in range(20)
+    ]
+    reports = {**REPORTS, "documents": documents}
+    tail = [
+        "  Reported document (1): kb://doc-19.md (report rep-19)",
+        f"  showing the first 20 reported documents, and there may be more{CUT_MORE}",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days",
+    ]
+    for flagged in (
+        {"items": [], "unavailable": "", "reports": reports},
+        {"items": [], "unavailable": "too_large", "reports": reports},
+    ):
+        assert _lines({"flagged": flagged})[20:23] == tail
+    fewer = {"items": [], "unavailable": "", "reports": {**REPORTS, "documents": documents[:19]}}
+    assert not any("showing" in line for line in _lines({"flagged": fewer}))
+
+
+def _opinions_on(count: int) -> list[dict[str, Any]]:
+    return [{**OPINIONS["items"][0], "memory_key": f"proposal-{n}"} for n in range(count)]
+
+
+def test_a_cut_opinion_list_names_its_total() -> None:
+    """Fails when a cut opinion list does not say how many opinions the namespace
+    holds, when a total is claimed by an answer that holds none, when a whole list says
+    it was cut, or when the total of a server that counts its `earlier_guide` items
+    among the opinions is printed for the list this command moved them out of."""
+    listed = {"items": _opinions_on(20), "withheld": [], "unavailable": ""}
+    counted = {**ANSWER["proposals"], "with_opinion": 34, "opinion_withheld": 0}
+    assert _lines({"proposals": counted, "opinions": listed})[1:3] == [
+        "opinions: 20",
+        f"  showing the first 20 of 34{CUT_MORE}",
+    ]
+    assert _lines({"opinions": listed})[:2] == [
+        "opinions: 20",
+        f"  showing the first 20, and there may be more{CUT_MORE}",
+    ]
+    whole = _lines({"proposals": {**counted, "with_opinion": 20}, "opinions": listed})
+    assert not any("showing" in line for line in whole)
+    first, second, third = _opinions_on(3)
+    older = {"items": [first, {**second, "earlier_guide": True}, third], "unavailable": ""}
+    printed = _lines({"proposals": {**ANSWER["proposals"], "with_opinion": 3}, "opinions": older})
+    assert printed[1] == "opinions: 2" and printed[4] == "needs a new opinion: 1"
+    assert not any("showing" in line for line in printed)
+
+
+def test_the_budget_line_names_the_caps_window() -> None:
+    """Fails when the line reads as a spend over 24 hours, which the cap's window of
+    the current hour and the 24 before it is not, or when its words part from the
+    dashboard's."""
+    capped = _lines({**ASSIST, "budget": BUDGET})[-1]
+    uncapped = _lines({**ASSIST, "budget": {**BUDGET, "cap_usd": 0, "curator_cap_usd": 0}})[-1]
+    assert capped == (
+        "budget: the curator spent $0.0013 of its $1.2500 share over the current hour and "
+        "the 24 before it; the namespace $0.7500 of its $5.0000 daily cost cap"
+    )
+    assert uncapped == (
+        "budget: the curator spent $0.0013 of the namespace's $0.7500 over the current "
+        "hour and the 24 before it; the namespace has no daily cost cap"
+    )
+    assert "in 24 hours" not in capped + uncapped
+    assert cli_curator.BUDGET_WINDOW in capped and cli_curator.BUDGET_WINDOW in uncapped
+    tab = (REPO / "frontend/src/views/admin/Curator.tsx").read_text(encoding="utf-8")
+    assert cli_curator.BUDGET_WINDOW in tab
+
+
+def test_the_newest_reminder_prints_its_task_and_the_commands(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the reminder's task cannot be read or closed without `--json`: the
+    id, the posting time or a command is missing; when a command is printed for a task
+    in an inbox the namespace does not own, or `dismiss` for a reminder that is closed;
+    or when the commands do not start with the program the report was run as."""
+    assert _stewardship_lines(wire, capsys, STEWARDSHIP)[1:] == [
+        "reminders: inbox support-reviews",
+        *REMINDER,
+    ]
+    lost = _stewardship_lines(wire, capsys, {**STEWARDSHIP, "inbox_ok": False})
+    assert lost[2:] == [LAST_REMINDER]
+    last = STEWARDSHIP["last_reminder"]
+    closed = {**STEWARDSHIP, "last_reminder": {**last, "status": "wont_do"}}
+    assert _stewardship_lines(wire, capsys, closed)[2:] == [
+        LAST_REMINDER.replace("blocked", "wont_do"),
+        REMINDER[1],
+    ]
+    # A server that serves the week and the status alone: no id, so no command.
+    bare = {**STEWARDSHIP, "last_reminder": {"week": "2026-W11", "status": "blocked"}}
+    assert _stewardship_lines(wire, capsys, bare)[2:] == ["  last reminder: 2026-W11, blocked"]
+    # An id is served text: a line break in it is shown escaped, in the line and in
+    # both commands.
+    forged = {**STEWARDSHIP, "last_reminder": {**last, "task_id": "5f0c\nreminders: off"}}
+    lines = _stewardship_lines(wire, capsys, forged)
+    assert len(lines) == 5 and all("5f0c\\nreminders: off" in line for line in lines[2:])
+    wire.reply = {"stewardship": STEWARDSHIP}
+    _, out, _ = _status(capsys, prog="loom")
+    assert out.splitlines()[2:] == [line.replace("python -m loom", "loom") for line in REMINDER]
+
+
+def test_a_draft_line_starts_with_its_id_and_the_pointer_follows() -> None:
+    """Fails when a draft's line lacks the id `loom learnings show` takes, when the
+    commands that read the drafts are missing or printed for drafts without an id, or
+    when the content hash reaches the terminal."""
+    pointer = [line.replace("python -m loom", "loom") for line in DRAFT_POINTER]
+    printed = _draft_lines(DRAFTED)
+    assert printed == ["drafts: 2 of 20 waiting for review", *DRAFT_LINES, *pointer]
+    assert HASH not in "\n".join(printed)
+    # A server that serves no id: the line without one, and no pointer.
+    items = [{k: v for k, v in item.items() if k != "candidate_id"} for item in DRAFTED["items"]]
+    assert _draft_lines({**DRAFTED, "items": items}) == [
+        "drafts: 2 of 20 waiting for review",
+        "  curator/gap/3f9a1c20b7d4: question current, evidence found",
+        "  curator/gap/a81c\\n04e2f6b9: question expired, evidence unchecked (superseded)",
+    ]
+    # An id is served text: a line break in it is shown escaped.
+    forged = {**DRAFTED, "items": [{**DRAFTED["items"][0], "candidate_id": "0b7c\nstale: 0"}]}
+    assert _draft_lines(forged)[1].startswith("  0b7c\\nstale: 0  curator/gap/3f9a1c20b7d4: ")
+    # A section that was not computed prints no pointer.
+    assert _draft_lines({**DRAFTED, "unavailable": "unreadable"}) == [
+        "drafts: not computed (unreadable)"
+    ]
+
+
+def test_the_commands_the_report_prints_parse() -> None:
+    """Fails when a command the report tells a person to run is one the CLI refuses: a
+    renamed subcommand or flag, or a required argument the line leaves out."""
+    import re
+    import shlex
+
+    answer = {"drafts": DRAFTED, "flagged": _listing(1), "stewardship": STEWARDSHIP}
+    report = cli_curator.render(answer, "loom curator status", "support", now=CLOCK)
+    parser = cli.build_parser("loom")
+    parsed = []
+    for command in re.findall(r"`([^`]+)`", report):
+        program, *words = shlex.split(command)
+        assert program == "loom"
+        args = parser.parse_args(words)
+        parsed.append((args.cmd, args.action))
+    assert parsed == [
+        ("learnings", "show"),
+        ("learnings", "list"),
+        ("tasks", "show"),
+        ("tasks", "dismiss"),
+        ("curator", "status"),
+    ]
+
+
+def test_the_hint_repeats_the_flags_given(wire: _Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """Fails when the JSON the last line names is another answer than the one printed:
+    the hint drops a section or the limit, or repeats a section given twice."""
+    wire.reply = {"flagged": ANSWER["flagged"], "stale": ANSWER["stale"]}
+    _, out, _ = _status(capsys, "--section", "flagged", "--limit", "50", prog="loom")
+    assert out.rstrip("\n").split("\n")[-1] == (
+        "`loom curator status --namespace support --section flagged --limit 50 --json` "
+        "prints each write's arguments."
+    )
+    twice = ("--section", "stale", "--section", "flagged", "--section", "stale")
+    _, out, _ = _status(capsys, *twice, prog="loom")
+    assert out.rstrip("\n").split("\n")[-1] == (
+        "`loom curator status --namespace support --section stale --section flagged --json` "
+        "prints each write's arguments."
+    )
+
+
+def test_notes_go_to_standard_error_and_json_prints_none(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field the server did not apply or a read it could not make is not
+    said, when a note lands in the report, or when `--json` prints beside the answer
+    what the answer holds."""
+    from loom import cli_output
+
+    noted = {
+        **ANSWER,
+        "ignored_args": ["sections"],
+        "degraded": ["flagged: the reports could not be read"],
+    }
+    wire.reply = noted
+    code, out, err = _status(capsys, "--org", "acme")
+    assert code == 0 and out.split("\n") == [*REPORT, ""]
+    assert err.splitlines() == cli_output.notes(noted)
+    assert err.splitlines() == [
+        "not applied by the server: sections",
+        "degraded: flagged: the reports could not be read",
+    ]
+    code, out, err = _status(capsys, "--org", "acme", "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == noted
+
+
+def test_a_limit_the_server_refuses_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command checks the limit's range itself, or prints a refused
+    limit without the field the server names."""
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": "request body failed validation",
+            "errors": [
+                {
+                    "type": "less_than_equal",
+                    "loc": ["limit"],
+                    "msg": "Input should be less than or equal to 50",
+                }
+            ],
+        }
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(refusal, status=422))
+    code, out, err = _status(capsys, "--limit", "51")
+    assert (code, out) == (1, "")
+    assert err.startswith("loom curator: ")
+    assert "  limit: Input should be less than or equal to 50" in err.splitlines()
+    assert [sent["limit"] for sent in wire.bodies] == [51]
+
+
+def test_the_status_help_names_the_sections_and_the_limit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the help leaves out a section `--section` takes, the limit's range,
+    or the commands that read a reminder's task and a draft."""
+    with pytest.raises(SystemExit) as shown:
+        cli.main(["curator", "status", "--help"])
+    assert shown.value.code == 0
+    said = " ".join(capsys.readouterr().out.split())
+    for name in cli_curator.STATUS_SECTIONS:
+        assert f"`{name}`" in said, name
+    for words in ("1 to 50", "loom tasks show", "loom tasks dismiss", "loom learnings show ID"):
+        assert words in said, words
