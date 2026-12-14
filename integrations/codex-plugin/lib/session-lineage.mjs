@@ -22,11 +22,10 @@ import os from "node:os";
 import { MAX_SPANS, durablePath, durableRootState, readDurable, writeDurable } from "./durable-state.mjs";
 import { readPrivateFile, tmpStatePath } from "./tmp-state.mjs";
 
-const FORK_HEAD_BYTES = 64 * 1024;
-// The row the head cuts is read on to its end up to this: a first prompt with
-// pasted images runs to megabytes.
-const FORK_ROW_MAX_BYTES = 32 * 1024 * 1024;
-const FORK_ROW_CHUNK = 1024 * 1024;
+// How far a fork's parent is looked for: a first prompt with pasted images
+// runs to megabytes.
+const FORK_READ_MAX_BYTES = 32 * 1024 * 1024;
+const FORK_CHUNK_BYTES = 1024 * 1024;
 
 /** `$TMPDIR/loom-offhold-<12 hex>.hold.json`: while it exists the session is
  *  off. Two extensions, so the stale-state sweep's pattern for other state,
@@ -153,48 +152,46 @@ function rowSession(line) {
   }
 }
 
-/** The row of `fd` that starts at byte `from`, up to its newline; "" past FORK_ROW_MAX_BYTES. */
-function rowAt(fd, from) {
-  const parts = [];
-  for (let at = from; at - from < FORK_ROW_MAX_BYTES; ) {
-    const buf = Buffer.alloc(FORK_ROW_CHUNK);
-    const n = fs.readSync(fd, buf, 0, FORK_ROW_CHUNK, at);
-    const nl = buf.subarray(0, n).indexOf(10);
-    parts.push(buf.subarray(0, nl < 0 ? n : nl));
-    if (nl >= 0 || n < FORK_ROW_CHUNK) return Buffer.concat(parts).toString("utf8");
-    at += n;
-  }
-  return "";
-}
-
 /** The session a transcript was copied from: the first session id that is
- *  not `ownId` in the rows that start in its first 64 KiB, lowercased; "" for
- *  none. The row the 64 KiB cut is read on to its end: a prompt with a pasted
- *  image is longer, and Claude Code writes a row's `sessionId` after its message. */
+ *  not `ownId` in its rows, lowercased; "" for none, and null when its first
+ *  FORK_READ_MAX_BYTES name no other session and the file goes on. Each row
+ *  is read whole: Claude Code writes a row's `sessionId` after its message,
+ *  and a Codex fork writes its own `session_meta` before the copied one, both
+ *  holding the checkout's instructions. */
 export function forkParent(transcriptPath, ownId) {
   if (!transcriptPath) return "";
   const own = String(ownId ?? "").toLowerCase();
-  const other = (line) => {
-    const id = rowSession(line);
+  const other = (parts) => {
+    const id = rowSession(Buffer.concat(parts).toString("utf8"));
     return id !== own ? id : "";
   };
+  let fd;
   try {
-    const fd = fs.openSync(transcriptPath, "r");
-    try {
-      const head = Buffer.alloc(FORK_HEAD_BYTES);
-      const n = fs.readSync(fd, head, 0, FORK_HEAD_BYTES, 0);
-      const lines = head.toString("utf8", 0, n).split("\n");
-      const last = lines.pop();
-      for (const line of lines) {
-        const id = other(line);
-        if (id) return id;
-      }
-      return other(n === FORK_HEAD_BYTES && last ? rowAt(fd, head.lastIndexOf(10) + 1) : last);
-    } finally {
-      fs.closeSync(fd);
-    }
+    fd = fs.openSync(transcriptPath, "r");
   } catch {
     return "";
+  }
+  try {
+    let row = [];
+    for (let at = 0; at < FORK_READ_MAX_BYTES; ) {
+      const buf = Buffer.alloc(FORK_CHUNK_BYTES);
+      const n = fs.readSync(fd, buf, 0, FORK_CHUNK_BYTES, at);
+      at += n;
+      let rest = buf.subarray(0, n);
+      for (let nl = rest.indexOf(10); nl >= 0; nl = rest.indexOf(10)) {
+        const id = other([...row, rest.subarray(0, nl)]);
+        if (id) return id;
+        row = [];
+        rest = rest.subarray(nl + 1);
+      }
+      row.push(rest);
+      if (n < FORK_CHUNK_BYTES) return other(row);
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -218,14 +215,17 @@ export function writeOffhold(payload, now, spans = [[now, null]]) {
  *      spans (open ends clipped to now) and its copied-history bound, and is
  *      off from now when that session is;
  *   4. a fork of an unknown session never sends its copied history, and is
- *      off from now when that session reads off;
+ *      off from now when that session reads off; a transcript that runs
+ *      past what `forkParent` reads before a row names another session is
+ *      taken for one;
  *   5. a `/clear` of a session that is off stays off (`priorHost` names it);
  *   6. otherwise a fresh record.
  * A new record that must keep spans, off or a copied-history bound but
  * cannot be written holds the whole session off through an offhold file;
  * `startWriteLost` says that failed too, and the session then reads on.
- * `forked` says this start made a fork's record (rules 3 and 4): a session
- * new to this machine, though Claude Code starts `--fork-session` as a resume.
+ * `forked` says this start made a fork's record (rules 3 and 4: one that
+ * names its parent or bounds its copied history): a session new to this
+ * machine, though Claude Code starts `--fork-session` as a resume.
  * A record this start creates keeps `mainRoot` as `main_root` (the start
  * hook's `recordRoot`); a readable record keeps what it holds.
  */
@@ -244,7 +244,7 @@ export function startSession(
   const kept = writeDurable(file, rec);
   const mustKeep = got.state === "missing" && (rec.off || rec.spans.length > 0 || rec.inherited_before_ms > 0);
   const held = kept || !mustKeep || writeOffhold(payload, now, [[0, null]]);
-  const forked = got.state === "missing" && (Boolean(rec.parent) || payload.source === "fork");
+  const forked = got.state === "missing" && (Boolean(rec.parent) || rec.inherited_before_ms > 0);
   return { ...sessionView(sid, { env }), startWriteLost: !held, forked };
 }
 
@@ -253,14 +253,14 @@ function startRecord(payload, { now, priorHost, client, env }) {
   const rec = newRecord(payload, now, client);
   const own = rec.lineage;
   const parent = forkParent(String(payload.transcript_path || ""), own);
-  if (parent || payload.source === "fork") {
+  if (parent !== "" || payload.source === "fork") {
     const pv = parent ? sessionView(parent, { env }) : null;
     const readable =
       Boolean(pv) && !pv.unreadable && readDurable(durablePath("sessions", parent, { env })).state === "ok";
     const spans = capSpans([...(pv?.spans ?? []).map(([s, e]) => [s, e ?? now]), ...(pv?.off ? [[now, null]] : [])]);
     return {
       ...rec,
-      parent,
+      parent: parent ?? "",
       off: Boolean(pv?.off),
       ever_off: spans.length > 0,
       spans,

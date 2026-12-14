@@ -664,7 +664,7 @@ test("a failed on-record's text is never sent after a bare or skill-form close",
   assert.ok(!JSON.stringify(kept).includes("OFF-TEXT"));
 });
 
-test("keptObjs keeps whole raw rows of both hosts and drops every switch row", () => {
+test("keptObjs keeps whole raw rows of both hosts and drops a switch row with nothing typed after it", () => {
   const view = { ...view0, everOff: true, spans: [[2000, 3000]] };
   const objs = [
     { type: "user", timestamp: at(1000), message: { content: "a" } },

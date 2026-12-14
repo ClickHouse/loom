@@ -159,7 +159,8 @@ launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
 returns one line for the person and one for the agent. An `off-record` that neither the
 record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
 later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
-blocks it, and Codex tells the agent to reply with the answer alone.
+blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
+line alone.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -202,8 +203,9 @@ filters `keptTurns` (journal and parsed turns) and `keptObjs` (raw transcript ro
 drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 `off-record` line that no span accounts for up to the next `on-record` line, every switch
 line and skill echo, and a compaction summary written after the session first went off.
-The prompt typed after a switch line stays, in a raw row as a copy that holds only that
-text, unless a span or an earlier line holds it off. A
+The prompt typed after any switch line but `off-record` stays, in a raw row as a copy that
+holds only that text, unless an earlier line or a span holds it off; the span an
+`on-record` closed, matched by its `closes` key, does not hold off that prompt's own text. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
 transcript prompt's switch is read from its text blocks, each without the blocks a client
@@ -240,22 +242,26 @@ sends anything, by the first rule that matches:
 3. a fork of a session with a readable record takes its lineage, its spans (open ends
    closed at the fork) and its copied-history bound, and is off from the fork when that
    session is;
-4. a fork of an unknown session never sends its copied history;
+4. a fork of an unknown session never sends its copied history, and neither does a session
+   whose transcript runs past 32 MiB before a row names another session;
 5. a `/clear` of a session that is off stays off;
 6. otherwise a fresh record.
 
 A fork names its parent in its transcript's first rows (Claude Code's `sessionId`,
-Codex's `session_meta`): the rows that start in its first 64 KiB, the last of them read on
-to its end, up to 32 MiB, since a first prompt with a pasted image is longer and Claude Code
-writes a row's `sessionId` after its message. A `/clear` names no parent: the start hook
-reads the session the same client process ran before from the MCP project context file
-(`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start publishes for any client,
-before it publishes the new session there. Codex runs a session's start hook with its
-first prompt, not when it resumes the session, so a resumed off session cleared before
-any prompt in that Codex process was never published there, and the session the
-`/clear` starts is on the record. A new record that must hold spans or a
-copied-history bound but cannot be written holds the whole session off through an
-offhold file; when that fails too, the start says the session reads on.
+Codex's `session_meta`). The start reads whole rows until one names a session other than
+its own, up to 32 MiB: Claude Code writes a row's `sessionId` after its message, which a
+pasted image makes megabytes long, and a Codex fork writes its own `session_meta` before
+the copied one, each holding the checkout's instructions. A transcript that runs past
+32 MiB with no such row is a fork of an unknown session (rule 4): such a fork, or the resume
+of a long session whose record was lost, sends no history from before the start. A
+`/clear` names no parent: the start hook reads the session the same client process ran
+before from the MCP project context file (`$TMPDIR/loom-mcp-project-<12 hex>.json`),
+which every start publishes for any client, before it publishes the new session there.
+Codex runs a session's start hook with its first prompt, not when it resumes the session,
+so a resumed off session cleared before any prompt in that Codex process was never
+published there, and the session the `/clear` starts is on the record. A new record that
+must hold spans or a copied-history bound but cannot be written holds the whole session
+off through an offhold file; when that fails too, the start says the session reads on.
 
 An off session's start sends no request: it does the local setup (the plugin options, the
 pytest result file, the command-convention state), prints the agent's line and the
