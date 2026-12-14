@@ -125,10 +125,12 @@ _NOT_LATER = (
 _SETTING = "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS"
 EXTRACTION_OFF = (
     f"ERROR: extraction is off on this server (an operator turns on {_SETTING} once every "
-    "replica runs a build that takes it): the run stopped before writing the turns of "
-    "{session} it was to extract. Run it again once the setting is on, or with --no-extract "
-    "to import the turns only: a later run does not extract the turns it finds stored."
+    "replica runs a build that takes it), so {held} session(s) it was to extract were not "
+    "imported, or not in full. Run it again once the setting is on, or with --no-extract to "
+    "import their turns only: a later run does not extract the turns it finds stored."
 )
+# A session to extract that the run holds back once the server refused extraction.
+HELD_BACK = "not imported: extraction is off on this server"
 EXTRACTION_UNSUPPORTED = (
     "this server does not take source_class on memory.set_from_messages, so it would store "
     f"the memories as extracted: {_NOT_LATER}"
@@ -594,8 +596,13 @@ class _Run:
     who: Readers | None = None
     plugin_sessions: int = 0
     checked: int = 0
-    # Queue memory extraction: off with --no-extract, or on a server without the field.
+    # Queue memory extraction: off with --no-extract, on a server without the field, or
+    # once the server refused it.
     extract: bool = True
+    # The server refused the declared class (its setting off): the sessions to extract
+    # are held back (`held` counts them), and the run exits 4.
+    refused: bool = False
+    held: int = 0
     repos: dict[str, str] = field(default_factory=dict)  # project -> its `repo:<id>` tag
     # The checkout the run started in; None outside one.
     here: Path | None = None
@@ -886,7 +893,7 @@ def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[Sess
         return "would queue no extraction (--no-extract)"
     if not run.extract:
         return f"would queue no extraction: {EXTRACTION_UNSUPPORTED}"
-    # The setting is read by no call a dry run makes: --apply stops at its refusal.
+    # The setting is read by no call a dry run makes: --apply holds back at its refusal.
     assumes = f"; the count assumes the server has {_SETTING} on" if calls else ""
     line = (
         f"would queue {calls} extraction call(s) for {sessions} session(s) "
@@ -955,9 +962,9 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
 
 def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> None:
     """Queue one window's extraction, counting into `tally`. A replica that does not
-    take the declared class turns extraction off for the rest of the run with its line;
-    the server's refusal of it (the setting off) and any other failure stop the run
-    before the window's turns are written (`tally.rc`)."""
+    take the declared class turns extraction off for the rest of the run with its line.
+    The server's refusal of it (the setting off) marks the run `refused`, and any other
+    failure stops the run (`tally.rc`); either way the window's turns are not written."""
     t = run.target
     repo = run.repo_tag(info)
     body = window_body(
@@ -969,10 +976,7 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     )
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
-        print(
-            EXTRACTION_OFF.format(session=sanitize_display_title(info.session_id)), file=sys.stderr
-        )
-        tally.rc = 4
+        run.extract, run.refused = False, True
         return
     if r.rc:
         print(f"ERROR: queueing extraction of {info.session_id} failed: {r.error}", file=sys.stderr)
@@ -993,12 +997,13 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
 def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) -> None:
     """Post the session's turns in order, queueing each window's extraction before its
     turns: a run that stops between the two leaves the turns unstored, so the rerun
-    queues the window again, and a window whose turns are stored is never queued again."""
+    queues the window again, and a window whose turns are stored is never queued again.
+    A refused window ends the session with its turns and the rest unwritten."""
     done = 0
     for window in p.windows:
         if run.extract:
             _queue(run, info, p, window, tally)
-            if tally.rc:
+            if tally.rc or run.refused:
                 return
         import_turns(
             run.target,
@@ -1036,6 +1041,34 @@ def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
     return line
 
 
+def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> bool:
+    """Import one session into `total` and print its line; whether it was imported in
+    full. Once the server refused extraction, a session to extract is held back
+    (`run.held`), and so is the rest of the one whose window it refused. A run stopping
+    (`total.rc`, or logging off) prints no line."""
+    if run.refused and extracts(info.client):
+        run.held += 1
+        print(f"{head}: skipped: {HELD_BACK}")
+        return False
+    p = _prepare(run, info)
+    run.status.clear()
+    if p.skip:
+        print(f"{head}: skipped: {p.skip}")
+        return False
+    before, refused = replace(total), run.refused
+    _import_session(run, info, p, total)
+    if total.rc or total.logging_off:
+        return False
+    progress = _progress_line(head, p, total, before)
+    if run.refused and not refused:  # this session's window was refused
+        run.held += 1
+        wrote = total.written > before.written
+        print(f"{progress}; the rest {HELD_BACK}" if wrote else f"{head}: skipped: {HELD_BACK}")
+        return False
+    print(progress)
+    return True
+
+
 def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
     """A run stopped before its end: the extraction calls it queued, which the server
     runs anyway, and the undo line once it wrote a turn; returns `rc`."""
@@ -1049,7 +1082,10 @@ def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     """The apply: every session in turn, oldest first, its progress line after it. The
     extraction queue replays calls in the order they were queued, so a later statement
-    is extracted after an earlier one, as it was said."""
+    is extracted after an earlier one, as it was said. Once the server refuses
+    extraction (its setting off), the sessions to extract are held back, those that
+    import their turns only go on, and the run exits 4 with the line that names the
+    setting."""
     t = run.target
     rc, fields = checked_ops(t.base, t.headers, "conversation.import", "importing sessions")
     if rc:
@@ -1065,22 +1101,17 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     total, stored, imported = Tally(), 0, []
     try:
         for i, info in enumerate(sessions, 1):
-            p = _prepare(run, info)
-            run.status.clear()
             head = f"[{i}/{len(sessions)}] {info.client} {sanitize_display_title(info.session_id)}"
-            if p.skip:
-                print(f"{head}: skipped: {p.skip}")
-                continue
-            before = replace(total)
-            _import_session(run, info, p, total)
+            before = total.written
+            full = _apply_session(run, head, info, total)
             if total.rc or total.logging_off:
                 if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
                 return _stopped(t, total, total.rc)
-            stored += total.written > before.written
-            imported.append(info)
-            print(_progress_line(head, p, total, before))
+            stored += total.written > before
+            if full:
+                imported.append(info)
     except _ThreadUnread as e:
         run.status.clear()
         print(e, file=sys.stderr)
@@ -1096,6 +1127,9 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if total.written:
         print(undo_line(t.batch, t.namespace))
     _old_sessions_hint(imported)
+    if run.refused:
+        print(EXTRACTION_OFF.format(held=run.held), file=sys.stderr)
+        return 4
     return 0
 
 

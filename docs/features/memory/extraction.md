@@ -75,8 +75,12 @@ the user asks to forget something, the matching rows are retired and named in
 `forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content). A
 request that declares a `source_class` retires only what its own session stored under
 that class, from earlier windows: its turns are imported history, said before the
-memories other sessions and agents stored since, which it leaves as they are. Its
-window's own facts under the key stay out of the write either way.
+memories other sessions and agents stored since, which it leaves as they are. It relies
+on the queue extracting a session's windows in order, which a retry breaks: a window
+whose extraction failed is claimed again after its backoff, while the session's later
+windows go on, so a request to forget in one of those retires nothing the failed window
+stores on its retry. A request with no session, or with agent `*` or `-`, retires
+nothing. Its window's own facts under the key stay out of the write either way.
 
 **A stored fact said again** by a later coding capture is dropped when the verifier
 finds the memory that states it. `loom.verify_durable` reads the stored memories nearest

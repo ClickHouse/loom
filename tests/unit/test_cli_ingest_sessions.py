@@ -1357,29 +1357,65 @@ def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None
     assert [m["content"] for m in body["messages"]] == [t for _, t in _said(4, start=4)]
 
 
-def test_extraction_off_on_the_server_stops_before_the_turns_it_would_extract(
+def test_extraction_off_on_the_server_holds_back_the_sessions_it_would_extract(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when, on a server whose build takes the declared class but has the setting
-    off, `--apply` writes turns it cannot extract: a later run finds them stored and
-    never extracts them. The run stops at the refusal, before that window's turns,
-    names the setting and `--no-extract`, and exits 4; the turns of a session it
-    extracts no window of are written."""
+    off, `--apply` writes turns it cannot extract (a later run finds them stored and
+    never extracts them), or stops importing the sessions that import their turns only.
+    The refused session and every later session to extract are held back and named,
+    the Gemini CLI sessions before and after them are imported, and the run exits 4
+    with the line that names the setting and `--no-extract`."""
     srv.extraction_on = False
     now = datetime.now(UTC)
     write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
-    write_claude_session(home, "s1", _said(450), start=now - timedelta(hours=2))
-    write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=1))
+    write_claude_session(home, "s1", _said(450), start=now - timedelta(hours=3))
+    write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=2))
+    later = gemini_messages(_said(4), start=now - timedelta(hours=1))
+    write_gemini_json(home / ".gemini", "app2", "g2", later)
     assert _run("--discover", *APPLY) == 4
     captured = capsys.readouterr()
-    assert _ingest_sessions.EXTRACTION_OFF.format(session="s1") in captured.err
+    out = captured.out.splitlines()
+    held = _ingest_sessions.HELD_BACK
+    assert f"[2/4] claude-code s1: skipped: {held}" in out
+    assert f"[3/4] codex x1: skipped: {held}" in out
+    assert _ingest_sessions.EXTRACTION_OFF.format(held=2) in captured.err
     assert "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS" in _ingest_sessions.EXTRACTION_OFF
     assert "--no-extract" in _ingest_sessions.EXTRACTION_OFF
     assert len(_queued(srv)) == 1  # the first window of s1 only
-    assert {tid for tid, _ in srv.rows} == {"g1"}  # the oldest session: no window
-    assert UNDO_LINE.match(captured.out.splitlines()[-1])
+    assert {tid for tid, _ in srv.rows} == {"g1", "g2"}
+    assert UNDO_LINE.match(out[-1])
     assert _run("--discover", "--no-extract", *APPLY) == 0
-    assert len(_queued(srv)) == 1 and len(srv.rows) == 458
+    assert len(_queued(srv)) == 1 and len(srv.rows) == 462
+
+
+def test_a_refusal_mid_session_holds_back_the_rest_of_it(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the setting, turned off while a run imports a session, lets the run
+    write that session's turns after the refused window: they would never be extracted.
+    The windows queued before it are written, and a rerun with the setting on extracts
+    the rest."""
+    write_claude_session(home, "s1", _said(450))
+    answered = srv.urlopen
+
+    def setting_off_after_one(req: Any, *a: Any, **k: Any) -> Any:
+        if req.full_url.endswith("/memory.set_from_messages") and _queued(srv):
+            srv.extraction_on = False
+        return answered(req, *a, **k)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(urllib.request, "urlopen", setting_off_after_one)
+        assert _run("--discover", *APPLY) == 4
+    assert len(srv.rows) == 200
+    assert (
+        "[1/1] claude-code s1: 200 new, 0 already stored, 0 skipped, 1 queued for "
+        f"extraction; the rest {_ingest_sessions.HELD_BACK}"
+    ) in _out(capsys)
+    srv.extraction_on = True
+    assert _run("--discover", *APPLY) == 0
+    assert len(srv.rows) == 450
+    assert [len(b["messages"]) for b in _queued(srv)] == [200, 200, 200, 50]
 
 
 def test_the_dry_run_count_assumes_the_setting_is_on(

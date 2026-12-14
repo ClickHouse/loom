@@ -193,17 +193,21 @@ is served without waiting for your review, even with capture review on
 of many windows does not push your plugin captures out of the review queue. A request
 to forget in an imported session retires what the same session's earlier windows stored,
 which was said before it, and no memory another session or agent stored, which may hold
-what you said after it. A decision in an imported session is stored as a new memory
-rather than a new version of a stored idea.
+what you said after it. A window the server fails to extract is retried after the
+session's later windows, so a request to forget in a later window does not retire what
+that window stores on its retry. A decision in an imported session is stored as a new
+memory rather than a new version of a stored idea.
 
 The server must have
 [`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`](../reference/configuration.md#extraction)
 on. A later run does not extract turns it finds stored, so while the setting is off,
-`--apply` stops with exit code 4 at the server's refusal of the first window, before it
-writes that window's turns, and names the setting. Run it again once the setting is on,
-or with `--no-extract` to import the turns only. When the server is a build that does not
-take a declared class, the dry run and `--apply` say so, and `--apply` writes the turns
-without extraction. A rerun extracts only the turns the session gained since.
+`--apply` writes no turn it would extract: from the server's refusal of a window on, it
+skips each Claude Code, Codex and Cursor session as
+`not imported: extraction is off on this server`, imports the other clients' sessions,
+and exits with code 4 after a line that names the setting. Run it again once the setting
+is on, or with `--no-extract` to import the turns only. When the server is a build that
+does not take a declared class, the dry run and `--apply` say so, and `--apply` writes
+the turns without extraction. A rerun extracts only the turns the session gained since.
 
 A run that queued an extraction call and then stopped, after an error or Ctrl-C, still
 prints its `queued` line with the batch's tag: the server extracts those calls whatever
@@ -229,11 +233,12 @@ removed 20 turns…
 ```
 
 It removes turns, not the memories extracted from them. Those carry the batch's tag and
-the session's id: `memory.list` with `session_id` `*` and `tags` `import-batch:<batch id>`
-lists them, and `memory.delete` removes one. A later import that takes the same session
-neither stores nor extracts the removed turns: it sends them again, since it reads them as
-turns not stored yet, and the server leaves a removed turn out of the extraction, so a
-window of removed turns alone is not queued.
+are stored under the import's agent and the session's id: `memory.list` with `agent`
+`ingest-cli` (or the run's `--agent`, or `*`), `session_id` `*` and `tags`
+`import-batch:<batch id>` lists them, and `memory.delete` removes one. A later import
+that takes the same session neither stores nor extracts the removed turns: it sends them
+again, since it reads them as turns not stored yet, and the server leaves a removed turn
+out of the extraction, so a window of removed turns alone is not queued.
 
 It removes only turns you wrote and nobody saved. A session left with no turn loses
 its title too, and the titler can title it again once new turns of it are imported. One
@@ -388,6 +393,11 @@ Ranking and the excerpt length are in
 - **Extraction runs on the server's model** for every window `--apply` queues. A turn
   older than the namespace's conversation retention is neither stored nor sent for
   extraction. See [extraction](../features/memory/extraction.md).
+- **A retried window is extracted after the later ones.** When the server's extraction
+  of a window fails, it tries again after a wait, and meanwhile extracts the session's
+  later windows. A request to forget in one of those finds nothing of the failed window
+  yet, so what the retry stores stays. Find it by the batch's tag and delete it with
+  `memory.delete`.
 
 ## Related
 

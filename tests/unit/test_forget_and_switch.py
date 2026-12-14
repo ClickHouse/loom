@@ -37,10 +37,12 @@ async def _write(
     source_class: str | None = None,
     session_id: str = "-",
     store: dict[str, Any] | None = None,
+    agent: str = "a",
 ) -> tuple[dict[str, str], list[str]]:
     """One window's write. `store` holds the rows a window wrote by key (their
-    identity, class and version), read back by key under an exact identity and
-    removed by a delete, so a later window sees what an earlier one stored."""
+    identity, class and version), read back by key under an exact identity, or under
+    any with agent `*`, and removed by a delete, so a later window sees what an
+    earlier one stored."""
     written: dict[str, str] = {}
     deleted: list[str] = []
     rows = store if store is not None else {}
@@ -61,13 +63,16 @@ async def _write(
         row = rows.get(inp.memory_key)
         if expected_version is not None:
             # A delete at a version reads the key under the call's exact identity.
-            held = row is not None and (row.agent, row.session_id) == (inp.agent, inp.session_id)
+            exact = row is not None and (row.agent, row.session_id) == (inp.agent, inp.session_id)
+            held = row is not None and (inp.agent == "*" or exact)
             assert held and row.version == expected_version
         rows.pop(inp.memory_key, None)
         return _Out()
 
     async def _get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
         row = rows.get(key)
+        if identity.agent == "*":
+            return row
         if row is None or (row.agent, row.session_id) != (identity.agent, identity.session_id):
             return None
         return row
@@ -84,7 +89,7 @@ async def _write(
     state = pipeline_state.WorkflowState(
         org="dev",
         namespace="ns",
-        agent="a",
+        agent=agent,
         session_id=session_id,
         messages=[{"role": r, "content": t} for r, t in user_turns],
         existing_memories=existing,
@@ -266,6 +271,40 @@ async def test_an_imported_request_to_forget_leaves_other_sessions_rows(monkeypa
         {},
         ["user_salary"],
     )
+
+
+@pytest.mark.asyncio
+async def test_an_imported_request_to_forget_without_one_agent_retires_nothing(
+    monkeypatch,
+) -> None:
+    """Fails when a declared request sent under agent `*` or `-` retires a row: `*`
+    reads the newest row of the key under any agent and session, which may hold what
+    the user said after the request, and `-` names no writer."""
+    turns = [("user", "please forget my salary")]
+    for writer, agent in (("b", "*"), ("-", "-")):
+        store: dict[str, Any] = {}
+        said = [("user", "I earn $120k a year")]
+        await _write(
+            monkeypatch,
+            said,
+            [],
+            [SAID_SALARY],
+            source_class="imported",
+            session_id="s1",
+            store=store,
+            agent=writer,
+        )
+        imported = await _write(
+            monkeypatch,
+            turns,
+            [SALARY],
+            [dict(FORGET_SALARY)],
+            source_class="imported",
+            session_id="s1",
+            store=store,
+            agent=agent,
+        )
+        assert imported == ({}, []) and set(store) == {"user_salary"}
 
 
 @pytest.mark.asyncio

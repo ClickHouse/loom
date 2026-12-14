@@ -19,6 +19,7 @@ from server.core.background import gather_or_cancel
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import caller_text
 from server.core.hashing import hash_text
+from server.core.naming import SENTINEL
 from server.memory.api.models_bulk import (
     FORGOTTEN,
     REFUSED,
@@ -551,8 +552,14 @@ async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[
     forget was said after what its session's earlier windows stored (the queue
     replays one namespace's windows in order), but not after a row another session or
     agent wrote, which stays. Each row is read and deleted under the request's exact
-    identity, at the version read, so a row revised in between stays too."""
-    if state.session_id in ("", "-"):
+    identity, at the version read, so a row revised in between stays too. A request
+    with no session or no agent (`*` reads every agent's row) retires nothing.
+
+    A retry breaks the order: a window that fails goes back to the queue after its
+    backoff while the session's later windows replay, so a later window's request
+    finds no row of the failed one, and the retry then stores what was asked
+    forgotten."""
+    if state.session_id in ("", SENTINEL) or state.agent in ("*", SENTINEL):
         return set()
     import server.memory.store as memory_repo
     from server.core.errors import PreconditionFailedError
