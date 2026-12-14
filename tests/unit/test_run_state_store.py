@@ -152,3 +152,82 @@ async def test_a_row_reads_back_every_column(tmp_path: Path) -> None:
     assert list(store.RUN_STATE_COLUMNS) == column_names("run_state")
     assert got is not None and set(got) == set(store.RUN_STATE_COLUMNS)
     assert {k: got[k] for k in row} == row
+
+
+async def _fleet(ch: KeptCH, now: datetime) -> None:
+    """Runs of namespace `n`: two active, one closed a minute ago over an older active row,
+    one closed two hours ago, one closed and begun again, the server's reserved ids, a
+    caller's id that only starts like one, and an active run of namespace `other`."""
+
+    def minutes(n: float) -> datetime:
+        return now - timedelta(minutes=n)
+
+    await store.insert_state(ch, _row("old", 1, last_activity_at=minutes(9)))
+    await store.insert_state(ch, _row("new", 1))
+    await store.insert_state(ch, _row("closed", 1, last_activity_at=minutes(2)))
+    closed = {"status": "completed", "closed_at": minutes(1), "last_activity_at": minutes(1)}
+    await store.insert_state(ch, _row("closed", 2, **closed))
+    long_closed = {"status": "failed", "closed_at": minutes(120), "last_activity_at": minutes(120)}
+    await store.insert_state(ch, _row("long-closed", 1, **long_closed))
+    await store.insert_state(ch, _row("again", 1, status="completed", closed_at=minutes(4)))
+    await store.insert_state(ch, _row("again", 2, last_activity_at=minutes(3)))
+    for reserved in ("mcp-" + "a" * 40, "cur-1234567890", "curq-1234567890"):
+        await store.insert_state(ch, _row(reserved, 1))
+    await store.insert_state(ch, _row("mcp-review", 1, last_activity_at=minutes(20)))
+    elsewhere = _row("elsewhere", 1, namespace="other", last_activity_at=minutes(0.5))
+    await store.insert_state(ch, elsewhere)
+
+
+@pytest.mark.asyncio
+async def test_namespace_states_lists_active_runs_newest_first(tmp_path: Path) -> None:
+    """Status and close time are the run's newest row's: a run closed over an older active
+    row is not active, and one closed and begun again is. The server's reserved ids are
+    left out, and a caller's id that only starts like one is kept."""
+    ch = _kept(tmp_path)
+    await _fleet(ch, naive_utc_now_ms())
+    rows = await store.namespace_states(ch, ORG, [NS])
+    assert [r["run_id"] for r in rows] == ["new", "again", "old", "mcp-review"]
+    within = await store.namespace_states(ch, ORG, [NS, "other"], closed_within_s=3600)
+    assert [r["run_id"] for r in within] == [
+        "new",
+        "elsewhere",
+        "closed",
+        "again",
+        "old",
+        "mcp-review",
+    ], "a run closed two hours ago is outside the hour"
+    assert await store.namespace_states(ch, ORG, ["absent"]) == []
+
+
+@pytest.mark.asyncio
+async def test_namespace_states_keeps_the_filtered_runs(tmp_path: Path) -> None:
+    """Each filter reads the run's newest row: a run that moved to another task or
+    repository is listed under the new one."""
+    ch = _kept(tmp_path)
+    ben = "human:ben@x.io"
+    await store.insert_state(ch, _row("r1", 1, task_id="T-1", client="codex", repo_id="r-a"))
+    await store.insert_state(ch, _row("r1", 2, task_id="T-2", client="codex", repo_id="r-b"))
+    await store.insert_state(ch, _row("r2", 1, actor=ben, task_id="T-1", client="claude-code"))
+
+    async def ids(**filters: Any) -> list[str]:
+        return sorted(r["run_id"] for r in await store.namespace_states(ch, ORG, [NS], **filters))
+
+    assert await ids(task_id="T-1") == ["r2"]
+    assert await ids(task_id="T-2") == ["r1"]
+    assert await ids(clients=["codex"]) == ["r1"]
+    assert await ids(actors=[ben]) == ["r2"]
+    assert await ids(repo_ids=["r-a"]) == []
+    assert await ids(repo_ids=["r-b", "r-c"]) == ["r1"]
+    assert await ids(clients=["codex", "claude-code"], actors=["human:ana@x.io"]) == ["r1"]
+
+
+@pytest.mark.asyncio
+async def test_namespace_states_reads_one_row_past_its_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One row more than FLEET_ROWS tells the caller more runs matched."""
+    monkeypatch.setattr(store, "FLEET_ROWS", 2)
+    ch = _kept(tmp_path)
+    for n in range(4):
+        await store.insert_state(ch, _row(f"r{n}", 1))
+    assert len(await store.namespace_states(ch, ORG, [NS])) == 3

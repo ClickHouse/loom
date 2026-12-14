@@ -473,6 +473,7 @@ OpName = Literal[
     "profile_schema.clear",
     "profile_schema.get",
     "profile_schema.set",
+    "run.active",
     "run.begin",
     "run.compare_revisions",
     "run.complete",
@@ -983,6 +984,7 @@ OP_NAMES: tuple[str, ...] = (
     "profile_schema.clear",
     "profile_schema.get",
     "profile_schema.set",
+    "run.active",
     "run.begin",
     "run.compare_revisions",
     "run.complete",
@@ -6220,6 +6222,18 @@ OPS: dict[str, OpSpec] = {
         100,
         True,
         False,
+    ),
+    "run.active": OpSpec(
+        "run.active",
+        "RunActiveInput",
+        "RunActiveBody",
+        "RunActiveOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        True,
     ),
     "run.begin": OpSpec(
         "run.begin",
@@ -28941,6 +28955,111 @@ class ProfileSchemaSetBody(TypedDict, total=False):
     json_schema: Required[dict[str, Any]]
 
 
+class RunActiveInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    namespaces: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
+    states: NotRequired[
+        list[
+            Literal[
+                "working",
+                "waiting_on_person",
+                "stuck",
+                "unknown",
+                "completed",
+                "failed",
+                "cancelled",
+            ]
+        ]
+    ]
+    mine: NotRequired[bool]
+    actors: NotRequired[list[str]]
+    clients: NotRequired[list[str]]
+    task_id: NotRequired[str]
+    closed_within_seconds: NotRequired[int]
+    stuck_idle_seconds: NotRequired[Optional[int]]
+    limit: NotRequired[int]
+
+
+class RunActiveBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    repos: NotRequired[list[str]]
+    states: NotRequired[
+        list[
+            Literal[
+                "working",
+                "waiting_on_person",
+                "stuck",
+                "unknown",
+                "completed",
+                "failed",
+                "cancelled",
+            ]
+        ]
+    ]
+    mine: NotRequired[bool]
+    actors: NotRequired[list[str]]
+    clients: NotRequired[list[str]]
+    task_id: NotRequired[str]
+    closed_within_seconds: NotRequired[int]
+    stuck_idle_seconds: NotRequired[Optional[int]]
+    limit: NotRequired[int]
+
+
+class RunActiveOutput(TypedDict, total=False):
+    runs: NotRequired[list["ActiveRun"]]
+    truncated: NotRequired[bool]
+    namespaces_read: NotRequired[list[str]]
+    generated_at: NotRequired[str]
+
+
+class ActiveRun(TypedDict, total=False):
+    "One run `run.active` lists. Keys that are null are left off the wire."
+
+    run_id: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    client: Required[str]
+    actor: Required[str]
+    repo: Required[str]
+    repo_id: Required[str]
+    branch: Required[str]
+    state: Required[
+        Literal[
+            "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
+        ]
+    ]
+    reason: Required[str]
+    state_since: Required[str]
+    last_activity_at: Required[str]
+    started_at: Required[str]
+    checks: Required[list["CheckSummaryView"]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    head_sha: NotRequired[Optional[str]]
+    task_id: NotRequired[Optional[str]]
+    goal: NotRequired[Optional[str]]
+    doing: NotRequired[Optional[str]]
+    last_action: NotRequired[Optional[str]]
+    closed_at: NotRequired[Optional[str]]
+    own: NotRequired[Optional[bool]]
+    cwd: NotRequired[Optional[str]]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
 class RunBeginInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -29321,17 +29440,6 @@ class RunStateView(TypedDict, total=False):
     presence: NotRequired[Literal["on", "off"]]
     client: NotRequired[str]
     actor: NotRequired[str]
-
-
-class CheckSummaryView(TypedDict, total=False):
-    "One check name of a run: its newest result and how many in a row ended the same."
-
-    name: Required[str]
-    latest: Required[str]
-    streak: Required[int]
-    failures: NotRequired[Optional[int]]
-    last_ran_at: NotRequired[Optional[str]]
-    requirements: NotRequired[Optional[list[str]]]
 
 
 class CheckRowView(TypedDict, total=False):

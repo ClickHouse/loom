@@ -49,6 +49,7 @@ ACTIONS: dict[str, list[str]] = {
         "Report live state, waits and checks",
         "Read one run",
         "Report checks from CI",
+        "List active runs with their state",
     ],
 }
 BEFORE = {"runs": "## Before you start"}

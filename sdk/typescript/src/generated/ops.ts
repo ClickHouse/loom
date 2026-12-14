@@ -15589,6 +15589,64 @@ export interface ProfileSchemaSetInput {
   json_schema: Record<string, unknown>;
 }
 
+export interface RunActiveInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  repos?: string[];
+  states?: Array<"working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled">;
+  mine?: boolean;
+  actors?: string[];
+  clients?: string[];
+  task_id?: string;
+  closed_within_seconds?: number;
+  stuck_idle_seconds?: number | null;
+  limit?: number;
+}
+
+export interface ActiveRun {
+  run_id: string;
+  namespace: string;
+  agent: string;
+  client: string;
+  actor: string;
+  repo: string;
+  repo_id: string;
+  branch: string;
+  state: "working" | "waiting_on_person" | "stuck" | "unknown" | "completed" | "failed" | "cancelled";
+  reason: string;
+  state_since: string;
+  last_activity_at: string;
+  started_at: string;
+  checks: CheckSummaryView[];
+  user_id?: string | null;
+  session_id?: string | null;
+  head_sha?: string | null;
+  task_id?: string | null;
+  goal?: string | null;
+  doing?: string | null;
+  last_action?: string | null;
+  closed_at?: string | null;
+  own?: boolean | null;
+  cwd?: string | null;
+}
+
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface RunActiveOutput {
+  runs?: ActiveRun[];
+  truncated?: boolean;
+  namespaces_read?: string[];
+  generated_at?: string;
+}
+
 export interface Requirement {
   id: string;
   text?: string;
@@ -15866,15 +15924,6 @@ export interface RunStateView {
   presence?: "on" | "off";
   client?: string;
   actor?: string;
-}
-
-export interface CheckSummaryView {
-  name: string;
-  latest: string;
-  streak: number;
-  failures?: number | null;
-  last_ran_at?: string | null;
-  requirements?: string[] | null;
 }
 
 export interface CheckRowView {
@@ -18190,6 +18239,7 @@ export type OpName =
   | "profile_schema.clear"
   | "profile_schema.get"
   | "profile_schema.set"
+  | "run.active"
   | "run.begin"
   | "run.compare_revisions"
   | "run.complete"
@@ -18700,6 +18750,7 @@ export interface OpMap {
   "profile_schema.clear": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
+  "run.active": { input: RunActiveInput; output: RunActiveOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
   "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
@@ -19210,6 +19261,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.clear", group: "profile_schema", method: "clear", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
+  { name: "run.active", group: "run", method: "active", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },

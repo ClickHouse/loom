@@ -2245,6 +2245,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHEN NOT: Waiting on a person or an external event with no date — "
         "task.block."
     ),
+    "run.active": (
+        "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
+        "`namespaces` you name, each with its state (working, waiting_on_person, stuck "
+        "or unknown), the reason and since when, repository, branch, last activity and "
+        "checks; your own runs first. Filter by states, mine, actors, clients, repos or "
+        "task_id; closed_within_seconds adds runs closed since.\n"
+        "WHEN: You orchestrate runs and poll which wait on a person or are stuck.\n"
+        "WHEN NOT: A coding session does not need it. One run in full — run.get."
+    ),
     "inbox.list": (
         "WHAT: The inboxes in an org you can see: owner agent and namespace, "
         "who may post, accepted disclosure levels, lease defaults.\n"

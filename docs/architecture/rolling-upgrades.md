@@ -5687,6 +5687,12 @@ full stop covers it.
      and N-1 publishes agents' writes again, so list the namespaces with Agent drafts on
      before rolling back ([upgrades](../operations/upgrades.md)).
 
+292. **The fleet read is served by N only** (`run.active`, no migration): N-1 answers
+     404 to it, which a client reads as a server that predates the op. N reads the
+     status of each run from its run row, so a run N-1 closed, whose live state still
+     says active, lists as closed. Nothing is written, so a rollback leaves nothing
+     behind. The mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

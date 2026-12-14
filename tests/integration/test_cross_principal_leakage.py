@@ -2350,6 +2350,38 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
 
 
+def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.active from namespace B, naming namespace A among its namespaces or not, answers
+    200 with no run of A and leaves A out of `namespaces_read`: a name the caller cannot
+    read is left out, never refused, so the answer says nothing a 403 would not. A's own
+    call lists A's run, so the check is not vacuous."""
+    assert seed.run_id, "the seed began no run"
+    window = {"closed_within_seconds": 86_400}
+    own = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.active",
+        {"org": seed.org, "namespace": seed.ns_a, **window},
+    )
+    assert own.status_code == 200, own.text[:200]
+    assert seed.run_id in {run["run_id"] for run in own.json()["runs"]}, own.text[:300]
+    for who in ("b_writer", "b_viewer"):
+        for named in ({"namespaces": [seed.ns_a]}, {}):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "run.active",
+                {"org": seed.org, "namespace": seed.ns_b, **window, **named},
+            )
+            assert r.status_code == 200, (who, named, r.text[:200])
+            answer = r.json()
+            assert answer["namespaces_read"] == [seed.ns_b], (who, named, answer)
+            assert all(run["namespace"] == seed.ns_b for run in answer["runs"]), (who, named)
+            assert seed.run_id not in r.text and not seed.leaked(r.text), (who, named)
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with

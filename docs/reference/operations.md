@@ -825,6 +825,7 @@ Fields for every `run` op: [operations/run.md](operations/run.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
+| [`run.active`](operations/run.md#runactive) | WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the `namespaces` you name, each with its state (working, waiting_on_person, stuck or unknown), the reason and since when… | viewer | read | no |  |
 | [`run.begin`](operations/run.md#runbegin) | Open a RUN — one execution of a task — BEFORE you start working on it. | writer | idempotent | yes | yes |
 | [`run.compare_revisions`](operations/run.md#runcompare_revisions) | Two revisions of one memory, document or skill compared by the runs each was served in a window: for each, the runs by grade, the pass share with its 95% Wilson interval and the durations. | viewer | read | no |  |
 | [`run.complete`](operations/run.md#runcomplete) | Close a run opened with run.begin — call EXACTLY ONCE when the task ends. | writer | write | yes | yes |

@@ -666,6 +666,7 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 | Metric                    | Type    | Meaning                                                                                                                                                                                                                 |
 | ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`, `check`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs, or checks past a run's limit |
+| `loom.run.active.rows`    | counter | the runs `run.active` answers, by `state` and `tier` (`full`: a run of a namespace the caller reads); how many runs the boards and orchestrators polling the fleet see waiting or stuck                                 |
 
 ### Backlogs and process state
 

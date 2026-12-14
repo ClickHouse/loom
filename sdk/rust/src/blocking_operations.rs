@@ -5997,6 +5997,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RunGetOutput>, crate::CallFailure> {
         self.call("run.get", &request, options)
     }
+    /// Call `run.active`.
+    pub fn run_active(
+        &self,
+        request: crate::RunActiveInput,
+    ) -> Result<crate::RunActiveOutput, crate::Error> {
+        self.run_active_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.active` with per-request options and metadata.
+    pub fn run_active_with_options(
+        &self,
+        request: crate::RunActiveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunActiveOutput>, crate::CallFailure> {
+        self.call("run.active", &request, options)
+    }
     /// Call `run.reliance`.
     pub fn run_reliance(
         &self,

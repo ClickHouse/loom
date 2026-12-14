@@ -85,6 +85,7 @@ _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
 _run_progress_parts: Any = None
+_run_active_rows: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -433,13 +434,20 @@ def _init_procedure_instruments(meter: Any) -> None:
 
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
-    global _run_progress_parts
+    global _run_progress_parts, _run_active_rows
     # The parts of each run.progress call (its live state, its checks), by whether they were
     # applied: a rising share not applied means clients report on runs that are closed or
     # not theirs, or past a run's limit of checks.
     _run_progress_parts = meter.create_counter(
         name="loom.run.progress.parts",
         description="Parts of run.progress calls, by part and whether they were applied",
+        unit="1",
+    )
+    # The runs run.active answers, by state and tier (`full`: a run of a namespace the
+    # caller reads): what the boards and orchestrators polling the fleet see.
+    _run_active_rows = meter.create_counter(
+        name="loom.run.active.rows",
+        description="Runs run.active answers, by state and tier",
         unit="1",
     )
 
@@ -1331,6 +1339,19 @@ def record_run_progress(*, part: str, accepted: bool) -> None:
         _run_progress_parts.add(
             1, attributes={"part": part, "accepted": "true" if accepted else "false"}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_active_rows(states: Mapping[str, int], *, tier: str) -> None:
+    """Count the runs of one `tier` that one run.active call answers, `states` by their
+    state."""
+    if _run_active_rows is None:
+        return
+    try:
+        for state, n in states.items():
+            _run_active_rows.add(n, attributes={"state": state, "tier": tier})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

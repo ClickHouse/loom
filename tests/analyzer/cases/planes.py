@@ -1551,14 +1551,26 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The run's live-state reads: one run's row, as run.progress and run.get read it
-    (their handlers stop at a missing run row), and the rows of several runs, with and
-    without the liveness window."""
+    (their handlers stop at a missing run row), the rows of several runs, with and
+    without the liveness window, and run.active's read of several namespaces, bare and
+    with every filter."""
     from server.tasks.store import run_state
 
     await run_state.fetch_state(ch, ORG, NS, "r1")
     pairs = [(NS, "r1"), ("team", "r2")]
     await run_state.states_of(ch, ORG, pairs)
     await run_state.states_of(ch, ORG, pairs, live_within_s=3600)
+    await run_state.namespace_states(ch, ORG, [NS, "team"])
+    await run_state.namespace_states(
+        ch,
+        ORG,
+        [NS],
+        closed_within_s=86_400,
+        task_id="T-1",
+        clients=["codex"],
+        actors=["human:ana@x.io"],
+        repo_ids=["0123456789"],
+    )
 
 
 async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

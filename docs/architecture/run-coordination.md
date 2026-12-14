@@ -6,12 +6,14 @@ what it is doing and when it last did anything. `loom.run_state` holds it, one r
 begun with `run.begin`. A run's checks are the test and lint commands it reported with
 their results, one row a check id in `loom.run_checks`, kept as evidence. Readers of the
 run's namespace read both with `run.get`, which computes a state label from them, and
-nothing outside the namespace reads them. This page describes the tables, the version
-rule every live-state write follows, how a call names its run, how the state is
-computed, how checks are summed up and cover requirements, how a decision records the way
+with `run.active`, which lists many runs with theirs; nothing outside the namespace reads
+them. This page describes the tables, the version rule every live-state write follows,
+how a call names its run, how the state is computed, how checks are summed up and cover
+requirements, how one read lists the runs of several namespaces, how a decision records the way
 its answer came and whom it was for, the erasure of the rows and how two builds serve the
 tables side by side. What a caller sends and reads is in
-[live state](../features/runs.md#live-state) and [checks](../features/runs.md#checks).
+[live state](../features/runs.md#live-state), [checks](../features/runs.md#checks) and
+[active runs](../features/runs.md#active-runs).
 
 ## Tables
 
@@ -248,8 +250,8 @@ since when, at read time; it is never stored. The first rule that holds wins:
 | `turn_open` is true and nothing was reported for `settings.run_stuck_idle_seconds` | `stuck`, `idle`                     | when that window passed                  |
 | otherwise                                                                          | `working`, `''`                     | the last turn change or the first report |
 
-`run.get` (`state_view`) passes the run's check summaries and no waits, so the question
-and blocked task rules never match there. A null `turn_open` (a client that cannot
+`run.get` (`state_view`) and `run.active` pass the run's check summaries and no waits,
+so the question and blocked task rules never match there. A null `turn_open` (a client that cannot
 tell when a turn ends) never reads `turn_ended` or `idle`, and a run that never reported
 reads `unknown` however old it is, never `stuck`. Either setting at 0 turns its rule off.
 The flag is advisory: Loom never stops, reassigns or messages a run.
@@ -327,6 +329,45 @@ to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
 later than that name's newest failure: a check naming it passed and no later check of
 the same name failed or errored. `recent` reads the run's newest 200 checks for
 `run.get`'s `check_runs`.
+
+## The fleet read
+
+`run.active` (`handle_run_active` in `server/tasks/app/run_active.py`) lists the runs of
+the caller's namespace and of each named namespace that `readable_subset` admits, a name
+it does not admit left out rather than refused. Three statements answer it, none of
+which reads `loom.agent_events`:
+
+1. `namespace_states` in `server/tasks/store/run_state.py` reads `loom.run_state FINAL`
+   by the sort-key prefix `(org, namespace)`, newest activity first, at most
+   `FLEET_ROWS` (5,000) rows and one more that sets `truncated`. The server's reserved
+   ids (`mcp-` with 40 hex digits, `cur-` and `curq-` with 10 digits, the shapes
+   `is_reserved_run_id` matches) are dropped in `PREWHERE`, before `FINAL`, which is
+   exact since `run_id` is in the key.
+   Status, close time, task, client, actor and repository are mutable, so their
+   predicates sit in `WHERE`, after `FINAL`: a run closed over an older active row is
+   not read as active, and one begun again is, and the read covers the closed rows the
+   table keeps for 30 days as well as the active ones. Over 100,000 rows of 20
+   namespaces, 5,000 of them active, one read of every namespace read 126,535 rows in
+   392 of 470 granules, with a p99 of 110 ms and 70 MB at most
+   (`bench/run_coordination_seed.py --fleet-reads`). Each optional filter is a fixed
+   fragment over its own parameter, kept only when the call sends a value.
+2. `run_heads` in `server/tasks/store/runs.py` reads the run rows of those pairs, a
+   slice at a time, four slices at once: the status (the truth, since a build that
+   predates live state closes the run row alone), the start, the first 200 characters of
+   the goal and the working directory the metadata names. A pair with no run row was
+   erased and is not listed.
+3. `run_checks.summaries` reads the check summaries, alongside the run rows, of the
+   pairs whose state or row needs them: those that reported live state and those
+   whose live-state row is closed. An active run that never reported reads `unknown`
+   whatever its checks.
+
+Python then computes each state with `state_of`, keeps the runs that are active by
+their run row or closed within the call's window, applies the `states` filter, and
+sorts: the caller's own runs (`own`, the run's `actor` among `own_actor_spellings`)
+first, then `STATE_ORDER` (waiting on a person, stuck, working, unknown, closed), each
+newest activity first. Only own rows carry `cwd`. `mine` with no spelling, or `repos`
+that resolve to no id, match no run and send no statement. Closed runs are listed for
+at most a day (`CLOSED_WITHIN_ANY`), or 30 days for one task's.
 
 ## Answer provenance
 
@@ -419,13 +460,14 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
 - [Checks are recorded by N only](rolling-upgrades.md#the-rules)
+- [The fleet read is served by N only](rolling-upgrades.md#the-rules)
 - [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
   the previous build records rewrites the record without the provenance fields.
 
 ## Invariants
 
 - A run's free text (`doing`, `last_action`) is read only by readers of the run's
-  namespace, through `run.get`.
+  namespace, through `run.get` and `run.active`.
 - A run in a namespace the caller cannot read, outside a narrowed token's scope, or
   opened by the server itself answers as missing (404), never 403.
 - Every `run_state` write reads the row it builds on under `own_write_reads()` and takes
@@ -450,13 +492,15 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   tables.
 - `server/tasks/store/run_checks.py` — `counts`, `insert_checks`, `recent`,
   `summaries`.
-- `server/tasks/store/run_state.py` — `fetch_state`, `states_of`, `insert_state`.
-- `server/tasks/domain/run_states.py` — `state_of`, `merge_progress`, `signal_gap`,
-  `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`, `check_summaries`,
-  `coverage`.
+- `server/tasks/store/run_state.py` — `fetch_state`, `states_of`, `namespace_states`,
+  `insert_state`.
+- `server/tasks/domain/run_states.py` — `state_of`, `STATE_ORDER`, `merge_progress`,
+  `signal_gap`, `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`,
+  `check_summaries`, `coverage`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
-  `write_close_state`, `state_view`, `task_inbox_of`, `check_drafts`, `admit_checks`,
-  `check_rows`, `close_checks`, `run_story`.
+  `write_close_state`, `state_view`, `state_facts`, `summary_views`, `task_inbox_of`,
+  `check_drafts`, `admit_checks`, `check_rows`, `close_checks`, `run_story`.
+- `server/tasks/app/run_active.py` — `handle_run_active`, the fleet read.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on; `run_person`,
   the person of a run.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
@@ -474,7 +518,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 ## Related
 
 - [Runs](../features/runs.md) — the run ledger from the caller's side, its
-  [live state](../features/runs.md#live-state) and its [checks](../features/runs.md#checks).
+  [live state](../features/runs.md#live-state), its [checks](../features/runs.md#checks)
+  and the [active runs](../features/runs.md#active-runs).
 - [Tasks and decisions](../features/tasks-and-decisions.md)
 - [Storage layout](storage-layout.md#runs-tasks-and-leases)
 - [Rolling upgrades](rolling-upgrades.md)

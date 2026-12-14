@@ -265,8 +265,8 @@ cannot read, or that the server opened itself (an `mcp-` or curator id) answers 
 
 ### States
 
-`run.get` computes the state at read time; it is never stored. The first row that holds
-wins:
+`run.get` and [`run.active`](#active-runs) compute the state at read time; it is never
+stored. The first row that holds wins:
 
 | State                              | Reason             | When                                                                                        | Since                                           |
 | ---------------------------------- | ------------------ | ------------------------------------------------------------------------------------------- | ----------------------------------------------- |
@@ -284,7 +284,9 @@ reports no turns (`turn_open` null) never reads `turn_ended` or `idle`, only
 `repeated_failure`, and a run that never reported reads `unknown` however old it is.
 A check name's results are counted over its 50 newest, with `skipped` ones left out
 ([checks](#checks)). `LOOM_RUN_STUCK_IDLE_SECONDS=0` turns the idle rule off and
-`LOOM_RUN_STUCK_FAIL_STREAK=0` the failure rule. Loom reports a state; it never stops, reassigns or messages a run.
+`LOOM_RUN_STUCK_FAIL_STREAK=0` the failure rule. A `run.active` call's
+`stuck_idle_seconds` (60 to 86,400) replaces the idle window for that call. Loom
+reports a state; it never stops, reassigns or messages a run.
 
 ### Client coverage
 
@@ -367,6 +369,49 @@ same name failed or errored; a failure under another name leaves it covered. A r
 no requirements answers `requirements: []`. A name whose last
 `LOOM_RUN_STUCK_FAIL_STREAK` results failed or errored makes an active run read `stuck`
 ([states](#states)).
+
+## Active runs
+
+`run.active` lists the runs of the caller's namespace and of the other namespaces it
+names, each with its [state](#states) and its [checks](#checks). It reads the
+live-state rows, the run rows and the check summaries, never the request ledger, so an
+orchestrator or a board can poll it. Every filter it is sent keeps the runs that match:
+
+| Field                   | Keeps                                                                                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespaces`            | the runs of up to 20 more namespaces. One the caller cannot read is left out and missing from `namespaces_read`, never refused                      |
+| `repos`                 | the runs in up to 10 repositories, each any reference `run.begin` takes. A reference that names no repository id the caller may read matches no run |
+| `states`                | the runs in these states                                                                                                                            |
+| `mine`                  | the caller's own runs: those whose `actor` is one of the caller's spellings. A server without auth has none                                         |
+| `actors`                | the runs of up to 20 principals, compared in any case                                                                                               |
+| `clients`               | the runs of up to 10 clients (`claude-code`, `codex`, `sdk-python`, ...)                                                                            |
+| `task_id`               | the runs working on this task                                                                                                                       |
+| `closed_within_seconds` | also the runs closed in that many seconds (0, the default, lists none). Above 86,400 it needs `task_id`, up to 30 days; without one it answers 422  |
+
+`stuck_idle_seconds` (60 to 86,400) replaces `LOOM_RUN_STUCK_IDLE_SECONDS` for the
+call, and `limit` (1 to 500, 100 by default) caps the runs listed.
+
+Each run carries `run_id`, `namespace`, `agent`, `client`, `actor`, `user_id`,
+`session_id`, `repo`, `repo_id`, `branch`, `head_sha`, `task_id`, the first 200
+characters of its `goal`, `doing`, `last_action`, `state`, `reason`, `state_since`,
+`last_activity_at`, `started_at`, `closed_at` (`""` while open), `checks` (one summary
+a check name, as `run.get` answers them) and `own`; the caller's own runs also carry
+`cwd`, the working directory the run's metadata names.
+
+- **Order.** The caller's own runs come first, then the runs waiting on a person,
+  stuck, working, unknown and closed, each group newest activity first.
+- **Open or closed.** The run row decides, as for `run.get`: a run that a server
+  predating live state closed lists as closed. An erased run is not listed.
+- **Truncated.** One call reads the newest 5,000 runs by activity that its filters
+  other than `states` keep. `truncated` is true when more matched, or when `limit` cut
+  the list.
+- **Left out.** Runs the server opens itself (`mcp-`, `cur-` and `curq-` ids) have no
+  live state and are not listed. An active run that has reported no live state reads
+  `unknown` and lists no checks.
+
+The answer also carries `namespaces_read` (the namespace and each named one read) and
+`generated_at`. The Python SDK calls it as `agent.run.active(...)`; a server that
+predates the op answers 404.
 
 ## Recalled is not relied on
 
@@ -1674,6 +1719,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | Report live state, waits and checks                          | `run.progress` with `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`, `checks` | `loom_op` with `op="run.progress"`                                                                 | `RunClient.progress(...)`, `RunScope.progress(...)`, `RunScope.check(...)` | `client.run.progress(...)` | `loom call run.progress` | None: a client reports its own run.                                        | Reports the turn at each prompt and Stop, `waiting` at a permission prompt or a question the agent asks, `last_action` after tool calls, `doing` where the namespace records conversations, with `signal_seq`; no checks | As Claude Code, with no wait on a question asked in the session                                                                 |
 | Read one run                                                 | `run.get` (`state`, `own`, `checks`, `check_runs`)                                                                                                 | `loom_run_get` on the `all` toolset; `loom_op` with `op="run.get"`                                 | `RunClient.get(...)`                                                       | `client.run.get(...)`      | `loom call run.get`      | The run's replay on the Runs page, which shows no live state and no checks | None: the plugin reads no run.                                                                                                                                                                                           | None: the plugin reads no run.                                                                                                  |
 | Report checks from CI                                        | `run.progress` with `run_id` and `checks` whose `source` is `ci`                                                                                   | `loom_op` with `op="run.progress"`                                                                 | `RunClient.progress(...)`                                                  | `client.run.progress(...)` | `loom call run.progress` | None: a CI job reports its own checks.                                     | None: a CI job reports its own checks.                                                                                                                                                                                   | None: a CI job reports its own checks.                                                                                          |
+| List active runs with their state                            | `run.active` with `namespaces`, `repos`, `states`, `mine`, `actors`, `clients`, `task_id`, `closed_within_seconds`, `stuck_idle_seconds`           | `loom_run_active` on the `tasks` toolset; `loom_op` with `op="run.active"`                         | `RunClient.active(...)`                                                    | `client.run.active(...)`   | `loom call run.active`   | None: the Runs page lists no live state.                                   | None: the plugin reads no run.                                                                                                                                                                                           | None: the plugin reads no run.                                                                                                  |
 
 ## Operations
 
@@ -1683,6 +1729,7 @@ One row an action, one column a surface. A cell that names no way to take the ac
 | [`run.progress`](../reference/operations/run.md#runprogress)           | writer | Report a run's [live state](#live-state): `doing`, `turn_open`, `waiting`, `signal_seq`, `last_action`, `repo`, `branch`, `head_sha`, `base_commit`, `task_id`; and its [checks](#checks), `checks`. Omitted fields keep. Experimental.                                                                                                                                                                                                                                                                           |
 | `run.complete`                                                         | writer | Close it once: `status`, `memories_used`, `used_versions`, `memories_delivered`, `recalled_keys`, `outcome`, `reflection`, `retain`, `summary`, `checks`. Not idempotent: completing twice appends usage events twice.                                                                                                                                                                                                                                                                                            |
 | `run.get`                                                              | viewer | One run with its live derivations, its summary, its requirements with their coverage, its `checks` and `check_runs`, the decisions recorded under it, its live `state` and whether it is the caller's `own`.                                                                                                                                                                                                                                                                                                      |
+| [`run.active`](../reference/operations/run.md#runactive)               | viewer | The runs of the namespace and of the `namespaces` named, each with its state, reason and checks, the caller's own first, filtered by `repos`, `states`, `mine`, `actors`, `clients` and `task_id` ([active runs](#active-runs)). Experimental.                                                                                                                                                                                                                                                                    |
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory or went off the record, `without` the others; filters apply before `limit`).                                                                                                                                                                                                                                                                                |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                                                                                                                                                 |
 | [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                                                                                                                                                  |
@@ -1781,6 +1828,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - Checks: at most 50 a call and 2,000 distinct check ids a run (calls that land
   together can pass it by their own checks); `run.get` lists the newest 200 and sums up
   each name over its 50 newest results.
+- `run.active` takes at most 20 names in `namespaces`, 10 `repos`, 20 `actors` and 10
+  `clients`, reads at most 5,000 runs a call and lists at most 500. Closed runs are
+  listed for at most a day, or 30 days with `task_id`.
 - A key in `memories_used` that does not resolve to a live row earns nothing;
   `used_applied` in the response counts the ones that did.
 - `run.complete` is not idempotent. A retried completion double-counts usage events;

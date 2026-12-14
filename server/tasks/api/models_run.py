@@ -7,7 +7,8 @@ session's run, since a body `run_id` on a read filters. `run.complete` closes it
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
 usage event, distinct from `recall` = returned) and an outcome that feeds the
 evidence counters. `run.get` / `run.list` render the story: goal → recalled →
-used → written → cost → outcome. `run.reliance` lists what a run was served beside
+used → written → cost → outcome. `run.active` lists the active runs of several
+namespaces, each with its state. `run.reliance` lists what a run was served beside
 what its client reported. `run.retract_credit` cancels a run's labels with
 compensating events.
 """
@@ -42,6 +43,7 @@ from server.tasks.domain.run_states import (
     CHECK_NAME_CHARS,
     CHECK_TEXT_CHARS,
     CHECKS_PER_CALL,
+    CLOSED_WITHIN_TASK,
     DOING_CHARS,
     LAST_ACTION_CHARS,
     REQUIREMENT_ID_CHARS,
@@ -743,6 +745,120 @@ class RunGetOutput(BaseModel):
     checks: list[CheckSummaryView] = Field(default_factory=list)
     # The run's newest checks, at most 200, newest first.
     check_runs: list[CheckRowView] = Field(default_factory=list)
+
+
+class RunActiveInput(BaseModel):
+    org: str
+    namespace: str
+    # Other namespaces whose runs are listed beside `namespace`'s, at most 20 (`@me` is
+    # the end user's personal collection). One the caller may not read is left out and
+    # missing from `namespaces_read`, never refused.
+    namespaces: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=20
+    )
+    # Only the runs in these repositories, at most 10: `host/owner/name`, a remote URL,
+    # `repo:<id>`, the 10-hex id, or an `owner/name` or code namespace the code index
+    # holds. A reference that names no repository id matches no run.
+    repos: list[Annotated[str, Field(min_length=1, max_length=REF_MAX)]] = Field(
+        default_factory=list, max_length=10
+    )
+    # Only the runs in these states; empty lists every state.
+    states: list[StateLabel] = Field(default_factory=list, max_length=7)
+    # Only the caller's own runs: those whose `actor` is one of the caller's spellings.
+    mine: bool = False
+    # Only the runs whose `actor` is one of these principals (`human:<subject>`,
+    # `process:<subject>`), compared in any case.
+    actors: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
+        default_factory=list, max_length=20
+    )
+    # Only the runs of these clients (`claude-code`, `codex`, `sdk-python`, ...).
+    clients: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=list, max_length=10
+    )
+    # Only the runs working on this task; "" is no filter.
+    task_id: str = Field(default="", max_length=TASK_ID_CHARS)
+    # Also list the runs closed in this many seconds; 0 lists active runs only. Above
+    # 86,400 (a day) it needs `task_id`.
+    closed_within_seconds: int = Field(default=0, ge=0, le=CLOSED_WITHIN_TASK)
+    # Seconds with an open turn and no report after which a run reads `stuck` (`idle`),
+    # for this call; null reads `LOOM_RUN_STUCK_IDLE_SECONDS`.
+    stuck_idle_seconds: int | None = Field(default=None, ge=60, le=86_400)
+    # At most this many runs.
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class ActiveRun(BaseModel):
+    """One run `run.active` lists. Keys that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The run's id.
+    run_id: str
+    # The namespace that holds the run.
+    namespace: str
+    # The agent the run was begun for.
+    agent: str
+    # The run's client (`claude-code`, `codex`, `sdk-python`, ...).
+    client: str
+    # The principal whose run it is: the first to begin it.
+    actor: str
+    # The repository as owner/name; "" when none was reported.
+    repo: str
+    # The repository's 10-hex id; "" when the reference named none Loom can identify.
+    repo_id: str
+    # The branch the run reported; "" when none.
+    branch: str
+    # `working`, `waiting_on_person`, `stuck`, `unknown` (no live state reported yet), or
+    # the closed status.
+    state: StateLabel
+    # Why, as `run.get` answers it; "" while working.
+    reason: str
+    # Since when the state holds, ISO UTC.
+    state_since: str
+    # When the run last reported anything, ISO UTC.
+    last_activity_at: str
+    # When the run began, ISO UTC.
+    started_at: str
+    # Each check name the run reported, by name, with its newest result and streak; empty
+    # for an active run that has reported no live state.
+    checks: list[CheckSummaryView]
+    # The run's user, as run.begin took it.
+    user_id: str | None = None
+    # The run's conversation, as run.begin took it.
+    session_id: str | None = None
+    # The commit the run's checkout is at, hex; "" when not reported.
+    head_sha: str | None = None
+    # The task the run works on; "" when none.
+    task_id: str | None = None
+    # The run's goal, its first 200 characters.
+    goal: str | None = None
+    # What the run said it is doing, one sentence.
+    doing: str | None = None
+    # The run's last action, a few words.
+    last_action: str | None = None
+    # When the run closed, ISO UTC; "" while it is active.
+    closed_at: str | None = None
+    # True when the run is the caller's own: its principal is one of the caller's
+    # spellings.
+    own: bool | None = None
+    # The run's working directory, as its client recorded it (`metadata.cwd`); only on
+    # the caller's own runs, and absent when the client recorded none.
+    cwd: str | None = None
+
+
+class RunActiveOutput(BaseModel):
+    # The runs: the caller's own first, then waiting on a person, stuck, working,
+    # unknown and closed, each by last activity, newest first; at most `limit`.
+    runs: list[ActiveRun] = Field(default_factory=list)
+    # True when more runs match than `runs` holds: past `limit`, or past the 5,000 runs
+    # one call reads.
+    truncated: bool = False
+    # The namespaces read: `namespace` and each of `namespaces` the caller may read.
+    namespaces_read: list[str] = Field(default_factory=list)
+    # When the answer was computed, ISO UTC; each run's state holds at this time.
+    generated_at: str = ""
 
 
 class RunRelianceInput(BaseModel):

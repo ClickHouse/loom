@@ -236,7 +236,8 @@ A crash between the read and the save replays events, so `reconcile` must tolera
 
 The Python SDK exposes them as `agent.tasks`. Over MCP, `?toolset=tasks` lists the ones a working agent uses:
 `task.pull`, `task.create`, `task.complete`, `task.fail`, `task.wont_do`, `task.defer`, `task.heartbeat`,
-`task.updates`, `task.list`, `task.get`, `inbox.list`.
+`task.updates`, `task.list`, `task.get`, `inbox.list`, and `run.active`, the state of the runs an orchestrator
+started ([active runs](runs.md#active-runs)).
 
 The dashboard's **Tasks** page lists every inbox of the namespace, with tiles for what needs a person, rows grouped by
 next step, Accept / Won't do inline, and a panel per task (`task.update` with `if_match_version`). A writer moves a
