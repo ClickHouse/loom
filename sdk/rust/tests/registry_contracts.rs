@@ -1179,6 +1179,11 @@ fn memory_ask() {
         "memory.ask:memory_key_versions"
     );
     assert_eq!(
+        encoded["upstream_changed_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.ask:upstream_changed_keys"
+    );
+    assert_eq!(
         encoded["results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.ask:results"
@@ -2476,6 +2481,16 @@ fn memory_get_by_id() {
         encoded["instruction_refs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.get_by_id:instruction_refs"
+    );
+    assert_eq!(
+        encoded["upstream_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.get_by_id:upstream_changes"
+    );
+    assert_eq!(
+        encoded["upstream_changes_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.get_by_id:upstream_changes_more"
     );
 }
 #[test]

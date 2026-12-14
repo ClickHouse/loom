@@ -277,3 +277,42 @@ def test_label_text_strips_parens_quotes_controls() -> None:
     assert goal.startswith('(applies to: session of 12 Dec, "fix flaky test now x')
     assert re.fullmatch(r"\([^()]*\)", goal)
     assert len(goal) <= len('(applies to: session of 12 Dec, "")') + 40
+
+
+def test_upstream_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 12, 3, 9, 0, tzinfo=UTC)
+    label = served_label.upstream_label("decisions/db-choice", "revised", at, 2)
+    assert label == "(upstream changed: decisions/db-choice revised 3 Dec, +2 more)"
+    assert (
+        served_label.upstream_label("a/b", "expired", at) == "(upstream changed: a/b expired 3 Dec)"
+    )
+    long = served_label.upstream_label("k" * 80, "superseded", at)
+    assert long == f"(upstream changed: {'k' * 60}… superseded 3 Dec)"
+    # a hit's flag or its dump; out of date and contradicted win, undecided and scope lose
+    flag = {"key": "a/b", "change": "retired", "changed_at": "2026-12-03T09:00:00Z", "more": 0}
+    assert served_label.line_label("", "", None, upstream=flag) == (
+        "(upstream changed: a/b retired 3 Dec)"
+    )
+    assert served_label.line_label("undecided", "assistant", None, upstream=flag).startswith(
+        served_label.UPSTREAM_MARK
+    )
+    event = {
+        "ref": "#12",
+        "kind": "pr",
+        "state": "merged",
+        "at": "2026-12-09T10:00:00Z",
+        "cue": "w",
+    }
+    assert served_label.line_label("", "", event, upstream=flag) == OUT_OF_DATE
+    assert served_label.line_label("", "", None, contradicted_on="2026-12-01", upstream=flag) == (
+        "(contradicted by the user on 2026-12-01; confirm first)"
+    )
+    # the legend part, with the teammate clause on a server with sign-in
+    _sign_in(monkeypatch, on=True)
+    assert served_label.legend([label]) == f"{served_label.UPSTREAM_PART}."
+    assert served_label.legend([label], writer_shown=True) == (
+        f"{served_label.UPSTREAM_PART}{served_label.OTHERS_CLAUSE}."
+    )
+    assert served_label.legend([OUT_OF_DATE, label]).endswith(f"; {served_label.UPSTREAM_PART}.")

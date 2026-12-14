@@ -1760,6 +1760,12 @@ type InventorySection = wire.InventorySection
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
 
+// KeepCall is a model used by Loom operations.
+type KeepCall = wire.KeepCall
+
+// KeepCallArguments is a model used by Loom operations.
+type KeepCallArguments = wire.KeepCallArguments
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
@@ -4397,6 +4403,9 @@ type StoredFindingCode = wire.StoredFindingCode
 // StoredFindingDay is a model used by Loom operations.
 type StoredFindingDay = wire.StoredFindingDay
 
+// SuccessorRef is a model used by Loom operations.
+type SuccessorRef = wire.SuccessorRef
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
@@ -4747,6 +4756,12 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UpstreamChange is a model used by Loom operations.
+type UpstreamChange = wire.UpstreamChange
+
+// UpstreamFlag is a model used by Loom operations.
+type UpstreamFlag = wire.UpstreamFlag
 
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung
