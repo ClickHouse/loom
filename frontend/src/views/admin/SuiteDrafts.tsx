@@ -16,8 +16,8 @@ import { RowMenu } from "../../components/ui/RowMenu";
 import { errorLine } from "../../lib/errorWords";
 import { writeWarning } from "../../lib/errors";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { useIdentity } from "../../lib/state";
 import { kindLabel } from "../../lib/suiteCaseWords";
+import { useSuitesScope } from "../../lib/suitesPlace";
 import {
   DETAILS,
   detailsOf,
@@ -60,7 +60,7 @@ export function SuiteDrafts({
   /** The server no longer holds these drafts as pending. */
   onDismissed: (caseIds: string[]) => void;
 }) {
-  const identity = useIdentity();
+  const scope = useSuitesScope();
   const heading = useId();
   const [busy, setBusy] = useState(false);
   // Why the last dismissal dismissed nothing, or may not have.
@@ -81,7 +81,7 @@ export function SuiteDrafts({
     setFailure(null);
     setBusy(true);
     try {
-      const { dismissed } = await dismissDrafts(identity, suite, caseIds);
+      const { dismissed } = await dismissDrafts(scope, suite, caseIds);
       // A draft the server skipped was added or dismissed elsewhere: it is no longer
       // pending either, so every draft named leaves the list.
       if (dismissed === caseIds.length) toast(draftsDismissed(dismissed));

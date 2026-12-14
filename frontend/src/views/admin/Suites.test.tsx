@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { ApiError, type CollectionEntry, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import { getSuiteAt } from "../../api/suiteResults";
 import {
   dismissDrafts,
@@ -15,6 +15,7 @@ import {
 } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
+import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { openMemoriesSearching } from "../../lib/memoriesSearch";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { LOST_CONNECTION, MAY_HAVE_SAVED } from "../../lib/errors";
@@ -25,8 +26,15 @@ import { Suites } from "./Suites";
 
 // The Regression suites page: the list of a namespace's suites with New suite and Retire,
 // one suite at its address with its unpublished changes and Publish, a past revision at
-// its own address, the draft cases with their details and their dismissal, and what the
-// page says to a role below admin and on a server that does not serve suites.
+// its own address, the draft cases with their details and their dismissal, what the
+// page says to a role below admin and on a server that does not serve suites, and the
+// suites of a shared collection the address names.
+
+// The shared `collection.list` read: the page asks it only for a collection's title.
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listCollections: vi.fn(),
+}));
 
 vi.mock("../../api/suites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suites")>()),
@@ -168,6 +176,15 @@ const MISSING: SuiteDetail = {
 
 const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
 
+/** A shared collection the signed-in person administers, as `collection.list` lists it. */
+const HANDBOOK: CollectionEntry = {
+  namespace: "col-handbook",
+  parent: "",
+  personal: false,
+  role: "admin",
+  title: "Handbook",
+};
+
 function at(address: string) {
   window.history.replaceState(null, "", address);
 }
@@ -281,11 +298,14 @@ describe("Suites", () => {
     vi.mocked(retireSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
+    vi.mocked(listCollections).mockResolvedValue({ collections: [HANDBOOK], next_cursor: null });
     at(HOME);
   });
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    // The next case reads the collections afresh.
+    invalidateSharedCollections();
     useStore.setState({ whoami: null, myNamespaces: null, pendingDocSourceUri: null });
   });
 
@@ -297,6 +317,10 @@ describe("Suites", () => {
     const retired = await rowOf("legacy-pricing");
     expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listSuites).mock.calls[0][0]).toMatchObject({ org: "acme", namespace: "team" });
+    // The page of a namespace names it in its badge and asks for no collection.
+    expect(screen.getByText("team")).toBeInTheDocument();
+    expect(screen.queryByText(/^Regression suites of /)).toBeNull();
+    expect(listCollections).not.toHaveBeenCalled();
     expect(within(retired).getAllByText("Covers nothing")).toHaveLength(1);
     expect(within(retired).getByText("1 Should decline")).toBeInTheDocument();
     expect(within(retired).getByText("5")).toBeInTheDocument();
@@ -2437,5 +2461,176 @@ describe("Suites", () => {
     );
     expect(await screen.findByRole("alert")).toHaveTextContent(`${NOT_SERVED} Nothing was dismissed.`);
     expect(draftRow(DRAFT)).toBeInTheDocument();
+  });
+
+  const OF_HANDBOOK = `${HOME}?suites_of=col-handbook`;
+  const SAID = "Regression suites of Handbook.";
+  const address = () => new URLSearchParams(window.location.search);
+  const scopes = (calls: unknown[][]) => calls.map(([scope]) => (scope as { namespace: string }).namespace);
+
+  // Fails if the page ignores the collection its address names and lists the picked
+  // namespace's suites, does not say whose suites it shows, or names the picked namespace
+  // beside them.
+  it("a collection named in the address is what the page reads", async () => {
+    at(OF_HANDBOOK);
+    const { container } = page();
+    await rowOf("finance");
+    expect(vi.mocked(listSuites).mock.calls.map(([scope]) => scope)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "col-handbook" }),
+    ]);
+    const said = await screen.findByText(SAID);
+    expect(said.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByText("team")).toBeNull();
+    expect(vi.mocked(listCollections).mock.calls.map(([org]) => org)).toEqual(["acme"]);
+    expect(address().get("suites_of")).toBe("col-handbook");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the page waits for the title before it says what it reads, prints another
+  // text than the address the page validated, or does not tell two collections of one
+  // title apart.
+  it("the collection is named by its address until its title is read", async () => {
+    let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+    vi.mocked(listCollections).mockReturnValueOnce(new Promise((resolve) => (listed = resolve)));
+    at(OF_HANDBOOK);
+    page();
+    await rowOf("finance");
+    expect(screen.getByText("Regression suites of col-handbook.")).toBeInTheDocument();
+    const twin = { ...HANDBOOK, namespace: "col-handbook-2" };
+    await act(async () => listed({ collections: [HANDBOOK, twin], next_cursor: null }));
+    expect(await screen.findByText("Regression suites of Handbook (col-handbook).")).toBeInTheDocument();
+    expect(screen.queryByText("Regression suites of col-handbook.")).toBeNull();
+    cleanup();
+    invalidateSharedCollections();
+
+    // A collection the first page of the list does not hold keeps its address.
+    vi.mocked(listCollections).mockResolvedValueOnce({ collections: [], next_cursor: null });
+    page();
+    await rowOf("finance");
+    await waitFor(() => expect(listCollections).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Regression suites of col-handbook.")).toBeInTheDocument();
+  });
+
+  // Fails if opening a suite, going back to the list or creating a suite drops the
+  // collection from the address, or sends a call to the picked namespace.
+  it("a row, the back link and New suite keep the collection", async () => {
+    at(OF_HANDBOOK);
+    const user = userEvent.setup();
+    page();
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    expect([address().get("suites_of"), address().get("suite")]).toEqual(["col-handbook", "finance"]);
+    expect(scopes(vi.mocked(getSuite).mock.calls)).toEqual(["col-handbook"]);
+    // The suite's page says whose suite it is, and names no namespace.
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+    expect(screen.queryByText("team")).toBeNull();
+    cleanup();
+
+    // A page a link opened has no entry behind it: the back link builds the list's address.
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    await user.click(await screen.findByRole("button", { name: "Back to Regression suites" }));
+    await rowOf("finance");
+    expect([address().get("suites_of"), address().get("suite")]).toEqual(["col-handbook", null]);
+
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "tax");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "tax/{Enter}");
+    await fill(user, within(dialog).getByLabelText("Case id"), "tax-rate");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What is the tax rate?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: true, conflict: false, revision: 1 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(address().get("suite")).toBe("tax"));
+    expect(address().get("suites_of")).toBe("col-handbook");
+    expect(scopes(vi.mocked(publishSuite).mock.calls)).toEqual(["col-handbook"]);
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["col-handbook", "col-handbook"]);
+    expect(scopes(vi.mocked(getSuite).mock.calls).every((namespace) => namespace === "col-handbook")).toBe(true);
+  });
+
+  // Fails if a link can make the page read a namespace the header did not pick, a person's
+  // own collection or every namespace, or print the value it carried.
+  it("a value that names no shared collection reads the picked namespace and leaves the address", async () => {
+    for (const value of ["team2", "col-me-ann", "*"]) {
+      at(`${HOME}?suites_of=${encodeURIComponent(value)}`);
+      const { container } = page();
+      await rowOf("finance");
+      await waitFor(() => expect(address().get("suites_of")).toBeNull());
+      expect(screen.getByText("team")).toBeInTheDocument();
+      expect(container.textContent).not.toContain("Regression suites of");
+      cleanup();
+    }
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["team", "team", "team"]);
+    expect(listCollections).not.toHaveBeenCalled();
+  });
+
+  // Fails if the role on the picked namespace decides a collection's page: a viewer there
+  // may administer the collection, and the dashboard's role read holds no role reached
+  // through a parent or a group. The server's refusal is the page's error.
+  it("a collection's page sends its read whatever the role on the picked namespace, and shows the server's refusal", async () => {
+    seed("viewer");
+    at(OF_HANDBOOK);
+    page();
+    await rowOf("finance");
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    cleanup();
+
+    const refused = () => new ApiError({ status: 403, code: "FORBIDDEN", message: "admin role required" });
+    vi.mocked(listSuites).mockRejectedValueOnce(refused());
+    page();
+    expect(await screen.findByText("Couldn't load regression suites")).toBeInTheDocument();
+    expect(screen.getByText(/^Not allowed:/)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+    cleanup();
+
+    vi.mocked(getSuite).mockRejectedValueOnce(refused());
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    expect(await screen.findByText(/^Not allowed:/)).toBeInTheDocument();
+    expect(scopes(vi.mocked(getSuite).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Publish/ })).toBeNull();
+  });
+
+  // Fails if a past revision is read in the picked namespace, a choice in the Revision
+  // select or Back to the current revision drops the collection, or a dismissal names the
+  // picked namespace.
+  it("a past revision and a dismissal of drafts go to the collection", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts: [DRAFT] });
+    const user = userEvent.setup();
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    await chooseRevision(user, 2);
+    expect(await screen.findByText(READ_ONLY)).toBeVisible();
+    expect([address().get("suites_of"), address().get("suite"), address().get("revision")]).toEqual([
+      "col-handbook",
+      "finance",
+      "2",
+    ]);
+    expect(scopes(vi.mocked(getSuiteAt).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to the current revision" }));
+    await screen.findByRole("table", { name: "Draft cases" });
+    expect([address().get("suites_of"), address().get("suite"), address().get("revision")]).toEqual([
+      "col-handbook",
+      "finance",
+      null,
+    ]);
+    expect(scopes(vi.mocked(getSuite).mock.calls).every((namespace) => namespace === "col-handbook")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${DRAFT.case_id}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Dismiss 1 draft?" })).getByRole("button", { name: "Dismiss" }),
+    );
+    await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1));
+    expect(scopes(vi.mocked(dismissDrafts).mock.calls)).toEqual(["col-handbook"]);
   });
 });

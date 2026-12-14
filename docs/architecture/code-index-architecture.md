@@ -1056,8 +1056,9 @@ so one spelling names the same scope in both ops.
   hand-written file of short declarations between blank lines can have no chunk at 40
   characters or more too, and comes back as its outline. Without a mirror, the bundle
   holds outlines only.
-- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
-  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+- **Budget.** The default is 16,000 estimated tokens; HTTP and the SDK take up to 64,000,
+  filled whole, and the session primer's bundle at most 2,500, what session start can
+  carry. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
   past which an MCP client may save a result to a file.
 - **Cost model.** A whole file costs
@@ -1752,15 +1753,32 @@ The hook is one policy and a thin adapter per client:
   policy prints the client's allow output and exits 0.
 - An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
   payload into a call: a read, a grep or a shell command, with the session, the tool
-  call and the directory. `reply` turns the verdict into the client's output. Its allow
-  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  call and the directory; under Claude Code and Codex also a call of the Loom
+  rename-plan tool (`rename_plan`). `reply` turns the verdict into the client's
+  output. Its allow output comes from `lib/allow-output.mjs`, the one place an allow
+  literal is written.
   The Claude Code adapter also holds the helpers the other adapters import (`field`,
-  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`,
+  `isRenamePlan`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
   `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
   GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+  So is a rename plan (`fillRenamePlan`): its `changed_paths` become the sorted union of
+  the caller's list and the files the checkout changed since the indexed commit (the
+  committed part the hook keeps, and `git status` with untracked files), so the plan
+  never edits a file that differs locally. A call that names no namespace also gets the
+  checkout's org and namespace: the server fills them from the connection's code scope,
+  which only the Claude Code plugin's entry sends, so without them the plan could be of
+  the default repository with this checkout's paths. The reply is
+  `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
+  that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
+  that decision and ignoring it without one. A plan for another repository, a checkout
+  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
+  caller's `changed_paths` that is not a list of strings (the input model refuses it)
+  and a list holding a path the op refuses (`changed_paths()` in
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -1869,7 +1887,9 @@ under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to
 Mode program; a read, grep or shell call marked `codemode` would be only observed, as
 `observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
-and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
+and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
+(`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
+recorded from the clients' own sessions.
 
 ### Hook events
 
