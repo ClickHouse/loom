@@ -218,7 +218,17 @@ async def test_a_symbol_rechunk_binds_a_caller_that_sorts_before_the_new_definit
 
     await rechunk()
     assert await _declined(repo, cfg, "src/a_caller.cpp") == [("helper", "unresolved", 2, head)]
+    embedded: list[str] = []
+    for name in ("embed", "embed_many"):
+        method = getattr(embedder, name)
+
+        async def counted(*a: Any, _m: Any = method, _n: str = name, **k: Any) -> Any:
+            embedded.append(_n)
+            return await _m(*a, **k)
+
+        monkeypatch.setattr(embedder, name, counted)
     await rechunk()
+    assert embedded == [], "the edge walk writes no chunk, so it embeds nothing"
     (edge,) = await _edges_to(repo, cfg, "src/a_caller.cpp", await _helper_id(repo, cfg))
     assert _text(edge["indexed_commit"]) == head
     assert await _declined(repo, cfg, "src/a_caller.cpp") == []

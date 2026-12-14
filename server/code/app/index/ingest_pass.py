@@ -1078,16 +1078,14 @@ async def _record_stage_stamps(
     current_stages: dict[str, str],
     recorded: dict[str, str],
     reason: str,
-    only: frozenset[str] | None = None,
 ) -> None:
-    """Write every stage key (or those in `only`) at the running stamps,
-    `detail[reason] = True`."""
+    """Write every stage key at the running stamps, `detail[reason] = True`."""
     import json
 
     from server.code.domain.extract.extractor_stamp import STAGES
 
     now = int(time.time())
-    for s in STAGES if only is None else sorted(only):
+    for s in STAGES:
         await repo.set_state(
             cfg.org,
             cfg.namespace,
@@ -1158,7 +1156,8 @@ async def _record_language_stamps(
 
 # The stages a re-chunk that re-derived symbols walks again, over the same paths from the
 # first: each file's edges and guards resolved against the name table as its batch found
-# it, so a caller that sorts before a definition the walk added or removed missed it.
+# it, so a caller that sorts before a definition the walk added or removed resolved
+# against the table from before that change.
 _EDGE_WALK = frozenset({"edge", "guard"})
 
 
@@ -1175,20 +1174,26 @@ async def _end_walk(
     total: int,
 ) -> None:
     """A re-chunk walk reached its last path. A walk that re-derived symbols starts the
-    edge walk: the stage keys it finished record the running stamps, so `code.impact`
-    reads the symbols as current, and the edge and guard keys and the combined value
-    move when the edge walk completes, so edge coverage reads incomplete until then.
-    Any other walk completes the stamp."""
+    edge walk over the same files and leaves every stage key at its recorded stamp, so a
+    stamp that moves again re-plans from the stamps the namespace last converged on;
+    `code.impact` reads the symbols as current from the walk's stages. Any other walk
+    completes the stamp and the keys."""
     import json
 
-    stages = frozenset(progress["stages"])
-    if "symbol" in stages and stages & _EDGE_WALK:
-        done = stages - _EDGE_WALK
-        await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed", only=done)
+    if "symbol" in progress["stages"]:
         walk = {**progress, "stages": sorted(_EDGE_WALK), "identical": 0}
         walk.update(target=current, cursor=0, total=total, through="")
         await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", value, json.dumps(walk))
-        logger.info("code_ingest: %s re-derived symbols; walking edges again", cfg.label)
+        logger.info(
+            "code_ingest: %s re-derived stages %s onto extractor stamp %s (%d files, "
+            "languages %s, %d identical); walking edges again",
+            cfg.label,
+            ",".join(progress["stages"]),
+            current,
+            total,
+            ",".join(progress["languages"]),
+            progress["identical"],
+        )
         return
     record = {**progress, "from": value, "files": total, "completed": True}
     await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", current, json.dumps(record))
@@ -1276,8 +1281,8 @@ async def _maybe_rechunk(
     extractor did not. When the cursor reaches the end the value becomes the
     target and the stage keys are rewritten, except after a walk that re-derived
     symbols: that walk restarts the cursor over the edge and guard stages alone
-    (`_end_walk`), so every caller resolves against the finished name
-    table before the stamp says it does. A new stamp appearing
+    (`_end_walk`), so the files it re-derived resolve their calls against the
+    finished name table before the stamp says they do. A new stamp appearing
     mid-migration restarts the cursor at 0 against the new target with the
     stages re-derived from the recorded (pre-migration) stage stamps, so the
     scope is the union of everything that moved since the namespace last

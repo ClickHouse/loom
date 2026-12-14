@@ -808,12 +808,13 @@ def test_a_symbol_move_walks_the_edges_again_before_the_stamp_completes() -> Non
         "",
         0,
     )
-    assert repo.stage_values() == {**CUR, "edge": "e0", "guard": "g0"}, (
-        "the symbols are current, the edges are not"
-    )
+    assert repo.stage_values() == old, "no stage key moves before the edge walk completes"
     from server.code.app.symbol import impact
 
-    with patch.object(impact, "stage_stamps", return_value=dict(CUR)):
+    with (
+        patch.object(impact, "stage_stamps", return_value=dict(CUR)),
+        patch.object(impact, "extractor_stamp", return_value="s2"),
+    ):
         assert impact._stage_of(repo.state).converged, "code.impact places every file's lines"
     batches, _ = _run(repo, stamp="s2")
     assert batches == [(paths, frozenset({"edge", "guard"}))]
@@ -823,6 +824,19 @@ def test_a_symbol_move_walks_the_edges_again_before_the_stamp_completes() -> Non
     repo.writes.clear()
     batches, _ = _run(repo, stamp="s2")
     assert batches == [] and repo.writes == []
+
+
+def test_a_stamp_that_moves_back_during_the_edge_walk_heals_every_stage() -> None:
+    """The stage keys stay at the stamps the namespace last converged on until the edge
+    walk completes, so a build back on those stamps re-plans as it would mid-walk: no
+    stage key explains the move, and every stage heals, edges included."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    paths = ["a/caller.cpp", "b/lib.cpp"]
+    repo = _Repo(paths, _state("s1", stages=old))
+    _run(repo, stamp="s2")
+    assert repo.stamp_writes()[-1][2]["stages"] == ["edge", "guard"]
+    batches, _ = _run(repo, stamp="s1", stages=old)
+    assert batches == [(paths, frozenset(STAGES))]
 
 
 def test_a_move_that_leaves_the_symbols_completes_in_one_walk() -> None:

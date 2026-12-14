@@ -156,8 +156,10 @@ full stop covers it.
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
    of the commits N-1 ingests. The edge walk N starts after a walk that re-derived symbols
-   is a record of the same fields whose `stages` name `edge` and `guard`; N-1 on the same
-   stamp continues and completes it, and a symbol walk that N-1 completes has no edge walk.
+   is a record of the same fields whose `stages` name `edge` and `guard`, and it moves no
+   stage key until it completes. N-1 on the same stamp continues and completes it, and a
+   symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
+   from the recorded keys, as it does mid-walk.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
