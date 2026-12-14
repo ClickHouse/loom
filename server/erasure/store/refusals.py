@@ -434,7 +434,7 @@ async def _capture_native_dependents(
     params = {"org": org, "identities": identities, "legacy": legacy, "empty_text": '""'}
     with sequential_reads():
         async for rows in _pages(ch, table, projection, where, params, "erasure.memory_refusals"):
-            await record_with_twin(conn, rows, scope_kind="user_id", scope_value=user_id, ch=ch)
+            await record_with_twin(conn, rows, scope_kind="user_id", scope_value=user_id)
 
 
 async def record_with_twin(
@@ -443,7 +443,6 @@ async def record_with_twin(
     *,
     scope_kind: str,
     scope_value: str | None,
-    ch: _CHClient | None = None,
 ) -> None:
     """Record `rows`' refusals on `conn`, a page of `pg_memory.delete`, and in the twin
     before that page commits: the commit removes the history they come from, so a twin
@@ -453,4 +452,4 @@ async def record_with_twin(
     recorded = await refusals.record_postgres(
         conn, rows, scope_kind=scope_kind, scope_value=scope_value
     )
-    await refusals.insert_clickhouse(ch or _default_client(), recorded)
+    await refusals.insert_clickhouse(_default_client(), recorded)

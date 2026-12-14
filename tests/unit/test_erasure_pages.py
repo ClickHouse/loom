@@ -55,3 +55,22 @@ async def test_each_run_reads_the_page_size_anew(monkeypatch: pytest.MonkeyPatch
         monkeypatch.setattr(settings, "pg_erasure_page_rows", rows)
         await steps_pg._erase_once("o", ["ns"], None)
     assert limits == [3, 7]
+
+
+@pytest.mark.parametrize(
+    ("read_ms", "write_s", "retries", "expected"),
+    [
+        (100_000, 60.0, 2, 290_000),  # one read, three attempts of a 60 s insert, 10 s more
+        (0, 60.0, 2, 0),  # reads unbounded: no idle limit
+        (100_000, 0.0, 2, 0),  # writes unbounded: no idle limit
+    ],
+)
+def test_a_page_may_sit_idle_across_one_read_and_one_twin_insert(
+    monkeypatch: pytest.MonkeyPatch, read_ms: int, write_s: float, retries: int, expected: int
+) -> None:
+    from server.core import ch
+
+    monkeypatch.setattr(pg, "idle_across_ch_read_ms", lambda: read_ms)
+    monkeypatch.setattr(ch, "class_timeout_s", lambda cls: {"write": write_s}[cls])
+    monkeypatch.setattr(settings, "ch_replica_bound_retries", retries)
+    assert steps_pg._page_idle_ms() == expected

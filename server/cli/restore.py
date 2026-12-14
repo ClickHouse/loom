@@ -374,8 +374,8 @@ async def _copy_refusals_back(
 ) -> bool:
     """After a Postgres restore to `point`, before any erasure runs again: the refusals
     the restore undid, copied back from ClickHouse's twin for the erasures listed and
-    those stopped for good since the point. False, with the failure printed, when they
-    are not all back; then nothing else runs."""
+    those abandoned since the point or left pending by a replay. False, with the failure
+    printed, when they are not all back; then nothing else runs."""
     from server.erasure.app import replay as erasure_replay
 
     with _timed(steps, "refusals") as step:

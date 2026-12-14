@@ -3008,7 +3008,7 @@ full stop covers it.
      (`memory_versions.delete` among them), and so is every refusal a completed erasure
      recorded after the restore's point, since its Postgres-restore replay runs no
      capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
-     259's twin gives those back for every capture page that a build writing it recorded.
+     262's twin gives those back for every capture page that a build writing it recorded.
      N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
      after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
      `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
@@ -5152,12 +5152,12 @@ full stop covers it.
      committed, before the step's checkpoint, and each page of N's `pg_memory.delete` before
      it commits, since that commit removes the history its refusals come from. N's
      `loom reconcile --restored postgres` copies the rows of each erasure it lists, and of
-     each abandoned or left pending since the point, back into Postgres before any step runs
-     again. The table is migration 115's, which N-1 writes only under the ClickHouse
-     authority and does not read under the Postgres one, so N's rows change nothing N-1
-     serves. A page N-1 captured has no twin row: after a Postgres restore to a point before
-     N first ran, an erasure N-1 completed after that point loses its refusals as rule 153
-     says, until no restore point predates the upgrade. Under [the full
+     each abandoned since the point or left pending by a replay, back into Postgres before
+     any step runs again. The table is migration 115's, which N-1 writes only under the
+     ClickHouse authority and does not read under the Postgres one, so N's rows change
+     nothing N-1 serves. A page N-1 captured has no twin row: after a Postgres restore to a
+     point before N first ran, an erasure N-1 completed after that point loses its refusals
+     as rule 153 says, until no restore point predates the upgrade. Under [the full
      stop](../operations/upgrades.md#the-full-stop-from-14) that holds for every erasure a
      1.4 process captured. Nothing writes the twin again after a ClickHouse restore: its
      reconcile's captures record only what the restored ClickHouse holds, so a memory

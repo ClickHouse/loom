@@ -417,9 +417,9 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A user's scope, and each namespace of a namespace scope with its mirrors, as the
-    saga's captures ran over them; a session erasure captures nothing. An erasure that
-    stopped for good since the point is copied too: neither listed nor run again, its
-    captures may still have recorded refusals after the point."""
+    saga's captures ran over them; a session erasure captures nothing. An erasure abandoned
+    since the point or left pending by a replay is copied too: this reconcile neither lists
+    nor runs it, and its captures may have recorded refusals after the point."""
     from server.erasure.store import ledger, refusals
 
     copied: list[tuple[str, str, str]] = []

@@ -110,10 +110,10 @@ _CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
 
 async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -> int:
     """Copy back into Postgres, from their ClickHouse twin, the refusal rows the captures
-    of each erasure in `entries` recorded, and of each that stopped for good since `point`
-    (`erasure_ledger.stopped_since`), before any step runs again: a Postgres restore to
-    `point` undid those committed after it, and no capture can record them again once a
-    later step removed their sources. The rows read."""
+    of each erasure in `entries` recorded, and of each abandoned since `point` or left
+    pending by a replay (`erasure_ledger.stopped_since`), before any step runs again: a
+    Postgres restore to `point` undid those committed after it, and no capture can record
+    them again once a later step removed their sources. The rows read."""
     copied = 0
     for entry in [*entries, *await erasure_ledger.stopped_since(point)]:
         org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
