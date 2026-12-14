@@ -55,7 +55,8 @@ def _gemini_compatible_bad_key() -> httpx.HTTPStatusError:
     return _google_400({**_ARGUMENT, "message": "Please pass a valid API key"})
 
 
-_KEY = "HTTP 400 API_KEY_INVALID"
+_REASON = "API_KEY_INVALID"
+_KEY = f"HTTP 400 {_REASON}"
 
 
 @pytest.mark.parametrize(
@@ -63,6 +64,14 @@ _KEY = "HTTP 400 API_KEY_INVALID"
     [
         pytest.param(_gemini_bad_key(), _KEY, id="native"),
         pytest.param(_gemini_compatible_bad_key(), _KEY, id="compatible"),
+        # the native reason alone, whatever the message says
+        pytest.param(
+            _google_400(
+                {"code": 400, "message": "Invalid credentials", "details": [{"reason": _REASON}]}
+            ),
+            _KEY,
+            id="reason-only",
+        ),
         pytest.param(
             _google_400(
                 {**_ARGUMENT, "message": "API Key not found. Please pass a valid API key."}

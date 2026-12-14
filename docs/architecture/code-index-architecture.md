@@ -554,9 +554,9 @@ best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` s
 `code_embed_recovery` fills, with per-text fallback and poisoning after
 `LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
 workload-token bearer mode, or Gemini's 400 for a bad key, from its own API or its
-OpenAI-compatible endpoint) charges none of its org's
-rows an attempt: the pass records it as a failed leg, and the org's repositories are
-left out of the scans until the oldest such refusal is one full-scan interval old
+OpenAI-compatible endpoint) charges none of its org's rows an attempt: the pass records
+it as a failed leg, and the org's repositories are left out of the scans until the
+oldest such refusal is one full-scan interval old
 (`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
 do not fill the version-ordered page every pass reads. Every waiting org is then asked
 again in one scan from version 0. A 403 stays each text's failure, since a proxy can

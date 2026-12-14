@@ -69,6 +69,9 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
+# Gemini's ErrorInfo reason for a key it does not accept, and the code
+# `refused_credentials` names that refusal by, whichever endpoint sent it
+REFUSED_KEY_CODE = "API_KEY_INVALID"
 _KEY_MESSAGES = ("api key", "please pass a valid api key")
 
 
@@ -77,13 +80,13 @@ def _google_refused_key(resp: httpx.Response) -> bool:
     body's ErrorInfo; its OpenAI-compatible endpoint sends no ErrorInfo, only the status
     `INVALID_ARGUMENT` and a message about the key: "Please pass a valid API key", or as
     the native API words it, "API key not valid…", "API Key not found…" or "API key
-    expired…". Anchored at the start and in any case, so a message that quotes an input
+    expired…". Anchored at the start and case-insensitive, so a message that quotes an input
     naming a key is not read as one."""
     try:
         err = resp.json()["error"]
         reasons = {d.get("reason") for d in err.get("details") or () if isinstance(d, dict)}
         message = str(err.get("message", "")).lower()
-        return "API_KEY_INVALID" in reasons or (
+        return REFUSED_KEY_CODE in reasons or (
             err.get("status") == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
         )
     except Exception:  # noqa: BLE001 — any other body names no key
@@ -103,7 +106,7 @@ def refused_credentials(exc: BaseException) -> str:
         return ""
     status = exc.response.status_code
     if status == 400 and _google_refused_key(exc.response):
-        return "HTTP 400 API_KEY_INVALID"
+        return f"HTTP 400 {REFUSED_KEY_CODE}"
     if status == 403 or (status == 401 and not gateway.bearing()):
         code = provider_error_code(exc)
         return f"HTTP {status}" + (f" {code}" if code and code != str(status) else "")
