@@ -181,28 +181,33 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("ahead", "written"), [(0, True), (1, False)], ids=["landed", "in-flight"])
+@pytest.mark.parametrize(
+    ("ahead", "write_s", "written"),
+    [(0, 60.0, True), (1, 60.0, False), (-(10**12), 0.0, False)],
+    ids=["landed", "in-flight", "unbounded"],
+)
 async def test_a_restamp_writes_only_a_version_no_write_can_still_take(
-    monkeypatch: pytest.MonkeyPatch, ahead: int, written: bool
+    monkeypatch: pytest.MonkeyPatch, ahead: int, write_s: float, written: bool
 ) -> None:
     """A write that read the watermark row can still land one version past it, as the
     previous build's move does when ClickHouse's clock is not past the row, until its read
-    has run to its deadline (30 s), its insert has made every attempt (three of 60 s, each
-    after a pool wait of 0.5 s) and the servers' clock margin (60 s) has passed: the
-    restamp, which writes that version, writes only once that much time lies between it
-    and the restamp's read, and leaves the stamp as it is until then."""
+    has run to its deadline (30 s), its insert's describe and send ladders have made every
+    attempt twice over (2 x 3 x (30 + 0.5 + 60 + 0.5) s), the reconnects (60 s) and the
+    servers' clock margin (60 s) have passed: the restamp, which writes that version,
+    writes only once that much time lies between it and the restamp's read, leaves the
+    stamp as it is until then, and never writes while a ClickHouse class has no deadline."""
     from server.code.app.index import compiler_tier
     from server.core.past_time import record_bound_ns
 
     for name, value in (
         ("ch_timeout_read_s", 30.0),
-        ("ch_timeout_write_s", 60.0),
+        ("ch_timeout_write_s", write_s),
         ("ch_replica_bound_retries", 2),
         ("ch_pool_wait_ms", 500),
     ):
         monkeypatch.setattr(compiler_tier.settings, name, value)
     now = datetime(2026, 12, 1, 12, 0, 0)
-    version = record_bound_ns(now - timedelta(seconds=271.5)) - 1 + ahead
+    version = record_bound_ns(now - timedelta(seconds=696)) - 1 + ahead
     target, key = "t" * 40, "scip_commit_ts"
     repo = _repo(target)
     old = _STAMP - timedelta(minutes=10)

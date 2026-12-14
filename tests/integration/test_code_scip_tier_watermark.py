@@ -727,15 +727,24 @@ async def _publish_batch(
 # that pass read is ahead of ClickHouse's clock, so the batch's write takes the version
 # floor (`_ahead_of_the_clock`). The previous build's floor is the row's version plus one,
 # the one the pass writes too (rolling-upgrades rule 288).
-_BUILDS = [("this", False), ("previous", False), ("this", True)]
-_IDS = ["this-build", "previous-build", "this-build-at-the-floor"]
-_PUBLISHERS = pytest.mark.parametrize(("build", "floor"), _BUILDS, ids=_IDS)
+_PUBLISHERS = pytest.mark.parametrize(
+    ("build", "floor"),
+    [("this", False), ("previous", False), ("this", True)],
+    ids=["this-build", "previous-build", "this-build-at-the-floor"],
+)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("at", ["reads", "write"], ids=["during-its-reads", "at-its-write"])
 @pytest.mark.parametrize(
-    ("build", "floor"), [*_BUILDS, ("previous", True)], ids=[*_IDS, "previous-build-at-the-floor"]
+    ("build", "floor", "at"),
+    [(b, False, at) for b in ("this", "previous") for at in ("reads", "write")]
+    + [(b, True, "write") for b in ("this", "previous")],
+    ids=[
+        f"{b}-build-{at}"
+        for b in ("this", "previous")
+        for at in ("during-its-reads", "at-its-write")
+    ]
+    + [f"{b}-build-at-the-floor" for b in ("this", "previous")],
 )
 @pytest.mark.parametrize(
     ("tier", "commit"), [("go", C2), ("typescript", C3)], ids=["go-at-target", "ts-later"]
@@ -758,9 +767,8 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     id with it: a Go watermark a batch wrote vouches only for the modules it holds, so the
     next native pass runs every module, and the TypeScript batch's edges are those of `3`.
     On a row ahead of ClickHouse's clock the previous build's batch would take the version
-    the restamp writes, and the restamp's insert could land last in either ordering, so
-    the restamp leaves the stamp as it is, whichever build publishes, and the batch
-    publishes after it."""
+    the restamp writes, and the restamp's insert could land last, so the restamp leaves
+    the stamp as it is, whichever build publishes, and the batch publishes after it."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 

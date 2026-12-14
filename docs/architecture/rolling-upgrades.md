@@ -5691,18 +5691,21 @@ full stop covers it.
      before it moves the watermark, so a restamp between the two finds no batch waiting:
      the restamp writes only once no write that read the row can still land at the
      version past it, counted from before it reads the row: the deadline of the read that
-     took that version, every attempt of the insert after it, and the servers' clock
-     margin. Until then it leaves the stamp to a later pass, so an N-1 batch's move lands
-     past it too. N-1's native passes write their moves at the key's next version, as
-     before. So while N-1 applies the batches or runs the native passes, a batch can be
-     written over by a native pass's move: a batch at a later commit goes back to the
-     build's commit until the next move, and a Go batch at the target loses its batch id,
-     so the next N pass reads it as a native one and does not run every module. A rollback leaves the marks, which read stale as above
-     until an apply of the file. `tests/integration/test_code_scip_tier_watermark.py`
-     checks N's marks, the fence, the version an N batch takes past a pass's write and
-     the stamp a restamp leaves on a row ahead of ClickHouse's clock, and
-     `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version
-     gate does not check this rule.
+     took that version, every attempt of the insert after it (its describe and its send,
+     both again after a stale column cache, with their reconnects), and the servers'
+     clock margin, about 12 minutes with the default ClickHouse timeouts, and never while
+     a ClickHouse class has no deadline. Until then it leaves the stamp to a later pass,
+     so an N-1 batch's move lands past it too. N-1's native passes write their moves at
+     the key's next version, as before. So while N-1 applies the batches or runs the
+     native passes, a batch can be written over by a native pass's move: a batch at a
+     later commit goes back to the build's commit until the next move, and a Go batch at
+     the target loses its batch id, so the next N pass reads it as a native one and does
+     not run every module. A rollback leaves the marks, which read stale as above until
+     an apply of the file. `tests/integration/test_code_scip_tier_watermark.py` checks
+     N's marks, the fence, the version an N batch takes past a pass's write and the stamp
+     a restamp leaves on a row ahead of ClickHouse's clock, and
+     `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

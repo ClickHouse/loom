@@ -656,15 +656,27 @@ def target_stamp() -> datetime:
     return naive_utc_now_seconds() - CLOCK_MARGIN
 
 
+# not a setting: the reconnects between a statement's attempts, as the blob-age floor
+# (`Settings._check_blob_age_covers_a_write`) counts them
+_RECONNECTS_S = 60
+
+
 def _landed_by(version: int, read_at: datetime) -> bool:
     """Whether every write that took `version` from ClickHouse's clock or past a row
-    (`next_version`) has landed by `read_at`: the read that took it runs on to its deadline,
-    and the insert after it makes every attempt the client allows (`ch_replica_bound_retries`
-    more after the first), each after its pool wait and to its deadline, on a clock up to
-    the servers' margin behind (`past_time.CLOCK_MARGIN_S`)."""
-    attempts = 1 + settings.ch_replica_bound_retries
-    insert_s = settings.ch_timeout_write_s + settings.ch_pool_wait_ms / 1000
-    window_s = settings.ch_timeout_read_s + attempts * insert_s + CLOCK_MARGIN_S
+    (`next_version`) has landed by `read_at`. The read that took it runs on to its
+    deadline. The insert after it describes the table and sends the rows, each a ladder of
+    every attempt the client makes (`ch_replica_bound_retries` more after the first, each
+    after its pool wait and to its deadline), both again after a stale column cache, with
+    `_RECONNECTS_S` for the reconnects between attempts: the row insert the blob-age floor
+    counts. All of it on a clock up to the servers' margin behind
+    (`past_time.CLOCK_MARGIN_S`). A ClickHouse class with no deadline bounds no write, and
+    none has landed then."""
+    read_s, write_s = settings.ch_timeout_read_s, settings.ch_timeout_write_s
+    if read_s <= 0 or write_s <= 0:
+        return False
+    pool_s = settings.ch_pool_wait_ms / 1000
+    ladder_s = (1 + settings.ch_replica_bound_retries) * (read_s + pool_s + write_s + pool_s)
+    window_s = read_s + 2 * ladder_s + _RECONNECTS_S + CLOCK_MARGIN_S
     return version <= record_bound_ns(read_at - timedelta(seconds=window_s))
 
 
@@ -675,8 +687,8 @@ async def restamp_current(
     to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
     stamp and every such row was indexed at `target` (`indexed_commit`): it holds the
     content the build compiled. So a file the fast tier wrote from the target while the
-    last build ran reads current one pass later. A newer row of another commit, from a
-    fast tier on another host whose mirror is ahead of this one, keeps them all stale.
+    last build ran reads current from a later pass on. A newer row of another commit, from
+    a fast tier on another host whose mirror is ahead of this one, keeps them all stale.
     A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
     names the batch, which vouches only for the modules it holds), stays as it is, and so
     does one an uploaded batch waits to move (`pending_scip_producers`): it may have
