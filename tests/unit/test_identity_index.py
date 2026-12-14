@@ -362,73 +362,79 @@ async def test_an_owners_failed_account_write_revokes_its_admin_row(
     assert personal_jit["revoked"] == personal_jit["granted"] != []
 
 
+@pytest.mark.parametrize("read_fails", [False, True])
 async def test_an_owners_account_that_landed_keeps_its_admin_row(
-    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any], read_fails: bool
 ) -> None:
     """The account row landed and its owner grant failed: the next sign-in writes the grant,
-    so the admin row stays."""
+    so the admin row stays. A read that cannot tell leaves it too, and asks nobody to remove
+    it: the account is the owner's."""
+    from server.observability import audit
+
     _admits(monkeypatch, owner=True, held=False, granted=False)
     landed: dict[str, dict[str, Any]] = {}
+    emit = AsyncMock()
 
     async def provision(**kw: Any) -> None:
         landed[kw["namespace"]] = {"active": 1, "sso": 1, "contact_email": kw["contact_email"]}
         raise BackendUnavailableError("the owner grant")
 
     async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
+        if landed and read_fails:
+            raise BackendUnavailableError("the read")
         return landed.get(namespace)
 
     monkeypatch.setattr(self_signup, "provision_account", provision)
     monkeypatch.setattr(jit, "registry_row", registry_row)
+    monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(login.SignInUnavailable):
         await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
     assert personal_jit["granted"] != [] and personal_jit["revoked"] == []
+    emit.assert_not_awaited()
 
 
-async def test_a_failed_read_after_an_owners_failed_write_keeps_and_names_its_admin_row(
+async def test_an_owners_next_sign_in_takes_the_name_and_admin_row_a_failed_write_left(
     monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
 ) -> None:
-    """The account did not land, and the read after it failed too (ClickHouse down, the
-    admin rows in Postgres): the admin row stays, `auth.org_owner_ungrant_failed` names it,
-    and the sign-in fails with the write's error, not the read's."""
+    """The account did not land, and the read after it failed too: the admin row stays,
+    nobody is asked to remove it, and the sign-in fails with the write's error. The owner's
+    next sign-in makes the account under the same name, whose live admin row keeps no name
+    from an account that becomes the org's admin anyway, so the org holds one admin row."""
     from server.observability import audit
 
     _admits(monkeypatch, owner=True, held=False, granted=False)
-    written: list[str] = []
-    events: list[tuple[str, dict[str, Any]]] = []
+    lands = self_signup.provision_account
     write_failed = BackendUnavailableError("the account write")
+    emit = AsyncMock()
+    reads_fail = True
 
     async def provision(**kw: Any) -> None:
-        written.append(kw["namespace"])
         raise write_failed
 
     async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:
-        if written:
+        if personal_jit["granted"] and reads_fail:
             raise BackendUnavailableError("the read")
         return None
 
-    async def emit(event: str, **kw: Any) -> str:
-        events.append((event, kw))
-        return ""
+    async def is_admin(org: str, subject: str) -> bool:
+        return (org, subject) in personal_jit["granted"]
 
     monkeypatch.setattr(self_signup, "provision_account", provision)
     monkeypatch.setattr(jit, "registry_row", registry_row)
+    monkeypatch.setattr(org_admins, "is_admin", is_admin)
     monkeypatch.setattr(audit, "emit", emit)
     with pytest.raises(login.SignInUnavailable) as failed:
         await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
     assert failed.value.__cause__ is write_failed
-    [(org, name)] = personal_jit["granted"]
+    [kept] = personal_jit["granted"]
     assert personal_jit["revoked"] == []
-    assert events == [
-        (
-            "auth.org_owner_ungrant_failed",
-            {
-                "org": org,
-                "namespace": name,
-                "actor": name,
-                "subject": {"org": org, "namespace": name},
-            },
-        )
-    ]
+    emit.assert_not_awaited()
+
+    reads_fail = False
+    monkeypatch.setattr(self_signup, "provision_account", lands)
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
+    assert personal_jit["account"]["namespace"] == kept[1]
+    assert set(personal_jit["granted"]) == {kept} and personal_jit["revoked"] == []
 
 
 async def test_under_fixed_an_org_hosts_sign_in_makes_an_account_only_in_the_jit_org(

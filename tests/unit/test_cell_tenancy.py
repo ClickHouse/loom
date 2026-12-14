@@ -2566,7 +2566,7 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
     async def _none(*_a: Any, **_k: Any) -> Any:
         return []
 
-    async def _free(*_a: Any) -> tuple[Any, str]:
+    async def _free(*_a: Any, **_k: Any) -> tuple[Any, str]:
         return jit.Name.FREE, "alice"
 
     async def _provision(**kw: Any) -> None:

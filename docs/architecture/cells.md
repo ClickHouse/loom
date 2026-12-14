@@ -556,11 +556,12 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   case, as an invitation under the OIDC provider is. A release and a delete keep the
   account's row, so an owner row admits only the org's first account. The owner's admin row
   is written before the account and revoked only when the account did not land: one that
-  landed without its owner grant keeps it, and its next sign-in writes the grant. A read
-  that cannot tell keeps the row and writes `auth.org_owner_ungrant_failed` naming it, as a
-  revoke that fails does. A sign-in nothing admits removes its row, so a stale row misroutes
-  once. An org's own sign-in connection provisions anyone it admits, with no index
-  admission.
+  landed without its owner grant keeps it, and its next sign-in writes the grant. A read or
+  revoke that fails leaves the row, and the owner's next sign-in finds the account that
+  landed or takes the same name and row again: a live admin row keeps no name from an
+  account that becomes the org's admin anyway. A sign-in nothing admits removes its row, so
+  a stale row misroutes once. An org's own sign-in connection provisions anyone it admits,
+  with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
@@ -1841,11 +1842,12 @@ created before owner claims: a platform admin issues one with
   answers 503 saying the claim is spent. A reissued claim's redeem under the same name
   writes both, which an account written first would have refused as a taken name. No new
   account takes a name with a live admin row: sign-up refuses it, as it refuses a granted
-  one, and JIT sign-in passes to the next name. So a row left live by a revoke that failed
-  too makes nobody an org admin; the redeem writes `auth.org_owner_ungrant_failed` naming
-  it, for `org.update(remove_org_admin=<subject>)`. A router that cannot be reached spends
-  nothing. A directory restore that rewound a redeem is carried back from the cell's newer
-  row before anything is written for the org (above).
+  one, and JIT sign-in passes to the next name, but for a personal org's first account,
+  which becomes its admin anyway. So a row left live by a revoke that failed too makes
+  nobody else an org admin; the redeem writes `auth.org_owner_ungrant_failed` naming it, for
+  `org.update(remove_org_admin=<subject>)`. A router that cannot be reached spends nothing.
+  A directory restore that rewound a redeem is carried back from the cell's newer row before
+  anything is written for the org (above).
 - **The owner's identity** comes through the deployment's one sign-in method. Under
   `oauth_login_provider='oidc'` the redeem starts a platform IdP sign-in with the claim
   sealed in its round trip, and at the callback reads the accounts the email reaches, as of

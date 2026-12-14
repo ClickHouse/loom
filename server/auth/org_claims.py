@@ -574,7 +574,7 @@ async def _redeem(
     try:
         # The admin row first: a password account without it could not be made an admin
         # again, since a reissued claim's redeem refuses a taken name (an SSO account is
-        # bound instead, `_bind`). A failed account write revokes the row (`ungrant`).
+        # bound instead, `_bind`). A failed account write revokes the row (`_ungrant`).
         await org_admins.grant(org, namespace)
         await provision_account(
             org=org,
@@ -591,7 +591,7 @@ async def _redeem(
         # A grant refused its lease wrote nothing. Any other failure may follow a row that
         # landed, the grant's own included: a write can land and still raise.
         if not isinstance(e, org_admins.LeaseRefused):
-            await ungrant(org, namespace)
+            await _ungrant(org, namespace)
         return _page(
             "<h2>The claim is spent, but your account was not made</h2>"
             "<p>Ask a platform admin to reissue the org's claim.</p>",
@@ -655,30 +655,24 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")
 
 
-async def ungrant(org: str, subject: str) -> None:
-    """Revoke the admin row a failed redeem or owner sign-up granted. A revoke that fails
-    leaves the row live: no account can take its name (JIT walks past it, every other
-    account creator refuses it), and `auth.org_owner_ungrant_failed` names it for
-    `remove_org_admin`."""
-    try:
-        await org_admins.revoke(org, subject)
-    except Exception as e:  # noqa: BLE001 — best effort: the account write's failure answers
-        await left_live(org, subject, e)
-
-
-async def left_live(org: str, subject: str, cause: Exception) -> None:
-    """Log and audit the admin row of `subject` that a failed account write left live, so a
-    platform admin can remove it with `remove_org_admin`."""
+async def _ungrant(org: str, subject: str) -> None:
+    """Revoke the admin row a failed redeem granted. A revoke that fails leaves the row
+    live: no account can take its name but JIT's first account of a personal org, which
+    becomes the org's admin anyway (JIT walks past it otherwise, every other account creator
+    refuses it), and `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
     from server.observability import audit
 
-    log.error("owner of %r: the admin row of %r is left live: %s", org, subject, cause)
-    await audit.emit(
-        "auth.org_owner_ungrant_failed",
-        org=org,
-        namespace=subject,
-        actor=subject,
-        subject={"org": org, "namespace": subject},
-    )
+    try:
+        await org_admins.revoke(org, subject)
+    except Exception as e:  # noqa: BLE001 — best effort: the 503 page answers either way
+        log.error("org claim of %r: the admin row of %r is left live: %s", org, subject, e)
+        await audit.emit(
+            "auth.org_owner_ungrant_failed",
+            org=org,
+            namespace=subject,
+            actor=subject,
+            subject={"org": org, "namespace": subject},
+        )
 
 
 async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Response:

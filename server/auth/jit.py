@@ -258,7 +258,8 @@ async def _provision_jit(
         log.info("oidc jit: nothing admits a new account of %r in %s", ident, org)
         await identity_index.removed(ident, org)
         return None
-    found, name = await free_name(org, ident, base)
+    owner = admission == "owner"
+    found, name = await free_name(org, ident, base, admin=owner)
     if found is Name.THEIRS:
         return await _resolve_as_written(ident, connection_org, platform_org)
     if found is Name.NONE_FREE:
@@ -271,7 +272,6 @@ async def _provision_jit(
 
     write_deadline.start()  # before the check that admits the org
     await tenancy.ensure_held(org, None)
-    owner = admission == "owner"
     if owner:
         # The admin row first, as an owner claim's redeem writes it: an account without one
         # would never be made the org's admin again.
@@ -304,21 +304,19 @@ async def _provision_jit(
 
 
 async def _ungrant_unless_landed(org: str, name: str, ident: str) -> None:
-    """After an owner's account write failed: revoke the admin row it granted only when the
+    """After an owner's account write failed: revoke the admin row it granted when the
     account did not land. One that did (its owner grant failed, or its write raised after
     landing) keeps the row, and its next sign-in writes the grant
-    (`finish_unfinished_account`). A read that fails keeps the row too, logged and audited
-    as a revoke that fails is (`org_claims.ungrant`); no new account takes its name
-    (`free_name`)."""
-    from server.auth import org_claims
+    (`finish_unfinished_account`). A read or revoke that fails leaves the row, which the
+    owner's next sign-in takes again with the name (`free_name`), so nobody is asked to
+    remove it."""
+    from server.core import org_admins
 
     try:
-        row = await registry_row(org, name)
-    except Exception as e:  # noqa: BLE001 — best effort: the account write's failure answers
-        await org_claims.left_live(org, name, e)
-        return
-    if not is_their_account(row, ident):
-        await org_claims.ungrant(org, name)
+        if not is_their_account(await registry_row(org, name), ident):
+            await org_admins.revoke(org, name)
+    except Exception as e:  # noqa: BLE001 — best effort: the account write's error answers
+        log.warning("oidc jit: the admin row of %s in %s may be left live: %s", name, org, e)
 
 
 async def _admission(org: str, ident: str) -> str:
@@ -365,20 +363,27 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
 
 
 async def free_name(
-    org: str, ident: str, base: str, *, held: Callable[[str], Awaitable[bool]] | None = None
+    org: str,
+    ident: str,
+    base: str,
+    *,
+    held: Callable[[str], Awaitable[bool]] | None = None,
+    admin: bool = False,
 ) -> tuple[Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
     admin grant. Nor is a name holding a live org admin row taken: its account
-    would sign in as that org's admin. With `held`, a name with no registry row
-    that `held` answers True for is passed too."""
+    would sign in as that org's admin. With `admin` the new account becomes the
+    org's admin anyway (a personal org's owner), so such a row is no obstacle,
+    and a retry takes the name and row its failed write left. With `held`, a
+    name with no registry row that `held` answers True for is passed too."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
         row = await registry_row(org, ns)
         if row is None:
-            if not await admin_row_live(org, ns) and not (held and await held(ns)):
+            if (admin or not await admin_row_live(org, ns)) and not (held and await held(ns)):
                 return Name.FREE, ns
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
@@ -394,7 +399,7 @@ def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:
 async def admin_row_live(org: str, namespace: str) -> bool:
     """Whether a live org admin row names `namespace`, read as of every write
     that landed. A redeem whose account write failed can leave one with no
-    account (`org_claims.ungrant`)."""
+    account (`org_claims._ungrant`)."""
     from server.core import org_admins
     from server.core.ch import own_write_reads
 
