@@ -1361,6 +1361,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A repository's documents-off notice is answered either way; this picks whether
         # it says the caller may turn the documents on.
         ("server/knowledge/app/covering.py", "_repository_documents", never),
+        # (the namespaces of a repository's documents with no token: no grant is read, so
+        # no refusal is unverified; a token's check goes through `CachedGate`)
+        ("server/knowledge/app/marks_read.py", "_reach", never),
         # (the report queue's role, which decides whose reports are listed)
         ("server/knowledge/app/reports.py", "_administers", never),
         # A worker registration the op's gate admitted the caller to read: list and
