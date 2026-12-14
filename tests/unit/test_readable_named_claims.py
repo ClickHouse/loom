@@ -304,3 +304,20 @@ def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     assert not asyncio.run(_gate_reads(admin, "board"))
     with acting_as(admin):
         assert not asyncio.run(context.resolve_org_scope(ORG)).accessible
+
+
+def test_a_token_with_a_role_map_never_reads_an_org_whole() -> None:
+    """A token scoped to namespaces reads as a member does, whatever its flat roles and
+    claim: the org-wide rollup reads the namespaces its map lets it read, as the gate
+    reads its role on a namespace from its map, and its subject's grants add none."""
+    from server.auth import context
+
+    claims: dict[str, Any] = {"namespaces": ("*", "team"), "roles": (Role.ORG_ADMIN,)}
+    mapped = _token("alice", **claims, ns_roles=(("team", "viewer"),))
+    assert not context.reads_every_namespace(mapped, ORG)
+    assert not asyncio.run(_gate_reads(mapped, "docs"))
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+    # The same claims without the map read the org whole.
+    assert context.reads_every_namespace(_token("alice", **claims), ORG)

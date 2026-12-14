@@ -295,3 +295,61 @@ async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(mo
     monkeypatch.setattr(ctx, "current_auth", lambda: wildcard)
     await h.handle_audit_list(AuditListInput(org="dev"))
     assert "ns_list" not in ch.params and "{ns_list:Array(String)}" not in ch.sql
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_token_with_a_role_map_reads_only_its_map(monkeypatch) -> None:
+    """A token scoped to namespaces reads as a member does, whatever its flat roles and
+    claim: with no namespace named it reads the namespaces its map lets it read, and a
+    namespace the map does not name is the empty page. Fails when the org-wide branch
+    takes the token on its flat `org_admin` and `*` claim."""
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+    from server.insights.api.models_audit import AuditListInput
+    from server.insights.app import audit as h
+
+    class _Capture(_CH):
+        def __init__(self) -> None:
+            super().__init__()
+            self.params: dict = {}
+            self.sql = ""
+
+        async def query_all(self, sql, params=None, **k):
+            self.sql, self.params = sql, dict(params or {})
+            return []
+
+    async def _mine(org, subject=None):
+        return ["own-ns"]
+
+    async def _no_cap(*a, **k):
+        return None
+
+    async def _no_grant(org, namespace, subject):
+        return None
+
+    async def _hidden(org):
+        return []
+
+    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(authz, "claim_cap", _no_cap)
+    monkeypatch.setattr(authz, "grant_role_for", _no_grant)
+    mapped = AuthInfo(
+        subject="ops",
+        org="dev",
+        namespaces=("*", "own-ns"),
+        roles=(Role.ORG_ADMIN,),
+        is_service_account=False,
+        ns_roles=(("own-ns", "viewer"),),
+    )
+    monkeypatch.setattr(ctx, "current_auth", lambda: mapped)
+    ch = _Capture()
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    await h.handle_audit_list(AuditListInput(org="dev"))
+    assert "namespace IN {ns_list:Array(String)}" in ch.sql and ch.params["ns_list"] == ["own-ns"]
+    ch.sql = ""
+    await h.handle_audit_list(AuditListInput(org="dev", namespace="own-ns"))
+    assert ch.params.get("ns") == "own-ns"
+    ch.sql = ""
+    out = await h.handle_audit_list(AuditListInput(org="dev", namespace="other-ns"))
+    assert out.rows == [] and out.next_cursor is None and ch.sql == ""

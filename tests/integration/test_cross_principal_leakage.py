@@ -10420,3 +10420,151 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         assert canary not in r.text
         if r.status_code == 200:
             assert r.json()["steps"] == [] and r.json()["unattributed"] == []
+
+
+# ---- a token scoped to namespaces, on the listings that scope themselves ----
+
+
+def _mapped_token(
+    org: str,
+    subject: str,
+    ns_roles: dict[str, str],
+    *,
+    namespaces: list[str] | None = None,
+    roles: list[str] | None = None,
+) -> str:
+    """A service account's token that carries a role per namespace (`mint_test_token`
+    takes no map); its claim names the map's namespaces unless `namespaces` is given."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=subject,
+        org=org,
+        namespaces=namespaces or list(ns_roles),
+        roles=roles or [],
+        ns_roles=ns_roles,
+        ttl_seconds=600,
+    )
+
+
+def test_a_token_scoped_to_namespaces_reads_only_their_audit_rows(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`audit.list` answers a token scoped to namespace B with B's rows, named or not,
+    and answers a namespace the map does not name as it answers one that does not exist:
+    also when the token's subject holds a grant there, and when the token carries a flat
+    `org_admin` role and a `*` claim beside the map."""
+    org, nonce, tag = unique_org("leak-map-audit"), _canary(), uuid.uuid4().hex[:6]
+    ns_a, ns_b, bot = f"vault-{nonce}", f"plain-{tag}", f"bot-{tag}"
+    owner = mint_test_token(
+        org=org, namespaces=[ns_a, ns_b], roles=["admin", "writer"], subject=f"owner-{tag}"
+    )
+
+    def ok(op: str, payload: dict[str, Any]) -> None:
+        r = _past_own_pace(control_plane_url, owner, op, {"org": org, **payload})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+
+    # An audited pair in each namespace.
+    for ns, key in ((ns_a, f"key-{nonce}"), (ns_b, "key")):
+        row = {"namespace": ns, "agent": "a", "memory_key": key}
+        ok("memory.set", {**row, "value": "v", "memory_type": "semantic"})
+        ok("memory.delete", row)
+    ok("grants.create", {"namespace": ns_a, "subject": bot, "role": "viewer"})
+
+    def page(token: str, **named: str) -> httpx.Response:
+        return _past_own_pace(control_plane_url, token, "audit.list", {"org": org, **named})
+
+    def rows_of(token: str, namespace: str) -> list[dict[str, Any]]:
+        r = page(token, namespace=namespace)
+        assert r.status_code == 200, r.text[:300]
+        return [row for row in r.json()["rows"] if row["namespace"] == namespace]
+
+    # Positive controls: both namespaces hold rows, and the bot's grant on A is live, so
+    # a flat token of the bot reads A's rows through it.
+    def holds_rows(token: str, namespace: str, what: str) -> None:
+        wait_until(lambda: rows_of(token, namespace), interval=0.5, description=what)
+
+    for ns in (ns_a, ns_b):
+        holds_rows(owner, ns, f"the owner to read the rows of {ns}")
+    flat = mint_test_token(org=org, namespaces=[ns_b], roles=["viewer"], subject=bot)
+    holds_rows(flat, ns_a, "a flat token of the bot to read A through its grant")
+
+    def only_b(r: httpx.Response) -> None:
+        assert r.status_code == 200, r.text[:300]
+        assert nonce not in r.text, f"a token scoped to B reads A: {r.text[:300]}"
+        namespaces = {row["namespace"] for row in r.json()["rows"]}
+        assert namespaces == {ns_b}, namespaces
+
+    def empty(r: httpx.Response, unknown: httpx.Response) -> None:
+        assert r.status_code == unknown.status_code == 200, r.text[:300]
+        assert nonce not in r.text, f"a token scoped to B reads A: {r.text[:300]}"
+        assert r.json() == unknown.json()
+        assert r.json()["rows"] == [] and r.json()["next_cursor"] is None
+
+    mapped = _mapped_token(org, bot, {ns_b: "viewer"})
+    only_b(page(mapped, namespace=ns_b))
+    only_b(page(mapped))
+    empty(page(mapped, namespace=ns_a), page(mapped, namespace=f"none-{tag}"))
+
+    # A flat `org_admin` role and a `*` claim beside the map read no more than the map.
+    admin = _mapped_token(org, bot, {ns_b: "viewer"}, namespaces=["*", ns_b], roles=["org_admin"])
+    only_b(page(admin))
+    empty(page(admin, namespace=ns_a), page(admin, namespace=f"none-{tag}"))
+
+    # The same map on a token of another org reads nothing of this one.
+    foreign = _mapped_token(unique_org("leak-map-audit"), bot, {ns_b: "viewer"})
+    for named in ({}, {"namespace": ns_b}, {"namespace": ns_a}):
+        r = page(foreign, **named)
+        assert r.status_code == 403, r.text[:300]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
+        assert nonce not in r.text
+
+
+def test_a_token_scoped_to_namespaces_lists_only_their_erasures(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`erasure.list` answers a token scoped to namespace C with C's erasure, and a token
+    scoped to another namespace with none, as `erasure.status` answers each by id."""
+    org, nonce, tag = unique_org("leak-map-erasure"), _canary(), uuid.uuid4().hex[:6]
+    ns_c, ns_b, admin = f"empty-{tag}", f"other-{tag}", f"owner-{tag}"
+    owner = mint_test_token(org=org, namespaces=[ns_c], roles=["admin", "writer"], subject=admin)
+    # `erasure.request` asks for an admin grant on the namespace, not the flat role.
+    grant = {"namespace": ns_c, "subject": admin, "role": "admin", "granted_by": admin}
+    r = _post(control_plane_url, owner, "grants.create", {"org": org, **grant})
+    assert r.status_code == 200, r.text[:300]
+    scope = {"scope_type": "namespace", "scope_value": ns_c}
+    r = _post(
+        control_plane_url,
+        owner,
+        "erasure.request",
+        {"org": org, **scope, "requester": f"{nonce}@canary.invalid"},
+    )
+    assert r.status_code == 200, r.text[:300]
+    erasure_id = str(r.json()["erasure_id"])
+
+    def listed(token: str) -> httpx.Response:
+        r = _past_own_pace(control_plane_url, token, "erasure.list", {"org": org})
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    def status(token: str) -> httpx.Response:
+        r = _post(control_plane_url, token, "erasure.status", {"erasure_id": erasure_id})
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    # Positive control: a token scoped to C lists the erasure and reads it by id.
+    reads_c = _mapped_token(org, f"bot-c-{tag}", {ns_c: "viewer"})
+
+    def lists_it() -> bool:
+        r = listed(reads_c)
+        return nonce in r.text and erasure_id in {row["erasure_id"] for row in r.json()["rows"]}
+
+    wait_until(lists_it, interval=0.5, description="a token scoped to C to list C's erasure")
+    assert status(reads_c).json()["found"] is True
+
+    reads_b = _mapped_token(org, f"bot-b-{tag}", {ns_b: "viewer"})
+    r = listed(reads_b)
+    assert r.json()["rows"] == [] and r.json()["next_cursor"] is None, r.text[:300]
+    assert erasure_id not in r.text and nonce not in r.text
+    r = status(reads_b)
+    assert r.json()["found"] is False and nonce not in r.text, r.text[:300]

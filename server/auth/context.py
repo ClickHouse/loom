@@ -370,13 +370,17 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
 
     An org admin administers its own org; only a platform admin spans orgs. An org
     admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A platform admin reads the org whole whatever its
-    claim: its dashboard session lists only the person's own namespaces
-    (`login._identity_from_rows`)."""
+    no other namespace by name. A token scoped to namespaces reads as a member does,
+    whatever its flat roles and claim, as the gate reads its role on a namespace from
+    its map. A platform admin reads the org whole whatever its claim: its dashboard
+    session lists only the person's own namespaces (`login._identity_from_rows`)."""
     from server.operations.base import Role
 
     return auth.has_role(Role.PLATFORM_ADMIN) or (
-        auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org) and "*" in auth.namespaces
+        not auth.has_ns_roles()
+        and auth.has_role(Role.ORG_ADMIN)
+        and auth.org in ("*", org)
+        and "*" in auth.namespaces
     )
 
 

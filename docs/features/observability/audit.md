@@ -247,7 +247,9 @@ admin whose token claims `*` reads the org except the restricted namespaces and 
 it cannot read, and a platform admin reads the org except the restricted namespaces it
 cannot read, whatever its claim (a dashboard session names only the person's own
 namespaces). Any other caller, an org admin whose token lists namespaces included, reads
-the namespaces its token or grants reach.
+the namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one
+minted with `--namespace-role`) reads the namespaces its token names, with or without
+`namespace`, never the org as a whole, and its subject's grants add none.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

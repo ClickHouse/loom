@@ -593,6 +593,13 @@ namespace:
   without writer on the named namespace with 403 `FORBIDDEN` before the lookup, the same
   answer whether or not the key exists. By id, it takes the first path above.
 
+`audit.list` and `erasure.list` list rows of every namespace the caller reads, so the
+transport has no one namespace to check. Both declare `skip_namespace_authz=True` and
+`row_scoped=True`. The handler authorizes a namespace the call names and scopes the read
+that names none. A namespace-scoped token reads the namespaces its claim names that the
+gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace
+it cannot read answers as an empty one.
+
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers
 no namespace there.

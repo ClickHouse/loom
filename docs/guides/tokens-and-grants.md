@@ -199,9 +199,10 @@ covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
-no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …) and ops
-addressed by a row id: those pass on the token's best namespace role, inside the token's
-own org only. A scoped token's `namespaces` order is the search order across tiers.
+no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
+addressed by a row id, and the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
+token's own org only. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
