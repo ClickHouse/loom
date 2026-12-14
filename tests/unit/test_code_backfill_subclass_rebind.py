@@ -12,12 +12,14 @@ import pytest
 
 from server.cli import code_backfill
 from server.code.store.index import version_now
+from server.core.ch import sequential_reads_active
 
 # file -> (class, base) it declares; each class's super() call reaches `Func`, the root
 CLASSES = {
     "lookups.py": ("Transform", "Func"),
     "functions/math.py": ("Round", "Transform"),
     "functions/sub.py": ("Floor", "Round"),
+    "functions/stub.pyi": ("Trunc", "Floor"),  # a stub parses as Python; three levels down
     "unrelated.py": ("Other", "Base"),
     "outside.py": ("Ceil", "Transform"),  # indexed, and left out of this pass
 }
@@ -48,16 +50,18 @@ class _Store:
         )
 
     async def inherits_written_since(
-        self, org: str, ns: str, since: int, *, path_suffix: str
-    ) -> list[str]:
-        assert path_suffix == ".py"
-        return sorted(
-            {
-                r["from_symbol_id"]
-                for r in self.rows
-                if r["edge_kind"] == "inherits" and r["version"] >= since
-            }
-        )
+        self, org: str, ns: str, since: int, *, after: str = ""
+    ) -> list[tuple[str, str]]:
+        found = {
+            (r["from_symbol_id"], r["path"])
+            for r in self.rows
+            if r["edge_kind"] == "inherits" and r["version"] >= since
+        }
+        return sorted(c for c in found if c[0] > after)
+
+    async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
+        assert lang == "python"
+        return [*CLASSES, "expressions.py"]
 
     async def edges_for_symbols(
         self,
@@ -74,9 +78,9 @@ class _Store:
 
 
 def _ancestors(store: _Store, cls: str) -> list[str]:
-    """The bases a file's hierarchy read reaches from the store, three levels up."""
+    """A class's own base, then the three levels a file's hierarchy read climbs."""
     out = []
-    for _ in range(3):
+    for _ in range(4):
         bases = [
             r["to_symbol_id"]
             for r in store.rows
@@ -97,12 +101,12 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
     for path, (cls, base) in CLASSES.items():
         if cls != "Transform":
             store.write("inherits", cls, base, path)
-    resolved: list[str] = []
+    resolved: list[tuple[str, bool]] = []
 
     async def edge_batch(paths: list[str]) -> str:
         """An edges-only resolution of each file against the store as it stands."""
         for path in paths:
-            resolved.append(path)
+            resolved.append((path, sequential_reads_active()))
             if path in CLASSES:
                 cls, base = CLASSES[path]
                 store.write("inherits", cls, base, path)
@@ -117,6 +121,7 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
     paths = [
         "expressions.py",
         "functions/math.py",
+        "functions/stub.pyi",
         "functions/sub.py",
         "lookups.py",
         "unrelated.py",
@@ -126,7 +131,13 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
 
     assert store.has("calls", "Round.as_sqlite", "Func.get_source_expressions")
     assert store.has("calls", "Floor.as_sqlite", "Func.get_source_expressions")
-    # one more round over the pass's two files below Transform, and none after it
-    assert resolved == [*paths, "functions/math.py", "functions/sub.py"]
+    assert store.has("calls", "Trunc.as_sqlite", "Func.get_source_expressions")
+    # one more round over the pass's three files below Transform, and none after it
+    assert resolved == [
+        *((p, False) for p in paths),
+        ("functions/math.py", True),  # read sequentially, after other connections' writes
+        ("functions/stub.pyi", True),
+        ("functions/sub.py", True),
+    ]
     assert not store.has("calls", "Ceil.as_sqlite", "Func.get_source_expressions")
     assert second["files"] == len(paths)  # a file resolved again counts once in the pass

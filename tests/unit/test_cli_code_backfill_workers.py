@@ -202,6 +202,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.code.store.index import CodeRepo
     from server.core import ch as ch_mod
     from server.core import pg_profile, settings_overrides
+    from server.core.ch import sequential_reads_active
     from server.embedding import embedder
     from server.embedding.fake import FakeNGramEmbedder
     from server.insights.app import provider_command
@@ -296,7 +297,8 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
 
         async def edge_batch(self, paths: list[str]) -> str:
             live = await _resolve(self, paths[0]) if opts.get("live") else None
-            _note(log, role=role, event="edges", first=paths[0], live=live)
+            seq = sequential_reads_active()
+            _note(log, role=role, event="edges", first=paths[0], live=live, seq=seq)
             if paths[0] == opts.get("slow"):
                 await asyncio.sleep(1.0)
             self.edges["files"] += len(paths)
@@ -316,10 +318,15 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
 
     rewritten = ["Base"] if opts.get("rebind") else []
 
-    async def _rewritten(self: object, org: str, ns: str, since: int, **_k: Any) -> list[str]:
+    async def _rewritten(
+        self: object, org: str, ns: str, since: int, **_k: Any
+    ) -> list[tuple[str, str]]:
         # the classes whose bases the edge pass wrote; the round after it writes none
-        found, rewritten[:] = list(rewritten), []
+        found, rewritten[:] = [(cls, "f1.py") for cls in rewritten], []
         return found
+
+    async def _python(self: object, org: str, ns: str, lang: str) -> list[str]:
+        return [f"f{i}.py" for i in range(opts.get("files", 1000))]
 
     async def _subclasses(
         self: object, org: str, ns: str, ids: list[str], **_k: Any
@@ -363,6 +370,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.file_identities = _file_identities
     CodeRepo.inherits_written_since = _rewritten
     CodeRepo.edges_for_symbols = _subclasses
+    CodeRepo.live_paths_for_lang = _python
     provider_command.register_process = _enroll
     provider_command.load_active_configuration = _load
     provider_command.drain_task_sets = _true
@@ -723,6 +731,7 @@ def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers
     again = [e for e in edges if e["first"] == "f7.py"]
     assert len(again) == 1 and again[0]["role"] == "worker"
     assert edges[-1] == again[0]  # after every batch of the pass
+    assert again[0]["seq"] and not any(e["seq"] for e in edges[:-1])
 
 
 def test_a_worker_that_cannot_open_its_run_fails_the_command_with_its_reason(

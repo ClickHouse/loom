@@ -22,8 +22,8 @@ REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
 # not a setting: the ids one caller_counts statement binds; callers batch past it
 CALLER_COUNT_IDS_MAX = 800
 
-# not a setting: the classes one `inherits_written_since` read returns
-INHERITS_WRITTEN_MAX = 100_000
+# not a setting: the classes one `inherits_written_since` page returns
+INHERITS_WRITTEN_PAGE = 100_000
 
 # not a setting: the symbol ids one `edges_for_symbols` statement binds; callers batch past it
 EDGE_READ_IDS_MAX = 500
@@ -738,30 +738,34 @@ class EdgesMixin(CodeRepoBase):
         return rows
 
     async def inherits_written_since(
-        self, org: str, ns: str, since: int, *, path_suffix: str
-    ) -> list[str]:
-        """The classes in files ending in `path_suffix` whose parser-tier `inherits` rows,
-        written or tombstoned, carry a version of `since` (`version_now`) or later. The
-        backfill's edge pass reads which hierarchies it rewrote, after the pass and after
-        each round of files it resolves again, over the namespace's parser-tier edges."""
+        self, org: str, ns: str, since: int, *, after: str = ""
+    ) -> list[tuple[str, str]]:
+        """(class id, path) of the classes after `after`, in id order, whose parser-tier
+        `inherits` rows, written or tombstoned, carry a version of `since` (`version_now`)
+        or later: up to INHERITS_WRITTEN_PAGE of them, the caller pages on from the last.
+        The backfill's edge pass reads which hierarchies it rewrote, after the pass and
+        after each round of files it resolves again, over the namespace's parser-tier
+        edges."""
         rows = await self._ch.query_all(
             """
-            SELECT DISTINCT from_symbol_id
+            SELECT from_symbol_id, any(path) AS class_path
             FROM loom.code_edges
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND edge_kind = 'inherits' AND version >= {since:UInt64}
-              AND endsWith(path, {suffix:String})
+              AND from_symbol_id > {after:String}
+            GROUP BY from_symbol_id
+            ORDER BY from_symbol_id
             LIMIT {limit:UInt32}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "since": since,
-                "suffix": path_suffix,
-                "limit": INHERITS_WRITTEN_MAX,
+                "after": after,
+                "limit": INHERITS_WRITTEN_PAGE,
             },
         )
-        return [str(r["from_symbol_id"]) for r in rows]
+        return [(str(r["from_symbol_id"]), str(r["class_path"])) for r in rows]
 
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         """(from_path, include_target) pairs, live, both tiers."""

@@ -894,16 +894,10 @@ async def _second_edge_pass(
     counters = run.edges
     batches = _cursor_batches(paths, size=size)
     print(f"second edge pass: {len(paths)} files against the finished name table")
-    if workers is None:
-        for _b, chunk in batches:
-            if await run.edge_batch(chunk):
-                break
-    else:
-        for part in await workers.edge_batches(batches):
-            add_counters(counters, part)
-    if not write_failed(counters):
+    if not await _edge_round(run, workers, batches, counters):
         again = await _rebind_subclasses(run, workers, set(paths), since, size=size)
         counters["edges"] += again["edges"]
+        counters["errors"] += again["errors"]
         count_unwritten(counters, unwritten(again))
     why = write_failed(counters)
     ended = f"stopped: {why}" if why else "complete"
@@ -912,6 +906,10 @@ async def _second_edge_pass(
         f"errors={counters['errors']} in {time.monotonic() - started:.0f}s"
     )
     return counters
+
+
+# not a setting: rounds of the second resolution; one binds, another writer can add more
+_REBIND_ROUNDS = 3
 
 
 async def _rebind_subclasses(
@@ -923,27 +921,29 @@ async def _rebind_subclasses(
     size: int,
 ) -> dict[str, int]:
     """A second resolution, across `workers` as the pass ran, of the pass's Python files
-    (`covered`) below a class whose `inherits` rows were written from `since` on. A subclass
-    resolved
-    before its base's edge landed left the calls it makes through that base
-    (`super().m()`, an inherited `self.m()`) unbound. An `inherits` edge binds against the
-    finished name table alone, so after the pass the hierarchy is final and one round
-    binds them; the next finds nothing to redo. A file outside the pass stays as the
-    revision that indexed it left it. Counted apart from the pass, where each file counts
-    once."""
-    from server.code.domain.extract.treesitter import lang_for_path
+    (`covered`) below a class whose `inherits` rows were written from `since` on.
+
+    A subclass resolved before its base's edge landed left the calls it makes through that
+    base (`super().m()`, an inherited `self.m()`) unbound. An `inherits` edge binds against
+    the finished name table alone, so after the pass the hierarchy is final and one round
+    binds them; the next finds nothing to redo. Its reads are sequential: the pass's rows
+    came from other connections. A file outside the pass stays as the revision that
+    indexed it left it. Counted apart from the pass, where each file counts once."""
     from server.code.store.index import version_now
 
     counters = edge_counters()
-    python = {p for p in covered if lang_for_path(p) == "python"}
-    for _ in range(3 if python else 0):  # a store another writer keeps changing ends here
+    python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
+    if not python:
+        return counters
+    for _ in range(_REBIND_ROUNDS):
         stamp = version_now()
-        paths = [p for p in await _below_rewritten_classes(run, since) if p in python]
+        paths = [p for p in await _below_rewritten_classes(run, python, since) if p in python]
         if not paths:
             break
         since = stamp
         print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
-        if await _edge_round(run, workers, _cursor_batches(paths, size=size), counters):
+        batches = _cursor_batches(paths, size=size)
+        if await _edge_round(run, workers, batches, counters, sequential=True):
             break
     if counters["files"]:
         print(
@@ -958,35 +958,47 @@ async def _edge_round(
     workers: code_backfill_workers.Workers | None,
     batches: list[tuple[int, list[str]]],
     counters: dict[str, int],
+    *,
+    sequential: bool = False,
 ) -> str:
-    """Edges-only batches into `counters`: "" once written, else why the run stops."""
+    """Edges-only batches into `counters`, across `workers` when the run has them, their
+    reads sequential if asked: "" once written, else why the run stops."""
+    from server.core.ch import sequential_reads
+
     if workers is not None:
-        for part in await workers.edge_batches(batches):
+        for part in await workers.edge_batches(batches, sequential=sequential):
             add_counters(counters, part)
         return write_failed(counters)
     kept, run.edges = run.edges, counters
     try:
-        for _b, chunk in batches:
-            if await run.edge_batch(chunk):
-                break
+        with sequential_reads() if sequential else contextlib.nullcontext():
+            for _b, chunk in batches:
+                if await run.edge_batch(chunk):
+                    break
     finally:
         run.edges = kept
     return write_failed(counters)
 
 
-async def _below_rewritten_classes(run: _Run, since: int) -> list[str]:
-    """The files holding a class up to `_PY_BASES_DEPTH` levels below a Python class whose
-    `inherits` rows were written from `since` on: the levels a file's hierarchy read
-    climbs. Read right after other connections' inserts, so sequentially: a replica that
-    lags them would miss a class."""
+async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
+    """The files holding a class up to `_PY_BASES_DEPTH` levels below a class of a
+    `python` file whose `inherits` rows were written from `since` on: the levels a file's
+    hierarchy read climbs. Read sequentially, right after other connections' inserts: a
+    replica that lags them would miss a class."""
     from server.code.app.index.ingest_edges import _PY_BASES_DEPTH
     from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
+    from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
     from server.core.ch import sequential_reads
 
     repo, org, ns = run.repo, run.org, run.ns
     paths: set[str] = set()
     with sequential_reads():
-        ids = await repo.inherits_written_since(org, ns, since, path_suffix=".py")
+        ids, after = [], ""
+        while page := await repo.inherits_written_since(org, ns, since, after=after):
+            ids += [cls for cls, path in page if path in python]
+            if len(page) < INHERITS_WRITTEN_PAGE:
+                break
+            after = page[-1][0]
         seen = set(ids)
         for _ in range(_PY_BASES_DEPTH):
             below = []

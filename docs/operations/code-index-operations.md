@@ -413,17 +413,18 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   left the pass owed).
   A Python file's `super()` and inherited `self.m()` calls bind through its bases'
   `inherits` edges, which the pass itself rewrites. So once the pass ends, it resolves a
-  second time, across its workers, its Python files up to three levels below a class
-  whose bases it wrote. A subclass's calls then bind whatever order the pass ran its
-  files in.
+  second time, across its workers, the files it parsed as Python up to three levels below
+  a class whose bases it wrote. A subclass's calls then bind whatever order the pass ran
+  its files in.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
-  after an interrupted pass, still runs it. A file that fails in the pass is named on
-  stderr and counted in `errors`, and does not keep the pass owed, whatever made it fail
-  (its own content, or a read that timed out) and also when the errors make the command
-  exit 1. A full rerun runs the pass again, as `--edges-second-pass` does on any run; a
-  rerun with `--no-edges-second-pass` skips it. `--dialect-folder-pass` lets SQL files
-  of undecided dialect take the dialect their directory agrees on.
+  after an interrupted pass, still runs it. A file that fails in the pass, or in that
+  second resolution, is named on stderr and counted in `errors`, and does not keep the
+  pass owed, whatever made it fail (its own content, or a read that timed out) and also
+  when the errors make the command exit 1. A full rerun runs the pass again, as
+  `--edges-second-pass` does on any run; a rerun with `--no-edges-second-pass` skips it.
+  `--dialect-folder-pass` lets SQL files of undecided dialect take the dialect their
+  directory agrees on.
 - A failed insert of rows the index phase buffered, for example one that ran past
   `LOOM_CH_TIMEOUT_WRITE_S`, stops the run. The round of files that write belongs to
   finishes, no later round or batch starts (under `--workers`, the batches already
