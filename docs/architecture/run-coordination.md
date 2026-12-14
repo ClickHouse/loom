@@ -74,9 +74,11 @@ Three writers write the row, each a whole row with every column:
   run (`state_writer_ok`).
 - The close (`write_close_state`), called by `run.complete` and by the idle close of
   `server/tasks/app/run.py` (`_complete`): the closed status, no open turn and no wait.
-  A failed write is noted (`run_state: close_unwritten`) and the close stands: by then
-  the close has credited the run's usage, which a retry would count again, and every
-  reader takes the status from the run row.
+  The idle close leaves a row written inside the idle window it judged the run in: a
+  begin or a report that landed after the sweep read the run row keeps the run's state
+  open. A failed write is noted (`run_state: close_unwritten`) and the close stands: by
+  then the close has credited the run's usage, which a retry would count again, and
+  every reader takes the status from the run row.
 
 An MCP session's run and a curator's (`is_reserved_run_id` in
 `server/tasks/domain/session_runs.py`) get no row.
@@ -111,13 +113,13 @@ and inserts with an explicit version (`insert_state` in
 is ClickHouse's own clock). A begin that opens a new run row has no row to build on and
 reads none:
 
-| Writer                              | Version                                                |
-| ----------------------------------- | ------------------------------------------------------ |
-| `run.begin`                         | `max(clock_ns, stored.version + 1)`                    |
-| `run.complete`                      | `max(clock_ns, stored.version + 1)`                    |
-| the idle close                      | `stored.version + 1`, from the `run_state` row it read |
-| `run.progress`                      | `stored.version + 1 + gap`                             |
-| `run.progress` on a run with no row | `1`, over a seeded row at 0 with no signal             |
+| Writer                              | Version                                                 |
+| ----------------------------------- | ------------------------------------------------------- |
+| `run.begin`                         | `max(clock_ns, stored.version + 2 + MAX_SIGNAL_GAP)`    |
+| `run.complete`                      | `max(clock_ns, stored.version + 2 + MAX_SIGNAL_GAP)`    |
+| the idle close                      | `stored.version + 1`, from the `run_state` row it read  |
+| `run.progress`                      | `stored.version + 1 + gap`, the gap `<= MAX_SIGNAL_GAP` |
+| `run.progress` on a run with no row | `1`, over a seeded row at 0 with no signal              |
 
 A read that a write is based on must be sequentially consistent: a plain read after a
 write can land on a replica that has not fetched the newest part, and a version computed
@@ -137,10 +139,15 @@ statements slowed from p50 17 ms to 72 ms, and the server answered 503 `OVERLOAD
 connection pool ran out (`bench/run_coordination_seed.py --progress-rate`): that rate needs
 ClickHouse CPU beyond such a host, which a second server on it does not add.
 
-A report computed from a row older than a begin or a close has a version below it, so
-under `FINAL` the lifecycle row stands whatever the insert order: a late report cannot
-open a closed run again or close an open one. `max` keeps this true when a report landed
-a version above the clock of another replica.
+A begin or a client's close takes one version above the most a report computed from the
+row it read, or from an older one, can take (`lifecycle_version` in
+`server/tasks/domain/run_states.py`), so under `FINAL` the lifecycle row stands whatever
+the insert order: a late report cannot open a closed run again or close an open one. The
+clock alone would not give this: a re-begin carries the run's stored `signal_seq`, so
+the first report after a re-begin of a run idle for a week moves its version the week's
+gap, about 0.6 seconds of the nanosecond clock, past the begin's, and a close within that
+time would sit below the report. Lifecycle writes more than the cap apart, about 2.6
+seconds, take the clock.
 
 `turn_open` and `waiting` follow the client's `signal_seq`, not the arrival order. The
 client stamps each turn or wait change with a number that grows within the run
@@ -151,14 +158,13 @@ TTL: two reports computed from the same row then take different versions, and th
 signal wins under `FINAL`. The last tool of a turn and the turn's end race this way: the
 tool's report stamped 99 and the reply's stamped 100 leave the turn closed in either
 order, also when the session resumes after a night idle. Two reports whose signals are
-both 30 days or more past the stored one both take the cap and tie. The cap is about
-2.6 seconds of the nanosecond clock, the gaps of a run sum to about its length in
-milliseconds, and versions are nanoseconds, so its reports stay far below the clock a
-later begin or close takes. Two reports with the same signal, or none, tie as well: the
-one inserted last stands and the other's fields are lost. A client that stamps each
-turn or wait value with a new signal, as the Python SDK's run scope does, loses only a
-`doing` or `last_action` that way and sends it again with the next report; a turn or
-wait value sent without a signal applies in arrival order.
+both 30 days or more past the stored one both take the cap and tie. The cap also bounds
+how far a report reaches past the row it read, which a begin or a client's close stands
+above. Two reports with the same signal, or none, tie as well: the one inserted last
+stands and the other's fields are lost. A client that stamps each turn or wait value
+with a new signal, as the Python SDK's run scope does, loses only a `doing` or
+`last_action` that way and sends it again with the next report; a turn or wait value
+sent without a signal applies in arrival order.
 
 Before the run's first signal is stored there is no stored `signal_seq` to grow from, so
 the gap is 0: two reports computed from that row take one version, and the one inserted

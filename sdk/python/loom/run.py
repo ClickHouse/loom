@@ -311,7 +311,7 @@ class RunClient:
         `repo` (`host/owner/name`, a remote URL or `owner/name`), `branch`,
         `head_sha`, `base_commit` and `task_id` go to the run's live state;
         `presence` is the run's choice of whether people outside its namespace
-        may see that it runs (no answer shows a run outside its namespace yet);
+        may see that it runs (no answer shows a run outside its namespace);
         None sends no choice, so a re-begin keeps the stored one and a run no
         begin chose for stays `off`. Each is sent only when set."""
         payload: dict[str, Any] = {

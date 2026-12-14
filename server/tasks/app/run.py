@@ -538,7 +538,8 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
     started = to_naive_utc(existing["started_at"])
     last = await runs_store.last_request_at(ch, org, run_id, started)
     last = None if last is None else to_naive_utc(last)
-    if last is not None and last >= _now() - timedelta(seconds=idle_seconds):
+    idle_since = _now() - timedelta(seconds=idle_seconds)
+    if last is not None and last >= idle_since:
         return False
     await _complete(
         ch,
@@ -560,6 +561,7 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         # Under FINAL, whatever the insert order, a begin or complete that landed since
         # stands over the close, and the close over the brief fills since.
         version=version + _IDLE_CLOSE_VERSION_GAP,
+        idle_since=idle_since,
     )
     return True
 
@@ -869,10 +871,13 @@ async def _complete(
     drop_claim: bool = True,
     scope: ReadFilters | None = None,
     version: int | None = None,
+    idle_since: datetime | None = None,
 ) -> RunCompleteOutput:
     """Close the run from its stored row `existing`; the caller checked access.
     `scope` bounds what it counts as written (default: the request's read scope);
-    `version` replaces the server's as the closed row's version."""
+    `version` replaces the server's as the closed row's version; `idle_since`, the idle
+    close's, is the start of the idle window it judged the run in, and a live-state row
+    written since stays open (`write_close_state`)."""
     now = _now()
     started = existing.get("started_at")
     duration_ms = int(input.duration_ms or 0)
@@ -968,7 +973,7 @@ async def _complete(
 
     await asyncio.gather(
         runs_store.insert_runs(ch, [row]),
-        run_progress.write_close_state(ch, existing, input.status, idle=version is not None),
+        run_progress.write_close_state(ch, existing, input.status, idle_since=idle_since),
     )
     if drop_claim:  # run.begin already dropped its claim; this drops one a begin left behind
         await runs_store.delete_claim(ch, input.org, input.namespace, input.run_id)

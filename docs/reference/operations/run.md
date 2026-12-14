@@ -38,7 +38,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `head_sha` | `str` | `''` | The commit the run's checkout is at, hex; "" keeps the stored one. |
 | `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
 | `task_id` | `str` | `''` | The task the run works on, a Loom task id or the team's own; "" keeps the stored one. |
-| `presence` | `Literal['on', 'off'] \| None` | `None` | The run's choice of whether people outside its namespace may see that it runs, stored and answered in run.get's `state`; no answer shows a run outside its namespace. |
+| `presence` | `Literal['on', 'off'] \| None` | `None` | Whether people outside the run's namespace may see that it runs; null keeps the stored choice, and a run no begin chose for stores `off`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

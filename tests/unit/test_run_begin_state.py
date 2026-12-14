@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,6 +18,7 @@ from server.observability import degradations
 from server.tasks.api.models_run import RunBeginInput, RunCompleteInput
 from server.tasks.app import run as h
 from server.tasks.app import run_progress
+from server.tasks.domain.run_states import MAX_SIGNAL_GAP
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_run_ledger import _run_row
 
@@ -302,9 +303,27 @@ def test_a_clients_close_takes_the_clock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert row["closed_at"] is not None and row["version"] >= before
 
 
-def test_the_idle_close_takes_one_above_the_state_it_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Never the run row's version the sweep passes in: the state row's own, plus one."""
-    ch = _install(monkeypatch, _stored(status="active", version=10, turn_open=None))
+@pytest.mark.parametrize("close", [False, True])
+def test_a_begin_or_close_stands_over_any_report_of_the_row_it_read(
+    monkeypatch: pytest.MonkeyPatch, close: bool
+) -> None:
+    """A row at the clock (a begin a moment ago): a report built from it may move up to
+    the signal gap's cap past it, so the next begin or close takes more than the clock."""
+    stored = time.time_ns()
+    ch = _install(monkeypatch, _stored(status="active", version=stored))
+    if close:
+        asyncio.run(
+            h.handle_run_complete(
+                RunCompleteInput(org="o", namespace="n", run_id="r1", status="completed")
+            )
+        )
+    else:
+        _begin()
+    (row,) = ch.inserted("run_state")
+    assert row["version"] > stored + 1 + MAX_SIGNAL_GAP
+
+
+def _idle_close(ch: RecordingCH, idle_since: datetime) -> None:
     asyncio.run(
         h._complete(
             ch,
@@ -312,11 +331,33 @@ def test_the_idle_close_takes_one_above_the_state_it_read(monkeypatch: pytest.Mo
             _run_row(),
             scope=WHOLE_NAMESPACE,
             version=9_999_999,
+            idle_since=idle_since,
         )
     )
+
+
+def test_the_idle_close_takes_one_above_the_state_it_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never the run row's version the sweep passes in: the state row's own, plus one."""
+    ch = _install(
+        monkeypatch, _stored(status="active", version=10, turn_open=None, updated_at=START)
+    )
+    _idle_close(ch, START + timedelta(hours=1))
     (row,) = ch.inserted("run_state")
     assert (row["version"], row["status"]) == (11, "completed")
     assert row["turn_open"] is None, "a client that reports no turns has none to close"
+
+
+def test_the_idle_close_leaves_a_state_written_inside_its_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A begin that lands after the sweep judged the run idle since START writes the
+    state row at the clock: the close that read it writes nothing, and the run's state
+    stays open."""
+    begun = _stored(status="active", version=time.time_ns(), updated_at=START + timedelta(hours=4))
+    ch = _install(monkeypatch, begun)
+    _idle_close(ch, START)
+    assert ch.inserted("agent_runs"), "the run row's close stands"
+    assert ch.inserted("run_state") == []
 
 
 def test_a_failed_state_write_leaves_the_close_standing(monkeypatch: pytest.MonkeyPatch) -> None:

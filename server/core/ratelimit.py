@@ -76,9 +76,9 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     "knowledge.source.worker.stored": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
-    # A coding agent's client reports its run's live state on every few tool calls: its
-    # own bucket, so reports never spend the budget of the ops filed under default (the
-    # run's own begin and close among them), and a report storm stops at its own limit.
+    # A client's reports of its run's live state: their own bucket, so reports never
+    # spend the budget of the ops filed under default (the run's own begin and close
+    # among them), and a report storm stops at its own limit.
     "run.progress": "run.progress",
 }
 

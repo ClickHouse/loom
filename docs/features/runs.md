@@ -213,10 +213,10 @@ both under `state`, with the state computed from them ([states](#states)):
 | `waiting`                           | `run.progress`                                      | a prompt waiting on the person: `permission` or `asked_in_session`                                                                                                                                                                                                                                                         |
 | `doing`, `last_action`              | `run.progress`                                      | what the run is doing now, one sentence, and its last action in a few words                                                                                                                                                                                                                                                |
 
-`state` also carries `client` (the run's `environment`), `actor` (the principal of its
-first `run.begin`), when each wait started, when the run first reported and when it last
-did anything. `own` beside it is true when the run is the caller's own: its principal is
-one of the caller's spellings.
+`state` also carries `client` (the begin's `environment`, else its `consumer`), `actor`
+(the principal of its first `run.begin`), when each wait started, when the run first
+reported and when it last did anything. `own` beside it is true when the run is the
+caller's own: its principal is one of the caller's spellings.
 
 - **Omitted keeps.** A field a `run.progress` call leaves out (or sends as null) keeps its
   stored value, and `""` clears a text or a wait. A `run.begin` that sends a field empty

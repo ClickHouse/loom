@@ -5,9 +5,10 @@ change summary and requirements, and the decisions recorded under its id).
 `loom.run_state` holds one row per run begun with run.begin; every write reads the row it
 builds on under `own_write_reads()` and takes an explicit version
 (docs/architecture/run-coordination.md#the-version-rule): a begin and a client's close take
-the clock, a report and the idle close the version they read plus one (plus the signal gap
-for a report), so a late report never undoes a begin or a close. The run's status always
-comes from its `agent_runs` row, which a build that predates `run_state` still writes.
+the clock, or more when a report built from the row they read could stand above it, and a
+report and the idle close take the version they read plus one (plus the signal gap for a
+report), so a late report never undoes a begin or a close. The run's status always comes
+from its `agent_runs` row, which a build that predates `run_state` still writes.
 """
 
 from __future__ import annotations
@@ -55,6 +56,7 @@ from server.tasks.domain.run_states import (
     Waits,
     known_presence,
     known_waiting,
+    lifecycle_version,
     merge_progress,
     state_of,
     state_writer_ok,
@@ -237,12 +239,12 @@ async def task_inbox_of(org: str, task_id: str) -> str:
 async def write_begin_state(
     ch: Any, input: RunBeginInput, row: RunLedgerRow, existing: RunLedgerRow | None
 ) -> None:
-    """Write the live-state row of the run `row` opens, active again at `max(clock, stored
-    version + 1)`. A re-begin is a retry, so the stored reported fields carry; what the
-    begin names replaces them only when the caller may set the run's state, and another
-    writer's begin re-opens the run without touching its person's state or presence
-    choice. `existing` is the run row the begin read: without one there is no state row
-    to carry. An MCP session's run and a curator's get none."""
+    """Write the live-state row of the run `row` opens, active again at
+    `lifecycle_version`. A re-begin is a retry, so the stored reported fields carry; what
+    the begin names replaces them only when the caller may set the run's state, and
+    another writer's begin re-opens the run without touching its person's state or
+    presence choice. `existing` is the run row the begin read: without one there is no
+    state row to carry. An MCP session's run and a curator's get none."""
     run_id = str(row["run_id"])
     if is_reserved_run_id(run_id):
         return
@@ -297,7 +299,8 @@ async def write_begin_state(
 
 def _reopened(row: RunLedgerRow, prior: Mapping[str, Any]) -> dict[str, Any]:
     """The columns every begin sets over the stored row `prior`: the run row's identity,
-    active, and a version that takes the clock and stands above the stored one."""
+    active, and a version that takes the clock and stands above every report built from
+    `prior` (`lifecycle_version`)."""
     now = naive_utc_now_ms()
     last = to_naive_utc(prior.get("last_activity_at"))
     return {
@@ -307,15 +310,19 @@ def _reopened(row: RunLedgerRow, prior: Mapping[str, Any]) -> dict[str, Any]:
         "last_activity_at": max(last, now) if last else now,
         "started_at": row["started_at"],
         "updated_at": now,
-        "version": max(time.time_ns(), int(prior.get("version") or 0) + 1),
+        "version": lifecycle_version(int(prior.get("version") or 0), time.time_ns()),
     }
 
 
-async def write_close_state(ch: Any, existing: RunLedgerRow, status: str, *, idle: bool) -> None:
+async def write_close_state(
+    ch: Any, existing: RunLedgerRow, status: str, *, idle_since: datetime | None = None
+) -> None:
     """Close the run's live state with its run row (`_closed`). Nothing for a run with no
-    state row (begun by an older build). Best effort: by now the close has credited the
-    run's usage, and every reader takes the status from the run row, so a failed write is
-    noted and the close stands."""
+    state row (begun by an older build). The idle close passes `idle_since`, the start of
+    the idle window it judged the run in, and leaves a row written since alone: a begin
+    or report that landed after the sweep's judgement keeps the run's state open. Best
+    effort: by now the close has credited the run's usage, and every reader takes the
+    status from the run row, so a failed write is noted and the close stands."""
     run_id = str(existing["run_id"])
     if is_reserved_run_id(run_id):
         return
@@ -324,16 +331,23 @@ async def write_close_state(ch: Any, existing: RunLedgerRow, status: str, *, idl
             stored = await state_store.fetch_state(
                 ch, str(existing["org"]), str(existing["namespace"]), run_id
             )
-        if stored is not None:
-            await state_store.insert_state(ch, _closed(stored, status, idle=idle))
+        if stored is None or _written_since(stored, idle_since):
+            return
+        await state_store.insert_state(ch, _closed(stored, status, idle=idle_since is not None))
     except Exception as e:  # noqa: BLE001 — the run row's close stands; readers take its status
         degradations.partial("run_state", "close_unwritten", e)
 
 
+def _written_since(stored: RunStateRow, since: datetime | None) -> bool:
+    """Whether `stored` was written at `since` or later; never without a `since`."""
+    updated = to_naive_utc(stored.get("updated_at"))
+    return since is not None and updated is not None and updated >= since
+
+
 def _closed(stored: RunStateRow, status: str, *, idle: bool) -> dict[str, Any]:
     """`stored` closed with `status`: no open turn or wait. A client's close takes
-    `max(clock, stored version + 1)`; the idle close, which judges a row it read, takes
-    the stored version + 1, so a begin that landed since stands."""
+    `lifecycle_version`; the idle close, which judges a row it read, takes the stored
+    version + 1, so a begin that lands after its read stands."""
     now = naive_utc_now_ms()
     closed: dict[str, Any] = {
         **stored,
@@ -345,8 +359,8 @@ def _closed(stored: RunStateRow, status: str, *, idle: bool) -> dict[str, Any]:
     }
     if stored.get("turn_open") is not None:
         closed["turn_open"] = False
-    above = int(stored.get("version") or 0) + 1
-    closed["version"] = above if idle else max(time.time_ns(), above)
+    version = int(stored.get("version") or 0)
+    closed["version"] = version + 1 if idle else lifecycle_version(version, time.time_ns())
     return closed
 
 

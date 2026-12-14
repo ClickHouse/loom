@@ -14,6 +14,7 @@ from server.tasks.domain.run_states import (
     CheckSummary,
     StateFacts,
     Waits,
+    lifecycle_version,
     merge_progress,
     signal_gap,
     state_of,
@@ -302,6 +303,30 @@ def test_two_reports_after_a_night_idle_still_order_by_their_signals() -> None:
     tool, _ = merge_progress(stored, {"turn_open": True}, NOW, signal_seq=1_000 + two_days + 99)
     stop, _ = merge_progress(stored, {"turn_open": False}, NOW, signal_seq=1_000 + two_days + 100)
     assert stop["version"] > tool["version"]
+
+
+def test_a_close_stands_over_a_report_read_from_the_same_row_after_a_week_idle() -> None:
+    """A run re-begun after a week idle carries its week-old signal: a report built from
+    the begin's row moves the full week (about 0.6 s of the clock), and a close built
+    from the same row a moment later still takes the higher version."""
+    week = 7 * 86_400_000
+    begun = lifecycle_version(7, 10**18)
+    stored = {**STORED, "signal_seq": 1_000, "version": begun}
+    report, _ = merge_progress(stored, {"turn_open": True}, NOW, signal_seq=1_000 + week)
+    closed_at = begun + 1_000_000  # 1 ms after the begin, on the nanosecond clock
+    assert report["version"] > closed_at, "the clock alone would leave the close below"
+    assert lifecycle_version(begun, closed_at) > report["version"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "clock", "version"),
+    [
+        (7, 10**18, 10**18),  # the clock
+        (10**18, 10**18 + 5, 10**18 + 2 + MAX_SIGNAL_GAP),  # above any report of the row
+    ],
+)
+def test_lifecycle_version(stored: int, clock: int, version: int) -> None:
+    assert lifecycle_version(stored, clock) == version
 
 
 def test_two_reports_read_from_a_row_with_no_signal_tie() -> None:
