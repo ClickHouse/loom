@@ -14,8 +14,8 @@ Pure functions take their I/O as arguments (`get_json`, `post_json`, `home`,
 `code_hook_checks` are the exceptions: the first runs the `node` on Claude
 Code's PATH, and the installed Codex plugin's own launcher, the Node each
 client's hooks get; the second runs the code hook's own check of the current
-checkout (`bin/loom-code-check.mjs`) with the Node and the copy of the hook
-this machine has.
+checkout (`bin/loom-code-check.mjs`) with the Node and one copy of the hook,
+which its `checkout` line names (`code_hook_checks` says which).
 """
 
 from __future__ import annotations
@@ -1701,11 +1701,12 @@ def code_hook_checks(
 ) -> list[Check]:
     """One `client:code-hook:<client>` line for each client whose code hook `loom install`
     installed, or whose MCP entry it wrote without one; then what the code hook does in
-    the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and the copy
-    of the hook this machine has (an installed hook's, with the Node it runs or, for one
-    that runs in its client's process, the Node 18+ on PATH; else the Claude Code or the
-    Codex plugin's), its lines named `client:code-hook:<line>`. A client's files are found
-    as `loom install` finds them, through HOME and the client's own variables."""
+    the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and one copy
+    of the hook (the first installed hook's whose line does not fail, with the Node it runs
+    or, for one that runs in its client's process, the Node 18+ on PATH; else the Claude
+    Code or the Codex plugin's), its lines named `client:code-hook:<line>`. A client's
+    files are found as `loom install` finds them, through HOME and the client's own
+    variables."""
     try:
         shipped = bundle_version()
     except HookInstallError:
