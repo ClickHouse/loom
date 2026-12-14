@@ -1081,12 +1081,13 @@ export function DefinitionsPanel({
   );
 
   // Today is drawn only while a time is chosen, so pressing it removes the button that
-  // held the focus: the time field takes it.
+  // held the focus: the time field takes it. Not under the open drawer, whose History has
+  // its own Today: the drawer keeps the focus.
   const wasAt = useRef(at);
   useEffect(() => {
     const before = wasAt.current;
     wasAt.current = at;
-    if (before !== null && at === null && document.activeElement === document.body)
+    if (before !== null && at === null && !inspectedMemoryKey && document.activeElement === document.body)
       timeBox.current?.querySelector("input")?.focus();
   }, [at]);
 

@@ -1773,6 +1773,25 @@ describe("DefinitionsPanel at a record time", () => {
     expect(screen.queryByTestId("past-time-coverage")).toBeNull();
   });
 
+  // Fails if Today pressed in the open drawer's History, which shares the time, moves the
+  // focus to the tab's time field: that field is behind the modal drawer.
+  it("Today pressed in the open drawer leaves the focus to the drawer", async () => {
+    atTime();
+    useStore.setState({ inspectedMemoryKey: "definition/churn" });
+    await show(then([CHURN]));
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([ARR]));
+    // What the drawer's Today does: the address loses the time and each reader reads it again.
+    act(() => {
+      window.history.replaceState({}, "", "/admin/review_queue");
+      useStore.setState((s) => ({ pastTimeSeq: s.pastTimeSeq + 1 }));
+    });
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(sentTime(1)).toBeNull();
+    expect(readOnlyLine()).toBeNull();
+    expect(field()).not.toHaveFocus();
+    expect(document.body).toHaveFocus();
+  });
+
   // Fails if a caller with no read of the list is offered a time for it, or if the time
   // in the address turns the differing names read-only for them.
   it("a caller who cannot read the list gets no time control", async () => {
