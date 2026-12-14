@@ -2,7 +2,7 @@
 router migration 010): rows keyed by an HMAC of the email, written only by the org's own
 cell, raised and never lowered but by a reconcile pass, read by the first cell; personal
 orgs made once per email under the email lock; the org's deleted post and the reconcile
-deleting rows; and the key a drop may not remove while rows remain under it. Needs
+deleting rows; and a key rotation leaving no row under the old key. Needs
 LOOM_ROUTER_PG_DSN."""
 
 from __future__ import annotations
@@ -177,9 +177,7 @@ async def test_only_the_first_cell_looks_up_and_it_sees_active_orgs_best_first(
 
 async def test_a_personal_org_is_made_once_per_email(router_db: Any) -> None:
     async def ask() -> dict[str, Any]:
-        return await identity.personal_org(
-            FIRST, _presented(FIRST), "Bob@Acme.com", placement_refusal
-        )
+        return await identity.personal_org(FIRST, _presented(FIRST), "Bob@Acme.com")
 
     made = await asyncio.gather(*(ask() for _ in range(4)))
     assert len({m["org"] for m in made}) == 1
@@ -247,7 +245,7 @@ async def test_a_reconcile_keeps_a_row_a_live_add_wrote_within_the_grace(router_
 async def test_a_reconcile_keeps_a_personal_orgs_owner_until_its_first_account(
     router_db: Any,
 ) -> None:
-    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com", placement_refusal)
+    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com")
     org, p = made["org"], _presented(made["cell"])
     await router_db.execute(
         "UPDATE loom_router.identity_orgs SET seen_at = now() - interval '1 hour'"
@@ -255,6 +253,28 @@ async def test_a_reconcile_keeps_a_personal_orgs_owner_until_its_first_account(
     t0 = await identity.reconcile_begin(made["cell"], p, org)
     assert await identity.reconcile_finish(made["cell"], p, org, t0, keep_owner=True) == 0
     assert await identity.reconcile_finish(made["cell"], p, org, t0, keep_owner=False) == 1
+
+
+@pytest.mark.parametrize("why", ["unclaimed too long", "newer key"])
+async def test_a_reconcile_deletes_an_owner_row_no_account_ever_claimed(
+    router_db: Any, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com")
+    org, p = made["org"], _presented(made["cell"])
+    await router_db.execute(
+        "UPDATE loom_router.identity_orgs SET seen_at = now() - interval '1 hour'"
+    )
+    if why == "newer key":
+        keys = f'{{"1": "{KEY_1}", "2": "{KEY_2}"}}'
+        monkeypatch.setattr(settings, "router_identity_lookup_keys", keys)
+    else:
+        await router_db.execute(
+            "UPDATE loom_router.identity_orgs SET created_at = now() - make_interval(secs => $1)",
+            identity.UNCLAIMED_OWNER_S + 60,
+        )
+    t0 = await identity.reconcile_begin(made["cell"], p, org)
+    assert await identity.reconcile_finish(made["cell"], p, org, t0, keep_owner=True) == 1
+    assert await identity.rows_under(1) == 0  # nothing is left to block the key's removal
 
 
 async def test_an_orgs_deleted_post_deletes_its_rows(router_db: Any) -> None:
@@ -273,7 +293,7 @@ async def test_an_orgs_deleted_post_deletes_its_rows(router_db: Any) -> None:
         await identity.add(FIRST, p, [_entry("bob@acme.com", "acme")])
 
 
-async def test_a_rotation_reads_both_keys_and_a_drop_waits_for_the_old_rows(
+async def test_a_rotation_reads_both_keys_and_leaves_no_row_under_the_old_key(
     router_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _org("acme")

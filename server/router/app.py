@@ -1924,7 +1924,7 @@ async def _not_found(_request: Request) -> JSONResponse:
 def build_app(router: Router | None = None) -> Starlette:
     router = router or Router()
     org_routes = OrgRoutes(router, placement_refusal)
-    identity_routes = IdentityRoutes(router, placement_refusal)
+    identity_routes = IdentityRoutes(org_routes)
     orgs_at = "/cells/v1/cells/{cell}/orgs"
 
     @asynccontextmanager

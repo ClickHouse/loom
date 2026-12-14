@@ -420,7 +420,7 @@ python scripts/codegen/docs_reference.py
 | `loom router serve` | Serve the placement, lookup and operator APIs; route other requests to cells. | `--host`, `--port`, `--log-level` |
 | `loom router migrate` | Apply the directory's pending migrations. |  |
 | `loom router identity` | The email-to-org index's lookup keys. |  |
-| `loom router identity drop-key` | Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; refused while rows remain (run `loom identity reindex` on every… | `<key_id>` |
+| `loom router identity check-key` | Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows remain (run `loom identity reindex` on every cell… | `<key_id>` |
 | `loom cell` | Operate a deployment's cells through the router's directory. |  |
 | `loom cell scim-token` | Generate a cell's SCIM token offline. |  |
 | `loom cell scim-token new` | Print a random token for the named cell. | `--cell` |

@@ -1,4 +1,4 @@
-"""`loom router serve`, `loom router migrate` and `loom router identity drop-key`: the
+"""`loom router serve`, `loom router migrate` and `loom router identity check-key`: the
 router in front of a deployment's cells, its directory's schema and the email-to-org
 index's lookup keys (docs/architecture/cells.md, "The router").
 
@@ -120,19 +120,19 @@ def _cmd_migrate(_args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_drop_key(args: argparse.Namespace) -> int:
+def _cmd_check_key(args: argparse.Namespace) -> int:
     from server.router import directory, identity
 
     if refusal := _refusal():
-        print(f"loom router identity drop-key: {refusal}", file=sys.stderr)
+        print(f"loom router identity check-key: {refusal}", file=sys.stderr)
         return 2
     keys = identity.keyring()
     if args.key_id not in keys:
-        print(f"loom router identity drop-key: no key {args.key_id} is set", file=sys.stderr)
+        print(f"loom router identity check-key: no key {args.key_id} is set", file=sys.stderr)
         return 2
     if args.key_id == max(keys):
         print(
-            f"loom router identity drop-key: key {args.key_id} is the newest, which every "
+            f"loom router identity check-key: key {args.key_id} is the newest, which every "
             "row is written under: add a newer key first",
             file=sys.stderr,
         )
@@ -147,11 +147,11 @@ def _cmd_drop_key(args: argparse.Namespace) -> int:
     try:
         held = asyncio.run(_count())
     except directory.DirectoryUnavailable as e:
-        print(f"loom router identity drop-key: {e.reason}", file=sys.stderr)
+        print(f"loom router identity check-key: {e.reason}", file=sys.stderr)
         return 2
     if held:
         print(
-            f"loom router identity drop-key: {held} rows are held under key {args.key_id}: "
+            f"loom router identity check-key: {held} rows are held under key {args.key_id}: "
             "run `loom identity reindex` on every cell, then try again",
             file=sys.stderr,
         )
@@ -178,11 +178,11 @@ def _add_router_parser(sub: Any) -> None:
     migrate.set_defaults(func=_cmd_migrate)
     identity = rsub.add_parser("identity", help="The email-to-org index's lookup keys.")
     isub = identity.add_subparsers(dest="router_identity_cmd", required=True)
-    drop = isub.add_parser(
-        "drop-key",
+    check = isub.add_parser(
+        "check-key",
         help="Check that no row of the email-to-org index is held under a lookup key, so "
-        "it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; refused while rows "
+        "it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows "
         "remain (run `loom identity reindex` on every cell first) and for the newest key.",
     )
-    drop.add_argument("key_id", type=int, help="the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS")
-    drop.set_defaults(func=_cmd_drop_key)
+    check.add_argument("key_id", type=int, help="the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS")
+    check.set_defaults(func=_cmd_check_key)

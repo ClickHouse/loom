@@ -4,16 +4,23 @@ provisions only in the org it names, and only on an admission."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
+import math
+from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from server.auth import identity_index, jit, login, oidc, self_signup, tenancy
-from server.core import org_admins, org_names
+from server.core import org_admins, org_names, org_registry, shielded
 from server.core.errors import BackendUnavailableError
+from server.identity.workers import identity_index_reconcile
 from server.observability import metrics
 from server.settings import settings
+from server.workers import pass_context
 from tests.unit.claims_fake import memory_claims
 
 
@@ -49,13 +56,53 @@ async def test_off_a_cell_with_a_router_nothing_is_posted(monkeypatch: pytest.Mo
         pass
 
 
-async def test_an_account_add_posts_its_row(router: list[tuple[str, dict[str, Any]]]) -> None:
-    await identity_index.account_added("a@x.com", "acme", role="owner", verified=True)
+async def test_an_account_add_posts_its_row_as_the_router_keys_the_address(
+    router: list[tuple[str, dict[str, Any]]],
+) -> None:
+    await identity_index.account_added(" \uff21@x.com", "acme", role="owner", verified=True)
+    await shielded.drain()
     assert router == [
         ("add", {"rows": [{"email": "a@x.com", "org": "acme", "role": "owner", "verified": True}]})
     ]
     await identity_index.account_added("", "acme", role="member", verified=False)
+    await shielded.drain()
     assert len(router) == 1  # an agent's row names no email
+
+
+async def test_under_fixed_no_write_waits_for_the_router(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
+) -> None:
+    answer = asyncio.Event()
+
+    async def slow(*_a: Any, **kw: Any) -> dict[str, Any]:
+        await answer.wait()
+        router.append(("add", kw["json"]))
+        return {}
+
+    monkeypatch.setattr(tenancy, "ask_router", slow)
+    async with identity_index.bounded():  # adds no bound under `fixed`
+        await identity_index.account_added("a@x.com", "acme", role="member", verified=True)
+    assert router == []  # the write goes on while the post waits
+    answer.set()
+    assert await shielded.drain() == []
+    assert [path for path, _ in router] == ["add"]
+
+
+async def test_the_index_asks_the_router_quietly(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    import httpx
+
+    monkeypatch.setattr(tenancy.cell_router, "unset", lambda: [])
+    monkeypatch.setattr(tenancy.cell_router, "router_url", lambda: "http://router.test")
+    transport = httpx.MockTransport(lambda _: httpx.Response(503))
+    async with httpx.AsyncClient(transport=transport) as refusing:
+        with pytest.raises(BackendUnavailableError):
+            await tenancy.ask_router("acme", "index add", "POST", "/x", client=refusing, quiet=True)
+        assert caplog.records == []  # the index logs its own failures, once a minute
+        with pytest.raises(BackendUnavailableError):
+            await tenancy.ask_router("acme", "placement", "POST", "/x", client=refusing)
+        assert "router answered 503" in caplog.text
 
 
 @pytest.mark.usefixtures("router")
@@ -68,6 +115,7 @@ async def test_under_fixed_a_failed_post_is_counted_and_left_to_the_reconcile(
     await identity_index.account_added("a@x.com", "acme", role="member", verified=True)
     await identity_index.invited("a@x.com", "acme")
     await identity_index.removed("a@x.com", "acme")
+    assert await shielded.drain() == []
     assert skipped == [1, 1, 1]
 
 
@@ -94,17 +142,20 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
 
     monkeypatch.setattr(identity_index, "named", still)
     await identity_index.account_gone("a@x.com", "acme")
+    await shielded.drain()
     assert router == []
     named["still"] = False
     await identity_index.account_gone("a@x.com", "acme")
+    await shielded.drain()
     assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
 
 
 async def test_an_unlink_lowers_the_row_while_an_account_names_the_email(
     monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
 ) -> None:
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")  # posts in order
     monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=True))
-    await identity_index.unlinked("a@x.com", "acme")
+    await identity_index.unlinked("A@x.com", "acme")
     row = {"email": "a@x.com", "org": "acme", "role": "member", "verified": False}
     assert router == [("remove", {"email": "a@x.com", "org": "acme"}), ("add", {"rows": [row]})]
 
@@ -227,6 +278,23 @@ async def test_an_owners_failed_account_write_revokes_its_admin_row(
     assert personal_jit["revoked"] == personal_jit["granted"] != []
 
 
+async def test_under_fixed_an_org_hosts_sign_in_makes_an_account_only_in_the_jit_org(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "fixed")
+    monkeypatch.setattr(settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
+    monkeypatch.setattr(settings, "oidc_jit_org", "pub")
+    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(side_effect=AssertionError))
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="acme") is None
+    assert personal_jit["account"] == {}  # nothing written in pub for acme's host
+    await jit.finish_unfinished_account("bob@acme.com", platform_org="acme")
+    jit.accounts_naming.assert_not_awaited()  # type: ignore[attr-defined]
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="pub") is not None
+    assert personal_jit["account"]["org"] == "pub"
+    assert personal_jit["resolved_in"] == "pub"
+
+
 async def test_under_personal_nothing_is_placed_in_the_jit_org(
     monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
 ) -> None:
@@ -236,3 +304,86 @@ async def test_under_personal_nothing_is_placed_in_the_jit_org(
     assert personal_jit["account"] == {}
     await jit.finish_unfinished_account("bob@acme.com")  # reads nothing either
     jit.accounts_naming.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+# ── the reconcile ─────────────────────────────────────────────────────────
+def test_a_reconcile_page_goes_in_posts_the_router_takes() -> None:
+    from server.identity.app import identity_reindex
+    from server.router.limits import MAX_BODY_BYTES
+
+    email = "firstname.lastname@research.example-university.ac.uk"
+    page = [
+        {"email": email, "org": "example-university-research", "role": "member", "verified": True}
+    ] * identity_reindex.PAGE
+    posts = list(identity_reindex._posts(page))
+    assert len(posts) > 1 and sum(map(len, posts)) == len(page)
+    for post in posts:
+        body = json.dumps({"rows": post, "t0": "2026-01-01T00:00:00+00:00"}, separators=(",", ":"))
+        assert len(body.encode()) < MAX_BODY_BYTES
+
+
+@pytest.fixture
+def cell_orgs(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A cell holding orgs a to e, each reconciled unless `failing` names it."""
+    from server.identity.app import identity_reindex
+
+    held: dict[str, Any] = {"failing": set(), "done": []}
+
+    async def orgs(after: str = "") -> AsyncIterator[str]:
+        for org in "abcde":
+            if org > after:
+                yield org
+
+    async def reconcile(org: str, client: Any = None) -> int:
+        if org in held["failing"]:
+            raise RuntimeError(f"{org} failed")  # not a LoomServerError: still caught
+        held["done"].append(org)
+        return 0
+
+    monkeypatch.setattr(identity_reindex, "cell_orgs", orgs)
+    monkeypatch.setattr(identity_reindex, "reconcile_org", reconcile)
+    monkeypatch.setattr(tenancy, "router_client", lambda: contextlib.nullcontext())
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(org_registry, "gate_shut", lambda: False)
+    return held
+
+
+async def _round(cursor: str, until: float = math.inf) -> tuple[pass_context.PassContext, Any]:
+    ctx = pass_context.begin(identity_index_reconcile.WORKER, resume_cursor=cursor)
+    return ctx, await identity_index_reconcile._round([], until)
+
+
+async def test_a_reconcile_round_goes_on_where_the_last_pass_stopped(
+    cell_orgs: dict[str, Any],
+) -> None:
+    cell_orgs["failing"] = {"c", "d", "e"}
+    ctx, counts = await _round("")
+    assert counts == (2, 3) and cell_orgs["done"] == ["a", "b"]
+    # Three failing in a row (the router away) end the pass, which retries from the first.
+    assert json.loads(ctx.cursor) == {"after": "b"} and not ctx.skip_partial_retry
+    cell_orgs["failing"] = set()
+    ctx, counts = await _round(ctx.cursor)
+    assert counts == (3, 0) and cell_orgs["done"] == ["a", "b", "c", "d", "e"]
+    assert json.loads(ctx.cursor) == {"after": ""}  # the round is done: the next starts over
+
+
+async def test_a_reconcile_pass_stops_at_its_budget_and_skips_a_lone_failure(
+    cell_orgs: dict[str, Any],
+) -> None:
+    ctx, counts = await _round(json.dumps({"after": "b"}), until=0.0)
+    assert counts == (0, 0) and ctx.behind and ctx.cursor == ""  # the cursor holds
+    cell_orgs["failing"] = {"b"}
+    ctx, counts = await _round("")
+    assert counts == (4, 1) and cell_orgs["done"] == ["a", "c", "d", "e"]
+    # The failed org waits for the next round, which comes a day on, not sooner.
+    assert json.loads(ctx.cursor) == {"after": ""} and ctx.skip_partial_retry
+
+
+def test_a_register_posts_the_email_of_the_account_it_puts_back() -> None:
+    from server.identity.app.namespace import _activated_email
+
+    gone = {"active": 0, "contact_email": "a@x.com"}
+    assert _activated_email(gone, {"active": True}) == "a@x.com"
+    assert _activated_email(gone, {"active": False}) == ""
+    assert _activated_email({**gone, "active": 1}, {"active": True}) == ""
+    assert _activated_email(None, {"active": True}) == ""

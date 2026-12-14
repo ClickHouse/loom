@@ -40,6 +40,7 @@ set, it decides:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import logging
 import math
@@ -72,6 +73,8 @@ from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
+    import httpx
+
     from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
@@ -478,14 +481,31 @@ async def _read_placement(org: str) -> str | None:
     return found
 
 
+def router_client() -> httpx.AsyncClient:
+    """A client for many router calls in a row (`ask_router`'s `client`), which keeps its
+    connection between them; the caller closes it."""
+    import httpx
+
+    return httpx.AsyncClient(timeout=float(settings.cell_router_timeout_s))
+
+
 async def ask_router(
-    org: str, what: str, method: str, path: str, **httpx_kwargs: Any
+    org: str,
+    what: str,
+    method: str,
+    path: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    quiet: bool = False,
+    **httpx_kwargs: Any,
 ) -> dict[str, Any]:
-    """The router's JSON object for one call about `org` with this cell's credential.
-    Raise the caller's error for a refusal no resend changes (`_raise_router_refusal`),
-    and `BackendUnavailableError` (503) when the router is unset, does not answer, refuses
-    otherwise (carrying its Retry-After; a router of an earlier build answers an org route
-    404 with no code) or answers no JSON object."""
+    """The router's JSON object for one call about `org` with this cell's credential,
+    through `client` (`router_client`) or a client of its own. Raise the caller's error for
+    a refusal no resend changes (`_raise_router_refusal`), and `BackendUnavailableError`
+    (503) when the router is unset, does not answer, refuses otherwise (carrying its
+    Retry-After; a router of an earlier build answers an org route 404 with no code) or
+    answers no JSON object. `quiet`: log none of these, for a caller that logs its own
+    failures."""
     if missing := cell_router.unset():
         raise BackendUnavailableError(
             f"this cell has no router for the {what} of org {org!r} ({', '.join(missing)} unset)",
@@ -493,10 +513,14 @@ async def ask_router(
         )
     import httpx
 
+    def warn(message: str, *args: object) -> None:
+        if not quiet:
+            log.warning(message, *args)
+
     limit = float(settings.cell_router_timeout_s)
     try:
         # The whole call, not each read: a router trickling its answer is cut off too.
-        async with asyncio.timeout(limit), httpx.AsyncClient(timeout=limit) as c:
+        async with asyncio.timeout(limit), _client(client, limit) as c:
             r = await c.request(
                 method,
                 f"{cell_router.router_url()}{path}",
@@ -504,7 +528,7 @@ async def ask_router(
                 **httpx_kwargs,
             )
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError) as e:
-        log.warning("%s of %s: router unreachable: %s", what, log_value(org), log_value(e))
+        warn("%s of %s: router unreachable: %s", what, log_value(org), log_value(e))
         raise BackendUnavailableError(
             f"the router did not answer the {what} of org {org!r}", operation="placement"
         ) from e
@@ -515,19 +539,30 @@ async def ask_router(
     if r.status_code != 200 and isinstance(answer, dict):
         _raise_router_refusal(org, r.status_code, answer, r.headers.get("retry-after"))
     if r.status_code != 200:
-        log.warning("%s of %s: router answered %s", what, log_value(org), r.status_code)
+        warn("%s of %s: router answered %s", what, log_value(org), r.status_code)
         raise BackendUnavailableError(
             f"the router refused the {what} of org {org!r} ({r.status_code})",
             operation="placement",
             retry_after_s=_retry_after(r.headers.get("retry-after")),
         )
     if not isinstance(answer, dict):
-        log.warning("%s of %s: router answered no JSON object", what, log_value(org))
+        warn("%s of %s: router answered no JSON object", what, log_value(org))
         raise BackendUnavailableError(
             f"the router's {what} answer for org {org!r} is not a JSON object",
             operation="placement",
         )
     return answer
+
+
+def _client(
+    client: httpx.AsyncClient | None, limit: float
+) -> contextlib.AbstractAsyncContextManager[httpx.AsyncClient]:
+    """`client` as a context that leaves it open, else a new client closed after."""
+    import httpx
+
+    return (
+        contextlib.nullcontext(client) if client is not None else httpx.AsyncClient(timeout=limit)
+    )
 
 
 def _raise_router_refusal(

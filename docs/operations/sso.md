@@ -194,8 +194,9 @@ and `LOOM_OIDC_JIT_ORG` are not read. Setting the mode back to `fixed` and resta
 new personal orgs at once; the orgs already made keep serving.
 
 To rotate the index's key, add a key with a higher id, restart the router, run
-`loom identity reindex` on every cell, then run `loom router identity drop-key <old id>`
-and remove the old key from the setting.
+`loom identity reindex` on every cell, then check with
+`loom router identity check-key <old id>` that no row is left under the old key, and
+remove it from the setting.
 
 ### Platform admins
 

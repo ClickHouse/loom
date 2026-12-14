@@ -3,7 +3,8 @@ in `oidc_jit_org` gets a personal namespace, and an existing one is never
 rebuilt (that would hand back its data and an admin grant). An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
-connection.
+connection. A sign-in on an org host names its org (`platform_org`): under
+`oidc_jit_org_mode=fixed` JIT provisions there only when that org is oidc_jit_org.
 
 Under `oidc_jit_org_mode=personal` the deployment's IdP provisions only in the org a
 sign-in names (`platform_org`), never in oidc_jit_org, and only on an admission: the
@@ -139,7 +140,8 @@ async def jit_provision_for_email(
     when the deployment's IdP would provision in an org with a serving connection,
     when an account of the person's there is revoked outright, when their
     active account there does not resolve (the cross-org guard), or when no
-    free name is found. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
+    free name is found, or when an org host's sign-in names an org (`platform_org`) other
+    than oidc_jit_org. Under `oidc_jit_org_mode=personal`: in `platform_org` alone, and
     only on an admission (the module docstring).
     """
     from server.auth import identity_index, org_connections
@@ -164,6 +166,8 @@ async def jit_provision_for_email(
     else:
         if not _settings.oidc_jit_provision:
             return None
+        if platform_org and platform_org != _settings.oidc_jit_org:
+            return None  # an org host signs in to its own org, which JIT does not fill
         allowed = _settings.oidc_jit_email_domains_set
         if allowed and ident.rsplit("@", 1)[1] not in allowed:
             return None
@@ -200,9 +204,9 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
     """Before an OIDC sign-in resolves `email`: write the owner grant of its
     JIT account if that account's provisioning failed before the grant. `org`: the org
     of the sign-in's own connection; '' for the deployment's IdP, a no-op when its JIT is
-    off or its org has a serving connection. Under `oidc_jit_org_mode=personal` the org the
-    sign-in names (`platform_org`), and a no-op with none. Raises `SignInUnavailable` when
-    it cannot read."""
+    off, its org has a serving connection or an org host's sign-in names another org
+    (`platform_org`). Under `oidc_jit_org_mode=personal` the org the sign-in names, and a
+    no-op with none. Raises `SignInUnavailable` when it cannot read."""
     from server.auth import identity_index, org_connections
     from server.settings import settings as _settings
 
@@ -213,6 +217,8 @@ async def finish_unfinished_account(email: str, *, org: str = "", platform_org: 
         org = platform_org
     elif not org:
         org = _settings.oidc_jit_org
+        if platform_org and platform_org != org:
+            return  # an org host's sign-in: JIT accounts are in oidc_jit_org alone
         if not _settings.oidc_jit_provision or org in await org_connections.closed_orgs():
             return
     try:
@@ -238,10 +244,10 @@ async def _provision_jit(
         return await _resolve_as_written(ident, connection_org, platform_org)  # their account
     if await refuses_new_account(org, ident, accounts):
         return None
-    admission = await _admission(org, ident) if platform_org else "member"
-    if not admission:
-        from server.auth import identity_index
+    from server.auth import identity_index
 
+    admission = await _admission(org, ident) if identity_index.personal() else "member"
+    if not admission:
         log.info("oidc jit: nothing admits a new account of %r in %s", ident, org)
         await identity_index.removed(ident, org)
         return None

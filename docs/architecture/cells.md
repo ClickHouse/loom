@@ -518,8 +518,9 @@ host alone, and the org host's cookies are host-only, so:
    at its `/me`, a device approved, a client's code under its issuer. A ticket from a log or
    a forwarded link finishes nothing without the cookie the starting browser holds.
 
-An org host signs in only to its own org: an account that resolves in another org is
-refused there. A legacy org, or a deployment with no suffix, signs in on its cell's host.
+An org host signs in only to its own org, under either mode: its sign-in reads the accounts
+of that org alone, and under `fixed` makes a new account there only when it is
+`oidc_jit_org`. A legacy org, or a deployment with no suffix, signs in on its cell's host.
 
 Where a first sign-in lands is `LOOM_OIDC_JIT_ORG_MODE`. Under `fixed`, the default, it is
 `oidc_jit_org`, as on a single deployment, and nothing below reads for sign-in. Under
@@ -543,7 +544,9 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   the person an org of their own. The chooser's list stays on the server under a ticket; the
   browser holds only its binding (path `/oauth/choose`, `SameSite=Strict`). A device or a
   client's sign-in is bound to the shared host's issuer, so one for an org of another cell
-  answers a page naming that org's address, and the client is refused.
+  answers a page naming that org's address, and the client is refused. Only the first cell
+  reads the index: a sign-in that names no org on a later cell's own host resolves the
+  accounts of that cell's orgs, as under `fixed`, and makes no account.
 - **Admission.** A member or invited row only routes. The org host makes an account only
   for the owner of a personal org that holds no account yet (the router's `check`), who
   also becomes its admin, or for an email a live grant of the org is stored under, in any
@@ -558,19 +561,27 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   the new org's cell holds it, its host's `/oauth/sso` answers 503 with `Retry-After: 2` and
   reloads itself.
 - **Writes and removal.** Each writer of an account's contact email, active flag or link
-  posts its row (account creation, a link, a relink, an unlink, a claim release, a
-  namespace delete), and a grant stored under an email posts an invited row. An account
-  writer posts before its write and runs both within `CLAIM_TTL_S`, so a failure leaves at
-  most a row with no account; under `personal` a failed post fails the write, and under
-  `fixed` every post is best effort, counted on `loom.identity_index.posts_skipped`. A
-  deleted org's rows go with its deleted post. The router holds a keyed hash of each
-  account's contact email, deleted with the account, at the latest by the next daily
-  reconcile, and every row of an org at its deletion.
-- **The reconcile.** `loom identity reindex` and the daily `identity_index_reconcile`
-  worker write every org's rows from its accounts and email grants and delete the rows the
-  pass did not see, within a grace of ten times the post-to-write bound, so a write in
-  flight is never lowered or deleted. To rotate the key, add one, run the reindex on every
-  cell, then `loom router identity drop-key <id>`, which refuses while rows remain under it.
+  posts its row (account creation, a link, a relink, an unlink, a claim release, a namespace
+  delete, a register or restore that reactivates or deactivates an account), and a grant
+  stored under an email posts an invited row. Under `personal` an account writer posts
+  before its write and runs both within `CLAIM_TTL_S`, so a failure leaves at most a row
+  with no account, and a failed post fails the write; an owner claim's redeem posts the
+  owner's row before it spends the claim. Under `fixed` every post is best effort and runs
+  on its own, so no write waits for the router; a failed one is counted on
+  `loom.identity_index.posts_skipped`. A deleted org's rows go with its deleted post. The
+  router holds a keyed hash of each account's contact email, deleted with the account, at
+  the latest by the next daily reconcile, and every row of an org at its deletion. The owner
+  row of a personal org that never got an account goes at the first reconcile a week after
+  the org was made, or once a newer key is set; the org stays, empty, for a platform admin
+  to delete, and the person's next sign-in makes a new one.
+- **The reconcile.** `loom identity reindex` and the `identity_index_reconcile` worker write
+  every org's rows from its accounts and email grants, in posts within the router's body
+  limit, and delete the rows the pass did not see, within a grace of ten times the
+  post-to-write bound, so a write in flight is never lowered or deleted. The worker goes
+  round the cell's orgs once a day: a pass stops at its budget and the next goes on from the
+  org it reached; an org that fails waits for the next round. To rotate the key, add one,
+  run the reindex on every cell, check with `loom router identity check-key <id>` that no
+  row is left under the old key, then remove it from the setting.
 
 ## SCIM and sign-in across cells
 

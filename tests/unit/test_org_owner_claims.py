@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -25,6 +26,7 @@ from server.auth import attempts, login, org_claims, revocation, tenancy
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.core import cell, leases, org_admins, org_names, pg, rmt_carry
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OrgExistsError,
     OrgRegistryUnavailableError,
@@ -552,6 +554,26 @@ async def test_a_spent_claim_at_the_router_writes_nothing_on_the_cell(
     page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
     assert page.status_code == 409
     assert cell_writes.admins == {} and cell_writes.accounts == []
+
+
+async def test_under_personal_a_redeem_whose_owner_row_the_router_refuses_spends_nothing(
+    directory: _Directory, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import identity_index
+
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
+    monkeypatch.setattr(identity_index.cell_router, "unset", lambda: [])
+    asked = len(directory.calls)
+    monkeypatch.setattr(
+        identity_index, "_ask", AsyncMock(side_effect=BackendUnavailableError("away"))
+    )
+    page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"Nothing was spent" in page.body
+    # The owner's row goes before the spend: the claim is not spent, so it still works.
+    assert directory.calls[asked:] == []
+    assert cell_writes.accounts == [] and cell_writes.admins == {}
 
 
 async def test_an_account_write_failing_after_the_spend_answers_503_naming_reissue(

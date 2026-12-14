@@ -810,6 +810,10 @@ settings:
   # [restart]
   # oidc_jit_org_mode: "fixed"
 
+  # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
+  # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
+  # identity_index_reconcile_behind_interval_seconds: 60
+
   # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when
   # the token has none) whose members sign in as platform_admin, with the reach
   # `platform_admins` describes; a refresh keeps the role while listed, never adds it.

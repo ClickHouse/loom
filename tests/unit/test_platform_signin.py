@@ -14,9 +14,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.auth import device, identity_index, login, oauth, oidc, org_host, scim, sso_links
+from server.auth import (
+    device,
+    identity_index,
+    login,
+    oauth,
+    oidc,
+    org_host,
+    platform_signin,
+    scim,
+    sso_links,
+)
 from server.auth.jwt import verify_token
-from server.core import org_registry
+from server.core import cell, org_registry
 from server.core.errors import BackendUnavailableError
 from server.main import attach_browser_middleware
 from server.observability import metrics
@@ -398,7 +408,6 @@ def test_a_choice_must_be_listed_bound_and_posted_once(personal: dict[str, Any])
     own = _client(OWN)
     _, ticket = _chooser(own)
     headers = {"Origin": OWN}
-    assert own.post("/oauth/choose", data={"ticket": ticket, "org": "zeta"}, headers=headers)
     unlisted = own.post("/oauth/choose", data={"ticket": ticket, "org": "zeta"}, headers=headers)
     assert unlisted.status_code == 400
     new = own.post("/oauth/choose", data={"ticket": ticket, "decision": "new"}, headers=headers)
@@ -421,9 +430,32 @@ def test_a_device_sign_in_for_an_org_of_another_cell_is_denied_with_its_address(
     denied = AsyncMock()
     monkeypatch.setattr(device, "deny", denied)
     pending = {"kind": "device", "user_code": "ABCDEFGH"}
-    r = _run(oauth._route_platform_sign_in("addr", pending, "bob@acme.com", {}, "upstream"))
+    r = _run(
+        platform_signin.route_platform_sign_in("addr", pending, "bob@acme.com", {}, "upstream")
+    )
     assert r.status_code == 409 and f"loom login --url {ACME}" in r.body.decode()
     denied.assert_awaited_once_with("ABCDEFGH")
+
+
+@pytest.mark.usefixtures("personal")
+def test_a_later_cells_own_host_signs_in_within_its_orgs_without_the_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "cell", "eu-2")
+    monkeypatch.setattr(cell, "is_first", lambda: False)  # the router answers it no lookup
+    monkeypatch.setattr(identity_index, "lookup", AsyncMock(side_effect=AssertionError))
+    asked = _signs_in_as(monkeypatch, "acme")
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 302 and "#token=" in r.headers["location"]
+    assert asked[0].get("org") is None  # the cell's own orgs, as under `fixed`
+    assert not platform_signin.routes({"kind": "device", "user_code": "ABCDEFGH"})
+    monkeypatch.setattr(cell, "is_first", lambda: True)
+    assert platform_signin.routes({"kind": "device", "user_code": "ABCDEFGH"})
+
+
+def test_under_fixed_an_org_hosts_sign_in_reads_its_org_alone() -> None:
+    assert oauth._platform_org({"kind": "dashboard", "org": "acme"}) == "acme"
+    assert oauth._platform_org({"kind": "dashboard"}) == ""
 
 
 def _run(coro: Any) -> Any:

@@ -22,6 +22,7 @@ WRITERS = {
     "server/identity/app/account_admin.py:link_account": "posts",
     "server/identity/app/claim_release.py:_release": "posts",  # release_claim, after
     "server/identity/app/namespace.py:delete_namespace": "posts",
+    "server/identity/app/namespace.py:handle_namespace_register": "posts",  # an active flip
     "server/identity/app/namespace_snapshot.py:handle_namespace_restore": "posts",
     "server/cli/instance_import.py:_insert_admitted": "reindex",
     "server/cli/instance_import.py:_land": "reindex",
@@ -29,7 +30,6 @@ WRITERS = {
     "server/identity/app/collection_budgets.py:handle_collection_budget_set": "carries",
     "server/identity/app/collections.py:_give_title": "carries",
     "server/identity/app/conversation_logging.py:set_conversation_logging": "carries",
-    "server/identity/app/namespace.py:handle_namespace_register": "carries",
     "server/identity/app/password_link.py:set_password": "carries",
     "server/identity/app/registration.py:_write": "carries",
     "server/code/app/repo_admin.py:handle_code_repo_set_access": "carries",

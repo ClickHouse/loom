@@ -105,7 +105,7 @@ class OrgRoutes:
         self._router = router
         self._placement_refusal = placement_refusal
 
-    async def _call(
+    async def call(
         self, request: Request, work: Callable[[str, str], Awaitable[Any]]
     ) -> JSONResponse:
         """`work(cell, presented)` for the named cell's own credential, its refusals
@@ -174,7 +174,7 @@ class OrgRoutes:
                 any_cell=any_cell,
             )
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def update(self, request: Request) -> JSONResponse:
         body = await self._body(request)
@@ -228,7 +228,7 @@ class OrgRoutes:
                 state=state,
             )
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def claimed(self, request: Request) -> JSONResponse:
         body = await self._body(request)
@@ -246,7 +246,7 @@ class OrgRoutes:
                 cell, presented, name=name, claim_version=claim_version, claim_hash=digest
             )
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def delete(self, request: Request) -> JSONResponse:
         body = await self._body(request)
@@ -275,22 +275,20 @@ class OrgRoutes:
                 reason=reason,
             )
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def deleted(self, request: Request) -> JSONResponse:
         body = await self._body(request)
         name = cell_state.named_org(body.get("org")) if body and set(body) == {"org"} else None
         if name is None:
             return _refused(400, "a deleted post names its org")
-        return await self._call(
-            request, lambda cell, presented: orgs.deleted(cell, presented, name)
-        )
+        return await self.call(request, lambda cell, presented: orgs.deleted(cell, presented, name))
 
     async def get(self, request: Request) -> JSONResponse:
         name = cell_state.named_org(request.query_params.get("name"))
         if name is None:
             return _refused(400, "a read names an org: ?name=")
-        return await self._call(request, lambda cell, presented: orgs.get(cell, presented, name))
+        return await self.call(request, lambda cell, presented: orgs.get(cell, presented, name))
 
     async def list(self, request: Request) -> JSONResponse:
         q = request.query_params
@@ -320,18 +318,18 @@ class OrgRoutes:
             )
             return {"orgs": rows}
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def changes(self, request: Request) -> JSONResponse:
         after = _int(request.query_params.get("after"), 0)
         if after is None:
             return _refused(400, "?after= is a feed seq")
-        return await self._call(
+        return await self.call(
             request, lambda cell, presented: orgs.changes(cell, presented, after)
         )
 
     async def backfill(self, request: Request) -> JSONResponse:
-        return await self._call(request, orgs.backfill)
+        return await self.call(request, orgs.backfill)
 
     async def reconciled(self, request: Request) -> JSONResponse:
         body = await self._body(request)
@@ -342,14 +340,14 @@ class OrgRoutes:
         async def work(cell: str, presented: str) -> Any:
             return {"reconciled": await orgs.reconciled(cell, presented, generation)}
 
-        return await self._call(request, work)
+        return await self.call(request, work)
 
     async def carry(self, request: Request) -> JSONResponse:
         row = _carried(await self._body(request))
         if row is None:
             return _refused(400, "a carry posts org, version and the row's carried fields")
         org = row.pop("org")
-        return await self._call(
+        return await self.call(
             request, lambda cell, presented: orgs.carry(cell, presented, org, row)
         )
 

@@ -76,7 +76,7 @@ async def provision_account(
     can't drift. password_hash="" = no password sign-in. `ch` defaults to
     the server's client. An account with a contact email gets its row in the router's
     email-to-org index first (`identity_index.account_added`), as `index_role`: `owner`
-    for an org's first owner.
+    for an org's first owner, '' for a caller that posted it already.
     """
     from server.auth import identity_index
     from server.auth.authz import identity_write
@@ -84,9 +84,10 @@ async def provision_account(
     ch = ch or get_client()
     now = naive_utc_now_seconds()
     async with identity_index.bounded():
-        await identity_index.account_added(
-            contact_email, org, role=index_role, verified=not password_hash
-        )
+        if index_role:
+            await identity_index.account_added(
+                contact_email, org, role=index_role, verified=not password_hash
+            )
         with identity_write(org):
             await ch.insert(
                 "loom.namespaces",

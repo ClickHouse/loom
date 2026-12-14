@@ -10,11 +10,14 @@ body for the named cell's own credential, so no email is ever in a URL:
   keep_owner}: a cell's reconcile pass over one of its orgs.
 
 Each is under `/cells/v1/cells/<cell>`. A router of an earlier build answers them 404 with
-no code, which the cell answers as for an unreachable router.
+no code, which the cell answers as for an unreachable router. `PATHS` maps each path to the
+check of its body, which answers the work to run for the calling cell (`OrgRoutes.call`) or
+why the body is refused.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -23,17 +26,10 @@ from starlette.responses import JSONResponse
 
 from server.core import cell as cell_state
 from server.router import identity
-from server.router.org_routes import OrgRoutes, _refused
+from server.router.org_routes import OrgRoutes
 
-PATHS = (
-    "lookup",
-    "personal_org",
-    "add",
-    "remove",
-    "check",
-    "reconcile_begin",
-    "reconcile_finish",
-)
+# The work a checked body runs for the calling cell: (cell, credential presented) to answer.
+Work = Callable[[str, str], Awaitable[Any]]
 
 
 def _email(value: Any) -> str | None:
@@ -63,106 +59,134 @@ def _entry(value: Any) -> identity.Entry | None:
     return identity.Entry(email, org, value["role"], value["verified"])
 
 
-class IdentityRoutes(OrgRoutes):
+def _email_org(body: dict[str, Any]) -> tuple[str, str] | None:
+    if set(body) != {"email", "org"}:
+        return None
+    email, org = _email(body["email"]), cell_state.named_org(body["org"])
+    return (email, org) if email is not None and org is not None else None
+
+
+def _lookup(body: dict[str, Any]) -> Work | str:
+    email = _email(body.get("email")) if set(body) == {"email"} else None
+    if email is None:
+        return "a lookup posts an email"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"orgs": await identity.lookup(cell, presented, email)}
+
+    return work
+
+
+def _personal_org(body: dict[str, Any]) -> Work | str:
+    email = _email(body.get("email")) if set(body) == {"email"} else None
+    if email is None:
+        return "a personal org's create posts an email"
+
+    async def work(cell: str, presented: str) -> Any:
+        return await identity.personal_org(cell, presented, email)
+
+    return work
+
+
+def _add(body: dict[str, Any]) -> Work | str:
+    rows = body.get("rows")
+    t0 = _time(body.get("t0")) if body.get("t0") is not None else None
+    entries = [_entry(r) for r in rows] if isinstance(rows, list) else []
+    if (
+        not set(body) <= {"rows", "t0"}
+        or not 0 < len(entries) <= identity.ADD_MAX
+        or None in entries
+        or (body.get("t0") is not None and t0 is None)
+    ):
+        return (
+            f"an add posts 1 to {identity.ADD_MAX} rows of email, org, role and verified, "
+            "and an optional t0 with its time zone"
+        )
+    posted = [e for e in entries if e is not None]
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"written": await identity.add(cell, presented, posted, t0)}
+
+    return work
+
+
+def _remove(body: dict[str, Any]) -> Work | str:
+    if (pair := _email_org(body)) is None:
+        return "a remove posts an email and an org"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"removed": await identity.remove(cell, presented, *pair)}
+
+    return work
+
+
+def _check(body: dict[str, Any]) -> Work | str:
+    if (pair := _email_org(body)) is None:
+        return "a check posts an email and an org"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"admission": await identity.check(cell, presented, *pair)}
+
+    return work
+
+
+def _reconcile_begin(body: dict[str, Any]) -> Work | str:
+    org = cell_state.named_org(body.get("org")) if set(body) == {"org"} else None
+    if org is None:
+        return "a reconcile begins with its org"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"t0": (await identity.reconcile_begin(cell, presented, org)).isoformat()}
+
+    return work
+
+
+def _reconcile_finish(body: dict[str, Any]) -> Work | str:
+    ok = set(body) == {"org", "t0", "keep_owner"}
+    org = cell_state.named_org(body.get("org")) if ok else None
+    t0, keep_owner = _time(body.get("t0")), body.get("keep_owner")
+    if org is None or t0 is None or type(keep_owner) is not bool:
+        return "a reconcile finishes with its org, its t0 and keep_owner"
+
+    async def work(cell: str, presented: str) -> Any:
+        removed = await identity.reconcile_finish(cell, presented, org, t0, keep_owner=keep_owner)
+        return {"removed": removed}
+
+    return work
+
+
+PATHS: dict[str, Callable[[dict[str, Any]], Work | str]] = {
+    "lookup": _lookup,
+    "personal_org": _personal_org,
+    "add": _add,
+    "remove": _remove,
+    "check": _check,
+    "reconcile_begin": _reconcile_begin,
+    "reconcile_finish": _reconcile_finish,
+}
+
+
+def _refused(status: int, reason: str) -> JSONResponse:
+    return JSONResponse({"error": reason}, status_code=status)
+
+
+class IdentityRoutes:
+    """`POST .../identity/{path}`: the path's check of its body, then its work for the
+    calling cell, answered as an org route is."""
+
+    def __init__(self, org_routes: OrgRoutes) -> None:
+        self._org_routes = org_routes
+
     async def route(self, request: Request) -> JSONResponse:
-        name = request.path_params["path"]
-        body = await self._body(request)
-        if name not in PATHS:
+        from server.router.app import json_body
+
+        check = PATHS.get(request.path_params["path"])
+        if check is None:
             return _refused(404, "the router answers no such path")
-        if body is None:
+        body = await json_body(request)
+        if not isinstance(body, dict):
             return _refused(400, "an identity call posts a JSON object")
-        handler = getattr(self, f"_{name}")
-        answer: JSONResponse = await handler(request, body)
-        return answer
-
-    async def _lookup(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        email = _email(body.get("email")) if set(body) == {"email"} else None
-        if email is None:
-            return _refused(400, "a lookup posts an email")
-
-        async def work(cell: str, presented: str) -> Any:
-            return {"orgs": await identity.lookup(cell, presented, email)}
-
-        return await self._call(request, work)
-
-    async def _personal_org(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        email = _email(body.get("email")) if set(body) == {"email"} else None
-        if email is None:
-            return _refused(400, "a personal org's create posts an email")
-
-        async def work(cell: str, presented: str) -> Any:
-            return await identity.personal_org(cell, presented, email, self._placement_refusal)
-
-        return await self._call(request, work)
-
-    async def _add(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        rows = body.get("rows")
-        t0 = _time(body.get("t0")) if body.get("t0") is not None else None
-        entries = [_entry(r) for r in rows] if isinstance(rows, list) else []
-        if (
-            not set(body) <= {"rows", "t0"}
-            or not 0 < len(entries) <= identity.ADD_MAX
-            or None in entries
-            or (body.get("t0") is not None and t0 is None)
-        ):
-            return _refused(
-                400,
-                f"an add posts 1 to {identity.ADD_MAX} rows of email, org, role and verified, "
-                "and an optional t0 with its time zone",
-            )
-        posted = [e for e in entries if e is not None]
-
-        async def work(cell: str, presented: str) -> Any:
-            return {"written": await identity.add(cell, presented, posted, t0)}
-
-        return await self._call(request, work)
-
-    def _email_org(self, body: dict[str, Any]) -> tuple[str, str] | None:
-        if set(body) != {"email", "org"}:
-            return None
-        email, org = _email(body["email"]), cell_state.named_org(body["org"])
-        return (email, org) if email is not None and org is not None else None
-
-    async def _remove(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        if (pair := self._email_org(body)) is None:
-            return _refused(400, "a remove posts an email and an org")
-
-        async def work(cell: str, presented: str) -> Any:
-            return {"removed": await identity.remove(cell, presented, *pair)}
-
-        return await self._call(request, work)
-
-    async def _check(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        if (pair := self._email_org(body)) is None:
-            return _refused(400, "a check posts an email and an org")
-
-        async def work(cell: str, presented: str) -> Any:
-            return {"admission": await identity.check(cell, presented, *pair)}
-
-        return await self._call(request, work)
-
-    async def _reconcile_begin(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        org = cell_state.named_org(body.get("org")) if set(body) == {"org"} else None
-        if org is None:
-            return _refused(400, "a reconcile begins with its org")
-
-        async def work(cell: str, presented: str) -> Any:
-            t0 = await identity.reconcile_begin(cell, presented, org)
-            return {"t0": t0.isoformat()}
-
-        return await self._call(request, work)
-
-    async def _reconcile_finish(self, request: Request, body: dict[str, Any]) -> JSONResponse:
-        ok = set(body) == {"org", "t0", "keep_owner"}
-        org = cell_state.named_org(body.get("org")) if ok else None
-        t0, keep_owner = _time(body.get("t0")), body.get("keep_owner")
-        if org is None or t0 is None or type(keep_owner) is not bool:
-            return _refused(400, "a reconcile finishes with its org, its t0 and keep_owner")
-
-        async def work(cell: str, presented: str) -> Any:
-            removed = await identity.reconcile_finish(
-                cell, presented, org, t0, keep_owner=keep_owner
-            )
-            return {"removed": removed}
-
-        return await self._call(request, work)
+        work = check(body)
+        if isinstance(work, str):
+            return _refused(400, work)
+        return await self._org_routes.call(request, work)

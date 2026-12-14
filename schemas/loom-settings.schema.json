@@ -3381,6 +3381,13 @@
           "type": "number",
           "description": "Seconds the shared outbound HTTP clients (server/clients/_http.py: model and embedding APIs, GitHub, issuer discovery, provider checks) wait on a call that sets no timeout of its own. Read when a process builds the clients."
         },
+        "identity_index_reconcile_behind_interval_seconds": {
+          "default": 60,
+          "maximum": 3600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the identity_index_reconcile worker waits, instead of its day, after a pass that stopped at its budget with orgs of the round left (1 to 3600)."
+        },
         "identity_provider": {
           "default": "",
           "enum": [

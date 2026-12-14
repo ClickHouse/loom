@@ -21559,8 +21559,8 @@
            "help": null,
            "metavar": null,
            "subcommands": {
-            "drop-key": {
-             "prog": "loom router identity drop-key",
+            "check-key": {
+             "prog": "loom router identity check-key",
              "usage": null,
              "description": null,
              "epilog": null,
@@ -21568,7 +21568,7 @@
              "add_help": true,
              "allow_abbrev": true,
              "defaults": {
-              "func": "server.cli.router:_cmd_drop_key"
+              "func": "server.cli.router:_cmd_check_key"
              },
              "groups": [
               {
@@ -21621,13 +21621,13 @@
             }
            },
            "aliases_of": {
-            "drop-key": "loom router identity drop-key"
+            "check-key": "loom router identity check-key"
            },
            "choices_help": [
             {
-             "dest": "drop-key",
-             "help": "Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; refused while rows remain (run `loom identity reindex` on every cell first) and for the newest key.",
-             "metavar": "drop-key"
+             "dest": "check-key",
+             "help": "Check that no row of the email-to-org index is held under a lookup key, so it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows remain (run `loom identity reindex` on every cell first) and for the newest key.",
+             "metavar": "check-key"
             }
            ]
           }

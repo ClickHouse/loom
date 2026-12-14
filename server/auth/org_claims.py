@@ -553,11 +553,21 @@ async def _redeem(
     password_hash: str,
 ) -> Response:
     """Spend the claim in the directory, then make the owner's account and org admin row.
-    Nothing else is written unless the directory spent the claim."""
+    Nothing else is written unless the directory spent the claim, but for the owner's row
+    of the router's email-to-org index, posted first: a post that fails spends nothing,
+    and a row with no account only misroutes a sign-in once."""
+    from server.auth import identity_index
     from server.auth.jit import JIT_TAG
     from server.auth.self_signup import provision_account
 
     org = found.org
+    try:
+        await identity_index.account_added(
+            contact_email, org, role="owner", verified=not password_hash
+        )
+    except LoomServerError as e:
+        log.warning("org claim of %r: the index did not take the owner's row: %s", org, e)
+        return _try_again(nothing_spent=True)
     refused = await _spend(found, claim, email)
     if refused is not None:
         return refused
@@ -574,7 +584,7 @@ async def _redeem(
             password_hash=password_hash,
             description="Created by the org's owner claim.",
             tags=[] if password_hash else [JIT_TAG],
-            index_role="owner",
+            index_role="",  # posted before the spend
         )
     except Exception as e:  # noqa: BLE001 — the claim is spent: say so, whatever failed
         log.error("org claim of %r: spent, but the account was not made: %s", org, e)

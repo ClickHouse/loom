@@ -5,7 +5,8 @@ A row holds an HMAC-SHA256 of the normalized email (NFKC, trimmed, lowercased) u
 key of LOOM_ROUTER_IDENTITY_LOOKUP_KEYS, never the email. A cell sends the email over its
 authenticated channel and the router makes the key, so no cell holds one. Rows are written
 under the newest key and read under every key, so a rotation adds a key, reconciles every
-cell, then drops the old key (`loom router identity drop-key`).
+cell, checks that no row is left under the old key (`loom router identity check-key`) and
+removes it from the setting.
 
 The cells write rows only for the orgs placed on them: `add` raises a row's role and
 verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
@@ -20,12 +21,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core.hashing import index_email
 from server.router import directory, orgs
 from server.settings import settings
 
@@ -38,10 +38,20 @@ EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
 # lands after the pass read its page keeps the row its add made. A correctness margin, not a
 # capacity.
 RECONCILE_GRACE_S = 600
+# How long the owner row of a personal org that never got an account outlives the org's
+# creation: its owner's first sign-in finishes within minutes, or comes back later. Past
+# it, or once a newer lookup key is set, the reconcile deletes the row, which no cell can
+# post again (no account names the email); the org stays, empty, and the person's next
+# sign-in makes a new one. Not a setting: it bounds how long the router keeps the hash of
+# an email no account holds.
+UNCLAIMED_OWNER_S = 7 * 86400
 
-_RANK = "array_position(ARRAY['invited', 'member', 'owner'], {})"
-_HIGHER = f"(ARRAY['invited', 'member', 'owner'])[greatest({_RANK.format('i.role')}, " + (
-    f"{_RANK.format('excluded.role')})]"
+# ROLES as a SQL array, in which array_position ranks a role.
+_ROLE_ARRAY = "ARRAY['invited', 'member', 'owner']"
+# The higher of a row's role and an add's.
+_HIGHER = (
+    f"({_ROLE_ARRAY})[greatest(array_position({_ROLE_ARRAY}, i.role), "
+    f"array_position({_ROLE_ARRAY}, excluded.role))]"
 )
 
 
@@ -53,10 +63,6 @@ class Entry:
     org: str
     role: str
     verified: bool
-
-
-def normalized(email: str) -> str:
-    return unicodedata.normalize("NFKC", email).strip().lower()
 
 
 def keyring() -> dict[int, bytes]:
@@ -79,7 +85,7 @@ def _keys() -> list[tuple[int, bytes]]:
 
 def email_keys(email: str) -> list[tuple[int, bytes]]:
     """The lookup key of `email` under every key, newest first."""
-    raw = normalized(email).encode()
+    raw = index_email(email).encode()
     return [(key_id, hmac.new(key, raw, hashlib.sha256).digest()) for key_id, key in _keys()]
 
 
@@ -115,8 +121,8 @@ async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, A
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented, first=True)
         rows = await conn.fetch(
-            f"SELECT i.org, d.display_name, d.legacy_name, p.cell, c.host, "
-            f"max({_RANK.format('i.role')}) AS rank, bool_or(i.verified) AS verified "
+            "SELECT i.org, d.display_name, d.legacy_name, p.cell, c.host, "
+            f"max(array_position({_ROLE_ARRAY}, i.role)) AS rank, bool_or(i.verified) AS verified "
             "FROM loom_router.identity_orgs i "
             "JOIN loom_router.org_directory d ON d.org = i.org "
             "JOIN loom_router.placements p ON p.org = i.org "
@@ -216,17 +222,18 @@ async def check(cell_name: str, presented: str, email: str, org: str) -> str | N
     return "owner" if owner else None
 
 
-async def personal_org(
-    cell_name: str, presented: str, email: str, refusal: Callable[[directory.Cell], str]
-) -> dict[str, Any]:
-    """`email`'s personal org, made on first ask (`orgs.create_personal`)."""
+async def personal_org(cell_name: str, presented: str, email: str) -> dict[str, Any]:
+    """`email`'s personal org, made on first ask (`orgs.create_personal`), on a cell that
+    may place new orgs (`app.placement_refusal`)."""
+    from server.router.app import placement_refusal
+
     keys = email_keys(email)
     return await orgs.create_personal(
         cell_name,
         presented,
         keys=[digest for _, digest in keys],
         write_key=keys[0],
-        refusal=refusal,
+        refusal=placement_refusal,
     )
 
 
@@ -246,23 +253,28 @@ async def reconcile_finish(
 ) -> int:
     """Delete `org`'s rows last seen before `t0`, which its pass did not see, but with
     `keep_owner` (the org holds no active account) the owner row of a personal org, which
-    admits that owner's first sign-in. The rows deleted."""
+    admits that owner's first sign-in, while it is under the newest key and younger than
+    UNCLAIMED_OWNER_S. The rows deleted."""
+    newest = _keys()[0][0]
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)
         await _refuse_unplaced(conn, cell_name, {org}, lock=False)
         status = await conn.execute(
             "DELETE FROM loom_router.identity_orgs i WHERE i.org = $1 AND i.seen_at < $2 "
-            "AND NOT ($3 AND i.role = 'owner' AND EXISTS (SELECT 1 FROM "
+            "AND NOT ($3 AND i.role = 'owner' AND i.key_id = $4 "
+            "AND i.created_at > now() - make_interval(secs => $5) AND EXISTS (SELECT 1 FROM "
             "loom_router.org_directory d WHERE d.org = i.org AND d.origin = 'jit'))",
             org,
             t0,
             keep_owner,
+            newest,
+            UNCLAIMED_OWNER_S,
         )
     return int(status.split()[-1])
 
 
 async def rows_under(key_id: int) -> int:
-    """The rows written under key `key_id`, for `loom router identity drop-key`."""
+    """The rows written under key `key_id`, for `loom router identity check-key`."""
     async with directory.session() as conn:
         count: int = await conn.fetchval(
             "SELECT count(*) FROM loom_router.identity_orgs WHERE key_id = $1", key_id

@@ -10,23 +10,31 @@ of the org is stored under that no active account names, as an invited, unverifi
 A row seen before `t0` takes what the pass sends, so it lowers what an unlink or a removed
 admin row left; the first post in a pass sets the row's seen time past `t0`, so another
 account naming the same email only raises it. `reconcile_finish` then deletes the rows the
-pass did not see. The pass writes nothing wrong when another overlaps it.
+pass did not see. The pass writes nothing wrong when another overlaps it. Each page goes in
+posts that keep within the router's body limit (`POST_BYTES`).
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Iterator
+from typing import TYPE_CHECKING, Any
 
 from server.auth import identity_index
 from server.core import org_admins, pg
 from server.core.ch import get_client
 from server.core.grant_sql import LIVE_GRANT, VERIFIED_EMAIL_SQL
 
+if TYPE_CHECKING:
+    import httpx
+
 log = logging.getLogger(__name__)
 
-PAGE = 500  # not a setting: rows a page reads and one add posts
+PAGE = 500  # not a setting: rows a page reads
+# The JSON one add posts at most: under the router's body limit of 64 KiB
+# (`server/router/limits.MAX_BODY_BYTES`), with room for the rest of the body.
+POST_BYTES = 48 * 1024
 _ORGS_PAGE = 1000  # not a setting: orgs one read of loom.orgs lists
 
 _ACCOUNTS = f"""
@@ -59,9 +67,25 @@ async def _pages(sql: str, org: str, key: str) -> AsyncIterator[list[dict[str, A
         after = str(rows[-1][key])
 
 
-async def reconcile_org(org: str) -> int:
-    """One org's pass; the rows its finish deleted."""
-    t0 = await identity_index.reconcile_begin(org)
+def _posts(rows: list[dict[str, Any]]) -> Iterator[list[dict[str, Any]]]:
+    """`rows` in posts of at most POST_BYTES of JSON, as the client sends it."""
+    post: list[dict[str, Any]] = []
+    size = 0
+    for row in rows:
+        n = len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode()) + 1
+        if post and size + n > POST_BYTES:
+            yield post
+            post, size = [], 0
+        post.append(row)
+        size += n
+    if post:
+        yield post
+
+
+async def reconcile_org(org: str, client: httpx.AsyncClient | None = None) -> int:
+    """One org's pass, its router calls through `client` when given; the rows its finish
+    deleted."""
+    t0 = await identity_index.reconcile_begin(org, client)
     admins = await org_admins.cell_admins(org)
     accounts = 0
     async for rows in _pages(_ACCOUNTS, org, "namespace"):
@@ -75,25 +99,29 @@ async def reconcile_org(org: str) -> int:
             }
             for r in rows
         ]
-        await identity_index.add_page(page, t0, org)
+        for post in _posts(page):
+            await identity_index.add_page(post, t0, org, client)
     async for rows in _pages(_INVITED, org, "email"):
         page = [
             {"email": str(r["email"]), "org": org, "role": "invited", "verified": False}
             for r in rows
         ]
-        await identity_index.add_page(page, t0, org)
-    return await identity_index.reconcile_finish(org, t0, keep_owner=accounts == 0)
+        for post in _posts(page):
+            await identity_index.add_page(post, t0, org, client)
+    return await identity_index.reconcile_finish(org, t0, keep_owner=accounts == 0, client=client)
 
 
-async def cell_orgs() -> list[str]:
-    """Every org the cell holds that is not deleted, from its loom.orgs."""
-    orgs: list[str] = []
+async def cell_orgs(after: str = "") -> AsyncIterator[str]:
+    """Every org the cell holds that is not deleted, in name order from past `after`, from
+    its loom.orgs."""
     while True:
         rows = await pg.fetch(
             "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND org > $1 ORDER BY org LIMIT $2",
-            orgs[-1] if orgs else "",
+            after,
             _ORGS_PAGE,
         )
-        orgs.extend(str(r["org"]) for r in rows)
+        for r in rows:
+            after = str(r["org"])
+            yield after
         if len(rows) < _ORGS_PAGE:
-            return orgs
+            return
