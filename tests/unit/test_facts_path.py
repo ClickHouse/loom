@@ -300,6 +300,33 @@ async def test_a_path_crosses_a_joined_middle_node(monkeypatch: pytest.MonkeyPat
     assert [p["frontier"] for _, p in ch.calls] == [["acme"], ["zed"]]
 
 
+@pytest.mark.asyncio
+async def test_a_frontier_longer_than_one_parameter_is_read_in_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # a's second step binds 2,000 names, more than one form field carries. Each part
+    # reads its own parents' top-K, and the rows are taken in src order, as one statement
+    # orders them: `acme` keeps the parent that sorts first though a later part reached it.
+    from server.core.ch_params import fits
+    from server.memory.app import facts as facts_handlers
+
+    reached = [f"node {i:04d} " + "x" * 40 for i in reversed(range(2000))]
+    ch = StubCH(
+        [
+            [_row("alice", n) for n in reached],
+            [_row("retry storm", "acme"), *(_row("retry storm", f"far {i}") for i in range(2100))],
+            [_row(reached[0], "acme")],
+            [_row(reached[-1], "acme")],
+        ]
+    )
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_path(_input(max_hops=3))
+    parts = [p["frontier"] for _, p in ch.calls[2:]]
+    assert len(parts) == 2 and [n for part in parts for n in part] == reached
+    assert all(fits(part) for part in parts)
+    assert out.found and out.path == ["alice", reached[-1], "acme", "retry storm"]
+
+
 def test_join_reaches_a_cluster_by_its_members_parent() -> None:
     a = gp.Side(root="acme")
     assert gp.absorb(a, [_row("acme", "ledger")]) == ["ledger"]

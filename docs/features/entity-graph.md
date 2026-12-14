@@ -369,10 +369,11 @@ loom call facts.list --namespace local as_of="$AS_OF"
 
 ### `facts.traverse`
 
-The walk trims before it expands. Each hop sends the frontier as one query, sums observations per pair inside the
-validity window, drops visited entities, and keeps each parent's `top_k_per_hop` strongest pairs. A hop-h frontier
-has at most K^h entities. Each entity is reported once, at the first hop that reaches it, through its strongest
-parent, so the result draws as a tree.
+The walk trims before it expands. Each hop reads its frontier in parts that each fit one query parameter, sums
+observations per pair inside the validity window, drops visited entities, and keeps each parent's `top_k_per_hop`
+strongest pairs. A hop-h frontier has at most K^h nodes, each with the names of its cluster
+([a name's cluster](#a-names-cluster)). Each entity is reported once, at the first hop that reaches it, through its
+strongest parent, so the result draws as a tree.
 
 One recursive query that expands everything and trims afterwards would materialise the whole neighbourhood; on a large
 namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per hop bounds the cost by the answer size.

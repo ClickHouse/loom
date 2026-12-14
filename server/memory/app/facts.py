@@ -1145,17 +1145,24 @@ async def _path_search(
     # neither side: the ends are two entities, and only the stored edges can join them.
     a = gp.Side(root=a_text, spellings=tuple(s for s in a_spellings[1:] if s not in b_spellings))
     b = gp.Side(root=b_text, spellings=tuple(s for s in b_spellings[1:] if s not in a_spellings))
+
+    async def part(names: list[str]) -> list[dict[str, Any]]:
+        at = {**params, "frontier": names}
+        if supported:
+            return await _supported_rows(ch, "facts.path", windowed, frontier_sql, at)
+        return await ch.query_all(frontier_sql, params=at)
+
     trimmed = False
     hops_explored = 0
     while a.depth + b.depth < int(input.max_hops):
         side = gp.pick_side(a, b)
         if not side.frontier:
             break
-        at = {**params, "frontier": list(side.frontier)}
-        if supported:
-            rows = await _supported_rows(ch, "facts.path", windowed, frontier_sql, at)
-        else:
-            rows = await ch.query_all(frontier_sql, params=at)
+        # A cluster's names make long frontiers. Each part fits one form field and reads
+        # its own parents' top-K; the rows are taken in src order, as one statement
+        # orders them, so a name two parents reach keeps the same parent.
+        found = await asyncio.gather(*(part(names) for names in chunks(side.frontier)))
+        rows = sorted((r for got in found for r in got), key=lambda r: str(r["src"]))
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
         # Each name reached brings its cluster: one more read of the identity per step.
