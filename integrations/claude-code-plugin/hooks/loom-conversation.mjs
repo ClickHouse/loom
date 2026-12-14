@@ -59,8 +59,6 @@ function cursorPath(sessionId) {
 /** Extract a loggable {role, content} from one transcript entry, or null.
  *  Real user prompts have a STRING content, or an array when the user pasted
  *  an image beside the text (the image becomes a "[image: …]" placeholder).
- *  A prompt whose text blocks hold a switch keeps only those blocks, the
- *  switch on their first line, whatever the block order.
  *  tool_result user turns are skipped unless a tool returned an image, which
  *  leaves one `tool` placeholder turn. Assistant text is the joined `text`
  *  blocks (tool_use/thinking blocks are skipped — we log what was said, not
@@ -77,8 +75,8 @@ function turnFrom(obj) {
     const content = contentText(msg.content).trim();
     // Skip empties and system-injected/meta turns (<command…>, <system…>).
     if (!content || content.startsWith("<")) return null;
-    // A switch is read from the text blocks, as `keptObjs` reads a row, so an
-    // image pasted before `loom: off-record` cannot hide it.
+    // A switch row keeps only its text blocks, as `keptObjs` reads a row, so
+    // an image pasted before `loom: off-record` cannot hide the switch.
     const typed = Array.isArray(msg.content)
       ? contentText(msg.content.filter((b) => b?.type === "text")).trim()
       : content;

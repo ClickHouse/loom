@@ -18,6 +18,7 @@ import {
   transcriptTurns,
 } from "../lib/session-memory.mjs";
 import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -1297,6 +1298,44 @@ test("a Stop after the idle bound hands off a short window", async () => {
     await w.fire("Stop", "never", { vars: { LOOM_SESSION_MEMORY_IDLE_MINUTES: "0" } });
     assert.equal(w.flushing(), false);
     assert.equal((await w.sent("never")).length, 0);
+  } finally {
+    await w.close();
+  }
+});
+
+test("an off-record line behind a pasted image that no prompt hook recorded holds back every later window", async () => {
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "4" });
+  try {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+    const turn = (role, text, blocks = []) => ({
+      type: role,
+      timestamp: at,
+      message: { role, content: [...blocks, { type: "text", text }] },
+    });
+    const append = (...rows) =>
+      fs.appendFileSync(w.transcript("pasted"), rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const before = w.say("pasted", 4, 120_000);
+    // The image block comes first, so the prompt's content reads "[image: image/png]" first.
+    // No prompt hook recorded the switch, and no conversation hook runs to record it.
+    append(
+      turn("user", "loom: off-record\nOFF-SECRET typed with the switch", [image]),
+      turn("assistant", "OFF-SECRET in the reply to the switch"),
+    );
+    await w.fire("Stop", "pasted");
+    append(
+      turn("user", "OFF-SECRET typed in the next window, a prompt"),
+      turn("assistant", "OFF-SECRET in the next window, a reply"),
+      turn("user", "OFF-SECRET typed in the next window, a second prompt"),
+      turn("assistant", "OFF-SECRET in the next window, a second reply"),
+    );
+    await w.fire("Stop", "pasted");
+    const sent = await w.sent("pasted");
+    assert.deepEqual(sent.map(texts), [before]);
+    assert.equal(JSON.stringify(sent).includes("OFF-SECRET"), false);
+    // The line is kept as an open span of the record.
+    const noted = readDurable(durablePath("sessions", "pasted", { env: { HOME: w.tmp } }));
+    assert.deepEqual(noted.value?.spans, [[Date.parse(at), null]]);
   } finally {
     await w.close();
   }
