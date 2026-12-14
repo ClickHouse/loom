@@ -45,10 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
-Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer; until
 `loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
-[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
-skill names a Loom hook Codex has not run.
+[off the record](claude-code.md#off-the-record); and until `loom-session-start` is
+trusted, a fork or a `/clear` of an off session starts on the record. The `hooks` row of
+the `loom-status` skill names a Loom hook Codex has not run.
 
 ### The token
 

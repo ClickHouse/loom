@@ -5493,6 +5493,19 @@ full stop covers it.
      `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
      the mixed-version gate does not check this rule.
 
+281. **A knowledge job is held by its row's lease** (Postgres migration
+     `049_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
+     authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
+     alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
+     under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the
+     token without reading `lease_until`, so an N-1 run and an N run could hold one job at
+     once. N is the first release after 1.4, whose upgrade is a full stop, so no N-1 run
+     is beside it, and the migration leases each processing job for the job lease's TTL
+     from N's first boot, as a stopped N-1 run's KeeperMap key held it. Under the
+     ClickHouse authority nothing changes. A rollback is the full stop's restore: N-1
+     ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
+     leases; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

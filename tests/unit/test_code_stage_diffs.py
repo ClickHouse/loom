@@ -175,9 +175,15 @@ async def test_write_guard_diff_re_emits_a_changed_record_under_its_key() -> Non
     assert settled.written() == {} and (stats.guards_new, stats.guards_tombstoned) == (0, 0)
 
 
-def _span(start: int, end: int) -> dict[str, Any]:
+def _span(start: int, end: int, doc: tuple[int, ...] = ()) -> dict[str, Any]:
     """The columns a moved chunk takes at `_NEW`."""
-    return {"start_line": start, "end_line": end, "kind": "function", "indexed_commit": _NEW}
+    return {
+        "start_line": start,
+        "end_line": end,
+        "kind": "function",
+        "doc_lines": list(doc),
+        "indexed_commit": _NEW,
+    }
 
 
 def test_diff_chunks_names_new_moved_and_gone() -> None:
@@ -192,11 +198,11 @@ def test_diff_chunks_names_new_moved_and_gone() -> None:
         live("gone", 25, 30, kind="function"),
     ]
     spans = [
-        ("kept", 1, 4, "function"),
-        ("fresh", 5, 5, "comment_block"),
-        ("shifted", 7, 10, "function"),
-        ("refiled", 11, 20, "function"),
-        ("unkinded", 22, 23, "other"),
+        ("kept", 1, 4, "function", ()),
+        ("fresh", 5, 5, "comment_block", ()),
+        ("shifted", 7, 10, "function", ()),
+        ("refiled", 11, 20, "function", ()),
+        ("unkinded", 22, 23, "other", ()),
     ]
     # `refiled` keeps its span and changes kind; a live row read without a kind takes
     # the chunk's own, so `unkinded` is kept
@@ -208,10 +214,51 @@ def test_diff_chunks_names_new_moved_and_gone() -> None:
     assert diff_chunks(existing, [], _NEW) == ChunkDiff(new=[], moved={}, gone=every)
 
 
+def test_diff_chunks_re_versions_a_kept_chunk_whose_doc_rows_the_report_adds() -> None:
+    # A row written before `doc_lines` existed reads as no doc rows. The parser now
+    # reports them for the same bytes, so the row is moved with them -- embedding
+    # carried over, nothing re-embedded -- instead of being kept with an empty column.
+    existing = [
+        {"chunk_id": "doc", "start_line": 2, "end_line": 4, "kind": "function", "version": 1},
+        {
+            "chunk_id": "same",
+            "start_line": 6,
+            "end_line": 8,
+            "kind": "function",
+            "doc_lines": [1, 2],
+            "version": 1,
+        },
+        {
+            "chunk_id": "plain",
+            "start_line": 10,
+            "end_line": 11,
+            "kind": "function",
+            "version": 1,
+        },
+    ]
+    spans = [
+        ("doc", 2, 4, "function", [1, 2]),
+        ("same", 6, 8, "function", [1, 2]),
+        ("plain", 10, 11, "function", ()),
+    ]
+    assert diff_chunks(existing, spans, _NEW) == ChunkDiff(
+        new=[], moved={"doc": _span(2, 4, (1, 2))}, gone=[]
+    )
+
+
 _UNIT = {"scope": "DB::f", "kind": "function", "start_line": 3, "end_line": 6}
 _TEXT = {"content": "int f() { return 1; }", "content_hash": "h", "lexemes": "f return"}
 _CONTEXT = {"context_text": "src/a.cpp DB::f", "context_description": "Returns one."}
-_CHUNK = _UNIT | _TEXT | _CONTEXT | {"context_source": "llm", "symbol_ids": ["id-f"]}
+_CHUNK = (
+    _UNIT
+    | _TEXT
+    | _CONTEXT
+    | {
+        "context_source": "llm",
+        "symbol_ids": ["id-f"],
+        "doc_lines": [1, 2],
+    }
+)
 
 
 def _chunk_row(
