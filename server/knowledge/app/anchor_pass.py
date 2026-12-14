@@ -6,8 +6,9 @@ the repository's slice, then globs and never-resolved names. Every write goes th
 
 A repository is visited when its head moved, a write stamped it since its last scan, its
 last scan is older than RESCAN_S while it holds anchors, a busy document waits on its
-retry cursor, a pending sweep is due, or a slice left a backlog; the pass writes the
-details that changed in one insert.
+retry cursor, a pending sweep is due, a slice left a backlog, or its open marks' flags
+follow another `body_marks` option than the one it has held for BODY_MARKS_SETTLE_S; the
+pass writes the details that changed in one insert.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from server.core import leases, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
+from server.core.errors import caller_text
 from server.knowledge.app import anchor_baselines, mark_writes
 from server.knowledge.app.anchor_subject import MIRROR_LIMITS, DocumentAnchors, Edit
 from server.knowledge.domain import anchor_check, anchor_grammar
@@ -66,6 +68,9 @@ REPO_SLICE_S = 20  # not a setting: seconds a repository's baselines and catch-u
 PENDING_SWEEP_S = 86_400  # not a setting: the expiry it brings is counted in whole days
 # a repository holding anchors is scanned at least this often
 RESCAN_S = 3_600  # not a setting: the backstop of the scans a moved head or a write's stamp brings
+# a process may still write marks under the previous `body_marks` option, read from its
+# cache, this long after the option changed (DIRTY_GRACE_S for a replica behind)
+BODY_MARKS_SETTLE_S = mark_writes.BODY_MARKS_TTL_S + DIRTY_GRACE_S
 REPOSITORY_ROWS_MAX = 200  # not a setting: bounds the repositories one `workers.status` lists
 _STATE_KEYS = (
     "git_head",
@@ -136,10 +141,21 @@ class _Work:
     details: dict[tuple[str, str], PassDetail]
     written: dict[tuple[str, str], StateEntry]
     heads: dict[tuple[str, str], StateEntry]
+    documents: dict[tuple[str, str], StateEntry]  # the repo_documents options
     now_ns: int
 
     def detail(self, key: tuple[str, str]) -> PassDetail:
         return self.details.get(key, PassDetail.EMPTY)
+
+    def body_marks_due(self, key: tuple[str, str]) -> repo_documents.BodyMarks | None:
+        """The `body_marks` option the repository's open marks are reflagged to: its own,
+        when they follow another and it was set at least BODY_MARKS_SETTLE_S ago, so no
+        mark is written under the one before after the reflag; else None."""
+        entry = self.documents.get(key, {})
+        wanted = _body_marks(repo_documents.parse(entry.get("detail")))
+        settled_ns = self.now_ns - BODY_MARKS_SETTLE_S * 1_000_000_000
+        settled = int(entry.get("version", 0)) <= settled_ns
+        return wanted if settled and wanted != _applied(self.detail(key)) else None
 
     def dirty(self, key: tuple[str, str]) -> bool:
         """A write stamped the repository since its last scan, or its last scan is older
@@ -151,12 +167,27 @@ class _Work:
 
 
 async def _work(pairs: Sequence[tuple[str, str]] | None = None) -> _Work:
-    """The pass details, write stamps and indexed heads of every trunk, or of `pairs`."""
-    rows, now_ns = await code.state_rows_for_keys(
-        [PASS_KEY, mark_writes.WRITTEN_KEY, "git_head"], pairs=pairs
+    """The pass details, write stamps, indexed heads and documents options of every
+    trunk, or of `pairs`."""
+    keys = [PASS_KEY, mark_writes.WRITTEN_KEY, "git_head", repo_documents.STATE_KEY]
+    rows, now_ns = await code.state_rows_for_keys(keys, pairs=pairs)
+    return _Work(
+        pass_details(rows[PASS_KEY]),
+        rows[mark_writes.WRITTEN_KEY],
+        rows["git_head"],
+        rows[repo_documents.STATE_KEY],
+        now_ns,
     )
-    details = pass_details(rows[PASS_KEY])
-    return _Work(details, rows[mark_writes.WRITTEN_KEY], rows["git_head"], now_ns)
+
+
+def _body_marks(options: repo_documents.Options | None) -> repo_documents.BodyMarks:
+    return options.body_marks if options is not None else repo_documents.BODY_MARKS_DEFAULT
+
+
+def _applied(d: PassDetail) -> str:
+    """The option the repository's open marks' flags follow: the default until a refresh
+    stored another."""
+    return d.body_marks or repo_documents.BODY_MARKS_DEFAULT
 
 
 def _sweep_due(d: PassDetail, now: datetime) -> bool:
@@ -189,6 +220,7 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         or work.detail(k).backlog
         or f"retry/{k[0]}/{k[1]}" in retries
         or _sweep_due(work.detail(k), now)
+        or work.body_marks_due(k) is not None
     }
 
     def order(k: tuple[str, str]) -> tuple[int, str]:
@@ -209,8 +241,11 @@ async def follow_all(result: AnchorPassResult, *, until: float) -> None:
         except TimeoutError:
             return  # resumes from its cursors
         except Exception as e:  # noqa: BLE001 — one repository's failure never stops the pass or loses the others' details
-            result.failed(f"anchors {org}/{cns}: {e}", e, f"{cns}:anchors")
-            d = before.failed(str(e), at=naive_utc_now())
+            log.warning("document anchors: %s/%s failed: %s: %s", org, cns, type(e).__name__, e)
+            # `workers.status` answers the detail: the error's kind, its text logged above.
+            shown = caller_text(e)
+            result.failed(f"anchors {org}/{cns}: {shown}", e, f"{cns}:anchors")
+            d = before.failed(shown, at=naive_utc_now())
         if d is not None and d.differs_beyond_at(before):
             changed[(org, cns)] = d
 
@@ -306,16 +341,18 @@ async def _under_lease(
     head = str(state.get("git_head", {}).get("value", ""))
     checked = str(state.get(CHECKED_MARK, {}).get("value", ""))
     files = RepoReads(org, cns, limits=MIRROR_LIMITS, label="document anchors")
-    g = await _gate(org, cns, state, head, checked, files)
+    options = repo_documents.parse(state.get(repo_documents.STATE_KEY, {}).get("detail"))
+    g = await _gate(org, cns, state, options, head, checked, files)
     target = head if g.advance else checked
     cfg = repo_for_namespace(org, cns)
+    repo_id = repo_documents.repo_id(cfg.git_remote, cfg.repo) if cfg else ""
     subject = DocumentAnchors(
         org,
         cns,
         files,
         result,
         head=target,
-        repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo) if cfg else "",
+        repo_id=repo_id,
     )
     p = _Pass(org, cns, subject, files, head, checked, g, result, detail)
     if g.advance:  # follow first: owed rows are left out until their baselines are taken
@@ -337,20 +374,58 @@ async def _under_lease(
     if target and (dirty or g.advance or _sweep_due(detail, now)):
         await _pending(p, target, now)
         swept = iso(now)
+    body_marks = detail.body_marks
+    due = work.body_marks_due((org, cns))
+    if due is not None and await body_marks_refresh(org, repo_id, due):
+        body_marks = due  # kept while a document stays busy: the next pass retries
     result.wide_ranges += files.wide_ranges
     anchored = await document_anchors.holds_live(org, cns)
-    return _detail(p, backlog=backlog, swept=swept, anchored=anchored, now_ns=work.now_ns, now=now)
+    return _detail(
+        p,
+        backlog=backlog,
+        swept=swept,
+        body_marks=body_marks,
+        anchored=anchored,
+        now_ns=work.now_ns,
+        now=now,
+    )
+
+
+async def body_marks_refresh(org: str, repo_id: str, body_marks: repo_documents.BodyMarks) -> bool:
+    """Rewrite the flags of the repository's open code marks to follow `body_marks`,
+    under their documents' claims: the keys are read without them, a page at a time, and
+    each wave reads its open marks again under them, so a mark closed in between is
+    never written open. False when a document stayed busy."""
+
+    async def plan(wave: list[mark_writes.DocKey]) -> mark_writes.WavePlan:
+        rows = [
+            r
+            for r in await document_marks.open_rows_of_documents(org, wave)
+            if r["cause"] == "code" and repo_id in r["repo_ids"]
+        ]
+        repos = {rid for r in rows for rid in r["repo_ids"]}
+        options = {**await mark_writes.body_marks_of(org, repos), repo_id: body_marks}
+        writes = mark_writes.MarkWrites()
+        for r in rows:
+            identity = document_marks.identity_of(r)
+            writes.reflag(org, identity, r, actor=WORKER_ACTOR, body_marks=options)
+        return mark_writes.WavePlan(marks=writes)
+
+    busy = False
+    async for keys in document_marks.open_key_pages(org, repo_id):
+        busy |= bool(await mark_writes.for_each_claimed_wave(org, keys, plan))
+    return not busy
 
 
 async def _gate(
     org: str,
     cns: str,
     state: Mapping[str, StateEntry],
+    options: repo_documents.Options | None,
     head: str,
     checked: str,
     files: RepoReads,
 ) -> anchor_check.Gate:
-    options = repo_documents.parse(state.get(repo_documents.STATE_KEY, {}).get("detail"))
     documents_head = str(state.get(repo_documents.HEAD_KEY, {}).get("value", ""))
     reach = documents_head not in ("", head) and await files.is_ancestor(head, documents_head)
     cursor = _gate_cursor(org, cns)
@@ -387,7 +462,14 @@ async def _baselines_and_catch_up(p: _Pass, target: str, until: float) -> bool:
 
 
 def _detail(
-    p: _Pass, *, backlog: bool, swept: str, anchored: bool, now_ns: int, now: datetime
+    p: _Pass,
+    *,
+    backlog: bool,
+    swept: str,
+    body_marks: str,
+    anchored: bool,
+    now_ns: int,
+    now: datetime,
 ) -> PassDetail:
     checked = p.head if p.gate.advance else p.checked
     behind = "" if checked == p.head else (p.before.behind_since or iso(now))
@@ -414,6 +496,7 @@ def _detail(
         scanned_until_ns=now_ns - DIRTY_GRACE_S * 1_000_000_000,
         backlog=backlog,
         fingerprint_version=fingerprint_version(),
+        body_marks=body_marks,
         pending_swept_at=swept,
     )
 

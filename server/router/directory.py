@@ -23,7 +23,6 @@ import asyncio
 import hmac
 import json
 import time
-from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -701,8 +700,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
     any cell holds as current or next, a deployment id or host another cell holds, a bucket
     prefix that shares objects with another cell's in a bucket of the same name, and on a
-    later cell a root-secret fingerprint another cell records, a configured or exact
-    end-user org placed in another cell, or another spelling of a placed configured org.
+    later cell a root-secret fingerprint another cell records, a configured org placed in
+    another cell, or another spelling of a placed configured org.
     A later cell also publishes its verified current and next reservation in this transaction;
     exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
     old reservation."""
@@ -963,8 +962,8 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
         # Attach (`_later_batch`) refuses these, so a pair naming one would register and
         # then never attach. The new cell holds no placement yet.
-        configured, end_users = _reserved(accepted)
-        placed, variants = await _spellings(conn, sorted(configured | end_users))
+        configured = _reserved(accepted)
+        placed, variants = await _spellings(conn, sorted(configured))
         if placed:
             raise OperatorRefused(
                 f"org {placed[0]['org']!r} is placed in cell {placed[0]['cell']!r}"
@@ -1616,8 +1615,7 @@ async def configuration_placements(
             raise OperatorRefused(
                 "configured placement proof needs readable directory reservations"
             )
-        configured, _ = _reserved(accepted)
-        if not set(orgs) <= configured:
+        if not set(orgs) <= _reserved(accepted):
             raise OperatorRefused("placement proof names an org outside the reserved configuration")
         rows = await conn.fetch(
             "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
@@ -1653,31 +1651,9 @@ def _later_configuration_refusal(
     return fingerprints.org_change_refusal([*held, current, pending])
 
 
-def _reserved(pair: list[dict[str, Any]]) -> tuple[set[str], set[str]]:
-    """The configured orgs of `pair`'s values, and the exact orgs of their end-user issuers;
-    a trailing-star pattern's orgs cannot be listed."""
-    configured = {org for value in pair for org in value["fields"].get("configured_orgs", [])}
-    end_users = {
-        org
-        for value in pair
-        for org in value["fields"].get("end_user_orgs", [])
-        if not org.endswith("*")
-    }
-    return configured, end_users
-
-
-def _configured_names(
-    accepted: list[dict[str, Any]], expected: Control
-) -> tuple[set[str], set[str], list[str]]:
-    """The configured orgs of the `accepted` pair, those of the pair `expected` holds, and
-    the exact names of the accepted end-user issuers' orgs that are neither. Those are
-    placed too, so that each has a directory row before anyone creates it; a trailing-star
-    pattern's orgs cannot be listed. Their placement is never missing after a restore: an
-    earlier build placed none."""
-    desired, end_users = _reserved(accepted)
-    held = (expected.values["current_fp"], expected.values["next_fp"])
-    prior, _ = _reserved([value for value in held if value is not None])
-    return desired, prior, sorted(end_users - desired - prior)
+def _reserved(pair: list[dict[str, Any]]) -> set[str]:
+    """The configured orgs of `pair`'s values."""
+    return {org for value in pair for org in value["fields"].get("configured_orgs", [])}
 
 
 def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
@@ -1710,21 +1686,19 @@ async def update_configuration(
     expected: Control,
 ) -> Attaching:
     """Reserve acceptance and configured placements in one bounded directory commit."""
+    held_pair = (expected.values.get("current_fp"), expected.values.get("next_fp"))
     try:
-        current, pending = fingerprints.configuration_pair(
-            expected.values.get("current_fp"), expected.values.get("next_fp"), target, action
-        )
+        current, pending = fingerprints.configuration_pair(*held_pair, target, action)
     except fingerprints.ConfigurationRefused as error:
         raise OperatorRefused(error.reason) from None
     accepted = [value for value in (current, pending) if value is not None]
     if reason := fingerprints.suffix_refusal(
-        accepted,
-        cell_state.normalise_host(settings.org_host_suffix),
-        held=[expected.values.get("current_fp"), expected.values.get("next_fp")],
+        accepted, cell_state.normalise_host(settings.org_host_suffix), held=held_pair
     ):
         raise OperatorRefused(reason)
-    desired_orgs, prior_orgs, end_users = _configured_names(accepted, expected)
-    named = sorted({*desired_orgs, *prior_orgs, *end_users})
+    desired_orgs = _reserved(accepted)
+    prior_orgs = _reserved([value for value in held_pair if value is not None])
+    named = sorted({*desired_orgs, *prior_orgs})
     _refuse_long(named)
 
     async def locked(conn: Any) -> Attaching:
@@ -1780,15 +1754,9 @@ async def update_configuration(
             # An attaching cell's attach places its original orgs: the first cell's scan
             # finds its own, a later cell's are its pair's (`attach_place`).
             new = sorted(set(new) - prior_orgs)
-        if found.row.state == "serving":
-            # An attaching cell's attach places its own: the first cell what its scan found,
-            # which backfill registers, and a later cell its end-user orgs.
-            new = sorted(
-                {*new, *_placeable(found.row, refusal, new, set(end_users) - held, variants)}
-            )
         taken = reserved_for([found.row.host, *(str(other["host"]) for other in others)])
         if new:
-            _refuse_new_placements(found.row, new, refusal, taken, variants, set(end_users))
+            _refuse_new_placements(found.row, new, refusal, taken, variants)
         return await _configuration_commit(
             conn, found, current, pending, new, action, registered=named
         )
@@ -1828,45 +1796,21 @@ async def _spellings(conn: Any, names: list[str]) -> tuple[list[Any], dict[str, 
     return [row for row in spelled if row["org"] == row["name"]], variants
 
 
-def _placeable(
-    row: Cell,
-    refusal: Callable[[Cell], str],
-    new: list[str],
-    end_users: set[str],
-    variants: dict[str, str],
-) -> set[str]:
-    """The end-user orgs the commit places: none while the cell takes no new org or has no
-    quota left for them, else those that no placed org and no other new name spells another
-    way. The rest stay unplaced, and `place()` answers for each at its first sign-in."""
-    keys = Counter(org_names.spelling_key(org) for org in [*new, *end_users])
-    unclashed = {
-        org for org in end_users if org not in variants and keys[org_names.spelling_key(org)] == 1
-    }
-    if refusal(row) or _quota_refusal(row, len(new) + len(unclashed)):
-        return set()
-    return unclashed
-
-
 def _refuse_new_placements(
     row: Cell,
     new: list[str],
     refusal: Callable[[Cell], str],
     taken: frozenset[str],
     variants: dict[str, str],
-    end_users: set[str],
 ) -> None:
     """Refuse a configuration update whose new placements the cell may not take now, whose
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
-    configured orgs spell a placed org another way (`variants`). An end-user issuer's exact
-    org is exempt from the rule, as at a first sign-in in `place()`; `register_orgs` marks
-    one outside the label rule or in the built-in list `legacy_name`."""
+    configured orgs spell a placed org another way (`variants`)."""
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
         raise OperatorRefused(reason)
     for org in new:
-        if org in end_users:
-            continue
         if reason := org_names.refusal(org, taken):
             raise OperatorRefused(f"a configured org: {reason}")
         if variant := variants.get(org):
@@ -2077,30 +2021,18 @@ async def _insert_placements(conn: Any, cell_name: str, orgs: list[str]) -> list
     return sorted(str(r["org"]) for r in new)
 
 
-def _closed_refusal(row: Cell) -> str:
-    return f"cell {row.cell!r} is closed to new orgs" if row.closed else ""
-
-
 async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
-    """Place a later cell's batch, each a configured org of its pair or an exact org of
-    its end-user issuers, and register a directory row for each org of the batch held
-    here. Every batch first refuses while any of those orgs is placed in another cell, or
-    another spelling of a configured one is placed, so the first batch refuses before
-    anything is placed and the cell can still be removed. A configured org is placed past
-    the closed mark and quota, since `loom cell update` refuses a cell that does not hold
-    all of them. An end-user org is placed as a serving cell's configuration update places
-    it (`_placeable`), while the cell is open with quota left for it; the others are
-    placed at their first sign-in, or never. Each batch judges the whole pair's unplaced
-    orgs, so where `batches()` splits them does not change what is placed. The orgs placed
-    now."""
+    """Place a later cell's batch, each a configured org of its pair, and register a
+    directory row for each org of the batch held here. Every batch first refuses while any
+    of those orgs is placed in another cell, or another spelling of one is placed, so the
+    first batch refuses before anything is placed and the cell can still be removed. A
+    configured org is placed past the closed mark and quota, since `loom cell update`
+    refuses a cell that does not hold all of them. The orgs placed now."""
     pair = [value for value in (row.current_fp, row.next_fp) if value is not None]
-    configured, end_users = _reserved(pair)
-    if outside := sorted(set(batch) - configured - end_users):
-        raise OperatorRefused(
-            f"org {outside[0]!r} is neither a configured org of cell {row.cell!r} nor an "
-            "org of its end-user issuers"
-        )
-    placed, variants = await _spellings(conn, sorted(configured | end_users))
+    configured = _reserved(pair)
+    if outside := sorted(set(batch) - configured):
+        raise OperatorRefused(f"org {outside[0]!r} is not a configured org of cell {row.cell!r}")
+    placed, variants = await _spellings(conn, sorted(configured))
     if elsewhere := next((p for p in placed if p["cell"] != row.cell), None):
         raise OperatorRefused(f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}")
     held = {str(p["org"]) for p in placed}
@@ -2108,8 +2040,7 @@ async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
     for org in unplaced:
         if variant := variants.get(org):
             raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
-    extra = _placeable(row, _closed_refusal, unplaced, end_users - configured - held, variants)
-    new = await _insert_placements(conn, row.cell, sorted({*unplaced, *extra}.intersection(batch)))
+    new = await _insert_placements(conn, row.cell, sorted(set(unplaced).intersection(batch)))
     await register_orgs(conn, row.cell, batch, "config")
     return new
 

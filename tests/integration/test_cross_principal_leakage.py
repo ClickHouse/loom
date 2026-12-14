@@ -5122,7 +5122,8 @@ class _AnchoredRepo:
 def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
     """A repository of a fresh org that members join by approval, registered in
     `loom.code_repos` at an indexed head with no file, once every server process has
-    read the registry again; its row is deleted afterwards."""
+    read the registry again; its row is made inactive afterwards, through the store
+    call `code.repo.remove` makes."""
     from server.code.app.index import repo_registry
     from server.code.domain.index.remote import repo_tag
     from server.code.store.index import CodeRepo
@@ -5148,11 +5149,7 @@ def anchored_repo(control_plane_url: str) -> typing.Iterator[_AnchoredRepo]:
         await CodeRepo().set_state(org, code_ns, "git_head", repo.head)
 
     async def unregister() -> None:
-        from server.core.ch import get_client
-
-        await get_client().execute(
-            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
-        )
+        await CodeRepo().deactivate_code_repo(org, code_ns)
 
     _in_process.run(register)
     registry_change_adopted(time.monotonic())
@@ -5203,9 +5200,14 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
             "channel": "",
             "section": "",
             "detail": "tag",
+            "text": f"repository `repo:{_NO_REPO}` is unknown to this server, or you cannot read it",
         }
     ]
-    alike = [{**w, "declared": f"repo:{r.rid}"} for w in unknown]
+    # the same warning and sentence, naming the repository as the document declares it
+    alike = [
+        {**w, "declared": f"repo:{r.rid}", "text": w["text"].replace(_NO_REPO, r.rid)}
+        for w in unknown
+    ]
     over = {**at, "source_uri": read_uri, "tags": tagged}
     assert _anchor_warnings(base, writer, "knowledge.upsert", over) == alike
     outline = _post(base, writer, "knowledge.outline", {**at, "source_uri": read_uri})
@@ -5248,7 +5250,11 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
         for ref in (r.name, "acme/nothing")
     }
     assert [
-        {**w, "declared": w["declared"].replace(r.name, "acme/nothing")} for w in by_name[r.name]
+        {
+            k: v.replace(r.name, "acme/nothing") if k in ("declared", "text") else v
+            for k, v in w.items()
+        }
+        for w in by_name[r.name]
     ] == by_name["acme/nothing"]
 
     # The outline of the reader's record: states and declarations, no code detail.
@@ -5259,6 +5265,139 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
     for a in served:
         assert (a["code_details"], a["repo_id"], a["path"], a["name"]) == (False, "", "", "")
     assert body["repositories"] == []
+
+
+def test_automatic_anchors_of_an_unreadable_repository_answer_as_an_unknown_ones(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A reader's write of a section naming 17 definitions of the repository as code
+    leaves 16 automatic anchors and the bound they met. A member who cannot read the
+    repository is served that document's outline and list count exactly as those of the
+    same text whose tag names a repository Loom does not know."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    read_ns, unknown_ns = f"docs-{tag}", f"docs-unknown-{tag}"
+    names = [f"settle_{tag}_{i:02}" for i in range(17)]
+    ch_client.insert(
+        "loom.code_symbols",
+        [
+            [r.org, r.code_ns, "treesitter", n, f"id-{n}", n, "function", "src/settle.py", i, i]
+            for i, n in enumerate(names, start=1)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "tier",
+            "qualified_name",
+            "symbol_id",
+            "name",
+            "kind",
+            "path",
+            "start_line",
+            "end_line",
+        ],
+    )
+    reader = mint_test_token(
+        org=r.org, namespaces=[read_ns, r.code_ns], roles=["writer"], subject="reader"
+    )
+    member = mint_test_token(
+        org=r.org, namespaces=[read_ns, unknown_ns], roles=["writer"], subject="member"
+    )
+    text = "# Guide\n\n## Pay\n\nCall " + ", ".join(f"`{n}`" for n in names) + ".\n"
+    doc = {"source_uri": f"doc://auto-{tag}", "title": "Guide", "content": text}
+    written = _post(
+        base,
+        reader,
+        "knowledge.add",
+        {**doc, "org": r.org, "namespace": read_ns, "tags": [f"repo:{r.rid}"]},
+    )
+    assert written.status_code == 200, written.text[:300]
+    # Positive control: the reader is told the bound and served the anchors.
+    assert [w["detail"] for w in written.json()["anchor_warnings"]] == ["automatic:16/17"]
+    shown = _post(
+        base, reader, "knowledge.outline", {"org": r.org, "namespace": read_ns, **doc}
+    ).json()
+    automatic = [a for e in shown["sections"] for a in e["anchors"] if a["channel"] == "automatic"]
+    assert len(automatic) == 16, shown
+    unknown = _post(
+        base,
+        member,
+        "knowledge.add",
+        {**doc, "org": r.org, "namespace": unknown_ns, "tags": [f"repo:{_NO_REPO}"]},
+    )
+    assert unknown.status_code == 200, unknown.text[:300]
+
+    def served(ns: str) -> tuple[dict[str, Any], list[Any]]:
+        at = {"org": r.org, "namespace": ns}
+        body = _post(base, member, "knowledge.outline", {**at, "source_uri": doc["source_uri"]})
+        assert body.status_code == 200, body.text[:300]
+        fields = ("sections", "document_anchors", "anchor_warnings", "scope_via", "automatic")
+        listed = _post(base, member, "knowledge.list", {**at, "fields": ["anchor_warnings"]})
+        assert listed.status_code == 200, listed.text[:300]
+        counts = [row["anchor_warnings"] for row in listed.json()["rows"]]
+        return {k: body.json()[k] for k in (*fields, "repositories")}, counts
+
+    outline, counts = served(read_ns)
+    assert (outline, counts) == served(unknown_ns)
+    assert counts == [0] and outline["automatic"] is None
+
+
+def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_unknown_one(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """`namespace.register` with `document_repo` and `knowledge.source.add` and `update`
+    with `repo` refuse a repository the caller cannot read in the words an unknown one
+    draws, and change nothing; `namespace.get` serves its name only to a reader."""
+    from tests.integration._sources import CONFIG, NAME, seed_source
+
+    r, base = anchored_repo, control_plane_url
+    ns = f"docs-{uuid.uuid4().hex[:6]}"
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["admin"], subject="reader"
+    )
+    admin = mint_test_token(org=r.org, namespaces=[ns], roles=["admin"], subject="admin")
+    at = {"org": r.org, "namespace": ns}
+
+    def refused(op: str, body: dict[str, Any], field: str) -> None:
+        details = []
+        for ref in (r.name, "acme/nothing"):
+            out = _post(base, admin, op, {**body, field: ref})
+            assert out.status_code == 422, out.text[:300]
+            details.append(json.loads(json.dumps(out.json()["detail"]).replace(ref, "<ref>")))
+        assert details[0] == details[1], details
+        assert "is unknown to this server, or you cannot read it" in details[0]["message"]
+
+    # namespace.register: the reader sets the rules; the admin's call names it in vain.
+    register = {**at, "owner_email": "reader@example.com"}
+    out = _post(base, reader, "namespace.register", {**register, "document_repo": r.name})
+    assert out.status_code == 200, out.text[:300]
+    assert out.json()["document_rules"]["document_repo_name"] == r.name
+    refused("namespace.register", {**register, "document_auto_anchors": False}, "document_repo")
+    rules = {
+        who: _post(base, token, "namespace.get", at).json()["document_rules"]
+        for who, token in (("reader", reader), ("admin", admin))
+    }
+    assert (rules["reader"]["document_repo"], rules["reader"]["document_repo_name"]) == (
+        r.rid,
+        r.name,
+    )
+    assert rules["admin"]["document_repo_name"] == ""
+    assert rules["admin"]["document_auto_anchors"] is True  # the refused call set nothing
+
+    # knowledge.source.add: past the repository, the reader's add reaches the probe.
+    add = {**at, "name": "decks", "kind": "gdrive", "config": CONFIG, "credential": "{}"}
+    probed = _post(base, reader, "knowledge.source.add", {**add, "repo": r.name})
+    assert probed.json()["detail"]["code"] == "CREDENTIAL_REFUSED", probed.text[:300]
+    refused("knowledge.source.add", add, "repo")
+
+    # knowledge.source.update: the reader's update stores the id; the admin's keeps it.
+    seed_source(ch_client, r.org, ns)
+    named = {**at, "name": NAME}
+    moved = _post(base, reader, "knowledge.source.update", {**named, "repo": r.name})
+    assert moved.status_code == 200 and moved.json()["repo"] == r.rid, moved.text[:300]
+    refused("knowledge.source.update", named, "repo")
+    listed = _post(base, admin, "knowledge.source.list", at).json()["sources"]
+    assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----
@@ -10201,23 +10340,6 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
         with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
             assert c.post("/v1/code.search", json=body, headers=headers).status_code == 422
 
-    refused_call(alice, alice_session)
-    refused_call(alice, "")
-    refused_call(bob, "")
-    # After the calls, so each session's span holds its person's calls that named none.
-    ended = int(time.time() * 1000)
-    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
-    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
-    run_id = f"run-{tag}"
-    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
-    r = _post(
-        control_plane_url,
-        alice,
-        "run.begin",
-        {**begun, "run_id": run_id, "session_id": alice_session},
-    )
-    assert r.status_code == 200, r.text
-
     def timeline(token: str, **kw: Any) -> httpx.Response:
         body = {"org": org, "since_hours": 1, **kw}
         return _post(control_plane_url, token, "code.session_timeline", body)
@@ -10232,6 +10354,27 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
             return out if len(out["steps"]) == steps and out["unattributed"] else None
 
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
+
+    # The calls that name no session first, Alice's call in her session last: a call's row
+    # takes its time when it is stored, which is after the call is answered.
+    refused_call(bob, "")
+    refused_call(alice, "")
+    refused_call(alice, alice_session)
+    whole(alice, 2, session_id=alice_session)
+    # After the calls are stored, so each session's span holds its person's calls that
+    # named none and Alice's call comes before the event that closes her session.
+    ended = int(time.time() * 1000)
+    _hook_batch(control_plane_url, alice, org, ns, alice_session, [_hook_event(ended, path=path)])
+    _hook_batch(control_plane_url, bob, org, ns, bob_session, [_hook_event(ended)])
+    run_id = f"run-{tag}"
+    begun = {"org": org, "namespace": ns, "agent": "a", "goal": "replay check"}
+    r = _post(
+        control_plane_url,
+        alice,
+        "run.begin",
+        {**begun, "run_id": run_id, "session_id": alice_session},
+    )
+    assert r.status_code == 200, r.text
 
     own = whole(alice, 3, session_id=alice_session)
     assert (own["own"], own["session_id"], len(own["unattributed"])) == (True, alice_session, 1)

@@ -1,4 +1,4 @@
-"""Insert one key into a JSONC object, or remove one.
+"""Insert one key into a JSONC object, remove one, or read the object.
 
 A full rewrite drops comments and trailing commas. The edit splices after the
 previous member's comma, or before the closing brace when the object has no
@@ -103,6 +103,13 @@ def upsert_nested_key(
     updated = text[: current.value_start] + rendered + text[current.value_end :]
     _require_entry(updated, path, entry)
     return updated, True
+
+
+def load_object(text: str) -> dict[str, Any]:
+    """The data of a JSONC document whose root is an object, its comments and trailing
+    commas dropped. Raises JsoncEditError as `upsert_nested_key` does."""
+    data: dict[str, Any] = _to_data(_parse_root(text))
+    return data
 
 
 def remove_nested_key(text: str, sections: tuple[str, ...], name: str) -> tuple[str, Any]:

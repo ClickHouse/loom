@@ -1,7 +1,8 @@
 """`server.cli.client_state` reads the coding-agent plugin's off-the-record state as the
 plugin does: the record file it names, the record format (a record it cannot read is
 told apart from a missing one), the off test and the switch grammar; and an import
-keeps the turns of a session that the plugin's `keptTurns` keeps."""
+keeps the turns of a session that the plugin's `keptTurns` keeps, with the text the
+plugin's `transcriptTurns` reads from each Claude Code row."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import re
 import shutil
 import subprocess
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,7 @@ import pytest
 from server.cli import client_state as cs
 from server.cli._ingest_off_record import OffView, kept_turns
 from server.cli._transcript_exports import ExportTurn
+from server.cli._transcripts.claude_code import parse_claude_jsonl
 from tests.unit.transcript_source_fixtures import write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -516,7 +519,109 @@ def test_kept_turns_agree_with_the_plugin(tmp_path: Path, case: str) -> None:
         )
         for i, (role, text, at) in enumerate(c["turns"])
     ]
-    kept, _ = kept_turns(turns, OffView(record=record))
+    kept, _ = kept_turns(turns, OffView(record=record), [t.content for t in turns])
     plugin = [tuple(t) for t in _plugin(script, json.dumps(c), tmp_path)]
     assert [(t.role, t.content) for t in kept] == plugin
     assert plugin, "every case keeps a turn"
+
+
+def _claude_row(kind: str, content: Any, **extra: Any) -> dict[str, Any]:
+    return {
+        "type": kind,
+        "sessionId": "s",
+        "timestamp": "2026-12-01T10:00:00Z",
+        "message": {"role": kind, "content": content},
+        **extra,
+    }
+
+
+def _text(text: str) -> dict[str, str]:
+    return {"type": "text", "text": text}
+
+
+def _tool_result(*content: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "tool_result", "tool_use_id": "t1", "content": list(content)}
+
+
+_IMAGE = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBO"}}
+_SKILL_TAGS = (
+    "<command-message>review</command-message>\n<command-name>review</command-name>\n"
+    "<skill-format>true</skill-format>"
+)
+_SKILL_BODY = "Base directory for this skill: /s/review\n\n# Review\n\nReview the diff."
+_user = partial(_claude_row, "user")
+# Claude Code rows an import reads as the plugin's `transcriptTurns` reads them. Left out
+# are the shapes they read apart on purpose: the person's prompt that opens with `<` (the
+# import strips the tag blocks the client wraps around a prompt and keeps the rest), a
+# compaction summary and the caveat older builds wrote with no tag, which the import
+# leaves out, and a client row that reads as a `loom:` switch, which the import drops as
+# `keptObjs` does.
+TURN_ROWS: dict[str, dict[str, Any]] = {
+    "text_and_image": _user([_text("  look at this  "), _IMAGE]),
+    "image_without_media_type": _user([{"type": "image", "source": {"type": "base64"}}]),
+    "url_image": _user([{"type": "image", "source": {"type": "url", "url": "https://x/a.png"}}]),
+    "tool_images": _user([_tool_result(_IMAGE, _IMAGE), _tool_result(_IMAGE)]),
+    "one_tool_image": _user([_tool_result(_IMAGE)]),
+    "tool_result_without_image": _user([_tool_result(_text("ok"))]),
+    "hook_feedback": _user("Stop hook feedback: fix lint", isMeta=True),
+    "typed_hook_feedback": _user("Stop hook feedback: is what my hook prints, why?"),
+    "tagged_caveat": _user(
+        "<local-command-caveat>Caveat: The command below was run directly in Claude Code."
+        "</local-command-caveat>",
+        isMeta=True,
+    ),
+    "client_row_with_unknown_tag": _user("<pasted_content>notes</pasted_content>", isMeta=True),
+    "skill_invocation": _user(_SKILL_TAGS, isMeta=True),
+    "skill_invocation_with_its_body": _user([_text(_SKILL_TAGS), _text(_SKILL_BODY)], isMeta=True),
+    "slash_command_body": _user([_text("# Review\n\nReview the diff.")], isMeta=True),
+    "skill_the_model_loaded": _user([_text(_SKILL_BODY)], isMeta=True, sourceToolUseID="t1"),
+    "goal_check_in": _user("Goal check-in: «ship the fix»", isMeta=True),
+    "bash_input": _user("<bash-input>git status</bash-input>"),
+    "bash_output": _user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
+    "prompt": _user("  why is the build red?  "),
+    "reply": _claude_row(
+        "assistant",
+        [
+            {"type": "thinking", "thinking": "check the lockfile"},
+            _text(" The lockfile is stale. "),
+            {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}},
+        ],
+    ),
+    "subagent": _user("subagent prompt", isSidechain=True),
+}
+
+
+def test_turn_text_agrees_with_the_plugin(tmp_path: Path) -> None:
+    """Fails when an import reads another turn from a Claude Code row than the plugin's
+    `transcriptTurns` captures: the image lines, the turn for a tool's images, hook
+    feedback, a client row that opens with a tag, a slash command's or skill's body, a goal
+    check-in and the assistant's text."""
+    ours: dict[str, list[list[str]]] = {}
+    for name, row in TURN_ROWS.items():
+        path = tmp_path / f"{name}.jsonl"
+        path.write_text(json.dumps(row) + "\n")
+        parsed = parse_claude_jsonl(path)
+        ours[name] = [[t.role, t.content] for t in parsed[1]] if parsed else []
+    script = (
+        f"import {{ transcriptTurns }} from {_lib('session-memory.mjs')};"
+        "import { readFileSync } from 'node:fs';"
+        "const rows = JSON.parse(readFileSync(0, 'utf8'));"
+        "const out = {};"
+        "for (const [name, row] of Object.entries(rows))"
+        " out[name] = transcriptTurns([row]).map((t) => [t.role, t.content]);"
+        "console.log(JSON.stringify(out));"
+    )
+    assert _plugin(script, json.dumps(TURN_ROWS), tmp_path) == ours
+    assert {name for name, turns in ours.items() if turns} == {
+        "text_and_image",
+        "image_without_media_type",
+        "url_image",
+        "tool_images",
+        "one_tool_image",
+        "typed_hook_feedback",
+        "slash_command_body",
+        "skill_the_model_loaded",
+        "goal_check_in",
+        "prompt",
+        "reply",
+    }

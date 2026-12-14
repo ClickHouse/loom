@@ -166,7 +166,7 @@ async def test_a_sweep_racing_a_run_complete_keeps_the_callers_close(
 ) -> None:
     """The caller's `run.complete(status="failed", retain="demote")` in each order
     against the sweep's close of the same run: after the sweep's candidate read, after
-    its re-read of the row (the sweep's row is then written last, one version above the
+    its re-read of the row (the sweep's row is then written last, two versions above the
     row it read), and after its close landed. Under FINAL the run is the caller's
     failed one each time, and its retain ran once."""
     from server.memory.api.models_crud import MemorySetInput

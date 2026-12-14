@@ -34,7 +34,9 @@ def test_every_postgres_table_has_a_class() -> None:
     created = {
         m.group(1)
         for path in sorted(PG_MIGRATIONS_DIR.glob("*.sql"))
-        for m in re.finditer(r"CREATE TABLE IF NOT EXISTS loom\.(\w+)", path.read_text())
+        for m in re.finditer(
+            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS loom\.(\w+)", path.read_text()
+        )
     }
     assert created == set(authority_copy.TABLE_CLASSES)
 

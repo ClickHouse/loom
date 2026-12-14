@@ -223,9 +223,11 @@ What the pass does with the option:
 - A document's address is `repo-doc:<repo id>:<path>`, where `<repo id>` is the id of
   the repository's `repo:<id>` tag. It is tagged `source-kind:repo_file` and
   `repo:<id>`, has the provenance class `imported`, and is written by the pass's own
-  actor, `worker:code-repo-documents`, which no token writes as. A writer's re-save of
-  such a document's text keeps the pass as its author and cannot change the `source_*`
-  keys of its metadata, its link among them (`SOURCE_METADATA_LOCKED`).
+  actor, `worker:code-repo-documents`, which no token writes as. Its text is changed in
+  the file: a writer's `knowledge.upsert` or `knowledge.add` of new text answers 423
+  `LOCKED` with `reason: "mirrored_from_repository"` and the file's `repo_path`, and
+  stores nothing
+  ([repository documents are edited in their file](../living-documents.md#repository-documents-are-edited-in-their-file)).
 - A path the entry's
   [exclusions](../../operations/code-index-operations.md#configure-the-entry) keep out of
   the code index is not a document, whatever the globs select: its `exclude` globs, a
@@ -249,9 +251,42 @@ What the pass does with the option:
   included.
 
 Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
-`link_template`), the `namespace` the documents are in, and what the last pass that
-brought the tree over left (`count`, `head`, `left_out`). The listing serves it from the
-repository's status, so a change shows within `LOOM_CODE_STATUS_TTL_S`.
+`link_template`), the `namespace` the documents are in, the `repo_id` in their
+addresses, and what the last pass that brought the tree over left (`count`, `head`,
+`left_out`). `can_enable` says whether `code.repo.set_documents` admits the caller: admin
+on the trunk by a grant or by the token's roles, or any caller of a server with auth off.
+A check that cannot run (an unread grant) answers false and notes
+`identity/documents_enable_unchecked`; the listing still answers.
+`enable_effects` says what turning the option on does, and while it is off `notice` tells
+the person reading it that Loom can mark the repository's docs and who can turn it on:
+the command to run for a caller who can, else to ask an admin. A repository whose remote
+names no host, owner and name (`repo_id` empty) gets no notice, since its files would have
+no address and the option cannot be turned on. Both are written for a person and shown as
+served. The listing serves it from the repository's
+status, so a change shows within `LOOM_CODE_STATUS_TTL_S`.
+
+#### Turning them on from a terminal
+
+An admin of the repository turns the documents on with `loom docs enable`, which runs
+with the session `loom login` stored:
+
+```bash
+loom docs enable --repo widgets
+loom docs enable --repo acme/widgets --paths 'docs/**/*.md' README.md
+```
+
+`--repo` takes the code namespace, owner/name, host/owner/name, remote URL or
+`repo:<id>`; a host/owner/name or a URL names the repository on that host only. The command prints `enable_effects` and the paths (`--paths`, else the
+stored ones, else the server's default), asks the person at the terminal, and only on a
+yes calls `code.repo.set_documents` with the stored link template. It exits 0 when the
+documents are on, now or already, 1 when the answer is no, and 2 when it cannot run:
+no terminal (an agent's shell is told to hand the command to the user), a caller
+`can_enable` says cannot turn them on, a repository the server does not know or the caller cannot read (the same line for
+both), a name that matches more than one repository, a repository whose remote names no
+host, owner and name, or a server that serves no `enable_effects`. With `--json` the
+answer of `code.repo.set_documents` is the only output on standard output; the other
+lines go to standard error. The Claude Code and Codex `/loom-setup` prints the `notice` of the
+repository it set up and never runs the command itself.
 
 The documents are in a code namespace, so they are found in three ways:
 
@@ -282,6 +317,30 @@ The worker waits for this pass: it follows a head only once the pass has brought
 the Markdown files of the same fetch, so a commit that changes code and the document
 describing it marks nothing. A pass that has not caught up within ten minutes no longer
 holds it back. With the option off the worker follows at once.
+
+#### Automatic anchors, exclusions and body-only changes
+
+The same call holds three switches for every document the repository scopes, in its own
+documents and in any namespace's. A switch left out of the call keeps its value, but
+the call still sets `enabled`, `paths` and `link_template` as sent: a call that changes
+only a switch sends those three again, as `code.repos` serves them in `documents`.
+
+- `auto_anchors`: whether names the documents write as code become anchors (default
+  on).
+- `auto_anchor_exclude`: up to 20 globs of documents whose names never become anchors,
+  matched against the file's path in the repository, else the document's address. The
+  default leaves out changelogs, release notes and decision records: `CHANGELOG*`,
+  `HISTORY*`, `RELEASE*`, `**/release-notes/**`, `**/adr/**`, `**/adrs/**`,
+  `**/decisions/**`. An excluded document keeps its explicit anchors, and its file
+  anchors mark only when the file moves or goes.
+- `body_marks`: how a change to a definition's body alone marks a section. `demote`
+  (the default) ranks the section below fresh ones; `label` lists and labels it and sorts
+  it last without demoting it.
+
+A changed switch or exclusion list records who changed it; the anchors it turns off are
+removed within a pass or two of the worker, and their open marks close in that person's
+name. `code.repos` serves the three in `documents`, and the answer echoes the stored
+values beside the `previous_*` ones.
 
 `loom workers status` lists each repository under the worker with its last pass: the
 commit checked, how far it trails the indexed head, the marks raised and cleared, how

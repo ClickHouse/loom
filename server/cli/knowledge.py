@@ -6,8 +6,10 @@ migrate-originals`: the originals held in ClickHouse moved to the document bucke
 server (server/cli/knowledge_source.py). `loom knowledge vector-search`: a namespace's
 document vector search method over a running server
 (server/cli/knowledge_vector_search.py). `loom knowledge schema-checks`: a namespace's
-schema checks listed and run over a running server
-(server/cli/knowledge_schema_checks.py)."""
+schema checks listed, run, read, attached and detached over a running server
+(server/cli/knowledge_schema_checks.py). `loom knowledge query-history`: a namespace's
+registered ClickHouse sources over a running server
+(server/cli/knowledge_query_history.py)."""
 
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from server.cli._ch import dry_run_orgs, run_connected
+from server.cli.knowledge_query_history import register_knowledge_query_history_cli
 from server.cli.knowledge_schema_checks import register_knowledge_schema_checks_cli
 from server.cli.knowledge_source import register_knowledge_source_cli
 from server.cli.knowledge_vector_search import register_knowledge_vector_search_cli
@@ -58,6 +61,7 @@ def register_knowledge_cli(sub: Any) -> None:
     register_knowledge_source_cli(ksub)
     register_knowledge_vector_search_cli(ksub)
     register_knowledge_schema_checks_cli(ksub)
+    register_knowledge_query_history_cli(ksub)
     p_move = ksub.add_parser(
         "migrate-originals",
         help="Move the document originals still held in ClickHouse, that a document, upload "

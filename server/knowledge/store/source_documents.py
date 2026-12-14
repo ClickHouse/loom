@@ -237,7 +237,15 @@ _LIST_COLUMNS = (
     "blob_size",
     "blob_content_type",
     "original_filename",
+    "actor",
+    "format",
+    "ingestion_id",
 )
+_LOW_CARDINALITY = frozenset({"blob_content_type", "format"})  # read as text
+# What a list row reads of `metadata` under both authorities: the source date, and the
+# source name and repository path `text_owner` reads. ClickHouse holds the link in a
+# column of its own.
+_METADATA_KEYS = (DATE_KEY, "source_name", "repo_path")
 
 
 async def list_chunk_count(
@@ -272,12 +280,10 @@ async def list_projection(
     """Read list fields only after admission, at the admitted live version."""
     if not pg.enabled():
         columns = ", ".join(
-            "toString(blob_content_type) AS blob_content_type"
-            if col == "blob_content_type"
-            else col
+            f"toString({col}) AS {col}" if col in _LOW_CARDINALITY else col
             for col in (*_LIST_COLUMNS, "content_preview", "source_link")
         )
-        columns += f", JSONExtractString(metadata, '{DATE_KEY}') AS {DATE_KEY}"
+        columns += "".join(f", JSONExtractString(metadata, '{k}') AS {k}" for k in _METADATA_KEYS)
         return await get_client().query_one(
             f"SELECT {columns} FROM loom.documents FINAL "
             "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
@@ -315,16 +321,17 @@ async def list_projection(
         return None
     row = decode_row(saved["row"])
     row["content_preview"] = base64.b64decode(saved["preview"] or "").decode("utf-8", "replace")
-    row.update(_source_fields(row.pop("metadata", None)))
+    row.update(_metadata_fields(row.pop("metadata", None)))
     return row
 
 
-def _source_fields(metadata: object) -> dict[str, str]:
-    """The text a stored `metadata` holds under the source link and source date keys,
+def _metadata_fields(metadata: object) -> dict[str, str]:
+    """The text a stored `metadata` holds under the source link and `_METADATA_KEYS`,
     '' for none, as the ClickHouse read's `JSONExtractString` answers them."""
     held = json_object(metadata if isinstance(metadata, str) else "")
     return {
-        key: held[key] if isinstance(held.get(key), str) else "" for key in (LINK_KEY, DATE_KEY)
+        key: held[key] if isinstance(held.get(key), str) else ""
+        for key in (LINK_KEY, *_METADATA_KEYS)
     }
 
 

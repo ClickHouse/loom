@@ -3,11 +3,13 @@ rules of the documents leg of the code ingest pass
 (`server.code.app.index.repo_documents`).
 
 The option is the `repo_documents` state row of the repository's trunk code namespace
-(`detail`: `{enabled, paths, link_template}`). `repo_documents_head` holds the commit the
-documents were brought to, and in its `detail` what that pass left: the count of
-documents, the count of paths left out over the cap, and the digest of the option and
-the entry's deny rules it ran under, so a change of either repeats the comparison at an
-unchanged commit.
+(`detail`: `{enabled, paths, link_template}`, the switches of the automatic anchors of
+the documents the repository scopes with who last changed them, and how a body-only
+change of their code marks them). `repo_documents_head` holds the commit the documents
+were brought to, and in its `detail` what that pass left: the count of documents, the
+count of paths left out over the cap, and the digest of the files the option selects,
+their links and the entry's deny rules it ran under, so a change of any of them repeats
+the comparison at an unchanged commit.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any, Literal
 from urllib.parse import quote
 
 from server.code.domain.index.remote import repo_tag
@@ -28,6 +31,21 @@ HEAD_KEY = "repo_documents_head"
 DEFAULT_PATHS: tuple[str, ...] = ("**/*.md",)
 MAX_PATHS = 20  # not a setting: the wire's bound on the option's globs
 MAX_GLOB_CHARS = 256  # not a setting: the wire's bound on one glob of the option
+# Documents whose names written as code are history, not a description of the code.
+DEFAULT_AUTO_ANCHOR_EXCLUDE: tuple[str, ...] = (
+    "CHANGELOG*",
+    "HISTORY*",
+    "RELEASE*",
+    "**/release-notes/**",
+    "**/adr/**",
+    "**/adrs/**",
+    "**/decisions/**",
+)
+MAX_EXCLUDE = 20  # not a setting: the wire's bound on the exclusion globs
+BodyMarks = Literal["demote", "label"]
+# How a mark of a body-only change of its code reads: `demote` (the section ranks below
+# fresh ones) or `label` (it is marked and sorts last, unranked).
+BODY_MARKS_DEFAULT: BodyMarks = "demote"
 
 # What a file's document is tagged, beside its repository's `repo:<id>`.
 KIND_TAG = "source-kind:repo_file"
@@ -43,22 +61,50 @@ class Options:
     enabled: bool = False
     paths: tuple[str, ...] = DEFAULT_PATHS
     link_template: str = ""
+    auto_anchors: bool = True
+    auto_anchor_exclude: tuple[str, ...] = DEFAULT_AUTO_ANCHOR_EXCLUDE
+    body_marks: BodyMarks = BODY_MARKS_DEFAULT
+    # who last changed `auto_anchors` or `auto_anchor_exclude`, when (ISO UTC) and through
+    # which client: the closes they cause are theirs
+    auto_anchors_set_by: str = ""
+    auto_anchors_set_at: str = ""
+    auto_anchors_channel: str = ""
+
+    def _selection(self) -> dict[str, Any]:
+        """What the documents leg reads: which files become documents, and their links."""
+        return {
+            "enabled": self.enabled,
+            "paths": list(self.paths),
+            "link_template": self.link_template,
+        }
 
     def detail(self) -> str:
         """The `detail` of the `repo_documents` row."""
         return json.dumps(
             {
-                "enabled": self.enabled,
-                "paths": list(self.paths),
-                "link_template": self.link_template,
+                **self._selection(),
+                "auto_anchors": self.auto_anchors,
+                "auto_anchor_exclude": list(self.auto_anchor_exclude),
+                "body_marks": self.body_marks,
+                "auto_anchors_set_by": self.auto_anchors_set_by,
+                "auto_anchors_set_at": self.auto_anchors_set_at,
+                "auto_anchors_channel": self.auto_anchors_channel,
             },
             sort_keys=True,
         )
 
+    def anchor_switches(self) -> tuple[bool, frozenset[str]]:
+        """What decides which of the documents it scopes take automatic anchors: the order
+        of the exclusions decides none."""
+        return self.auto_anchors, frozenset(self.auto_anchor_exclude)
+
     def digest(self, entry_rules: str) -> str:
-        """What the head row records of what a pass ran under: the option and
-        `entry_rules`, the entry's path deny rules."""
-        return hashlib.sha256((self.detail() + entry_rules).encode()).hexdigest()[:16]
+        """What the head row records of what a pass ran under: the files the option
+        selects, their links and `entry_rules`, the entry's path deny rules. The anchor
+        switches are left out: the leg reads none of them, so changing one repeats no
+        comparison, and builds N-1 and N record the same digest for one option."""
+        selection = json.dumps(self._selection(), sort_keys=True)
+        return hashlib.sha256((selection + entry_rules).encode()).hexdigest()[:16]
 
 
 def parse(detail: str | None) -> Options | None:
@@ -70,11 +116,42 @@ def parse(detail: str | None) -> Options | None:
         return None
     if not isinstance(held, dict) or not isinstance(held.get("paths"), list):
         return None
+    exclude = held.get("auto_anchor_exclude")
     return Options(
         enabled=held.get("enabled") is True,
         paths=tuple(str(p) for p in held["paths"][:MAX_PATHS]),
         link_template=str(held.get("link_template") or ""),
+        auto_anchors=held.get("auto_anchors") is not False,
+        auto_anchor_exclude=(
+            tuple(str(g) for g in exclude[:MAX_EXCLUDE])
+            if isinstance(exclude, list)
+            else DEFAULT_AUTO_ANCHOR_EXCLUDE
+        ),
+        body_marks="label" if held.get("body_marks") == "label" else BODY_MARKS_DEFAULT,
+        auto_anchors_set_by=_text(held, "auto_anchors_set_by"),
+        auto_anchors_set_at=_text(held, "auto_anchors_set_at"),
+        auto_anchors_channel=_text(held, "auto_anchors_channel"),
     )
+
+
+def _text(held: Mapping[str, Any], key: str) -> str:
+    value = held.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def repo_document_of(source_uri: str, tags: Sequence[str]) -> tuple[str, str] | None:
+    """(repository id, path in it) of a repository's own document (tagged KIND_TAG, at an
+    address `repo-doc:<id>:<path>`); None for any other document."""
+    if KIND_TAG not in tags or not source_uri.startswith("repo-doc:"):
+        return None
+    rid, _, path = source_uri.removeprefix("repo-doc:").partition(":")
+    return rid, path
+
+
+def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
+    """The path in its repository of a repository's own document; '' for any other."""
+    found = repo_document_of(source_uri, tags)
+    return found[1] if found else ""
 
 
 @dataclass(frozen=True)
@@ -118,6 +195,11 @@ def repo_id(git_remote: str, repo: str) -> str:
     """The id of a repository's `repo:<id>` tag, which its documents' addresses carry;
     '' for an entry whose remote names no host, owner and name."""
     return repo_tag(git_remote or repo).removeprefix("repo:")
+
+
+def is_markdown(path: str) -> bool:
+    """Whether a repository file is Markdown by its name: only those become documents."""
+    return path.lower().endswith(_MARKDOWN)
 
 
 def address_prefix(rid: str) -> str:
@@ -170,7 +252,7 @@ def selector(paths: Sequence[str]) -> Callable[[str], bool]:
     matches = re.compile("|".join(f"(?:{_pattern(g)})" for g in paths)).fullmatch
 
     def selects(path: str) -> bool:
-        return path.lower().endswith(_MARKDOWN) and matches(path) is not None
+        return is_markdown(path) and matches(path) is not None
 
     return selects
 

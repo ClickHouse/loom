@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import bm25, request_work
+from server.core import bm25, request_work, scan_slots
 from server.core.background import gather_or_cancel
 from server.core.datetimes import to_naive_utc
 from server.core.diagnostics import private_work
@@ -1402,9 +1402,9 @@ async def _pack_memories(st: _PackState) -> None:
         # session bootstrap gets useful memories without a paid search.
         # Other modes stay query-driven (no query → no memories section). The recall is
         # a listing, which no review check filters: a `reviewed_only` pack leaves the
-        # section out and names it (`_name_left_out`).
+        # section out and names it (`_name_left_out`). A listing takes no scan slot.
         if input.mode == "startup" and not input.reviewed_only:
-            await _pack_startup_recall(st)
+            await _as_listing(_pack_startup_recall(st))
         return
     from server.memory.app.search import handle_memory_search
 
@@ -1700,14 +1700,15 @@ async def _pack_knowledge(
     from server.knowledge.app.knowledge_search import not_noise
     from server.knowledge.app.source_passages import collect
 
-    # The section serves each passage's use guidance: a worker copy's says whether its
-    # source is syncing.
-    return await collect(request, plan, st.input.agent, keep=not_noise(), source_states=True)
+    # A worker copy's source state is read with the passages' marks (`CheckedPack._marked`).
+    return await collect(request, plan, st.input.agent, keep=not_noise())
 
 
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
     input, default_section_tokens = st.input, st.default_section_tokens
     if results:
+        # The passages come in served order, a stale one already moved below its fresh
+        # peers: the pack sorts by score, so each scores by its place, not its rank score.
         evidence = [
             EvidenceItem(
                 # Cite the section, not just the document, when the chunk
@@ -1716,13 +1717,16 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                     f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
                     + (f"#{h.section}" if getattr(h, "section", "") else "")
                 ),
-                text=h.content,
+                # a section an open mark ranks lower is led by the note a hit carries
+                text=f"{h.stale_note.strip()}\n{h.content}"
+                if h._lowered_by is not None
+                else h.content,
                 source="knowledge",
                 group=h.source_uri,
-                score=float(getattr(h, "score", 0.0) or 0.0),
+                score=float(len(results) - place),
                 use_guidance=getattr(h, "use_guidance", None),
             )
-            for h in results
+            for place, h in enumerate(results)
         ]
         packed = pack_evidence(
             evidence,
@@ -1840,6 +1844,20 @@ async def _pack_runs(st: _PackState) -> None:
     )
     if body:
         st.put("runs", body, source_count=count, extra_meta={"sessions": count})
+
+
+# The sections that search. Under the Postgres authority their reads share the pack's one
+# claim on the org's scan slots (`run_checked_pack`). The others are listings, whose own
+# reads take no slot, as outside a pack; a search one runs (the stack's procedure match and
+# knowledge layer) counts on the pack's claim.
+_SEARCHES = frozenset({"memories", "procedures", "knowledge", "conversations"})
+
+
+async def _as_listing[T](work: Awaitable[T]) -> T:
+    """`work` as a listing of the pack: its own reads take no scan slot, and a search it
+    runs counts on the pack's claim."""
+    with scan_slots.listing():
+        return await work
 
 
 async def _optional_section(name: str, work: Awaitable[Any]) -> Any:
@@ -1979,10 +1997,11 @@ async def _gather_sections(
     else:
         work = _section_work(st, request, plan)
     sections: dict[str, Awaitable[Any]] = {
-        name: _optional_section(name, task) for name, task in work.items()
+        name: _optional_section(name, task if name in _SEARCHES else _as_listing(task))
+        for name, task in work.items()
     }
     if not input.reviewed_only:
-        sections[_SCOPED_ENDED] = _pack_scoped_ended(st)
+        sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
     if until is None:
         answers = await gather_or_cancel(*sections.values())
     else:
@@ -2197,6 +2216,14 @@ class CheckedPack:
             proofs.extend(self._stack.publication_proofs())
         return tuple(proofs)
 
+    async def _marked(self, hits: list[_SearchHit]) -> list[_SearchHit]:
+        """The passages with what their documents say: use guidance by the code each
+        section describes and whether a worker copy's source is syncing, and those a mark
+        ranks lower led by its note and moved down."""
+        from server.knowledge.app import hit_marks
+
+        return await hit_marks.mark_passages(self._prefix.input.org, hits, op="context.pack")
+
     def fresh(self) -> bool:
         if self._failed:
             return False
@@ -2219,7 +2246,7 @@ class CheckedPack:
             direct, stack = None, None
             if self._direct is not None:
                 try:
-                    direct = await self._direct.ordinary()
+                    direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
                     self._direct.discard()
@@ -2256,7 +2283,7 @@ class CheckedPack:
                     direct, stack, failed = None, None, False
                     if self._direct is not None:
                         try:
-                            direct = await self._direct.current()
+                            direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
                             self._direct.discard()
@@ -2321,7 +2348,11 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     )
     with private_work() if plan.marked else nullcontext():
         _start_out_of_date(st)
-        stack, direct = await _gather_sections(st, request, plan, until)
+        # Under the Postgres authority the search sections' ClickHouse reads, and those of a
+        # search a listing runs, count on one scan slot claim of the org for the whole pack,
+        # not one a section (`_SEARCHES`).
+        with scan_slots.counting(input.org):
+            stack, direct = await _gather_sections(st, request, plan, until)
         # Resolved once, before any render: the renders run on clones and never wait. The
         # read ran beside the sections, so it is done here in the normal case.
         st.out_of_date_slot = await st.slot_result()

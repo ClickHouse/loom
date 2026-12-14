@@ -116,6 +116,12 @@ const cellsOf = (table: HTMLElement, key: string) =>
     .getAllByRole("cell")
     .map((c, i) => (c.textContent ?? "").replace(HEADS[i], ""));
 const writeButton = () => screen.queryByRole("button", { name: /^Expire \d/ });
+/** Picks an item of a Click UI Select: its options open in a popover dialog, the last one open. */
+async function pick(label: string, option: string) {
+  await userEvent.click(screen.getByLabelText(label));
+  const options = (await screen.findAllByRole("dialog", undefined, WAIT)).at(-1) as HTMLElement;
+  await userEvent.click(await within(options).findByText(option, undefined, WAIT));
+}
 
 describe("BulkExpireDialog", () => {
   beforeEach(() => {
@@ -149,6 +155,49 @@ describe("BulkExpireDialog", () => {
         limit: 1000,
         dry_run: true,
       },
+    ]);
+  });
+
+  // Fails when the choice is left out of the preview or the write, when its line names
+  // another item's effect, or when the hint under Expire in promises a removal.
+  it("a chosen At expiry is sent with the preview and the write, and its line says what it does", async () => {
+    open();
+    fill();
+    expect(screen.getByLabelText("Expire in")).toHaveAccessibleDescription(
+      "An expired memory is hidden from reads. Until it expires, the expiry can be cleared.",
+    );
+    expect(screen.getByLabelText("At expiry")).toHaveTextContent("As set on each memory");
+    expect(screen.getByLabelText("At expiry")).toHaveAccessibleDescription(
+      "Each memory does what it is already set to do when it expires. One with nothing set is removed, with the usual restore window.",
+    );
+    await pick("At expiry", "Remove its text");
+    expect(screen.getByLabelText("At expiry")).toHaveAccessibleDescription(
+      "The memory's text is replaced by a marker and it leaves search. Its key, tags and dates stay.",
+    );
+    await preview();
+    await userEvent.click(writeButton() as HTMLElement);
+    await screen.findByRole("button", { name: "Done" }, WAIT);
+    const expire = { ttl_seconds: 86_400, on_expire: "anonymize" };
+    expect(sent().map((body) => [body.expire, body.dry_run])).toEqual([
+      [expire, true],
+      [expire, false],
+    ]);
+  });
+
+  // Fails when the write stays offered for what was previewed under another choice.
+  it("a changed At expiry clears the preview and the write", async () => {
+    open();
+    fill();
+    await preview();
+    expect(writeButton()).toBeInTheDocument();
+    await pick("At expiry", "Remove");
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    expect(screen.queryByText(/match:/)).not.toBeInTheDocument();
+    expect(writeButton()).not.toBeInTheDocument();
+    await preview();
+    expect(sent().map((body) => body.expire)).toEqual([
+      { ttl_seconds: 86_400 },
+      { ttl_seconds: 86_400, on_expire: "tombstone" },
     ]);
   });
 

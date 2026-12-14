@@ -409,7 +409,7 @@ On each surface:
 The first five rows are the calls the mode adds to the example's own, and the last
 three are the stand-in's reads. An adapter can use any generated client, or plain HTTP
 with `Authorization` and `X-Loom-Run-Id`. The Audit log page shows the rows the check
-reads and sends no `actor`.
+reads, and sends `actor` when a person narrows its list to one actor.
 
 `tests/unit/test_sdk_example_knowledge_factory_agent.py` runs the mode against a
 scripted server, with the stand-in and with commands that misbehave, and
@@ -727,7 +727,8 @@ On each surface:
 | `run.reliance` with `run_id`                                       | `loom_op`                           | `agent.client.run.reliance(...)`           | `loom history run`                 | Runs (`/runs`)                                |
 
 The report list serves every report of a namespace to its administrators and a caller
-its own. The Audit log page shows the rows the stage reads and sends no `actor`.
+its own. The Audit log page shows the rows the stage reads, and sends `actor` when a
+person narrows its list to one actor.
 
 Each run's `served_the_published_copy` check then compares the two: the newest version
 `run.reliance` lists for the definition must be the `copy` of the last promotion

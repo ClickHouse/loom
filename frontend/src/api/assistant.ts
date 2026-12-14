@@ -464,11 +464,30 @@ export interface NamespaceWorklist {
    *  when the stewards could not be read. */
   fallback_steward?: string | null;
   fallback_problem?: string | null;
+  /** What the answer left out, one note each; absent when nothing was noted. */
+  degraded?: string[];
 }
 
-/** The op's defaults: served reads over 30 days, 10 rows of each kind. */
-export async function namespaceWorklist(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceWorklist> {
-  return post<NamespaceWorklist>("/v1/namespace.worklist", { org: scope.org, namespace: scope.namespace }, opts.signal);
+/** The largest `limit` the op takes: what listing a kind in full asks for. */
+export const WORKLIST_MAX_LIMIT = 100;
+
+/** Served reads over the op's 30 days. With neither option the op's defaults apply: 10 rows
+ *  of each kind. `limit` is the rows of each listed kind, and `kinds` names the kinds whose
+ *  rows are listed; every kind is counted either way. */
+export async function namespaceWorklist(
+  scope: Scope,
+  opts: RequestOpts & { limit?: number; kinds?: string[] } = {},
+): Promise<NamespaceWorklist> {
+  return post<NamespaceWorklist>(
+    "/v1/namespace.worklist",
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      ...(opts.limit === undefined ? {} : { limit: opts.limit }),
+      ...(opts.kinds === undefined ? {} : { kinds: opts.kinds }),
+    },
+    opts.signal,
+  );
 }
 
 // ===== namespace.findings_history (server/identity/api/models_findings_history.py) =====
@@ -520,14 +539,18 @@ export interface NamespaceFindingsHistory {
   not_shown: string[];
 }
 
-/** The op's default window: the 30 days that end today. */
+/** The windows the audit card offers for the stored counts, in days, and the op's default. */
+export const FINDINGS_HISTORY_WINDOWS = [30, 90] as const;
+export const FINDINGS_HISTORY_DEFAULT_DAYS = 30;
+
+/** The stored counts of the `days` that end today; with none given, the op's default window. */
 export async function namespaceFindingsHistory(
   scope: Scope,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { days?: number } = {},
 ): Promise<NamespaceFindingsHistory> {
   return post<NamespaceFindingsHistory>(
     "/v1/namespace.findings_history",
-    { org: scope.org, namespace: scope.namespace },
+    { org: scope.org, namespace: scope.namespace, ...(opts.days === undefined ? {} : { days: opts.days }) },
     opts.signal,
   );
 }

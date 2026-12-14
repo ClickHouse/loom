@@ -78,6 +78,8 @@ _CALLERS = {
     "server/knowledge/app/ingest_run.py": "a job is projected from a durable read or its own "
     "save; a run's read under its token decides a save, which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
+    "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
@@ -430,28 +432,25 @@ def test_the_pending_heads_of_a_decision_are_the_authoritys(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     def head(memory_id: str, key: str, user: str) -> dict[str, Any]:
-        return {
-            "row": {
-                "memory_id": memory_id,
-                "org": "o",
-                "namespace": "n",
-                "agent": "a",
-                "user_id": user,
-                "session_id": "-",
-                "memory_key": key,
-                "memory_type": "semantic",
-                "value": "the text",
-                "status": "proposed",
-                "version": 3,
-                "confidence": 0.5,
-                "pinned": 0,
-                "created_at": "2026-01-01T00:00:00",
-                "content_sha256": "ab" * 32,
-            },
-            "folded_evidence": None,
-            "folded_recall": None,
-            "folded_recalled_at": None,
+        row = {
+            "memory_id": memory_id,
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": user,
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": "the text",
+            "status": "proposed",
+            "version": 3,
+            "confidence": 0.5,
+            "pinned": 0,
+            "created_at": "2026-01-01T00:00:00",
+            "content_sha256": "ab" * 32,
         }
+        counters = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**row, "row": row, **counters}  # the typed columns beside the stored row
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))

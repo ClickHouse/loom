@@ -4,7 +4,9 @@ documents, and a calculation over the named datasets."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, get_args
 
 import pydantic
@@ -12,21 +14,25 @@ import pydantic
 from server.core import request_tail
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
+from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError, ValidationError
 from server.knowledge.api.models_knowledge import (
     KnowledgeDatasetGetInput,
     KnowledgeSynthesizeInput,
     KnowledgeSynthesizeOutput,
+    SectionCodeState,
     SynthesizeCalculation,
     _CitedChunk,
 )
 from server.knowledge.api.models_query import KnowledgeQueryInput
-from server.knowledge.app import source_access, source_corpus
+from server.knowledge.app import hit_documents, marks_read, source_access, source_corpus
 from server.knowledge.app.datasets import handle_knowledge_dataset_get
 from server.knowledge.app.document_reads import document_chunks
 from server.knowledge.app.query import handle_knowledge_query
 from server.knowledge.domain import answer_plan as ap
 from server.knowledge.domain import datasets as ds
+from server.knowledge.domain import mark_notes
+from server.observability import degradations
 from server.observability.genai import llm_stage
 from server.settings.budgets import llm_max_tokens
 
@@ -106,6 +112,7 @@ async def _synthesize(
     )
     if not chunks and calculation is None:
         return _abstain("no_chunks")
+    chunks, code_states = await _marked(input.org, input.namespace, chunks)
     wins = cs.windows(chunks, window_chars=input.window_chars)
     truncated = len(wins) > input.max_windows
     wins = wins[: input.max_windows]
@@ -126,7 +133,9 @@ async def _synthesize(
     # Punctuation or list markers left by the removed citations are no answer either.
     if not any(ch.isalnum() for ch in answer):
         answer = ""
-    located = _located(by_key, [k for k in cs.cited_chunks(cited, read) if k in by_key])
+    located = _located(
+        by_key, [k for k in cs.cited_chunks(cited, read) if k in by_key], code_states
+    )
     from server.knowledge.app import source_publication
 
     source_publication.retain(proofs)
@@ -366,18 +375,64 @@ def _evidence(
 
 
 def _located(
-    by_key: dict[tuple[str, int], CorpusChunk], chunks: list[tuple[str, int]]
+    by_key: dict[tuple[str, int], CorpusChunk],
+    chunks: list[tuple[str, int]],
+    code_states: Mapping[tuple[str, int], SectionCodeState],
 ) -> list[_CitedChunk]:
-    """Each cited chunk with the revision it was written as and its locator, as read."""
+    """Each cited chunk with the revision it was written as, its locator, as read, and
+    the state of the code its section describes."""
     return [
         _CitedChunk(
             source_uri=uri,
             chunk_idx=idx,
             revision=by_key[(uri, idx)].revision,
             locator=by_key[(uri, idx)].locator,
+            code_state=code_states.get((uri, idx), ""),
         )
         for uri, idx in chunks
     ]
+
+
+async def _marked(
+    org: str, namespace: str, chunks: list[CorpusChunk]
+) -> tuple[list[CorpusChunk], dict[tuple[str, int], SectionCodeState]]:
+    """`chunks` with the first chunk of each section a demoting mark ranks lower led by
+    the line that says what changed (`mark_notes.synth_stale_line`), so the model reads
+    the section as possibly stale; and each chunk's code state ('' for a section that
+    tracks no code, `unknown` for every chunk when the marks could not be read). A
+    document's row and marks are read where it is stored: a mirrored copy's at its
+    mirror row."""
+    keys = sorted({c.stored_at or (namespace, c.source_uri) for c in chunks})
+    try:
+        rows, page = await asyncio.gather(
+            hit_documents.page_rows(org, keys), marks_read.marks_for(org, keys)
+        )
+    except Exception as e:  # noqa: BLE001 — a failed marks read leaves the windows unmarked, never fails the call
+        degradations.partial("knowledge.synthesize", "marks_unread", error_summary(e))
+        return chunks, {(c.source_uri, c.idx): "unknown" for c in chunks}
+    live = {(r["namespace"], r["source_uri"]): r for r in rows}
+    served = marks_read.served(page)
+    out: list[CorpusChunk] = []
+    states: dict[tuple[str, int], SectionCodeState] = {}
+    led: set[tuple[str, tuple[str, ...]]] = set()
+    for c in chunks:
+        key = c.stored_at or (namespace, c.source_uri)
+        row, doc = live.get(key), served.get(key)
+        if row is None or doc is None:
+            out.append(c)
+            continue
+        view = marks_read.section_view(
+            doc, c.section_path, live_sha256=row["content_sha256"], live_version=row["version"]
+        )
+        states[(c.source_uri, c.idx)] = (
+            "" if view.code_state == "not_applicable" else view.code_state
+        )
+        stale = next((m for m in view.marks if m.demotes), None)
+        if stale is not None and (c.source_uri, c.section_path) not in led:
+            led.add((c.source_uri, c.section_path))
+            c = replace(c, text=f"{mark_notes.synth_stale_line(stale)}\n{c.text}")
+        out.append(c)
+    return out, states
 
 
 async def _corpus_chunks(input: KnowledgeSynthesizeInput) -> tuple[list[CorpusChunk], int]:

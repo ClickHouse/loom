@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 import { execFileSync } from "node:child_process";
 import http from "node:http";
@@ -87,8 +87,14 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    // A flusher job and a hook payload the recording launcher handed off.
-    for (const name of ["loom-flush-1790320000000-123.json", "loom-record-Stop-1790320000000-123.json"]) {
+    // A flusher job and a hook payload the recording launcher handed off count.
+    // A job of the code hook's events names only claims, which the idle sweep
+    // posts; the `code hook: reporting` line counts what waits.
+    for (const name of [
+      "loom-flush-1790320000000-123.json",
+      "loom-record-Stop-1790320000000-123.json",
+      "loom-code-events-job-1790320000000-123.json",
+    ]) {
       const job = path.join(dir, name);
       fs.writeFileSync(job, "sensitive content never read");
       fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
@@ -99,6 +105,34 @@ test("status reports stranded capture jobs without reading their contents", asyn
     assert.equal(flush.grade, "WARN");
     assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the code hook's lines follow pointers, each named `code hook: <line>`", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-code-")));
+  try {
+    const { fetchImpl } = responses();
+    // The hook's own token lookup finds none here, so no principal line.
+    const none = { LOOM_API_KEY: undefined, LOOM_API_KEY_FILE: undefined, CLAUDE_PLUGIN_OPTION_TOKEN: undefined };
+    // `prompt_pack` off: a pointers line that sends no request.
+    const pointers = { setting: "off", root: dir, serverUrl };
+    const result = await withEnv(none, () =>
+      clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, pointers, codeHook: { cwd: dir } }),
+    );
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
+      "flush",
+      "pointers",
+      "code hook: checkout",
+      "code hook: reporting",
+    ]);
+    assert.deepEqual(result.checks.at(-2), {
+      name: "code hook: checkout",
+      grade: "PASS",
+      detail: "not inside a git checkout: the hook judges nothing here",
+    });
+    assert.equal(result.ok, true, "the code hook's lines never decide `ok`");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -358,6 +392,74 @@ test("status warns, without failing, about a server older than the plugin's mini
   const check = result.checks.find((c) => c.name === "server version");
   assert.equal(check.grade, "WARN");
   assert.ok(check.detail.includes("runs 0.0.1") && check.detail.includes("upgrade the server"), check.detail);
+});
+
+test("with the memory plane, status warns of every session-search gap the server reports, after the server line", async () => {
+  const run = async (health, memoryPlane = true) => {
+    const fetchImpl = async (url) => ({
+      status: 200,
+      json: async () =>
+        url.endsWith("/v1/health")
+          ? { build_commit: "abc123", ...health }
+          : { rows: [{ namespace: "work", role: "writer", status: "active" }] },
+    });
+    return clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, memoryPlane });
+  };
+  const both = await run({ extraction_queue_enabled: false, fake_embedding: true });
+  assert.equal(both.ok, true, "a gap warns; it does not fail the check");
+  assert.deepEqual(both.checks.slice(0, 4), [
+    { name: "server", grade: "PASS", detail: `${serverUrl} answers; build abc123` },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search over extracted turns — the server's extraction worker is off; " +
+        "the Loom operator sets LOOM_EXTRACTION_QUEUE_ENABLED=true",
+    },
+    {
+      name: "session search",
+      grade: "WARN",
+      detail:
+        "unavailable: session search by meaning — the server has no embedder; the Loom operator sets LOOM_EMBEDDING_MODEL",
+    },
+    { name: "token", grade: "PASS", detail: "tester @ test-org" },
+  ]);
+  // An older server reports neither field, a fake LLM is no gap, and without
+  // the memory plane there is no session search to report on.
+  for (const [health, memoryPlane] of [
+    [{}, true],
+    [{ fake_llm: true, extraction_queue_enabled: true, fake_embedding: false }, true],
+    [{ extraction_queue_enabled: false, fake_embedding: true }, false],
+  ]) {
+    const result = await run(health, memoryPlane);
+    assert.equal(
+      result.checks.some((c) => c.name === "session search"),
+      false,
+      JSON.stringify({ health, memoryPlane }),
+    );
+  }
+});
+
+test("as a process the session search line follows the install's mode", async (t) => {
+  const server = http.createServer((req, res) => {
+    req.resume();
+    const body = req.url === "/v1/health" ? { build_commit: "abc123", fake_embedding: true } : {};
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const config = { url, token: token(Math.floor(Date.now() / 1000) + 3600) };
+  const grades = async (env) =>
+    JSON.parse(await statusProcess("codex-plugin", config, { LOOM_BASE_URL: url, ...env }))
+      .checks.filter((c) => c.name === "session search")
+      .map((c) => c.grade);
+  assert.deepEqual(await grades({}), ["WARN"]);
+  assert.deepEqual(await grades({ LOOM_MODE: "code" }), []);
 });
 
 // ---- the pointers check: why a prompt here gets code pointers, or does not ----

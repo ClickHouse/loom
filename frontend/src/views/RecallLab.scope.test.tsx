@@ -237,6 +237,19 @@ describe("Recall Lab: the scope picker", () => {
     expect(sent(0).opts).toEqual(TODAYS);
   });
 
+  // Fails when a taken-up collection counts as a memory namespace taken up: what a context
+  // pack reads does not change with it.
+  it("a taken-up collection leaves the value disabled", async () => {
+    sharedMine.mockResolvedValue([
+      mine("ns", { in_sessions: true }),
+      mine("team", { in_sessions: false }),
+      mine("col-handbook", { kind: "collection", in_sessions: true }),
+    ]);
+    render(<RecallLab />);
+    expect(await screen.findByText("You have taken up no other namespace")).toBeInTheDocument();
+    expect((await within(await options()).findByText(SECOND)).closest("[data-disabled]")).not.toBeNull();
+  });
+
   // Fails when a value chosen before the list answered stays chosen once nothing is taken up.
   it("a chosen value that becomes disabled returns to this namespace", async () => {
     let answerMine: (rows: MyNamespaceEntry[]) => void = () => {};

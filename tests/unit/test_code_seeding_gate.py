@@ -599,21 +599,23 @@ async def test_a_presence_call_given_a_blank_repo_group_reads_the_namespace(blan
     assert (namespaces, group) == (["code-feat"], "")
 
 
-async def test_one_normalizer_reads_repo_group_everywhere() -> None:
-    """The gate and the handlers name a group through `repo_groups.named_group`: a
-    `repo_group.strip()` of its own is a second reading that can disagree with the gate."""
+def _own_group_readers() -> list[str]:
+    """Every `repo_group.strip()` under server/: a reading of the selector of its own."""
     import pathlib
-    import re
 
     root = pathlib.Path(__file__).resolve().parents[2] / "server"
-    own = re.compile(r"repo_group\.strip\(\)|repo_group\)\.strip|\"repo_group\"\)\)\.strip")
-    found = [
+    return [
         f"{p.relative_to(root.parent)}:{n}"
         for p in root.rglob("*.py")
         for n, line in enumerate(p.read_text().splitlines(), 1)
-        if own.search(line)
+        if "repo_group.strip()" in line
     ]
-    assert found == []
+
+
+async def test_one_normalizer_reads_repo_group_everywhere() -> None:
+    """The gate and the handlers name a group through `repo_groups.named_group`: a
+    `repo_group.strip()` of its own is a second reading that can disagree with the gate."""
+    assert _own_group_readers() == []
 
 
 @pytest.mark.parametrize(

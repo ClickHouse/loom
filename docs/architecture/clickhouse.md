@@ -70,7 +70,7 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write, kept in Postgres instead under the Postgres authority), each namespace's last
 write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
@@ -479,6 +479,21 @@ with 100.
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`
 ([where there is a vector index](#where-there-is-a-vector-index-and-why-not-elsewhere)).
 
+**Under the Postgres authority** the runner creates the three memory tables (`memory`,
+`memory_versions`, `memory_embeddings`) and every tenant-partitioned table but the index
+tables with no partition key: it drops the `PARTITION BY` line of their `CREATE TABLE`
+(`server/core/schema/partition_layout.py`). Each process publishes its commits to the
+memory tables in batched inserts ([publication](storage-authority.md#publication)), and an
+update keeps its key's `created_at`, so a monthly table takes a part for every month a
+batch touches. A partition per org or namespace holds parts no merge joins with another
+tenant's, and an org's erasure mutation walks every partition. Reads select their rows by
+the sort key, which leads with `(org, namespace)`, and `FINAL` merges a key's rows across
+partitions either way. Each of these statements is `CREATE TABLE IF NOT EXISTS`, so only
+a database that lacks the table runs it: a deployment that already has the tables keeps
+their partitions, and no migration rebuilds them (`tests/unit/test_partition_layout.py`).
+Under the ClickHouse authority, on a server or on chDB, the tables keep the partitions
+`schemas/schema.sql` shows.
+
 **No table deletes memory content by default.** Facts, embeddings, documents, chunks,
 conversations and the graph have no TTL. They leave only by an explicit delete, a
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
@@ -504,6 +519,8 @@ with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-
 (`server/storage/retention_overrides.py`), and every row records its own
 ([retention stamps](#retention-stamps)). Audit deletion uses only its dedicated
 `LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
+A warm tier moves a part once every row in it is past the window, so on the unpartitioned
+memory tables of a Postgres-mode deployment, whose merged parts mix ages, it moves few.
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
@@ -831,7 +848,16 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`FINAL`. The entity and date anchor pool has two statements. Read exact, it is one
+read whose sort is the distance and then the row order, with one LIMIT, so rows that hold
+one value are taken in row order and the sort keeps no more rows than the pool has. A
+second sort key is not a shape the codes serve, so codes first an inner read ranks by the
+distance alone and the outer read puts the rows it took in row order where they tie. That
+pool holds the rows the codes kept, as on every codes-first read: of rows that hold one
+value any number can be missing, wherever they rank. A replica that rejects the codes
+flag gets that statement again without it, and that read takes its tied rows in no row
+order either.
+`tests/unit/test_vector_search_query_shape.py` guards the shape. A
 `knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
 one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
 version, over the two lower-case text columns, the chunk keys and `dated_at`. ClickHouse
@@ -1815,6 +1841,37 @@ adds statements and leaves the window open for a faster row read. A page whose r
 ran before a replacement's postings and whose row read ran after the retirement holds no
 passage of that document.
 
+**A hybrid search reads rows after fusion.** In hybrid mode each leg returns
+`max(3 × page, 20)` hits and fusion keeps a page of them, so the lexical leg of a hybrid
+search (`rows_after_fusion` on the legs' query) sends no row read. Its hits are keys
+and scores in the leg's order:
+
+- A key whose score no other ranked key has is ordered by the score, and no column of
+  it is read. Keys that share a score are ordered by distance: one read at their keys
+  selects `cosineDistance(embedding, query)` and no text, for the groups inside the list
+  and for a group the cut splits inside the ranked rows (case 2). A group ordered by its
+  own statement (case 3) keeps the distances that statement returned.
+- A namespace ranked from its postings still asks `chunks` which ranked keys the
+  request's scope holds, by a read at the keys that selects no vector and no text.
+
+Fusion scores by rank and orders by `(score DESC, distance, key)`
+(`search.fuse_rrf`). A lexical hit that another leg returned takes that leg's row; one
+no other leg returned stays without a row. When the page's cut falls inside a group of
+equal fused scores, the distances its hits lack are read at their keys, alone. The
+[serving check](storage-authority.md#knowledge-search) then judges the page, so a hit
+it leaves out is never read. Last, the hit columns of the page's remaining lexical hits
+are read at their keys, 64 a statement, under the request's whole scope and filters
+(`LegPools.read` in `server/knowledge/app/search_legs.py`): the stored text is read
+only for hits of the page, and a vector at most once a hit. The serving check judges
+the page again once the rows hold their revisions. A hit whose row that read does not
+return, or that the check then leaves out, gives its place to the next fused hit, which
+the check judges before its row is read. The read runs three rounds at most, each one
+read of rows and one judgement; a hit whose row is still unread after them leaves the
+page, which is served short. A search of the lexical leg alone reads its
+page's rows as described above. So does the lexical leg of a hybrid search over a
+namespace with assigned sources: that search ranks its pools again beside the sources'
+copies, by the distance of every pooled hit (`source_ranking.rank`).
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched
@@ -2376,9 +2433,8 @@ bundle and older versions.
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
-  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
-  build that knows only this table may serve beside it
+  TTL. Under the Postgres authority each begin, end and write goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) instead, and a walk reads Postgres alone
   ([rolling upgrades](rolling-upgrades.md), rule 246).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the

@@ -4,12 +4,13 @@ stored."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_findings import FindingContract, ReportCoverage
+from server.knowledge.api.models_anchors import AnchorOut, CheckStateOut, MarkOut
 
 InspectSeverity = Literal["info", "warning"]
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
@@ -279,6 +280,20 @@ class InspectDocument(BaseModel):
     # On a report of one document (`source_uri`): when it was deleted; null while it is
     # live.
     deleted_at: datetime | None = None
+    # On a report of one document (`source_uri`): every episode of its stale marks, open
+    # and closed, newest first, each closed one with `closed` (when, how, by whom, through
+    # which client); null on a report of a namespace or when the read failed (`skipped`
+    # says why).
+    stale_history: list[MarkOut] | None = None
+    # True when the document has more episodes than `stale_history` lists.
+    stale_history_more: bool = False
+
+    # Living documents
+
+    # Its anchors, with the code details of a repository you cannot read left out, and its
+    # open marks. Null when the read failed (`skipped` says why) and for a deleted document.
+    anchors: list[AnchorOut] | None = None
+    marks: list[MarkOut] | None = None
 
 
 class IngestJob(BaseModel):
@@ -480,6 +495,47 @@ class MemoryFindingRef(BaseModel):
     remedy: str
 
 
+class AnchorStateCount(BaseModel):
+    """The live anchors of one state and channel."""
+
+    state: str
+    channel: str
+    anchors: int
+    # Of them, the ones that track code.
+    tracking: int
+
+
+class AnchorTotals(BaseModel):
+    # Live documents with a live anchor; anchors by state and channel; open marks, and by
+    # cause and state ("code.changed": 3). Null when the read failed (`skipped` says why).
+    anchored_documents: int | None = None
+    anchors: list[AnchorStateCount] = Field(default_factory=list)
+    open_marks: int | None = None
+    open_marks_by_state: dict[str, int] = Field(default_factory=dict)
+
+
+class MarkTrendDay(BaseModel):
+    """One UTC day of a repository's open code marks."""
+
+    day: date
+    # Open at the day's end, opened during it, and closed during it.
+    open: int
+    raised: int
+    cleared: int
+
+
+class RepoAnchorTotals(BaseModel):
+    """One repository you can read that the namespace's documents describe, across every
+    namespace you can read. A repository you cannot read is not listed."""
+
+    repo: str
+    checked: CheckStateOut
+    # Open code marks and the last 30 days (UTC, oldest first), in the namespaces you can
+    # read.
+    open_marks: int = 0
+    trend: list[MarkTrendDay] = Field(default_factory=list)
+
+
 class KnowledgeInspectOutput(BaseModel):
     org: str
     namespace: str
@@ -521,6 +577,13 @@ class KnowledgeInspectOutput(BaseModel):
     # may belong in documents; mentor.brief reports the same shape per agent as
     # `documents_as_memories`.
     memory_findings: list[MemoryFindingRef] = Field(default_factory=list)
+
+    # Living documents
+
+    # The namespace's anchors and open marks.
+    anchors: AnchorTotals = Field(default_factory=AnchorTotals)
+    # Each repository you can read that the namespace's documents describe, by name.
+    repositories: list[RepoAnchorTotals] = Field(default_factory=list)
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or
     # empty, not zero.

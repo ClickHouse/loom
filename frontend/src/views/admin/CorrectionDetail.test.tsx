@@ -64,6 +64,22 @@ async function open(held: Correction) {
 }
 
 const stageRow = (name: string) => screen.getByText(name).closest("li") as HTMLElement;
+/** The line of one reference. */
+const line = (ref: string) => screen.getByText(ref).closest("li") as HTMLElement;
+/** What stands under a label of the facts, or null with no such row. */
+const fact = (label: string) =>
+  (screen.queryByText(label, { selector: "dt" })?.nextElementSibling as HTMLElement | null | undefined) ?? null;
+/** The labels of the correction's facts, in the order drawn. */
+const factLabels = () =>
+  [...(screen.getByText("Id", { selector: "dt" }).parentElement?.querySelectorAll("dt") ?? [])].map(
+    (dt) => dt.textContent,
+  );
+/** Each link on screen: its text, its path and its query. */
+const links = () =>
+  screen.getAllByRole("link").map((link) => {
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    return [link.textContent, to.pathname, Object.fromEntries(to.searchParams)];
+  });
 
 describe("One correction", () => {
   afterEach(() => {
@@ -131,6 +147,138 @@ describe("One correction", () => {
     expect(within(unknown.closest("li") as HTMLElement).getByText("Changed since: not known")).toBeInTheDocument();
   });
 
+  // Fails if a correction that ended does not say why, a cancelled one does not say who
+  // cancelled it, the run is text or opens elsewhere than the run in this namespace, a row
+  // is drawn for a field the answer does not carry, or whoever decided a plan is named as
+  // the canceller.
+  it("shows why it ended, who cancelled it and its run, and no row without the field", async () => {
+    const final = { actions: [], action_reasons: { cancel: "state", apply: "state" } };
+    await open(
+      correction({
+        ...final,
+        state: "cancelled",
+        reason: "Opened on the wrong report.",
+        decided_by: "lead@example.com",
+        run_id: "run-7",
+      }),
+    );
+    expect(fact("Reason")).toHaveTextContent("Opened on the wrong report.");
+    expect(fact("Reason")).toHaveClass("whitespace-pre-wrap");
+    expect(fact("Cancelled by")).toHaveTextContent("lead@example.com");
+    expect(within(fact("Run") as HTMLElement).getByRole("link", { name: "run-7" })).toBeVisible();
+    expect(links()).toContainEqual(["run-7", "/runs", { run: "run-7", namespace: "team" }]);
+    expect(factLabels()).toEqual([
+      "Id",
+      "State",
+      "Reason",
+      "Cancelled by",
+      "Opened by",
+      "Run",
+      "Attempt",
+      "Opened",
+      "Changed",
+      "Cost",
+    ]);
+    cleanup();
+
+    // Open, under no run: none of the three.
+    await open(correction({ reason: "", decided_by: "", run_id: "" }));
+    for (const label of ["Reason", "Cancelled by", "Run"]) expect(fact(label)).toBeNull();
+    cleanup();
+    // An answer without the fields.
+    await open(correction());
+    for (const label of ["Reason", "Cancelled by", "Run"]) expect(fact(label)).toBeNull();
+    cleanup();
+
+    // A rejected plan names its rejecter in the plan, not as a canceller.
+    await open(
+      correction({
+        ...final,
+        state: "closed",
+        result: "awaiting_review",
+        plan_state: "rejected",
+        plan_sha256: "a".repeat(64),
+        reason: "The plan is ready for review.",
+        decided_by: "lead@example.com",
+        decision_reason: "Not this quarter.",
+      }),
+    );
+    expect(fact("Reason")).toHaveTextContent("The plan is ready for review.");
+    expect(fact("Cancelled by")).toBeNull();
+    expect(fact("Decided by")).toHaveTextContent("lead@example.com");
+    expect(factLabels().slice(0, 5)).toEqual(["Id", "State", "Result", "Reason", "Opened by"]);
+    cleanup();
+
+    // A canceller the server names with no person.
+    await open(correction({ ...final, state: "cancelled", reason: "Stopped.", decided_by: "-" }));
+    expect(fact("Reason")).toHaveTextContent("Stopped.");
+    expect(fact("Cancelled by")).toBeNull();
+  });
+
+  // Fails if an input written again since it was read says nothing, an unchanged one is
+  // marked, one whose change is not known reads as either, or an input reads as a gap.
+  it("marks an input that changed since it was read", async () => {
+    await open(
+      correction({
+        inputs: [
+          { ref: "memory:mem-1", kind: "memory", revision_text: "7", changed_since: true },
+          { ref: "memory:mem-2", kind: "memory", revision_text: "8", changed_since: false },
+          { ref: "document:kb://a", kind: "document", revision_text: "3", changed_since: null },
+          { ref: "document:kb://b", kind: "document", revision_text: "4" },
+        ],
+      }),
+    );
+    expect(within(line("memory:mem-1")).getByText("Changed since")).toBeInTheDocument();
+    expect(within(line("memory:mem-1")).getByText("revision 7")).toBeInTheDocument();
+    expect(within(line("memory:mem-2")).queryByText(/Changed since|not known/)).toBeNull();
+    expect(within(line("memory:mem-2")).getByText("revision 8")).toBeInTheDocument();
+    for (const ref of ["document:kb://a", "document:kb://b"])
+      expect(within(line(ref)).getByText("Changed since: not known")).toBeInTheDocument();
+    expect(screen.queryByText(/Not read/)).toBeNull();
+    // One line an input, none inside another.
+    const list = line("memory:mem-1").parentElement as HTMLElement;
+    expect(list.children).toHaveLength(4);
+    expect(list.querySelector("li li")).toBeNull();
+  });
+
+  // Fails if a report or a run the correction read is text, opens another page or another
+  // namespace, if a reference the server withheld or a record no page opens is a link, or
+  // if text the server never read (an output, an external address) becomes one.
+  it("links a report and a run reference of an input and of a stage, and no withheld one", async () => {
+    const report = "0123456789abcdef0123456789abcdef";
+    await open(
+      correction({
+        inputs: [
+          { ref: `report:${report}`, kind: "report", revision_text: "4", changed_since: false },
+          { ref: "run:run-7", kind: "run", revision_text: "0", changed_since: false },
+          { ref: "memory:mem-1", kind: "memory", revision_text: "7", changed_since: false },
+          { ref: "", kind: "report", revision_text: "0", changed_since: null },
+        ],
+        stages: [
+          stage({
+            inspected: [
+              { ref: "report:rep-2", kind: "report", revision_text: "2", changed_since: false, state: "read" },
+              { ref: "run:run-9", kind: "run", revision_text: "0", changed_since: null, state: "missing" },
+            ],
+            external: [{ label: "wiki", address: "run:run-1", state: "read" }],
+            outputs: ["report:rep-3"],
+          }),
+        ],
+      }),
+    );
+    const reports = (id: string) => ({ tab: "reports", report: id, namespace: "team" });
+    expect(links()).toEqual([
+      [`report:${report}`, "/admin/review_queue", reports(report)],
+      ["run:run-7", "/runs", { run: "run-7", namespace: "team" }],
+      ["report:rep-2", "/admin/review_queue", reports("rep-2")],
+      ["run:run-9", "/runs", { run: "run-9", namespace: "team" }],
+    ]);
+    // A linked reference keeps the revision that was read beside it.
+    expect(within(line(`report:${report}`)).getByText("revision 4")).toBeInTheDocument();
+    for (const text of ["A report that is not shown to you", "memory:mem-1", "report:rep-3", "run:run-1"])
+      expect(screen.getByText(text).closest("a")).toBeNull();
+  });
+
   // Fails if a stage's cost drops who measured it, its tokens or its model, or a stage
   // that cost nothing prints a sum.
   it("labels a cost as reported or metered", async () => {
@@ -168,7 +316,7 @@ describe("One correction", () => {
   // Fails if an external source's address is a link, or the source reads as checked by the
   // server.
   it("shows an external source as unverified text", async () => {
-    const { container } = await open(
+    await open(
       correction({
         stages: [
           stage({
@@ -186,7 +334,8 @@ describe("One correction", () => {
     expect(within(wiki).getByText("Read, not verified")).toBeInTheDocument();
     const portal = screen.getByText("Vendor portal").closest("li") as HTMLElement;
     expect(within(portal).getByText("No access, not verified")).toBeInTheDocument();
-    expect(container.querySelector("a")).toBeNull();
+    // The stage holds no link: the correction's input, a report, is one of its own.
+    expect(stageRow("read-the-report").querySelector("a")).toBeNull();
     expect(screen.getByText("document:kb://draft")).toBeInTheDocument();
   });
 
@@ -329,12 +478,14 @@ describe("One correction", () => {
     }
   });
 
-  // Fails if a reason, a stage name, a label, an address or a reference is drawn as markup.
+  // Fails if a reason, a stage name, a label, an address or a reference is drawn as markup,
+  // or a reference's id reaches its link's address unencoded.
   it("renders markup in a reason as text", async () => {
     const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
     const { container } = await open(
       correction({
         interrupted: true,
+        reason: markup,
         inputs: [{ ref: `report:${markup}`, kind: "report", revision_text: "1", changed_since: false }],
         stages: [
           stage({
@@ -346,12 +497,18 @@ describe("One correction", () => {
         ],
       }),
     );
-    expect(screen.getByText(markup)).toBeInTheDocument();
+    // The correction's own reason and the stage's.
+    expect(screen.getAllByText(markup)).toHaveLength(2);
+    expect(fact("Reason")).toHaveTextContent(markup);
     expect(screen.getByText(`wiki ${markup}`)).toBeInTheDocument();
     expect(screen.getByText(`report:${markup}`)).toBeInTheDocument();
     expect(screen.getByText(`https://example.com/${markup}`)).toBeInTheDocument();
     expect(screen.getByText(`document:${markup}`)).toBeInTheDocument();
-    expect(container.querySelector("img, b, a")).toBeNull();
+    expect(container.querySelector("img, b")).toBeNull();
+    // The one link is the report reference's, and its address holds the id as a query value.
+    const link = screen.getByRole("link", { name: `report:${markup}` });
+    expect([...container.querySelectorAll("a")]).toEqual([link]);
+    expect(new URL(link.getAttribute("href") ?? "", window.location.origin).searchParams.get("report")).toBe(markup);
     // The idle limit the correction was opened with.
     expect(screen.getByText("Interrupted: no write for longer than its idle limit of 1 hour.")).toBeInTheDocument();
   });

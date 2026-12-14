@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { violations } from "./axe";
 import {
   boxOf,
   CODE_REPO,
@@ -50,6 +51,15 @@ async function unfold(region: Locator, repo: string): Promise<void> {
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
 }
+
+/** The repository's branches for a member with `role`, their docs on the trunk's namespace. */
+const reposWith = (role: "viewer" | "admin") =>
+  codeReposFixture().map((r) => ({
+    ...r,
+    my_status: "member" as const,
+    my_role: role,
+    docs_namespace: "code-clickhouse",
+  }));
 
 async function noOverflow(el: Locator): Promise<void> {
   const box = await el.evaluate((n) => ({ sw: n.scrollWidth, cw: n.clientWidth }));
@@ -272,14 +282,6 @@ test.describe("desktop 1360", () => {
 // docs namespace (a folded card reads nothing); a reader sees each source's last sync and
 // no verb, the namespace's admin gets the verbs, each a dialog loaded on first use.
 test.describe("document sources", () => {
-  const reposWith = (role: "viewer" | "admin") =>
-    codeReposFixture().map((r) => ({
-      ...r,
-      my_status: "member" as const,
-      my_role: role,
-      docs_namespace: "code-clickhouse",
-    }));
-
   test("a reader sees each source's last sync and no mutation, read once when the card opens", async ({ page }) => {
     const calls = await installApi(page, {
       codeRepos: reposWith("viewer"),
@@ -339,6 +341,79 @@ test.describe("document sources", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
     }
+    expect(errors).toEqual([]);
+  });
+});
+
+// The Docs facet of an opened card: the repository's Markdown files as documents. The row
+// the page's read brings carries the option, a maintainer turns it off through the
+// confirm, and a stored save leaves the focus on the switch.
+test.describe("Markdown files as documents", () => {
+  test.use({ viewport: { width: 1360, height: 900 } });
+
+  const OPTION = { paths: ["docs/**/*.md"], link_template: "https://example.com/blob/{commit}/{path}" };
+  const NOT_LISTED = "Markdown files of this repository are searched as documents and are not listed here.";
+
+  test("a maintainer sees the option, turns it off through the confirm, and the focus lands on the switch", async ({
+    page,
+  }) => {
+    const errors = collectErrors(page);
+    const rows = reposWith("admin").map((r) => ({
+      ...r,
+      documents: {
+        enabled: true,
+        ...OPTION,
+        namespace: "code-clickhouse",
+        count: 1234,
+        head: "0123456789abcdef0123456789abcdef01234567",
+        left_out: 0,
+      },
+    }));
+    await installApi(page, { codeRepos: rows });
+    const saves: unknown[] = [];
+    await page.route("**/v1/code.repo.set_documents", async (route) => {
+      saves.push(route.request().postDataJSON());
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ org: "dev", namespace: "code-clickhouse", enabled: false, ...OPTION }),
+      });
+    });
+
+    await page.goto("/repositories");
+    await unfold(card(page), CODE_REPO);
+    const section = card(page).getByRole("region", { name: "Markdown files as documents" });
+    await expect(section).toBeVisible();
+    const toggle = section.getByRole("switch", { name: "Markdown files as documents" });
+    await expect(toggle).toBeChecked();
+    await expect(section).toContainText("1,234 files are documents, at commit 0123456789ab");
+    await expect(card(page).getByText(NOT_LISTED)).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+
+    // Declined: nothing is sent, and the focus is back on the button that asked.
+    await toggle.click();
+    const save = section.getByRole("button", { name: "Save" });
+    await save.click();
+    const dialog = page.getByRole("dialog", { name: `Turn off Markdown files as documents for ${CODE_REPO}?` });
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(saves).toEqual([]);
+    await expect(save).toBeFocused();
+
+    // Confirmed: one call with the stored paths and template. Save is disabled on the
+    // clean form the answer leaves, so the focus goes to the switch.
+    await save.click();
+    await dialog.getByRole("button", { name: "Turn off" }).click();
+    await expect(
+      page.getByText(`The next ingest pass of ${CODE_REPO} removes the documents made from its files`),
+    ).toBeVisible();
+    expect(saves).toHaveLength(1);
+    expect(saves[0]).toMatchObject({ org: "dev", namespace: "code-clickhouse", enabled: false, ...OPTION });
+    await expect(toggle).not.toBeChecked();
+    await expect(toggle).toBeFocused();
+    await expect(card(page).getByText(NOT_LISTED)).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 });

@@ -793,7 +793,7 @@ def test_a_tokenless_mcp_call_whose_orgs_held_share_is_full_waits_as_a_request_a
     took: list[str] = []
 
     def arrive() -> None:
-        if admission._room(admission.REQUESTS, 1):
+        if admission._POOLS[admission.REQUESTS].admits(None):
             other.take(admission.REQUESTS)
         took.append(other.slot)
 

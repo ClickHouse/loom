@@ -1,8 +1,9 @@
-// The Memories page's bulk expire: a filter over one agent's memories, a preview of what
-// the server would expire with the pinned, verified and file-rule rows marked, and the
-// write of the rows that were previewed, each at the version the preview showed. The
-// server selects, marks and refuses; the dialog shows its answer, in its words, and holds
-// the preview only while it is open.
+// The Memories page's bulk expire: a filter over one agent's memories, how long until they
+// expire and what each does then, a preview of what the server would expire with the
+// pinned, verified and file-rule rows marked, and the write of the rows that were
+// previewed, each at the version the preview showed. The server selects, marks and
+// refuses; the dialog shows its answer, in its words, and holds the preview only while it
+// is open.
 import { useId, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -18,12 +19,23 @@ import {
 } from "../api";
 import { Alert, Unavailable, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { EXPIRE_IN_HINT } from "../lib/bulkChangeWords";
 import { RULE_TYPES } from "../lib/copyRules";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
-import { type ApplyShown, ApplyRowsTable, EXPIRE_IN, HOUR, NO_VERSIONS, outcomeOf } from "./ApplyRowsTable";
+import {
+  type ApplyShown,
+  ApplyRowsTable,
+  AtExpiry,
+  EXPIRE_IN,
+  HOUR,
+  NO_VERSIONS,
+  type OnExpire,
+  expireBlock,
+  outcomeOf,
+} from "./ApplyRowsTable";
 
 /** The most rows one call selects: the server's cap. */
 const ROW_CAP = 1000;
@@ -41,6 +53,7 @@ interface Form {
   before: string;
   reason: string;
   ttl: number;
+  onExpire: OnExpire;
   leavePinned: boolean;
   leaveVerified: boolean;
   leaveFiles: boolean;
@@ -114,7 +127,7 @@ function requestOf(f: Form): MemoryApplyBody {
     agent: f.agent.trim(),
     target: { filter },
     action: "expire",
-    expire: { ttl_seconds: f.ttl },
+    expire: expireBlock(f.ttl, f.onExpire),
     reason: f.reason.trim(),
     limit: ROW_CAP,
     dry_run: true,
@@ -193,6 +206,7 @@ export function BulkExpireDialog({
     before: "",
     reason: "",
     ttl: 24 * HOUR,
+    onExpire: "",
     leavePinned: true,
     leaveVerified: true,
     leaveFiles: false,
@@ -406,10 +420,15 @@ export function BulkExpireDialog({
                 ))}
               </Select>
               <p id={`${id}ttl-hint`} className="mt-1 text-xs text-text-muted">
-                An expired memory is hidden, then removed with the usual restore window. Until it expires, the expiry
-                can be cleared.
+                {EXPIRE_IN_HINT}
               </p>
             </div>
+            <AtExpiry
+              id={`${id}at-expiry`}
+              value={form.onExpire}
+              onSelect={(v) => edit({ onExpire: v })}
+              disabled={locked}
+            />
             <div className="space-y-2">
               <Checkbox
                 label="Leave out pinned"

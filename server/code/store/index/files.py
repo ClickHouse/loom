@@ -146,8 +146,7 @@ class FilesMixin(CodeRepoBase):
         return [str(r["path"]) for r in rows]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
-        """The live file paths of one language (the SQL files a folder vote
-        may decide)."""
+        """The live file paths of one language."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL

@@ -153,6 +153,33 @@ export class WrongCell extends PreconditionFailed {
   }
 }
 /**
+ * 423 with code LOCKED: nothing was stored because what the call changes is locked. A
+ * memory under a lock names `refusedAction`; only its user unlocks it. A document mirrored
+ * from a repository file names `repo` and `repoPath`, the file to edit and commit instead.
+ * Each field is the `detail` field of that name, `""` when it has none.
+ */
+export class Locked extends LoomError {
+  readonly reason: string;
+  readonly protectedBy: string;
+  readonly protectedAt: string;
+  readonly refusedAction: string;
+  readonly prefix: string;
+  readonly repo: string;
+  readonly repoPath: string;
+
+  constructor(message: string, opts: LoomErrorOptions = {}) {
+    super(message, opts);
+    const text = (name: string): string => String(this.detail[name] ?? "");
+    this.reason = text("reason");
+    this.protectedBy = text("protected_by");
+    this.protectedAt = text("protected_at");
+    this.refusedAction = text("refused_action");
+    this.prefix = text("prefix");
+    this.repo = text("repo");
+    this.repoPath = text("repo_path");
+  }
+}
+/**
  * A request asked an op for another time (`known_as_of`, `as_of` or `version`) and the
  * answer carries no coverage block: the server that answered did not read the time
  * field, as an older build during a rolling upgrade does not, and served today's state.
@@ -259,6 +286,7 @@ export function errorFromResponse(
   // ClickHouse refused to store an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
+  if (status === 423) return new Locked(message, opts);
   if (status === 503 && code === "IDEMPOTENT_IN_PROGRESS") return new IdempotentInProgress(message, retryAfterS, opts);
   if (status >= 500) return new BackendUnavailable(message, opts);
   return new LoomError(message, opts);

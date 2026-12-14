@@ -37,6 +37,8 @@ class Kind:
 # (`server.memory.app.curator_citing.stale_citing`), and the ranking statement lists
 # those ids.
 EVIDENCE_CHANGED = "evidence_changed"
+# The kind of the document sections with an open mark, listed by the knowledge plane.
+STALE_SECTION = "stale_section"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -89,6 +91,20 @@ KINDS: tuple[Kind, ...] = (
         ),
         settle_op="memory.update_by_id",
         settle_role="writer",
+    ),
+    Kind(
+        kind=STALE_SECTION,
+        reason=(
+            "A document section may no longer match what it describes: code it is anchored "
+            "to changed, moved or went, or a document it was built from changed. A writer "
+            "fixes the text where it is owned (knowledge.upsert; a repository document's "
+            "file, which the mirror copies) or, after reading the change, confirms it with "
+            "knowledge.update_metadata."
+        ),
+        settle_op="knowledge.update_metadata",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
     ),
     Kind(
         kind="report",

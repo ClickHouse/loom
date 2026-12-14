@@ -33,7 +33,7 @@ from server.memory.domain import reminders as reminder_rules
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration._schema_checks import CheckedSource
 from tests.integration._spawn import loom_server
-from tests.integration.test_namespace_reminder import passes_of
+from tests.integration.test_namespace_reminder import NOTHING_ELSE, passes_of
 from tests.integration.test_schema_checks import (
     AGENT,
     ZERO_UUID,
@@ -285,13 +285,7 @@ async def test_a_drift_result_reaches_next_weeks_reminder(
     (task,) = await asyncio.to_thread(reminders_of, team, inbox)
     got = await asyncio.to_thread(team.call, "task.get", task_id=task["task_id"])
     brief = got["task"]["brief"]
-    assert brief["waiting"] == {
-        "proposals_pending": 0,
-        "proposals_oldest_days": 0,
-        "reports_open": 0,
-        "drafts_pending": 0,
-        "schema_checks_failing": 1,
-    }
+    assert brief["waiting"] == {**NOTHING_ELSE, "schema_checks_failing": 1}
     assert brief["objective"] == (
         f"Waiting in {team.ns}: 1 schema check failed or went out of date."
     )

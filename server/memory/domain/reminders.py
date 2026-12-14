@@ -21,7 +21,8 @@ MAX_ACCOUNTS = 20
 # For each `waiting` key that alone causes a post, the count at or above which it does.
 # A key without an entry is shown in the brief and causes nothing: `proposals_pending`
 # has none, since a queue in daily use always holds some. The oldest pending proposal
-# causes a post once it has waited the days a review is due in. One critical audit
+# causes a post once it has waited the days a review is due in, and the oldest open mark
+# of a document section once it has alarmed that long. One critical audit
 # finding, one validation error, or finding counts that stopped being stored cause one,
 # and so does one schema check that failed or went out of date. One source with withheld
 # copies causes one: its copies are deleted days later, inside the reminder's week. The
@@ -29,6 +30,7 @@ MAX_ACCOUNTS = 20
 # not a setting: a posted brief keeps the counts it was posted with, whatever the values
 TRIGGERS: dict[str, int] = {
     "proposals_oldest_days": 14,
+    "stale_sections_oldest_days": 14,
     "reports_open": 1,
     "drafts_pending": 1,
     "audit_critical": 1,
@@ -43,6 +45,8 @@ WAITING_WORDS: dict[str, tuple[str, str]] = {
     "proposals_pending": ("pending proposal", "pending proposals"),
     "reports_open": ("open report", "open reports"),
     "drafts_pending": ("draft to review", "drafts to review"),
+    # every open mark, moved code and labelled body changes too: not all are stale
+    "stale_sections": ("document section to recheck", "document sections to recheck"),
     "audit_critical": ("critical audit finding", "critical audit findings"),
     "validate_errors": ("validation error", "validation errors"),
     "schema_checks_failing": (
@@ -52,8 +56,11 @@ WAITING_WORDS: dict[str, tuple[str, str]] = {
 }
 # The keys that are flags, each with the clause it adds when set, after the counted ones.
 WAITING_FLAGS: dict[str, str] = {"findings_not_stored": "daily findings are no longer stored"}
-# The key the proposals clause states in brackets; it has no clause of its own.
+# The keys a clause states in brackets, the days its oldest has waited, by the key of
+# the clause; neither has a clause of its own.
 OLDEST_PROPOSAL = "proposals_oldest_days"
+OLDEST_STALE = "stale_sections_oldest_days"
+OLDEST: dict[str, str] = {"proposals_pending": OLDEST_PROPOSAL, "stale_sections": OLDEST_STALE}
 # The sources clause: the number of assigned sources whose copies are withheld, and the
 # earliest time one of them is deleted, in epoch seconds, which the clause states in
 # brackets as a UTC date and which has no clause of its own.
@@ -117,7 +124,7 @@ def objective(
             clauses.append(f"{n} {one if n == 1 else many}" + _oldest(key, waiting))
     clauses += [words for key, words in WAITING_FLAGS.items() if waiting.get(key, 0) > 0]
     clauses += _sources(waiting)
-    worded = {*WAITING_WORDS, *WAITING_FLAGS, OLDEST_PROPOSAL, SOURCES_WITHHELD, SOURCES_DELETE_AT}
+    worded = {*WAITING_WORDS, *WAITING_FLAGS, *OLDEST.values(), SOURCES_WITHHELD, SOURCES_DELETE_AT}
     clauses += [
         f"{n} {key.replace('_', ' ')}"
         for key, n in sorted(waiting.items())
@@ -127,9 +134,9 @@ def objective(
 
 
 def _oldest(key: str, waiting: Mapping[str, int]) -> str:
-    """What the proposals clause adds: the days the oldest has waited, when any."""
-    days = waiting.get(OLDEST_PROPOSAL, 0)
-    if key != "proposals_pending" or days <= 0:
+    """What a clause of `OLDEST` adds: the days its oldest has waited, when any."""
+    days = waiting.get(OLDEST[key], 0) if key in OLDEST else 0
+    if days <= 0:
         return ""
     return f" (oldest {days} {'day' if days == 1 else 'days'})"
 

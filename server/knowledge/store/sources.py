@@ -250,6 +250,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         config = options_in(kind, legacy_config)
         # A row an older build wrote holds its items in its config alone.
         items = stored_items(raw_items) or items_from_config(kind, legacy_config)
+    native = json_object(str(row.get("options_json") or "")) if history is None else {}
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -274,8 +275,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
         worker_subject=str(row.get("worker_subject") or ""),
         # Off only where a native row's options say so: a row without the key mines.
-        mine_decisions=history is not None
-        or json_object(str(row.get("options_json") or "")).get("mine_decisions") is not False,
+        mine_decisions=native.get("mine_decisions") is not False,
+        repo=str(native.get("repo") or ""),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -593,9 +594,13 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         if src.credential_mode == "crawl" and not retired_without
         else {}
     )
-    if src.credential_mode != "crawl" and not src.mine_decisions:
-        # A crawl source's options are its selectors alone: it is mirrored, never mined.
-        stored = {"mine_decisions": False}
+    if src.credential_mode != "crawl":
+        # A crawl source's options are its selectors alone: it is mirrored, never mined
+        # or tagged.
+        stored = {
+            **({"mine_decisions": False} if not src.mine_decisions else {}),
+            **({"repo": src.repo} if src.repo else {}),
+        }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,

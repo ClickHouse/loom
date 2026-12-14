@@ -210,13 +210,16 @@ def guidance_for_row(
     )
 
 
-def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
+def document_guidance(
+    source_class: str, source_state: str = "", *, code_state: str = "not_applicable"
+) -> UseGuidance:
     """The guidance of a document hit, whose lifecycle and review are not read. With no
     `source_state` from a sync state, only a writer's own document (`asserted`) is known
-    to have no source."""
+    to have no source. `code_state`: the state of the code the hit's section describes
+    (`not_applicable` for a section that tracks none)."""
     state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
     return guidance_for_row(
-        {"source_class": source_class}, code_state="not_applicable", source_state=state
+        {"source_class": source_class}, code_state=code_state, source_state=state
     )
 
 

@@ -250,8 +250,9 @@ def plan_files(
     return [p for p in plans if p]
 
 
-def run(args: argparse.Namespace) -> int:
-    """`loom instructions sync`: the exit code. A refusal prints its line and exits 2."""
+def run(args: argparse.Namespace, base_url: str | None = None) -> int:
+    """`loom instructions sync`: the exit code. A refusal prints its line and exits 2.
+    The command calls no server, so `base_url` is not read."""
     try:
         return _sync(args)
     except (sync.SyncRefused, OSError) as e:

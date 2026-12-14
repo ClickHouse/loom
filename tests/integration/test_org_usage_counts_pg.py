@@ -294,7 +294,7 @@ async def test_a_memory_commit_applies_its_delta_and_is_refused_past_the_limit(
     async def _no_suites(rows: Any, ch: Any) -> Any:
         return suites.SuiteAnswer(frozenset(suites.pairs(suites.newest(rows))))
 
-    # The required-suite read is ClickHouse's: no suite covers these keys.
+    # No required suite covers these keys.
     monkeypatch.setattr(suite_gate, "read", _no_suites)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
 

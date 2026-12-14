@@ -3,6 +3,7 @@ import type { Identity, MemoryDetail, MemoryHistoryEntry } from "../api";
 import { getMemory, memoryHistory } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { absoluteTime, formatValue } from "../lib/format";
+import { versionLabel } from "../lib/pastTimeWords";
 import { DiffView } from "./DiffView";
 import { VERDICT_WORDS } from "./PastTimeControl";
 import { Alert } from "./ui";
@@ -47,19 +48,21 @@ function heldFor(row: MemoryHistoryEntry | null): string {
   return `held ${absoluteTime(start)} to ${end ? absoluteTime(end) : "now"}`;
 }
 
-/** Who wrote a version, when, from what source and how long it stood. */
+/** Who wrote a version, when, from what source and how long it stood. A label that is the
+ *  written time already says when. */
 function header(side: Side, label: string): string {
   const { read, row } = side;
   const source = [row?.source_class, row?.source_trace].filter(Boolean).join(" ");
-  return [
-    label,
-    row?.actor || read.actor || "",
-    absoluteTime(row?.written_at ?? read.recorded_at ?? null),
-    source,
-    heldFor(row),
-  ]
+  const written = absoluteTime(row?.written_at ?? read.recorded_at ?? null);
+  return [label, row?.actor || read.actor || "", written === label ? "" : written, source, heldFor(row)]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** A side's label: the list's own for a version it holds, else the recorded time of the
+ *  history row read for it, else which of the two it is. */
+function sideLabel(side: Side, listed: string | null, fallback: string): string {
+  return listed ?? (side.row ? versionLabel(side.row, false) : fallback);
 }
 
 /**
@@ -131,7 +134,10 @@ export function RevisionCompare({
   }
   if (compared.state === "failed") return <Alert role="alert" state="danger" size="small" text={compared.message} />;
   const [before, after] = compared.sides;
-  const labels = [labelOf(before.version) ?? "earlier version", labelOf(after.version) ?? "later version"];
+  const labels = [
+    sideLabel(before, labelOf(before.version), "earlier version"),
+    sideLabel(after, labelOf(after.version), "later version"),
+  ];
   const markers = [marker(before), marker(after)];
   return (
     <div className="space-y-2 rounded-md bg-surface-2 p-2" data-testid="revision-compare">

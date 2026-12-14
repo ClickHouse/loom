@@ -43,6 +43,13 @@ describe("ReportSearch", () => {
     expect(screen.getByText("Retrieval risk").nextElementSibling).toHaveTextContent("abstain");
     expect(screen.queryByText("Term leg")).not.toBeInTheDocument();
     expect(screen.getAllByText("rerank: input_order_kept (ReadTimeout)")).toHaveLength(1);
+    // The note sits in its labelled row: the block records an earlier search, so it says
+    // no lead-in and announces nothing.
+    expect(screen.getByText("Degraded").nextElementSibling).toHaveTextContent(
+      /^rerank: input_order_kept \(ReadTimeout\)$/,
+    );
+    expect(screen.queryByText("Part of this answer is missing:")).not.toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
     // Nothing on the block says the server checked the verdict.
     expect(screen.queryByText(/confirmed|verified/i)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Copy the search's request id" }));
