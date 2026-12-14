@@ -645,8 +645,14 @@ def test_a_report_takes_at_most_50_checks_with_a_requirement_id() -> None:
         _check(requirement="R 1")
 
 
-@pytest.mark.parametrize("check_id", ["build 4821", "c1\n", "c\x1b1"])
+@pytest.mark.parametrize("check_id", ["build 4821", "c1\n", "c\x1b1", "café"])
 def test_a_check_id_is_an_identifier(check_id: str) -> None:
     with pytest.raises(ValidationError, match="check_id"):
         _check(check_id=check_id)
-    assert _check(check_id="build-4821/pytest:3.12").check_id == "build-4821/pytest:3.12"
+
+
+@pytest.mark.parametrize(
+    "check_id", ["build-4821/pytest:3.12", "build_4821", "toolu_01abc:0", "call_02exec:1"]
+)
+def test_a_check_id_takes_a_hosts_tool_call_id(check_id: str) -> None:
+    assert _check(check_id=check_id).check_id == check_id

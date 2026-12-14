@@ -148,8 +148,8 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     checks, blacklisted = await check_rows(run, drafts, now)
     if checks:
         metrics.record_run_progress(part="check", accepted=True)
-    row = await _state_row(input, run, stored, out, checked=bool(checks))
-    out.skipped += blacklisted
+    row, skipped = await _state_row(input, run, stored, checked=bool(checks))
+    out.skipped = skipped + blacklisted
     try:
         async with asyncio.TaskGroup() as tg:
             if row is not None:
@@ -168,12 +168,11 @@ async def _state_row(
     input: RunProgressInput,
     run: RunLedgerRow,
     stored: RunStateRow | None,
-    out: RunProgressOutput,
     *,
     checked: bool,
-) -> dict[str, Any] | None:
-    """The live-state row the report writes, or None, with each field it does not apply
-    named in `out.skipped`. A report of checks alone writes the run's activity when it
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """The live-state row the report writes, or None, and each field it does not apply,
+    as `skipped` names it. A report of checks alone writes the run's activity when it
     comes from the run's own person on an active run with a state row; from anyone else
     (a CI job) it writes none."""
     org, status = input.org, str(run.get("status") or "")
@@ -182,20 +181,18 @@ async def _state_row(
         if checked and stored is not None and status == "active":
             if await _reports_own_run(org, stored):
                 # The run row's status, as a report's merge takes it.
-                return {**touched(stored, naive_utc_now_ms()), "status": status}
-        return None
+                return {**touched(stored, naive_utc_now_ms()), "status": status}, []
+        return None, []
     refusal = await _refusal(org, status, stored)
     metrics.record_run_progress(part="state", accepted=not refusal)
     if refusal:
-        out.skipped = [f"{f}: {refusal}" for f in reported]
-        return None
+        return None, [f"{f}: {refusal}" for f in reported]
     now = naive_utc_now_ms()
     base = stored if stored is not None else _seed(run, now)
-    changes, out.skipped = await _changes(org, input.namespace, reported, base)
+    changes, skipped = await _changes(org, input.namespace, reported, base)
     row, older = merge_progress(base, changes, now, signal_seq=input.signal_seq)
     row["status"] = status
-    out.skipped += older
-    return row
+    return row, skipped + older
 
 
 async def _refusal(org: str, status: str, stored: RunStateRow | None) -> str:
@@ -289,10 +286,11 @@ def _identity(row: RunLedgerRow) -> RunStateRow:
 
 
 class CheckDraft(NamedTuple):
-    """One check id of a call before its texts meet the namespace's blacklist: where the
-    call sent its last copy, that copy, its texts cleaned and its `ran_at` clamped."""
+    """One check id of a call before its texts meet the namespace's blacklist: the
+    position of its last copy in the call's `checks`, that copy, its texts cleaned and its
+    `ran_at` clamped."""
 
-    at: int
+    position: int
     check: CheckIn
     name: str
     command: str
@@ -348,7 +346,9 @@ async def check_rows(
     skipped: list[str] = []
     for check_id, d in drafts.items():
         c, texts = d.check, {"command": d.command, "summary": d.summary}
-        skipped += [f"checks[{d.at}].{f}: blacklisted" for f, t in texts.items() if t in blocked]
+        skipped += [
+            f"checks[{d.position}].{f}: blacklisted" for f, t in texts.items() if t in blocked
+        ]
         rows.append(
             {
                 "org": org,
@@ -376,17 +376,21 @@ async def check_rows(
     return rows, skipped
 
 
-async def close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> list[RunCheckRow]:
-    """The rows a close's `checks` store for the run `run`, admitted (`admit_checks`)
-    before the close writes anything. A text the blacklist empties is stored empty and
-    not named: the close's answer has no `skipped`, as for its summary's texts."""
+async def record_close_checks(ch: Any, run: RunLedgerRow, checks: Sequence[CheckIn]) -> int:
+    """Store a close's `checks` for the run `run`, admitted (`admit_checks`), and answer
+    how many ids were stored. The close calls it before it writes anything, so a refusal
+    or a failed insert closes nothing and counts no usage; checks stand whatever the run's
+    status, so a close that fails after them leaves rows a retry with the same ids
+    replaces. A text the blacklist empties is stored empty and not named: the close's
+    answer has no `skipped`, as for its summary's texts."""
     if not checks:
-        return []
+        return 0
     now, run_id = naive_utc_now_ms(), str(run["run_id"])
     drafts = check_drafts(run_id, checks, now)
     await admit_checks(ch, str(run["org"]), str(run["namespace"]), run_id, list(drafts))
     rows, _ = await check_rows(run, drafts, now)
-    return rows
+    await checks_store.insert_checks(ch, rows)
+    return len(rows)
 
 
 async def task_inbox_of(org: str, task_id: str) -> str:
@@ -618,6 +622,9 @@ class RunChecks(NamedTuple):
 
 _SUMMARY = TypeAdapter(RunSummary | None)
 _REQUIREMENTS = TypeAdapter(list[RequirementView])
+# run.get's check lists, built as dicts and validated once each.
+_CHECK_SUMMARIES = TypeAdapter(list[CheckSummaryView])
+_CHECK_ROWS = TypeAdapter(list[CheckRowView])
 
 
 class RunStory(TypedDict):
@@ -669,19 +676,25 @@ async def _checks(ch: Any, run: RunLedgerRow) -> RunChecks:
     return RunChecks(check_summaries(found).get((ns, run_id), []), rows)
 
 
-def _summary_view(c: CheckSummary) -> CheckSummaryView:
-    return CheckSummaryView(
-        name=c.name,
-        latest=c.latest,
-        streak=c.streak,
-        failures=c.failures,
-        last_ran_at=_iso(c.last_ran_at),
-        requirements=list(c.requirements),
+def _summary_views(summaries: Sequence[CheckSummary]) -> list[CheckSummaryView]:
+    """One view per check name, sorted by name."""
+    return _CHECK_SUMMARIES.validate_python(
+        [
+            {
+                "name": c.name,
+                "latest": c.latest,
+                "streak": c.streak,
+                "failures": c.failures,
+                "last_ran_at": _iso(c.last_ran_at),
+                "requirements": list(c.requirements),
+            }
+            for c in sorted(summaries, key=lambda c: c.name)
+        ]
     )
 
 
-def _check_view(row: Mapping[str, Any]) -> CheckRowView:
-    return CheckRowView(**{**row, "ran_at": _iso(row.get("ran_at"))})
+def _check_views(rows: Sequence[Mapping[str, Any]]) -> list[CheckRowView]:
+    return _CHECK_ROWS.validate_python([{**r, "ran_at": _iso(r.get("ran_at"))} for r in rows])
 
 
 async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
@@ -702,6 +715,6 @@ async def run_story(ch: Any, run: RunLedgerRow, input: RunGetInput) -> RunStory:
         "decisions": decisions.result(),
         "state": state.result()[0],
         "own": state.result()[1],
-        "checks": [_summary_view(c) for c in sorted(found.summaries, key=lambda c: c.name)],
-        "check_runs": [_check_view(row) for row in found.rows],
+        "checks": _summary_views(found.summaries),
+        "check_runs": _check_views(found.rows),
     }

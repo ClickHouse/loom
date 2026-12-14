@@ -272,6 +272,16 @@ namespace matches them (`run_text.blacklisted`), each so emptied named in `run.p
 names none, as for its summary's texts. Every row of a call takes one nanosecond
 version.
 
+`source` picks the class as a memory write's `source_trace` does: the request names the
+path a check came through, and the server maps the path to a class, so `hook` stores
+`observed`, a class no request may declare by name. That lifts no check above what its
+writer could store already. `observe.record`, the hook endpoint, stores `observed` rows
+for any writer of the namespace. `observed` and `asserted` stand alike
+(`CLASS_STANDING` in `server/memory/domain/standing.py`), so `hook` gains nothing over
+`agent`, and `external` is a downgrade any request may declare. No reader ranks or
+admits a check by its class, and `source`, which `run.get` answers, stays the client's
+claim.
+
 The limit is read before any write, under `own_write_reads()`, so a check stored a
 moment ago on another replica counts. `counts` in `server/tasks/store/run_checks.py`
 reads the run's distinct ids and how many of the call's it holds in one statement over
@@ -286,9 +296,10 @@ Nothing orders two calls on one run, so calls that land together are each judged
 without the other's ids and can pass 2,000 by their own checks, at most 50 a call: the
 limit bounds how far one run grows, which needs no lock held from the read to the
 insert across server processes. `run.progress` then inserts the checks and its
-state row concurrently, in one task group whose first error it raises as is;
-`run.complete` checks the limit before the close and inserts the checks with the run
-row and its closed state row, so a refused close closes nothing. Both inserts use
+state row concurrently, in one task group whose first error it raises as is.
+`run.complete` admits and inserts the checks before the close writes anything or counts
+any usage, so a refused close or a failed insert closes nothing, and a close that fails
+after them leaves checks that a retry with the same ids replaces. Both inserts use
 `batched_insert_settings()` and are answered once written. `run.get` reads the checks
 without sequential consistency, so one served by another replica can miss them until
 that replica fetches the part.
