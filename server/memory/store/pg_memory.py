@@ -3253,9 +3253,6 @@ _PAYLOAD_FIELDS = {
     **{f: f"{_PAYLOAD_ROW}->>'{f}'" for f in ("memory_type", "source_trace", "redacted_at")},
 }
 _REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW)
-_REDACTED_PAYLOADS_EVER = _redacted_in(
-    _PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW, scrubbed_too=True
-)
 # The cleared value of each column the ClickHouse scrub clears (`redaction._MEMORY_SCRUB`).
 _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
@@ -3377,7 +3374,8 @@ async def redact(
         )
         # The same rows in the journal, so a later send of one publishes the scrubbed text,
         # and every staged vector of a version it scrubs, now or before: a send never
-        # publishes vectors of the redacted text.
+        # publishes vectors of the redacted text. The revisions hold every version the
+        # journal does.
         await conn.execute(
             f"UPDATE loom.memory_journal SET payload = {_SCRUBBED_PAYLOAD} "
             f"WHERE {_REDACTED_PAYLOADS}",
@@ -3386,9 +3384,7 @@ async def redact(
         await conn.execute(
             "DELETE FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2 "
             "AND (memory_id, version) IN ("
-            f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER} "
-            "UNION ALL SELECT memory_id, version FROM loom.memory_journal "
-            f"WHERE {_REDACTED_PAYLOADS_EVER})",
+            f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
     return [float(r["left_s"]) for r in leases], copies

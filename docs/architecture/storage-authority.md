@@ -182,7 +182,7 @@ that moves it.
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row and audit row) with its identity in typed columns, append-only, partitioned by the hour of the commit; written by no build yet ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                            |
-| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none is dropped                                                                                                                                                                                                                                                                                                             |
+| `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none with rows is dropped                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: a writer's vectors for one version until a send publishes them; written by no build yet                                                                                                                                                                                                                                                                                       |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity; written by no build yet                                                                                                                                                                                                                                                                             |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
@@ -400,9 +400,19 @@ still freezes it. It creates each as a table and attaches it in one transaction 
 `lock_timeout = '100ms'`. `ATTACH PARTITION` takes a lock no read or write of the
 journal waits on, where `CREATE TABLE ... PARTITION OF` takes one that every statement
 on the journal queues behind while it waits. A refused partition is tried again at the
-next pass, 10 s later, and the worker drops nothing. No foreign key points at the
-journal, so its DDL locks no other table. The floor stays empty while no partition is
-dropped.
+next pass, 10 s later. No foreign key points at the journal, so its DDL locks no other
+table.
+
+A statement on the journal that does not name `committed_at` plans and locks every
+partition, so the worker also drops each partition whose hour ended an hour or more ago
+and that holds no row: no commit still open stamps a time that old. The detach,
+`DETACH PARTITION ... CONCURRENTLY`, takes no lock a read or a write of the journal
+waits on, then waits for every transaction that could still see the partition; one whose
+wait timed out is finished by `DETACH PARTITION ... FINALIZE` at the next pass. The
+partition is then dropped, or attached again if it gained a row. Every step waits
+`lock_timeout = '100ms'` at most, on a session of its own that holds the partition lock,
+so a second pass skips the drops. A partition holding a row stays, and the floor stays
+empty.
 
 The stage is UNLOGGED: no WAL and no standby copy, so it is empty after a crash or a
 failover. A redaction's row records the redacted version and its identity.
@@ -1295,10 +1305,10 @@ still holds. Each page then advances the generation of every namespace it remove
 from, so an admission that captured the old one checks the gap again, and a redaction
 waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
-staged vectors, redaction rows, revisions (and with them their deliveries) and heads, and
-reads the latest lease among the deliveries it removed. Only the last page marks the
-saga's step, so a restore to a point between pages runs the step again. Between pages, a head read can find part of the
-scope removed and part still served.
+staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
+and reads the latest lease among the deliveries it removed. Only the last page marks the
+saga's step, so a restore to a point between pages runs the step again. Between pages, a
+head read can find part of the scope removed and part still served.
 After the last page the step waits until every publisher of a delivery any page removed
 has stopped: a publisher sends nothing past its lease, every insert it sent starts on
 the server within a transit allowance of the lease's end (a later one is refused,

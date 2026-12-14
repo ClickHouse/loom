@@ -1,11 +1,14 @@
 """pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`)
-48 hours ahead of the Postgres clock (storage-authority.md, "The journal and the vector
-stage"). Runs only under the Postgres authority, every 10 seconds.
+48 hours ahead of the Postgres clock and drops the past ones that hold no row
+(storage-authority.md, "The journal and the vector stage"). Runs only under the Postgres
+authority, every 10 seconds.
 
-A pass reads the partitions that exist and adds the missing hours in order, each in its own
-transaction, whose DDL waits at most 100 ms for a lock (`pg_journal.add_partition`). A
-refused one ends the pass: the next pass, 10 seconds later, tries it again. A pass drops
-nothing. Two passes at once are harmless: the second finds each partition the first made.
+A pass reads the journal's tables, adds the missing hours in order, each in its own
+transaction, then detaches and drops each partition whose hour ended an hour or more ago
+and that holds no row (`pg_journal.drop_empty`). Every DDL waits at most 100 ms for a
+lock; a refused one ends its step, and the next pass, 10 seconds later, tries it again.
+Two passes at once are harmless: the second finds each partition the first made, and
+skips the drops while the first holds them.
 """
 
 from __future__ import annotations
@@ -22,23 +25,34 @@ WORKER = "pg_journal_partitions"
 
 
 async def run_pass() -> dict[str, int]:
-    """The partitions this pass added, and 1 in `refused` when a lock refused one."""
-    now, names = await pg_journal.existing()
-    due = [h for h in pg_journal.hours_ahead(now) if pg_journal.partition_name(h) not in names]
-    if not due:
+    """The partitions this pass added and dropped, and 1 in `refused` when a lock refused
+    one."""
+    found = await pg_journal.existing()
+    due = [
+        h
+        for h in pg_journal.hours_ahead(found.now)
+        if pg_journal.partition_name(h) not in found.attached
+    ]
+    past = pg_journal.behind(found.now, found.tables)
+    outcome = {"added": 0, "dropped": 0, "refused": 0}
+    if not due and not past:
         pass_context.mark_idle()
-        return {"added": 0, "refused": 0}
+        return outcome
     with record_pass(WORKER) as rec:
-        outcome = {"added": 0, "refused": 0}
+        refused = ""
         for hour in due:
             if not await pg_journal.add_partition(hour):
-                log.warning(
-                    "journal partition %s: a lock was not taken within %s; retried next pass",
-                    pg_journal.partition_name(hour),
-                    pg_journal.LOCK_TIMEOUT,
-                )
-                outcome["refused"] = 1
+                refused = pg_journal.partition_name(hour)
                 break
             outcome["added"] += 1
+        if past and not refused:
+            outcome["dropped"], refused = await pg_journal.drop_empty(past)
+        if refused:
+            log.warning(
+                "journal partition %s: a lock was not taken within %s; retried next pass",
+                refused,
+                pg_journal.LOCK_TIMEOUT,
+            )
+            outcome["refused"] = 1
         rec.outcome = outcome
     return outcome

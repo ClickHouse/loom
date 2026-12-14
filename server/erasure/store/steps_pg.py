@@ -115,9 +115,9 @@ def _delete_followers(where_r: str) -> str:
     """The statement deleting a page's rows of `_FOLLOWERS` (`where_r`, aliased `r.`): how
     many it removed."""
     deletes = ", ".join(
-        f"{t} AS (DELETE FROM loom.{t} r WHERE {where_r} RETURNING 1)" for t in _FOLLOWERS
+        f"gone_{t} AS (DELETE FROM loom.{t} r WHERE {where_r} RETURNING 1)" for t in _FOLLOWERS
     )
-    counts = " + ".join(f"(SELECT count(*) FROM {t})" for t in _FOLLOWERS)
+    counts = " + ".join(f"(SELECT count(*) FROM gone_{t})" for t in _FOLLOWERS)
     return f"WITH {deletes} SELECT {counts}"
 
 
@@ -944,19 +944,14 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # residue.
     census = pg_census(scope_type)
     async with pg.dedicated(session_class="long") as conn:
-        for table in PG_IN_USE_TABLES:
+        # A redaction's row is counted though it does not hold its namespace in use.
+        for table in (*PG_IN_USE_TABLES, "loom.memory_redactions"):
             if "pg:" + table not in census:
                 continue
             in_scope = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
             )
             out["pg:" + table] = int(in_scope or 0)
-        out["pg:loom.memory_redactions"] = int(
-            await conn.fetchval(
-                f"SELECT count(*) FROM loom.memory_redactions WHERE org = $1 AND {pred}", org, arg
-            )
-            or 0
-        )
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts

@@ -5,8 +5,8 @@
 
 -- Each commit's payload, append-only, partitioned by the hour of the commit. The partition
 -- worker (`server/memory/workers/pg_journal_partitions.py`) adds each hour's partition 48
--- hours ahead; there is no default partition. No foreign key points here, so a partition's
--- DDL locks no other table.
+-- hours ahead and drops past ones that hold no row; there is no default partition. No
+-- foreign key points here, so a partition's DDL locks no other table.
 CREATE TABLE IF NOT EXISTS loom.memory_journal (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -31,8 +31,8 @@ CREATE INDEX IF NOT EXISTS memory_journal_by_user ON loom.memory_journal (org, u
 -- An erasure page's and a redaction's rows by memory id.
 CREATE INDEX IF NOT EXISTS memory_journal_by_id ON loom.memory_journal (org, memory_id);
 
--- Per namespace, the highest seq of any dropped journal partition; empty until partitions
--- are dropped.
+-- Per namespace, the highest seq of any dropped journal partition; empty until a partition
+-- holding rows is dropped.
 CREATE TABLE IF NOT EXISTS loom.memory_journal_floor (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
@@ -52,9 +52,9 @@ ALTER TABLE loom.memory_deliveries
 CREATE UNLOGGED TABLE IF NOT EXISTS loom.memory_vector_stage (
     org text COLLATE "C" NOT NULL,
     namespace text COLLATE "C" NOT NULL,
-    agent text NOT NULL,
-    user_id text NOT NULL DEFAULT '-',
-    session_id text NOT NULL DEFAULT '-',
+    agent text COLLATE "C" NOT NULL,
+    user_id text COLLATE "C" NOT NULL DEFAULT '-',
+    session_id text COLLATE "C" NOT NULL DEFAULT '-',
     memory_id uuid NOT NULL,
     version bigint NOT NULL,
     content_sha256 text NOT NULL,
