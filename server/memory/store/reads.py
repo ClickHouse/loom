@@ -23,7 +23,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.capture_review import SIBLING_SUFFIX
-from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
+from server.memory.domain.delete_marks import DELETE_VERSION_TRACE, TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.identity_columns import IdentityColumn
@@ -1649,7 +1649,7 @@ def _content_where(
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
     if source_trace is not None:
-        where.append("source_trace = {st:String}")
+        where.append(f"{TRACE_BODY_SQL} = {{st:String}}")
         params["st"] = source_trace
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))

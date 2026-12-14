@@ -466,6 +466,26 @@ fn memory_move() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.move:sensitivity"
     );
+    assert_eq!(
+        encoded["edges_carried"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.move:edges_carried"
+    );
+    assert_eq!(
+        encoded["edges_refreshed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.move:edges_refreshed"
+    );
+    assert_eq!(
+        encoded["old_edges_kept"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.move:old_edges_kept"
+    );
+    assert_eq!(
+        encoded["rows_sharing_edges"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.move:rows_sharing_edges"
+    );
 }
 #[test]
 fn memory_clear() {

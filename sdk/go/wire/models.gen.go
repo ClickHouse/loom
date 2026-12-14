@@ -720,6 +720,14 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CarriedEdge is a model used by Loom operations.
+type CarriedEdge struct {
+	FromKey        string `json:"from_key"`
+	ToKey          string `json:"to_key"`
+	Relation       string `json:"relation"`
+	AlreadyPresent *bool  `json:"already_present,omitempty"`
+}
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn struct {
 	Name    string `json:"name"`
@@ -11884,21 +11892,25 @@ type MemoryMoveInput struct {
 
 // MemoryMoveOutput is the response from memory.move.
 type MemoryMoveOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	FromKey       string             `json:"from_key"`
-	ToKey         string             `json:"to_key"`
-	Redirected    bool               `json:"redirected"`
-	MemoryID      *string            `json:"memory_id,omitempty"`
-	Version       *int64             `json:"version,omitempty"`
-	ContentSHA256 *string            `json:"content_sha256,omitempty"`
-	Advisories    *[]string          `json:"advisories,omitempty"`
-	DryRun        *bool              `json:"dry_run,omitempty"`
-	MemoryType    *string            `json:"memory_type,omitempty"`
-	ValuePreview  *string            `json:"value_preview,omitempty"`
-	Sensitivity   *string            `json:"sensitivity,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	FromKey          string             `json:"from_key"`
+	ToKey            string             `json:"to_key"`
+	Redirected       bool               `json:"redirected"`
+	MemoryID         *string            `json:"memory_id,omitempty"`
+	Version          *int64             `json:"version,omitempty"`
+	ContentSHA256    *string            `json:"content_sha256,omitempty"`
+	Advisories       *[]string          `json:"advisories,omitempty"`
+	DryRun           *bool              `json:"dry_run,omitempty"`
+	MemoryType       *string            `json:"memory_type,omitempty"`
+	ValuePreview     *string            `json:"value_preview,omitempty"`
+	Sensitivity      *string            `json:"sensitivity,omitempty"`
+	EdgesCarried     *[]CarriedEdge     `json:"edges_carried,omitempty"`
+	EdgesRefreshed   *[]CarriedEdge     `json:"edges_refreshed,omitempty"`
+	OldEdgesKept     *bool              `json:"old_edges_kept,omitempty"`
+	RowsSharingEdges *int64             `json:"rows_sharing_edges,omitempty"`
 }
 
 // MemoryOutcomeInput is the request to memory.outcome.

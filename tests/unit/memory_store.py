@@ -283,6 +283,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         "server.memory.app.handlers.get_client",
         "server.memory.app.write.get_client",
         "server.memory.app.update.get_client",
+        "server.memory.app.move.get_client",
         "server.core.repo_base._default_client",
         "server.memory.app.blacklist_guard.get_client",
         "server.memory.app.conflicts.get_client",

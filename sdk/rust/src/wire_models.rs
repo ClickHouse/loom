@@ -57936,6 +57936,25 @@ impl MemoryLockInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CarriedEdgeRelation {
+    #[serde(rename = "depends_on")]
+    DependsOn,
+    #[serde(rename = "derived_from")]
+    DerivedFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CarriedEdge {
+    pub from_key: String,
+    pub to_key: String,
+    pub relation: CarriedEdgeRelation,
+    #[serde(default = "default_carried_edge_already_present")]
+    pub already_present: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryMoveOutput {
@@ -57958,6 +57977,14 @@ pub struct MemoryMoveOutput {
     pub value_preview: String,
     #[serde(default = "default_memory_move_output_sensitivity")]
     pub sensitivity: String,
+    #[serde(default = "default_memory_move_output_edges_carried")]
+    pub edges_carried: Vec<CarriedEdge>,
+    #[serde(default = "default_memory_move_output_edges_refreshed")]
+    pub edges_refreshed: Vec<CarriedEdge>,
+    #[serde(default = "default_memory_move_output_old_edges_kept")]
+    pub old_edges_kept: bool,
+    #[serde(default = "default_memory_move_output_rows_sharing_edges")]
+    pub rows_sharing_edges: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -97118,6 +97145,21 @@ fn default_memory_move_output_value_preview() -> String {
 }
 fn default_memory_move_output_sensitivity() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_carried_edge_already_present() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_move_output_edges_carried() -> Vec<CarriedEdge> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_move_output_edges_refreshed() -> Vec<CarriedEdge> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_move_output_old_edges_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_move_output_rows_sharing_edges() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_outcome_output_quarantined() -> bool {
     serde_json::from_str("false").expect("schema default")

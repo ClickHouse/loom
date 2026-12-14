@@ -179,7 +179,8 @@ def test_an_op_served_in_one_place_names_the_place() -> None:
     upload = " where `LOOM_MCP_CODE_UPLOAD_TOOLS` is set · "
     assert "mcp_code_upload_tools" in Settings.model_fields  # the switch the line names
     assert f"MCP `loom_memory_search`{assistant}" in lines["memory.search"]
-    assert f"MCP `loom_knowledge_search`{assistant}" in lines["knowledge.search"]
+    # Callable by name on every listing: the plain address, as any op MCP serves.
+    assert "MCP `loom_knowledge_search` · " in lines["knowledge.search"]
     assert f"MCP `loom_code_scip_ingest`{upload}" in lines["code.scip_ingest"]
     assert f"MCP `loom_code_scip_status`{upload}" in lines["code.scip_status"]
     for op in registry.ALL_OPERATIONS:
