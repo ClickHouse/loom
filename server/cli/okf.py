@@ -47,12 +47,13 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     error_line,
     jwt_claims,
     refused_for_agent,
-    resolve_token,
+    renewed,
 )
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
@@ -94,14 +95,13 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
-    token, source = resolve_token(args.token)
+    """The token `connect` resolved, with `args.server_url` set to its server; exit 2
+    without one."""
+    token, source = connect(args)
     if refused_for_agent(source):
         sys.exit(2)
     if not token:
-        print(
-            "No token: pass --token, set $LOOM_API_KEY, or write one to ~/.loom/token",
-            file=sys.stderr,
-        )
+        print(f"{NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
@@ -148,8 +148,11 @@ class _Client:
     def __init__(self, base_url: str, token: str) -> None:
         import httpx
 
+        # Kept beside the client: `renewed` is asked with the token a call was sent with
+        # and the URL as it was given, which httpx rewrites (host case, a default port).
+        self._base, self._token = base_url.rstrip("/"), token
         self._c = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"),
+            base_url=self._base,
             timeout=60.0,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
@@ -158,11 +161,19 @@ class _Client:
         """The op's JSON object. Every failure is a RuntimeError — no answer, a
         non-200 (named by its error envelope, never the raw body, which can
         quote the concept's content back), a body that is not JSON — so an
-        import counts it against the one concept, link or batch and goes on."""
+        import counts it against the one concept, link or batch and goes on. A 401 to
+        a `loom login` session's token is answered by one refresh and one resend."""
         import httpx
 
         try:
+            sent = self._token
             r = await self._c.post(f"/v1/{op}", json=body)
+            if r.status_code == 401 and (
+                token := await asyncio.to_thread(renewed, sent, f"{self._base}/v1/{op}")
+            ):
+                self._token = token
+                self._c.headers["Authorization"] = f"Bearer {token}"
+                r = await self._c.post(f"/v1/{op}", json=body)
         except httpx.HTTPError as e:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e
         if r.status_code != 200:
@@ -1381,12 +1392,7 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
+    add_client_options(p)
     p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
     p.add_argument("--namespace", required=True, help="Namespace to export, or to import into")
 

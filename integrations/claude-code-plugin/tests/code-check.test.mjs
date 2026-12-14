@@ -100,6 +100,9 @@ test("local mode: the checkout holds the indexed commit, and its changed files r
   fs.writeFileSync(path.join(dir, "a.py"), "mine\n");
   git(dir, "commit", "-qam", "mine");
   git(dir, "mv", "b.py", "bb.py");
+  // An intent-to-add file makes git status report the rename in the work-tree column.
+  fs.renameSync(path.join(dir, "c.py"), path.join(dir, "cc.py"));
+  git(dir, "add", "-N", "cc.py");
   fs.writeFileSync(path.join(dir, "new.py"), "new\n");
   fs.writeFileSync(path.join(dir, ".gitignore"), "build/\n");
   fs.mkdirSync(path.join(dir, "build"));
@@ -117,10 +120,10 @@ test("local mode: the checkout holds the indexed commit, and its changed files r
     });
     assert.equal(r.indexedCommit, sha);
     assert.deepEqual(r.base, { mode: "local", commit: sha, ref: "", reason: "" });
-    // The commit, both names of the rename and the untracked files; never the ignored one.
+    // The commit, both names of each rename and the untracked files; never the ignored one.
     assert.deepEqual(r.localFiles, {
-      count: 5,
-      sample: [".gitignore", "a.py", "b.py", "bb.py", "new.py"],
+      count: 7,
+      sample: [".gitignore", "a.py", "b.py", "bb.py", "c.py", "cc.py", "new.py"],
       worktree: true,
     });
     assert.deepEqual(r.principal, { subject: "dev", delegatedBy: "lead", source: "env" });
@@ -134,7 +137,7 @@ test("local mode: the checkout holds the indexed commit, and its changed files r
     ]);
     assert.deepEqual(l["local-files"], [
       "PASS",
-      "5 file(s) differ from the indexed commit and run locally: .gitignore, a.py, b.py, bb.py, new.py",
+      "7 file(s) differ from the indexed commit and run locally: .gitignore, a.py, b.py, bb.py, c.py and 2 more",
     ]);
     assert.deepEqual(l.principal, [
       "PASS",
@@ -247,6 +250,17 @@ test("a checkout with no remote answers from the hooks' entry matched through co
     const l = lines(r);
     assert.equal(l.checkout[0], "PASS");
     assert.match(l.checkout[1], /x\/y branch main in o\/code-x, matched through the configured code_repo; indexed at /);
+  });
+});
+
+test("the checkout line of an index matched through a fork names origin as the fork", async (t) => {
+  const { dir, sha } = repository(t);
+  await session(t, { roots: { [dir]: { asOf: sha, matchedVia: "fork_of" } } }, async () => {
+    const l = lines(await codeCheck({ cwd: dir }));
+    assert.deepEqual(l.checkout, [
+      "PASS",
+      `${dir}: x/y branch main in o/code-x, matched through origin, a fork of it; indexed at ${sha.slice(0, 12)}`,
+    ]);
   });
 });
 

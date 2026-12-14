@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.cli import shell
+from server.cli import _client, _ingest_http, shell
 from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
@@ -36,6 +36,7 @@ from server.cli._ingest_sessions import BATCH_RE, StatusLine
 from server.cli._transcripts.model import format_bytes
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
+from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
 from tests.unit.transcript_fakes import Server
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
@@ -1416,3 +1417,53 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     assert _run("--discover", *APPLY) == 0
     assert len(srv.posted("conversation.import")) == 10 * 4
     assert _state(home) == before
+
+
+def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """Send one call through `post_op` or `post_turn`: (its exit code, the answer)."""
+    if sender == "post_op":
+        reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+        return reply.rc, reply.body
+    return _ingest_http.post_turn(
+        base, headers, {"content": "hi"}, use_import=True, thread_id="t", index=0, written=0
+    )
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str
+) -> None:
+    """Fails when an import signed by a `loom login` session stops at the first call
+    after its access token expired, or leaves the expired token for the calls after it."""
+    sign_in(empty_home(monkeypatch, tmp_path), default=("https://loom.example", "T1"))
+    args = argparse.Namespace()
+    token, _source = _client.connect(args)
+    asked = refreshes(monkeypatch)
+    seen = bearer_server(monkeypatch, {"T2"}, b'{"stored": 1}')
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert headers["Authorization"] == "Bearer T2"
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert [bearer for _url, bearer in seen] == ["T1", "T2", "T2"] and len(asked) == 1
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_second_401_after_the_refresh_is_exit_code_six(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sender: str,
+) -> None:
+    sign_in(empty_home(monkeypatch, tmp_path), default=("https://loom.example", "T1"))
+    args = argparse.Namespace()
+    token, _source = _client.connect(args)
+    asked = refreshes(monkeypatch)
+    seen = bearer_server(monkeypatch, set())
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    assert _session_send(sender, args.server_url, headers) == (6, {})
+    assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
+    # A token that is no session's is sent once, as it was.
+    minted = {"Content-Type": "application/json", "Authorization": "Bearer minted"}
+    assert _session_send(sender, args.server_url, minted) == (6, {})
+    assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
+    capsys.readouterr()

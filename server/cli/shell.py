@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     error_line,
     jwt_claims,
     refused_for_agent,
-    resolve_token,
+    renewed,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -54,7 +55,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
 
     import httpx
 
-    token, source = resolve_token(args.token)
+    token, source = connect(args)
     if refused_for_agent(source):
         return 2
     headers = {"Content-Type": "application/json"}
@@ -81,11 +82,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
-                r = await client.post(
-                    f"{args.server_url}/v1/memory.search",
-                    json=body,
-                    headers=headers,
-                )
+                r = await _search_post(client, args.server_url, body, headers, token)
             except httpx.HTTPError as e:  # refused, timed out, dropped
                 print(
                     f"  ✗ memory.search: no answer from {args.server_url} ({type(e).__name__})",
@@ -95,6 +92,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             if r.status_code != 200:
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
+                if r.status_code == 401 and not token:
+                    print(NOT_SIGNED_IN, file=sys.stderr)
                 return 1
             try:
                 data = r.json()
@@ -130,6 +129,21 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             return 0
 
     return asyncio.run(_go())
+
+
+async def _search_post(
+    client: Any, server_url: str, body: dict[str, Any], headers: dict[str, str], token: str
+) -> Any:
+    """POST memory.search. A 401 to a `loom login` session's token is answered by one
+    refresh and one resend; the second answer stands."""
+    import asyncio
+
+    url = f"{server_url}/v1/memory.search"
+    r = await client.post(url, json=body, headers=headers)
+    if r.status_code == 401 and (newer := await asyncio.to_thread(renewed, token, url)):
+        headers["Authorization"] = f"Bearer {newer}"
+        r = await client.post(url, json=body, headers=headers)
+    return r
 
 
 def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
@@ -488,7 +502,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
 
     token = ""
     if not args.dry_run:
-        token, source = resolve_token(getattr(args, "token", None))
+        token, source = connect(args)
         if refused_for_agent(source):
             return 2
         if not token:
@@ -697,19 +711,7 @@ def _add_memory_search_parser(sub: Any) -> None:
             "through (a `{command, results}` JSON shape)."
         ),
     )
-    p_msearch.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
-        f"{DEFAULT_BASE_URL}).",
-    )
-    p_msearch.add_argument(
-        "--token",
-        default=None,
-        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
-        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
-        "a workload token, only this flag or LOOM_API_KEY).",
-    )
+    add_client_options(p_msearch)
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
     p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
     p_msearch.add_argument(
@@ -766,16 +768,7 @@ def _add_shell_client_parsers(sub: Any) -> None:
             "earlier run wrote."
         ),
     )
-    p_ingest.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
-    )
-    p_ingest.add_argument(
-        "--token",
-        default=None,
-        help="JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
-    )
+    add_client_options(p_ingest)
     p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
     p_ingest.add_argument(
         "--namespace",

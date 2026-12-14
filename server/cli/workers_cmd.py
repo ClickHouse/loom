@@ -12,12 +12,12 @@ from http import HTTPStatus
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     detail_line,
     get_json,
     refused_for_agent,
-    resolve_token,
 )
 
 ROUTE = "/v1/admin/workers.status"
@@ -37,19 +37,12 @@ def register_workers_cli(sub: Any) -> None:
     )
     p_status.add_argument("--worker", default=None, help="Print this worker alone")
     p_status.add_argument("--json", action="store_true", help="Print the route's answer as JSON")
-    p_status.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p_status.add_argument(
-        "--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)"
-    )
+    add_client_options(p_status)
     p_status.set_defaults(func=_cmd_status)
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    token, source = resolve_token(args.token)
+    token, source = connect(args)
     if refused_for_agent(source):
         return 2
     status, out = get_json(f"{args.server_url.rstrip('/')}{ROUTE}", token)
@@ -65,6 +58,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         # A string detail here is another server's page (a proxy's), never printed.
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         print(f"workers.status → {line}", file=sys.stderr)
+        if status == HTTPStatus.UNAUTHORIZED and not token:
+            print(NOT_SIGNED_IN, file=sys.stderr)
         return 1
     found = out.get("workers")
     workers: dict[str, Any] = found if isinstance(found, dict) else {}

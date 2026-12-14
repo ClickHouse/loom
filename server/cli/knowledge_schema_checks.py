@@ -12,7 +12,7 @@ import sys
 import time
 from typing import Any
 
-from server.cli._client import detail_line, post_op
+from server.cli._client import NOT_SIGNED_IN, detail_line, post_op
 from server.cli.knowledge_source import _common, _phrase, _principal
 
 _LIST = "knowledge.schema_checks.list"
@@ -132,9 +132,12 @@ class _Calls:
         self, op: str, body: dict[str, Any], timeout: float | None = None
     ) -> tuple[int, dict[str, Any]]:
         """Send `op`. A refusal that names a wait that fits in the budget is waited out
-        and the call sent once more; the second answer stands."""
+        and the call sent once more; the second answer stands. A 401 to a call sent
+        without a token prints `NOT_SIGNED_IN`, ahead of the caller's refusal line."""
         request = {**self._scope, **body}
         status, out = self._post(op, request, timeout)
+        if status == 401 and not self._token:
+            print(NOT_SIGNED_IN, file=sys.stderr)
         wait_s = _named_wait(status, out)
         if wait_s is None or wait_s > self._wait_left_s:
             return status, out

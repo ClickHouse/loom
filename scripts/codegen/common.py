@@ -121,6 +121,15 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
     return out
 
 
+def session_content_ops() -> list[str]:
+    """The names of the served ops the registry marks `session_content`, sorted: the
+    ops a client that holds a session protection store refuses to send on its own once
+    the store reads protected."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if op.session_content)
+
+
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
 _EACH_ENTRY = "entries[]."
 

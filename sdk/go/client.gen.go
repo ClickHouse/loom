@@ -3470,6 +3470,30 @@ type OrgGetOutput = wire.OrgGetOutput
 // OrgHTTPResponse is a model used by Loom operations.
 type OrgHTTPResponse = wire.OrgHTTPResponse
 
+// OrgIssuer is a model used by Loom operations.
+type OrgIssuer = wire.OrgIssuer
+
+// OrgIssuersDeleteInput is the request to org.issuers.delete.
+type OrgIssuersDeleteInput = wire.OrgIssuersDeleteInput
+
+// OrgIssuersDeleteOutput is the response from org.issuers.delete.
+type OrgIssuersDeleteOutput = wire.OrgIssuersDeleteOutput
+
+// OrgIssuersGetInput is the request to org.issuers.get.
+type OrgIssuersGetInput = wire.OrgIssuersGetInput
+
+// OrgIssuersGetOutput is the response from org.issuers.get.
+type OrgIssuersGetOutput = wire.OrgIssuersGetOutput
+
+// OrgIssuersOutput is a model used by Loom operations.
+type OrgIssuersOutput = wire.OrgIssuersOutput
+
+// OrgIssuersSetInput is the request to org.issuers.set.
+type OrgIssuersSetInput = wire.OrgIssuersSetInput
+
+// OrgIssuersSetOutput is the response from org.issuers.set.
+type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
+
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
 
@@ -10436,6 +10460,38 @@ func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetI
 	return callOperation[OrgGetOutput](s.client, ctx, "org.get", in)
 }
 
+// IssuersDelete calls org.issuers.delete.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersDelete(ctx context.Context, issuer string, opts ...Option[OrgIssuersDeleteInput]) (*OrgIssuersDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Issuer = issuer
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersDeleteOutput](s.client, ctx, "org.issuers.delete", in)
+}
+
+// IssuersGet calls org.issuers.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersGet(ctx context.Context, opts ...Option[OrgIssuersGetInput]) (*OrgIssuersGetOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersGetOutput](s.client, ctx, "org.issuers.get", in)
+}
+
+// IssuersSet calls org.issuers.set.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersSet(ctx context.Context, issuer string, opts ...Option[OrgIssuersSetInput]) (*OrgIssuersSetOutput, error) {
+	in := applyOptions(opts)
+	in.Issuer = issuer
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersSetOutput](s.client, ctx, "org.issuers.set", in)
+}
+
 // List calls org.list.
 // Use WithInput to supply additional request fields.
 func (s OrgService) List(ctx context.Context, opts ...Option[OrgListInput]) (*OrgListOutput, error) {
@@ -12321,6 +12377,9 @@ var operationPolicies = map[string]operationPolicy{
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},
+	"org.issuers.delete":                     {idempotent: true, readOnly: false},
+	"org.issuers.get":                        {idempotent: true, readOnly: false},
+	"org.issuers.set":                        {idempotent: true, readOnly: false},
 	"org.list":                               {idempotent: true, readOnly: false},
 	"org.model_calls":                        {idempotent: true, readOnly: false},
 	"org.retention":                          {idempotent: true, readOnly: false},
@@ -12429,6 +12488,47 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.render":                  {idempotent: true, readOnly: true},
 	"working_memory.replace":                 {idempotent: true, readOnly: false},
 	"working_memory.set":                     {idempotent: true, readOnly: false},
+}
+
+// Session-content operations: the client refuses to send one on its own once the
+// session protection store reads anything but clean.
+var sessionContentOperations = map[string]bool{
+	"code.diagram":              true,
+	"code.edit_context":         true,
+	"code.enclosing":            true,
+	"code.hook_events":          true,
+	"code.impact":               true,
+	"code.outcome":              true,
+	"code.outline":              true,
+	"code.read":                 true,
+	"code.search":               true,
+	"code.symbol":               true,
+	"code.test_gate":            true,
+	"context.pack":              true,
+	"conversation.append":       true,
+	"conversation.create":       true,
+	"conversation.import":       true,
+	"conversation.save_message": true,
+	"conversation.update":       true,
+	"cost.record_turns":         true,
+	"knowledge.search":          true,
+	"memory.append_batch":       true,
+	"memory.bulk_set":           true,
+	"memory.for_file":           true,
+	"memory.instructions_plan":  true,
+	"memory.search":             true,
+	"memory.set":                true,
+	"memory.set_from_messages":  true,
+	"namespace.validate":        true,
+	"observe.crystallize":       true,
+	"observe.record":            true,
+	"run.begin":                 true,
+	"run.complete":              true,
+	"session.brief_save":        true,
+	"tracker.duplicate_check":   true,
+	"ui.vitals":                 true,
+	"working_memory.append":     true,
+	"working_memory.set":        true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask

@@ -64,8 +64,9 @@ EDGES_LINKED_PAIRS = "edges_linked_pairs"
 
 class TriplesInsertFailed(Exception):
     """A write's triples, dated at `arrived_at`, failed to insert. The replay inserts
-    them dated at that arrival, not at its own clock. Some may have landed, so the
-    replay names them by `entity_map`, as `TriplesRepairFailed` does."""
+    them dated at that arrival, not at its own clock, and their key links seen when it
+    lands them. Some may have landed, so the replay names them by `entity_map`, as
+    `TriplesRepairFailed` does."""
 
     def __init__(self, arrived_at: datetime, cause: BaseException) -> None:
         super().__init__(f"triples insert failed: {type(cause).__name__}: {cause}")

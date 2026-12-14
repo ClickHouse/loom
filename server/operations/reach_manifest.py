@@ -1351,6 +1351,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.issuers.delete": ("sdk_method",),
+    "org.issuers.get": ("sdk_method",),
+    "org.issuers.set": ("sdk_method",),
     "org.list": (
         "sdk_method",
         "dashboard",

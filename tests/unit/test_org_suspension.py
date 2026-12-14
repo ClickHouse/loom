@@ -12,6 +12,7 @@ import inspect
 import time
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any, get_args
 
 import pytest
@@ -292,6 +293,30 @@ async def test_with_no_router_a_stale_copy_refuses_every_org(local: _Reads) -> N
         await tenancy.ensure_held("acme", None)
 
 
+async def test_with_no_router_a_pass_reads_the_orgs_changed_within_the_stale_bound(
+    local: _Reads, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the read starts at `at` itself: a pass judges orgs by a copy up to the
+    # stale bound old, so a reactivation that copy did not hold can be dated before
+    # `at`, and the relink sweep would not read the org whole.
+    from server.core import ch
+
+    reads: list[tuple[str, dict[str, Any], bool]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            reads.append((sql, params, ch.sequential_reads_active()))
+            return [{"org": "paused"}]
+
+    monkeypatch.setattr(ch, "get_client", _CH)
+    at = datetime(2031, 5, 1, 10)
+    stale = timedelta(seconds=settings.jwt_revocation_max_stale_seconds)
+
+    assert org_registry.work_seq() == 0
+    assert await org_registry.changed_since(0, at) == ["paused"]
+    assert reads == [(org_registry._LOCAL_CHANGED, {"at": at - stale}, True)]
+
+
 @pytest.mark.parametrize("case", ["auth_off", "postgres", "cell"])
 async def test_where_the_deployment_has_no_directory_of_its_own_nothing_is_read(
     local: _Reads, monkeypatch: pytest.MonkeyPatch, case: str
@@ -313,6 +338,7 @@ async def test_where_the_deployment_has_no_directory_of_its_own_nothing_is_read(
         await tenancy.ensure_held("acme", None)
         assert await org_registry.work_refused() == []
         assert org_registry.takes_work("acme", [])
+        assert await org_registry.changed_since(0, datetime(2031, 5, 1)) == []
     assert (await org_registry.lookup("acme")).admits
     assert local.count == 0
 

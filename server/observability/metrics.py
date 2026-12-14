@@ -1323,14 +1323,21 @@ def _init_org_delete_instruments(meter: Any) -> None:
 
 
 _org_sso_orgs: Any = None
+_org_issuer_orgs: Any = None
 
 
 def _init_org_identity_instruments(meter: Any) -> None:
-    global _org_sso_orgs
+    global _org_sso_orgs, _org_issuer_orgs
     _org_sso_orgs = meter.create_gauge(
         name="loom.org_identity.sso_orgs",
         description="Orgs with an enabled sign-in connection in this process's org identity "
         "index, at its last read",
+        unit="1",
+    )
+    _org_issuer_orgs = meter.create_gauge(
+        name="loom.org_identity.issuer_orgs",
+        description="Orgs with an enabled end-user token issuer of their own in this "
+        "process's org identity index, at its last read",
         unit="1",
     )
 
@@ -1338,6 +1345,11 @@ def _init_org_identity_instruments(meter: Any) -> None:
 def record_org_sso_orgs(count: int) -> None:
     if _org_sso_orgs is not None:
         _org_sso_orgs.set(int(count))
+
+
+def record_org_issuer_orgs(count: int) -> None:
+    if _org_issuer_orgs is not None:
+        _org_issuer_orgs.set(int(count))
 
 
 def record_org_usage_recount_drift(unit: str, heads: int) -> None:

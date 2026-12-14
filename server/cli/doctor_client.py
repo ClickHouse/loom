@@ -14,8 +14,8 @@ Pure functions take their I/O as arguments (`get_json`, `post_json`, `home`,
 `code_hook_checks` are the exceptions: the first runs the `node` on Claude
 Code's PATH, and the installed Codex plugin's own launcher, the Node each
 client's hooks get; the second runs the code hook's own check of the current
-checkout (`bin/loom-code-check.mjs`) with the Node and the copy of the hook
-this machine has.
+checkout (`bin/loom-code-check.mjs`) with the Node and one copy of the hook,
+which its `checkout` line names (`code_hook_checks` says which).
 """
 
 from __future__ import annotations
@@ -47,15 +47,15 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli.install_hooks import (
-    HOOK_PLATFORMS,
+    HOOK_PLATFORM_NOTE,
     HookInstallError,
     HookState,
-    _tilde,
     bundle_version,
     checked_clause,
     hook_state,
     node_version,
     supported_node,
+    tilde,
     wrote_mcp_entry,
 )
 from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
@@ -1701,11 +1701,12 @@ def code_hook_checks(
 ) -> list[Check]:
     """One `client:code-hook:<client>` line for each client whose code hook `loom install`
     installed, or whose MCP entry it wrote without one; then what the code hook does in
-    the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and the copy
-    of the hook this machine has (an installed hook's, with the Node it runs or, for one
-    that runs in its client's process, the Node 18+ on PATH; else the Claude Code or the
-    Codex plugin's), its lines named `client:code-hook:<line>`. A client's files are found
-    as `loom install` finds them, through HOME and the client's own variables."""
+    the checkout at `cwd`: `bin/loom-code-check.mjs --json` run with the Node and one copy
+    of the hook (the copy of the first installed hook whose line does not fail, run with the
+    Node that hook runs or, for one that runs in its client's process, the Node 18+ on PATH;
+    else the Claude Code plugin's, else the Codex plugin's), its lines named
+    `client:code-hook:<line>`. A client's files are found as `loom install` finds them,
+    through HOME and the client's own variables."""
     try:
         shipped = bundle_version()
     except HookInstallError:
@@ -1743,7 +1744,7 @@ def _hook_client_line(state: HookState, shipped: str) -> Check | None:
         if not hook.allow_verified:
             return (name, PASS, f"{missing} ({hook.install_hint}).")
         if WINDOWS:
-            return (name, PASS, f"{missing} ({HOOK_PLATFORMS}).")
+            return (name, PASS, f"{missing} ({HOOK_PLATFORM_NOTE}).")
         return (name, WARN, f"{missing}. {fix}.")
     if state.problems:
         return (name, FAIL, f"{'; '.join(state.problems)}, so {label} runs no code hook. {fix}.")
@@ -1758,7 +1759,7 @@ def _hook_client_line(state: HookState, shipped: str) -> Check | None:
                 f"needs Node 18+. {fix} with Node 18+ on PATH.",
             )
         runs = f"node {version} at {state.node}"
-    detail = f"{_tilde(state.config)} → {_tilde(state.bundle)} ({runs}; {checked_clause(client)})"
+    detail = f"{tilde(state.config)} → {tilde(state.bundle)} ({runs}; {checked_clause(client)})"
     if shipped and _plugin_version(state.version) < _plugin_version(shipped):
         return (
             name,
@@ -1800,7 +1801,7 @@ def _plugin_code_check(
         if claude and roots[0] == claude[1]
         else _CODEX_UPDATE
     )
-    return f"skipped: the Loom plugin at {_tilde(roots[0])} is older than this check. {fix}"
+    return f"skipped: the Loom plugin at {tilde(roots[0])} is older than this check. {fix}"
 
 
 def _node_on_path(env: dict[str, str]) -> str | None:
@@ -1811,7 +1812,10 @@ def _node_on_path(env: dict[str, str]) -> str | None:
 
 def _code_check_lines(node: str, script: Path, cwd: Path, env: dict[str, str]) -> list[Check]:
     """The check script's lines for the checkout at `cwd`, or one WARN saying why there
-    are none: the last line the script wrote to stderr where it printed no JSON."""
+    are none: the last line the script wrote to stderr where it printed no JSON. The lines
+    are the view of the hook copy that holds `script`, whose settings and saved state may
+    differ from another copy's: the `checkout` line names it."""
+    copy = f" (checked with {tilde(script.parents[1])})"
     try:
         run = subprocess.run(
             [node, str(script), "--json", "--cwd", str(cwd)],
@@ -1823,13 +1827,20 @@ def _code_check_lines(node: str, script: Path, cwd: Path, env: dict[str, str]) -
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as e:
-        return [(f"{_CODE_HOOK}:checkout", WARN, f"could not run {script}: {e}")]
+        return [(f"{_CODE_HOOK}:checkout", WARN, f"could not run {script}: {e}{copy}")]
     try:
         lines = json.loads(run.stdout)["checks"]
-        return [(f"{_CODE_HOOK}:{c['name']}", str(c["grade"]), str(c["detail"])) for c in lines]
+        return [
+            (
+                f"{_CODE_HOOK}:{c['name']}",
+                str(c["grade"]),
+                str(c["detail"]) + (copy if c["name"] == "checkout" else ""),
+            )
+            for c in lines
+        ]
     except (ValueError, KeyError, TypeError) as e:
         said = next((ln.strip() for ln in reversed(run.stderr.splitlines()) if ln.strip()), "")
-        return [(f"{_CODE_HOOK}:checkout", WARN, f"could not run {script}: {said or e}")]
+        return [(f"{_CODE_HOOK}:checkout", WARN, f"could not run {script}: {said or e}{copy}")]
 
 
 # ---- the driver ----------------------------------------------------------------------

@@ -1,10 +1,11 @@
 """Which of the chunks ClickHouse ranked a knowledge read serves, under either authority
 (`server.knowledge.domain.serving`). Under the Postgres authority the heads say: one
-Postgres read per fetch (two when a full page is fetched again). Under the ClickHouse
-authority an address serves the newest version among the chunks ranked, and no
-statement is sent: a write stores its chunks before it retires the older version's, and
-both read as live between the two. A search ordered by date is outside that rule
-(`served_search`).
+Postgres read per fetch (two when a full page is fetched again), and one more for each
+round of the late read of a fused search, three at most: the rows of its lexical hits
+hold their revisions (`search_legs.LegPools.read`). Under the ClickHouse authority an
+address serves the newest version among the chunks ranked, and no statement is sent: a
+write stores its chunks before it retires the older version's, and both read as live
+between the two. A search ordered by date is outside that rule (`served_search`).
 """
 
 from __future__ import annotations
@@ -72,14 +73,35 @@ class _Ranked(_Hit, Protocol):
     def chunk_idx(self) -> int: ...
 
 
+async def keep_served_chunks[H: _Ranked](org: str, hits: list[H]) -> tuple[list[H], int]:
+    """The ranked hits a search serves, in order, and how many stale ones were left out
+    (`keep_served`). Under the Postgres authority it keeps one hit per chunk, the best
+    ranked: a source with no head serves every version ClickHouse holds. A hit ranked
+    without its row (`ChunkHit.unread`) holds no revision yet, so it takes no chunk's
+    place: the hits of its chunk ranked after it stay until its row is read and the
+    rule judges the page again. A read hit of its chunk ranked before it still leaves
+    it out. Under the ClickHouse authority an address serves one version, so its
+    chunks are one each already."""
+    kept, dropped = await keep_served(org, hits)
+    if not pg.enabled():
+        return kept, dropped
+    seen: set[tuple[str, str, int]] = set()
+    first = []
+    for h in kept:
+        if (key := (h.namespace, h.source_uri, h.chunk_idx)) in seen:
+            continue
+        first.append(h)
+        if not getattr(h, "unread", False):
+            seen.add(key)
+    return first, dropped
+
+
 async def served_search[H: _Ranked](
     org: str, fetch: Callable[[int], Awaitable[list[H]]], k: int, *, by_date: bool = False
 ) -> tuple[list[H], int]:
-    """`fetch(k)`'s hits that are served, and how many stale ones it left out. When it
-    left any out of a full page, more may rank past it, so it fetches once more, `2 * k`
-    deep. Under the Postgres authority it keeps one hit per chunk, the best ranked: a
-    source with no head serves every version ClickHouse holds. Under the ClickHouse
-    authority an address serves one version, so its chunks are one each already.
+    """`fetch(k)`'s hits that are served, one per chunk (`keep_served_chunks`), and how
+    many stale ones it left out. When it left any out of a full page, more may rank past
+    it, so it fetches once more, `2 * k` deep.
 
     `by_date` is a search ordered by date. Under the ClickHouse authority it is served
     `fetch(k)`'s hits as they are: it keeps one hit a document itself, the row dated
@@ -91,16 +113,8 @@ async def served_search[H: _Ranked](
 
     async def once(n: int) -> tuple[list[H], int, int]:
         hits = await fetch(n)
-        kept, dropped = await keep_served(org, hits)
-        if not pg.enabled():
-            return kept, dropped, len(hits)
-        seen: set[tuple[str, str, int]] = set()
-        first = []
-        for h in kept:
-            if (key := (h.namespace, h.source_uri, h.chunk_idx)) not in seen:
-                seen.add(key)
-                first.append(h)
-        return first, dropped, len(hits)
+        kept, dropped = await keep_served_chunks(org, hits)
+        return kept, dropped, len(hits)
 
     kept, dropped, fetched = await once(k)
     if len(kept) < fetched and fetched >= k:

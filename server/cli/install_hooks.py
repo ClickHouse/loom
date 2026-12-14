@@ -58,7 +58,7 @@ NODE_TIMEOUT_S = 5
 HOOK_TIMEOUT_S = 5  # not a setting: above the hook's own HOOK_DEADLINE_MS (lib/code-contract.mjs)
 CAPTURE_TIMEOUT_S = 150  # not a setting: above the capture's 120 s LOOM_INGEST_TIMEOUT
 # Windows gets no hook: its entries are shell command lines (chosen_clients).
-HOOK_PLATFORMS = "the code hook supports macOS and Linux in this build"
+HOOK_PLATFORM_NOTE = "the code hook supports macOS and Linux in this build"
 
 _SHUNT = "hooks/loom-code-shunt.mjs"
 _WRAPPER = "cursor/loom-session-hook.sh"
@@ -134,7 +134,9 @@ def hook_config(client: str) -> Path:
     return opencode_config_dir() / "plugins" / "loom-code-hook" / "server.js"
 
 
-def _tilde(path: Path) -> str:
+def tilde(path: Path) -> str:
+    """`path` with the home directory written as `~`, as `loom install` and `loom doctor`
+    show it."""
     home = os.path.expanduser("~")
     text = str(path)
     return "~" + text[len(home) :] if text.startswith(home + os.sep) else text
@@ -209,7 +211,7 @@ def install_bundle(*, dry_run: bool) -> tuple[Path, bool]:
     ):
         return target, False
     if dry_run:
-        print(f"would copy the code hook bundle {version} to {_tilde(target)}")
+        print(f"would copy the code hook bundle {version} to {tilde(target)}")
         return target, True
     try:
         # ~/.loom also holds the token and config.json: a directory this creates is 0700.
@@ -372,16 +374,14 @@ def _swap(doc: dict[str, Any], ours: dict[str, list[dict[str, Any]]], path: Path
     Loom's entries and gets none goes. Whether doc held an entry of Loom's."""
     hooks = doc.get("hooks", {})
     if not isinstance(hooks, dict):
-        raise HookInstallError(
-            f'{_tilde(path)}: "hooks" is not an object; the file was not changed'
-        )
+        raise HookInstallError(f'{tilde(path)}: "hooks" is not an object; the file was not changed')
     found = False
     for event in [*hooks, *(e for e in ours if e not in hooks)]:
         entries = hooks.get(event, [])
         if not isinstance(entries, list):
             if event in ours:
                 raise HookInstallError(
-                    f'{_tilde(path)}: "hooks.{event}" is not a list; the file was not changed'
+                    f'{tilde(path)}: "hooks.{event}" is not a list; the file was not changed'
                 )
             continue
         kept, at = _without_ours(entries)
@@ -406,7 +406,7 @@ def _read(path: Path) -> str:
     except FileNotFoundError:
         return ""
     except (OSError, UnicodeDecodeError) as e:
-        raise HookInstallError(f"could not read {_tilde(path)} ({e})") from e
+        raise HookInstallError(f"could not read {tilde(path)} ({e})") from e
 
 
 def _installed(client: str) -> bool:
@@ -436,15 +436,15 @@ def _load(path: Path, text: str, hint: str) -> dict[str, Any]:
     except json.JSONDecodeError as e:
         if has_json_comments(text):
             raise HookInstallError(
-                f"{_tilde(path)} holds comments, which `loom install` cannot keep when it "
+                f"{tilde(path)} holds comments, which `loom install` cannot keep when it "
                 f"rewrites the file; the file was not changed. {hint}"
             ) from e
         raise HookInstallError(
-            f"{_tilde(path)} is not valid JSON ({e}); the file was not changed"
+            f"{tilde(path)} is not valid JSON ({e}); the file was not changed"
         ) from e
     if not isinstance(doc, dict):
         raise HookInstallError(
-            f"{_tilde(path)} top level is not a JSON object; the file was not changed"
+            f"{tilde(path)} top level is not a JSON object; the file was not changed"
         )
     return doc
 
@@ -485,19 +485,19 @@ def _put(path: Path, text: str, *, dry_run: bool) -> None:
         else:
             path.unlink(missing_ok=True)
     except OSError as e:
-        raise HookInstallError(f"could not write {_tilde(path)} ({e})") from e
+        raise HookInstallError(f"could not write {tilde(path)} ({e})") from e
 
 
 def _preview(client: str, path: Path, ours: dict[str, list[dict[str, Any]]], after: str) -> str:
     """What a dry run would do to `path`: Loom's own entries only, since the rest of the
     file can hold the token of an earlier install and other servers' credentials."""
     if not after:
-        return f"would remove {_tilde(path)}"
+        return f"would remove {tilde(path)}"
     if client == "opencode":
-        return f"would write the code hook plugin {_tilde(path)}"
+        return f"would write the code hook plugin {tilde(path)}"
     if ours:
-        return f'would set under "hooks" in {_tilde(path)}:\n{json.dumps(ours, indent=2)}'
-    return f"would remove Loom's entries from {_tilde(path)}"
+        return f'would set under "hooks" in {tilde(path)}:\n{json.dumps(ours, indent=2)}'
+    return f"would remove Loom's entries from {tilde(path)}"
 
 
 # ---- install -----------------------------------------------------------------------
@@ -633,10 +633,10 @@ class _Install:
             if not _wrappers(after):
                 for wrapper in _wrappers(before):
                     if self.dry_run:
-                        print(f"would remove transcript capture {_tilde(wrapper)}")
+                        print(f"would remove transcript capture {tilde(wrapper)}")
                     else:
                         wrapper.unlink(missing_ok=True)
-                        print(f"✓ {client}: removed transcript capture {_tilde(wrapper)}")
+                        print(f"✓ {client}: removed transcript capture {tilde(wrapper)}")
         for line in said:
             print(line)
         if not verified:
@@ -687,7 +687,7 @@ class _Install:
             f'export PATH={_sq(str(loom.parent))}:"$PATH"\n'
             f'exec {_sq(str(bundle / "cursor" / "cursor-session-hook.sh"))} "$@"\n'
         )
-        where = f"{_tilde(path)} (sessionEnd runs {_tilde(wrapper)})"
+        where = f"{tilde(path)} (sessionEnd runs {tilde(wrapper)})"
         if self.dry_run:
             return wrapper, text, [f"would install transcript capture → {where}"]
         return (
@@ -744,20 +744,20 @@ def _report(
 ) -> None:
     version = bundle.name
     if not changed:
-        print(f"✓ {client}: code hook unchanged → {_tilde(path)} ({version})")
+        print(f"✓ {client}: code hook unchanged → {tilde(path)} ({version})")
         return
     older = sorted(set(_OURS.findall(before)) - {version})
     hook = HOOK_CLIENTS[client]
     if older:
-        print(f"✓ {client}: code hook updated {older[-1]} → {version} → {_tilde(path)}")
+        print(f"✓ {client}: code hook updated {older[-1]} → {version} → {tilde(path)}")
     else:
         pre, end = _EVENTS[client]
         tools = ", ".join((*hook.judged_tools, *hook.observed_tools))
-        print(f"✓ {client}: code hook → {_tilde(path)} ({pre}: {tools}{f'; {end}' if end else ''})")
+        print(f"✓ {client}: code hook → {tilde(path)} ({pre}: {tools}{f'; {end}' if end else ''})")
     runs = (
-        f"in {hook.label}'s process: {_tilde(bundle / _OPENCODE_PLUGIN)}"
+        f"in {hook.label}'s process: {tilde(bundle / _OPENCODE_PLUGIN)}"
         if client == "opencode"
-        else f"{node} {_tilde(bundle / _SHUNT)}"
+        else f"{node} {tilde(bundle / _SHUNT)}"
     )
     for line in (
         f"runs {runs}",
@@ -786,7 +786,7 @@ def chosen_clients(
             for client in clients:
                 if client in HOOK_INSTALL_CLIENTS:
                     print(
-                        f"{client}: {HOOK_PLATFORMS}"
+                        f"{client}: {HOOK_PLATFORM_NOTE}"
                         if HOOK_CLIENTS[client].allow_verified
                         else not_verified_line(client)
                     )
@@ -912,7 +912,7 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
             mcp_after, entry = remove_nested_key(text, config_path_keys(client), name)
         except JsoncEditError as e:
             raise HookInstallError(
-                f"{_tilde(mcp)} could not be read ({e.reason}); it was not changed"
+                f"{tilde(mcp)} could not be read ({e.reason}); it was not changed"
             ) from e
     ours = _written_by_install(entry, client)
     done: list[str] = []
@@ -920,25 +920,25 @@ def _remove(client: str, *, name: str, dry_run: bool) -> tuple[list[str], str]:
         if client == "opencode":
             if not dry_run:
                 shutil.rmtree(path.parent)
-            done.append(f"✓ {client}: {verb} the code hook plugin {_tilde(path.parent)}")
+            done.append(f"✓ {client}: {verb} the code hook plugin {tilde(path.parent)}")
         else:
             if not (ours and mcp == path):  # else the MCP write below carries `after`
                 _put(path, after, dry_run=dry_run)
-            done.append(f"✓ {client}: {verb} the code hook entries from {_tilde(path)}")
+            done.append(f"✓ {client}: {verb} the code hook entries from {tilde(path)}")
     left = ""
     if ours:
         empty = re.fullmatch(r"\s*\{\s*\}\s*", mcp_after)
         _put(mcp, "" if empty else mcp_after, dry_run=dry_run)
-        done.append(f"✓ {client}: {verb} MCP entry '{name}' from {_tilde(mcp)}")
+        done.append(f"✓ {client}: {verb} MCP entry '{name}' from {tilde(mcp)}")
     elif entry is not None:
         left = (
-            f"left '{name}' in {_tilde(mcp)}: it has no X-Loom-Client: {client} header, "
+            f"left '{name}' in {tilde(mcp)}: it has no X-Loom-Client: {client} header, "
             "which `loom install` writes; delete it by hand"
         )
     for wrapper in _wrappers(before):
         if not dry_run:
             wrapper.unlink(missing_ok=True)
-        done.append(f"✓ {client}: {verb} the capture wrapper {_tilde(wrapper)}")
+        done.append(f"✓ {client}: {verb} the capture wrapper {tilde(wrapper)}")
     return done, left
 
 
@@ -1013,7 +1013,7 @@ def hook_state(client: str) -> HookState:
     if node and not (os.path.isfile(node) and os.access(node, os.X_OK)):
         problems.append(f"the Node it runs, {node}, is gone")
     if not script.is_file():
-        problems.append(f"its bundle file {_tilde(script)} is gone")
+        problems.append(f"its bundle file {tilde(script)} is gone")
     return HookState(
         client,
         config,

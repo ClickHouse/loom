@@ -363,6 +363,7 @@ _NOT_A_FILTER = {
     "recent",
     "after",
     "brute_force",
+    "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],

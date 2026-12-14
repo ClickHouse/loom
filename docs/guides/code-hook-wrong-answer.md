@@ -29,9 +29,12 @@ loom doctor --client
 
 In Claude Code and Codex, the `loom-status` skill (`/clickhouse-loom:loom-status`,
 `$loom-status`) prints the same checkout lines as `code hook: <name>` with no Python CLI.
-`loom doctor --client` names them `client:code-hook:<name>`, runs the check with the Node
-and the copy of the hook this machine has, and adds one line for each client in which
-`loom install` put the hook (`client:code-hook:<client>`).
+`loom doctor --client` names them `client:code-hook:<name>` and adds one line for each
+client in which `loom install` put the hook (`client:code-hook:<client>`). It runs the
+check with one copy of the hook: the first installed hook whose line does not fail, else
+the Claude Code plugin, else the Codex plugin. The checkout lines are that copy's view,
+read with its own settings and saved state, and the `checkout` line ends with its folder
+(`checked with <folder>`).
 
 | Line          | Says                                                                                                                                                                                    | WARN or FAIL when                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

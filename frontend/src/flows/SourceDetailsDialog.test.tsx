@@ -741,3 +741,65 @@ describe("the files a required suite holds", () => {
     expect(screen.queryByRole("button", { name: /Copy hash/ })).toBeNull();
   });
 });
+
+describe("a held retirement", () => {
+  const LINE =
+    "12 of 40 documents are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.";
+  // An assigned source, whose sync block the server answers to every reader of the namespace.
+  const answer = (sync: Partial<KnowledgeSourceDetail["sync"]>) =>
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "notes",
+      kind: "mcp",
+      credential_mode: "worker",
+      worker_subject: "sa:fleet:scout",
+      managed_by: "sa:host-control",
+      created_by: "",
+      config: {},
+      documents: [],
+      sync: { ...DETAIL.sync, status: "ok", error: "", ...sync },
+    });
+  const open = () =>
+    render(<SourceDetailsDialog org="acme" namespace="docs" name="notes" noun="namespace" onClose={() => {}} />);
+
+  // Fails when the details of a source that holds a retirement say nothing of it, leave
+  // out when its last full listing completed, or put the row before the last sync.
+  it("an assigned source's details say a retirement is held and when its last full listing completed", async () => {
+    answer({ absent_held: 12, copies: 40, last_full_at: "2026-03-01T12:30:00+00:00" });
+    const { baseElement } = open();
+    const label = await screen.findByText("Retirement held");
+    const row = label.nextElementSibling!;
+    expect(row).toHaveTextContent(LINE);
+    expect(row).toHaveTextContent("Last full listing");
+    expect(row.querySelector("time")).toHaveAttribute("datetime", "2026-03-01T12:30:00.000Z");
+    const lastSync = screen.getByText("Last sync");
+    expect(lastSync.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a source that holds nothing, or one a server a release behind answers,
+  // shows the row.
+  it("a source that holds none shows no row", async () => {
+    answer({ absent_held: 0, copies: 0, last_full_at: "2026-03-01T12:30:00+00:00" });
+    open();
+    await screen.findByText("Last sync");
+    expect(screen.queryByText("Retirement held")).toBeNull();
+    expect(screen.queryByText(/Last full listing/)).toBeNull();
+    cleanup();
+    answer({});
+    open();
+    await screen.findByText("Last sync");
+    expect(screen.queryByText("Retirement held")).toBeNull();
+  });
+
+  // Fails when the row prints a time, or an empty one, while a full listing has started
+  // and not completed.
+  it("the row has no time while a full listing is under way", async () => {
+    answer({ absent_held: 12, copies: 40, last_full_at: "" });
+    open();
+    const row = (await screen.findByText("Retirement held")).nextElementSibling!;
+    expect(row).toHaveTextContent(LINE);
+    expect(row).not.toHaveTextContent("Last full listing");
+    expect(row.querySelector("time")).toBeNull();
+  });
+});

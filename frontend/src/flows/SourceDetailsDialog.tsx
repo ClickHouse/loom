@@ -3,12 +3,15 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
+  absentHeldLine,
   accessRuleWords,
   detailsHidden,
   evidenceWords,
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  LAST_FULL_LISTING,
+  RETIREMENT_HELD,
   sourceConfigText,
   sourceItemText,
   syncBadge,
@@ -147,6 +150,18 @@ export function SourceDetailsDialog({
               )}
               {!hidden && syncBadge(detail.sync, detail.credential_mode).text}
             </MetaRow>
+            {/* An assigned source's sync block is answered to every reader of the namespace,
+                so the row does not follow `hidden`. */}
+            {(detail.sync.absent_held ?? 0) > 0 && (
+              <MetaRow label={RETIREMENT_HELD} tone="warn">
+                <div>{absentHeldLine(detail.sync)}</div>
+                {detail.sync.last_full_at && (
+                  <div>
+                    {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />
+                  </div>
+                )}
+              </MetaRow>
+            )}
             {/* A failed turn's error, or why an ok turn stopped early. */}
             {detail.sync.error && (
               <MetaRow label={okTurn ? "Note" : "Error"} tone={okTurn ? undefined : "danger"}>
