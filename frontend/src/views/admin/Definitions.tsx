@@ -1040,11 +1040,12 @@ export function DefinitionsPanel({
   const at = listReason ? null : time.knownAsOf;
   // While the list is of then, every edit is off, whatever the caller's role.
   const readOnly = at === null ? null : RETURN_TO_TODAY;
-  // The last answer with the time it answers. Compared in render, so the rows of one time
-  // are never drawn under another while the next read is out.
+  // The last answer and the last failure, each with the time it answers. Compared in
+  // render, so neither is drawn under another time while the next read is out.
   const [held, setHeld] = useState<{ at: string | null; list: DefinitionList } | null>(null);
   const list = held !== null && held.at === at ? held.list : null;
-  const [error, setError] = useState<unknown>(null);
+  const [failed, setFailed] = useState<{ at: string | null; error: unknown } | null>(null);
+  const error = failed !== null && failed.at === at ? failed.error : null;
   const [reload, setReload] = useState(0);
   // The read asked for, and the one the rows on screen answer. Compared in render, so a
   // change and the drawer's close that land in one update find the list being read.
@@ -1064,16 +1065,16 @@ export function DefinitionsPanel({
         setAnswered(null);
         return;
       }
-      setError(null);
+      setFailed(null);
       listDefinitions({ org: identity.org, namespace: identity.namespace }, { signal, known_as_of: at })
         .then((r) => {
           if (!live()) return;
           // An answer for a time without coverage is today's list, from a server that did
           // not read the time: none of it is kept.
-          if (at !== null && !r.coverage) setError(NOT_ANSWERED);
+          if (at !== null && !r.coverage) setFailed({ at, error: NOT_ANSWERED });
           else setHeld({ at, list: r });
         })
-        .catch((e) => live() && setError(e))
+        .catch((e) => live() && setFailed({ at, error: e }))
         .finally(() => live() && setAnswered(asked));
     },
     [identity.org, identity.namespace, reload, memoriesVersion, listReason, at],

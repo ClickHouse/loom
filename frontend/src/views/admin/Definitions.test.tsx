@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
+import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Coverage, MyNamespaceEntry } from "../../api";
 import {
@@ -1686,6 +1687,31 @@ describe("DefinitionsPanel at a record time", () => {
     await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await within(await screen.findByRole("table")).findByText("Churn")).toBeInTheDocument();
     expect(sentTime(1)).toBe(THEN);
+  });
+
+  // Fails if the failure of the read for a time is drawn under another time. Each commit
+  // is checked: a failure cleared only when the next read starts is drawn once before it.
+  it("does not draw the failure of a time under today", async () => {
+    atTime();
+    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([ARR]));
+    // For each commit that drew a failure, whether the time's line was drawn with it.
+    const underTheTime: boolean[] = [];
+    const drawn = () => {
+      if (screen.queryAllByRole("alert").length > 0) underTheTime.push(readOnlyLine() !== null);
+    };
+    render(
+      <Profiler id="definitions" onRender={drawn}>
+        <DefinitionsPanel listReason={null} />
+      </Profiler>,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(NOT_ANSWERED);
+    vi.mocked(listDefinitions).mockImplementationOnce(() => new Promise(() => {}));
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    await waitFor(() => expect(listDefinitions).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(table()).toHaveAttribute("aria-busy", "true");
+    expect(underTheTime.length).toBeGreaterThan(0);
+    expect(underTheTime).not.toContain(false);
   });
 
   // Fails if the page takes an edit while it shows the past, or hides the controls
