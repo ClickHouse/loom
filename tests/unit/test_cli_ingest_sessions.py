@@ -33,7 +33,9 @@ from server.cli._ingest_off_record import (
     ledger_scope,
 )
 from server.cli._ingest_sessions import BATCH_RE, StatusLine
+from server.cli._transcripts import opencode
 from server.cli._transcripts.model import format_bytes
+from server.cli._transcripts.sqlite_read import StoreTooLarge, read_store
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
 from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
@@ -214,6 +216,31 @@ def test_a_skipped_file_name_is_shown_with_bidi_controls_escaped(
     assert _run("--discover", "--client", "gemini", *LISTED) == 0
     shown = str(bad).replace("\u202e", r"\u202e")
     assert f"skipped {shown}: cannot read: JSONDecodeError" in capsys.readouterr().err
+
+
+def test_a_store_path_in_a_copying_or_session_skipped_line_has_bidi_controls_escaped(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The `copying <path>` line for a store the app holds, and the reason a session is
+    skipped when its store cannot be copied, name the store's path."""
+    db = home / ".local" / "share" / "opencode" / "opencode-\u202ebd.db"
+    write_opencode_db(db, v2=[oc_session("s1", TURNS)])
+    (db.parent / f"{db.name}-journal").write_bytes(b"")  # the app holds it: a copy is read
+
+    def too_large_for_turns(path: Path, read: Any, **kw: Any) -> Any:
+        if read is opencode._read_sessions:
+            return read_store(path, read, **kw)
+        raise StoreTooLarge(path, 5 << 30)
+
+    monkeypatch.setattr(opencode, "read_store", too_large_for_turns)
+    shown = str(db).replace("\u202e", r"\u202e")
+    assert _run("--discover", "--client", "opencode", *LISTED) == 0
+    got = capsys.readouterr()
+    assert f"copying {shown} (" in got.err
+    assert f"(skipped: opencode holds {shown} and it is " in got.out
+    assert _run("--discover", "--client", "opencode", *APPLY) == 0
+    assert f"opencode s1: skipped: opencode holds {shown} and it is " in capsys.readouterr().out
+    assert srv.posted("conversation.import") == []
 
 
 def test_client_flag_with_file_is_refused(

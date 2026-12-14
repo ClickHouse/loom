@@ -709,7 +709,7 @@ def _session_line(info: SessionInfo, p: _Prepared) -> str:
     if p.off:
         line += f"  ({p.off} kept off the record)"
     if p.skip:
-        line += f"  (skipped: {p.skip})"
+        line += f"  (skipped: {sanitize_display_title(p.skip)})"  # can name the store's path
     return line
 
 
@@ -773,7 +773,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
             run.status.clear()
             head = f"[{i}/{len(sessions)}] {info.client} {sanitize_display_title(info.session_id)}"
             if p.skip:
-                print(f"{head}: skipped: {p.skip}")
+                print(f"{head}: skipped: {sanitize_display_title(p.skip)}")
                 continue
             before = replace(total)
             import_turns(
@@ -827,7 +827,11 @@ def run_sessions(
     if not args.dry_run and not _arg(args, "namespace"):
         return _usage("--apply needs --namespace")
     status = StatusLine()
-    ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
+
+    def say(line: str) -> None:  # a scan's `copying <path> …` line names a store's path
+        status.say(sanitize_display_title(line))
+
+    ctx = ScanContext(home, env, platform, [], say=say, show=status.show)
     target = import_target(args, token, new_batch_id())
     run = _Run(args, home, env, status, ctx, target)
     try:
