@@ -773,10 +773,12 @@ memory the workers process has. The full index of such a tree takes about an hou
   window that changes a `tsconfig*.json` or `jsconfig*.json`, a config one of them extends
   (under any name; for a package `extends`, each file TypeScript can resolve the package's
   `exports` to under the `require`, `types`, `node` or `default` condition, or a
-  `types@<range>` one, as it resolves a config), a package manifest or a lockfile converts
-  the whole index of the project (of each selected member, under an umbrella root; of
-  every member when the changed config is an extended one), since a `paths` alias or a
-  package's `exports` can retarget an import in a file that did not change. A window that
+  `types@<range>` one, as it resolves a config, or, without `exports`, that the package's
+  `typesVersions` maps the entry to under any version range), a package manifest or a
+  lockfile converts the whole index of the project (of each selected member, under an
+  umbrella root; of every member when the changed config is an extended one), since a
+  `paths` alias or a package's `exports` can retarget an import in a file that did not
+  change. A window that
   deletes a config a tsconfig still extends runs the indexer too, which cannot load that
   tsconfig: one project's pass fails instead of moving the watermark past the change, and
   under an umbrella root the member that extends it fails, so its files read stale.

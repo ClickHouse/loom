@@ -70,6 +70,8 @@ _GLOB_CHARS = re.compile(r"[*?]")
 _CONFIG_CONDITIONS = frozenset({"require", "types", "node", "default"})
 # The targets a config lookup reads the `.json` file beside, in place of the target.
 _CONFIG_BESIDE = (".d.ts", ".ts", ".js")
+# The endings a `typesVersions` target names a file by, which TypeScript tries as it is.
+_EXTENSIONS = frozenset({".json", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
 
 
 def strip_jsonc(text: str) -> str:
@@ -278,21 +280,110 @@ def _extends_candidates(config: Path, spec: str, *, ranged: bool = True) -> list
     config under node_modules: the files the package's `exports` maps the entry's
     subpath to when it has one (`_exported`; without `ranged`, none under a `types@` key),
     else the path, where a package's `package.json` can name its config in its `tsconfig`
-    field (`_package_config`). TypeScript reads the first that exists."""
+    field (`_package_config`) and map the entry to other files in `typesVersions`
+    (`_unexported`). TypeScript reads the first that exists."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
         return [path] if spec.endswith(".json") else [path, path.with_name(path.name + ".json")]
     name, subpath = _package_name(spec)
     candidates = []
     for parent in (config.parent, *config.parent.parents):
-        exports = _manifest(parent / "node_modules" / name).get("exports")
+        package = parent / "node_modules" / name
+        manifest = _manifest(package)
+        exports = manifest.get("exports")
         if exports is not None:  # TypeScript resolves through it alone
-            candidates += _exported(parent / "node_modules" / name, subpath, exports, ranged)
+            candidates += _exported(package, subpath, exports, ranged)
             continue
-        base = parent / "node_modules" / spec
-        candidates += [base, base.with_name(base.name + ".json")]
-        candidates += [*_package_config(base), base / "tsconfig.json"]
+        candidates += _unexported(package, subpath, manifest, ranged)
     return candidates
+
+
+def _unexported(package: Path, subpath: str, manifest: dict[str, Any], ranged: bool) -> list[Path]:
+    """The configs TypeScript tries for an `extends` entry of a package without `exports`,
+    in its order: the files the package's `typesVersions` maps the subpath to
+    (`_versioned`), then the path and the path with `.json` added, then in the directory
+    the path names, the file the `tsconfig` field of its own `package.json` names, or the
+    files `typesVersions` maps that file or `tsconfig` to, and its tsconfig.json. A subpath
+    with a `package.json` of its own reads that one instead of the package's, and maps no
+    subpath. A `typesVersions` key that matches ends the list."""
+    base = package / subpath if subpath else package
+    own = not subpath or (base / "package.json").is_file()
+    candidates: list[Path] = []
+    if not own:
+        mapped, final = _versioned(package, subpath, manifest, ranged)
+        if final:
+            return mapped
+        candidates += mapped
+    candidates += [base, base.with_name(base.name + ".json")]
+    field = _package_config(base)
+    index = field[0] if field else base / "tsconfig"
+    if index.is_relative_to(base):
+        module = index.relative_to(base).as_posix()
+        mapped, final = _versioned(base, module, _manifest(base) if own else manifest, ranged)
+        if final:
+            return candidates + mapped
+        candidates += mapped
+    return [*candidates, *field, base / "tsconfig.json"]
+
+
+def _versioned(
+    directory: Path, module: str, manifest: dict[str, Any], ranged: bool
+) -> tuple[list[Path], bool]:
+    """The configs the `typesVersions` of `manifest` maps `module` to in `directory`, in the
+    order TypeScript tries them (`_substituted`), and whether they are all it tries: it
+    takes the map of the first version range that holds its own version and in it the key
+    that matches `module` (`_mapped`), and a lookup that finds none of a matched key's
+    targets fails. Only `*` holds every version, and the harness does not test the
+    others: with `ranged`, the targets of each range before it count too, and do not end
+    the lookup."""
+    versions = manifest.get("typesVersions")
+    found: list[Path] = []
+    for key, paths in versions.items() if isinstance(versions, dict) else ():
+        if key != "*" and not ranged:
+            continue
+        targets = _mapped(paths, module) if isinstance(paths, dict) else None
+        found += [path for target in targets or [] for path in _substituted(directory, target)]
+        if key == "*":
+            return found, targets is not None
+    return found, False
+
+
+def _mapped(paths: dict[str, Any], module: str) -> list[str] | None:
+    """The targets of the `typesVersions` key TypeScript matches `module` to
+    (`matchPatternOrExact`): a key without a star that is `module`, else the first of the
+    patterns of one star whose part before it is longest, the star of each target filled
+    in with the part of `module` it stands for. None when no key matches."""
+    star = ""
+    if "*" not in module and module in paths:
+        key = module
+    else:
+        fitting = [
+            k
+            for k in paths
+            if k.count("*") == 1
+            and len(module) >= len(k) - 1
+            and module.startswith(k.partition("*")[0])
+            and module.endswith(k.partition("*")[2])
+        ]
+        if not fitting:
+            return None
+        key = max(fitting, key=lambda k: k.index("*"))
+        head, _, tail = key.partition("*")
+        star = module[len(head) : len(module) - len(tail)]
+    targets = paths[key] if isinstance(paths[key], list) else []
+    return [t.replace("*", star, 1) if star else t for t in targets if isinstance(t, str)]
+
+
+def _substituted(directory: Path, target: str) -> list[Path]:
+    """The files TypeScript tries for one `typesVersions` target in `directory`: the
+    target itself when it ends in a file extension (`_EXTENSIONS`), the `.json` file
+    beside a `.js`, `.ts` or `.d.ts` one (`_CONFIG_BESIDE`), the target with `.json`
+    added, and a tsconfig.json in it, without reading a `package.json` there."""
+    path = Path(os.path.normpath(directory / target))
+    files = [path] if path.suffix in _EXTENSIONS else []
+    if ending := next((e for e in _CONFIG_BESIDE if target.endswith(e)), ""):
+        files.append(path.with_name(path.name.removesuffix(ending) + ".json"))
+    return [*files, path.with_name(path.name + ".json"), path / "tsconfig.json"]
 
 
 def _package_name(spec: str) -> tuple[str, str]:

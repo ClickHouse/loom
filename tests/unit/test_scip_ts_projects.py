@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -806,6 +807,137 @@ def test_a_config_an_exports_key_for_a_typescript_range_names_counts_but_is_neve
     assert {name for name in names if f"packages/config/{name}" in extended} == counted
     config = tmp_path / "apps/web/tsconfig.json"
     got = _MOD._extended_config(config, "@org/config")
+    assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
+
+
+def _versioned_package(tmp_path: Path, spec: str, manifest: dict[str, Any]) -> None:
+    """A checkout whose `apps/web` extends `spec`, a workspace package linked under
+    node_modules with `manifest` as its `package.json`."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": spec}))
+    _write(
+        tmp_path, "packages/config/package.json", json.dumps({"name": "@org/config", **manifest})
+    )
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+
+
+@pytest.mark.parametrize(
+    ("spec", "manifest", "read", "unread"),
+    [
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": ["alt/aliases.json"]}}},
+            "alt/aliases.json",
+            "base.json",
+        ),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"*.json": ["a/*.json"], "b*": ["b/*"]}}},
+            "b/ase.json",
+            "a/base.json",
+        ),
+        ("@org/config/base.json", {"typesVersions": {"*": {"base.json": ["x"]}}}, "x.json", "x"),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"base.json": ["x.js"]}}},
+            "x.json",
+            "base.json",
+        ),
+        (
+            "@org/config/base.json",
+            {"typesVersions": {"*": {"other/*": ["dist/*"]}}},
+            "base.json",
+            "dist/base.json",
+        ),
+        (
+            "@org/config",
+            {"typesVersions": {"*": {"tsconfig": ["alt.json"]}}},
+            "alt.json",
+            "tsconfig.json",
+        ),
+        (
+            "@org/config",
+            {"tsconfig": "cfg/base.json", "typesVersions": {"*": {"cfg/base.json": ["alt.json"]}}},
+            "alt.json",
+            "cfg/base.json",
+        ),
+        (
+            "@org/config/configs",
+            {"typesVersions": {"*": {"tsconfig": ["x.json"]}}},
+            "configs/x.json",
+            "configs/tsconfig.json",
+        ),
+    ],
+    ids=["subpath", "longest-pattern", "added-json", "beside-a-js-target", "no-key"]
+    + ["package-tsconfig", "package-field", "directory-tsconfig"],
+)
+def test_a_package_extends_counts_the_config_its_types_versions_maps_it_to(
+    tmp_path: Path, spec: str, manifest: dict[str, Any], read: str, unread: str
+) -> None:
+    """TypeScript 5.9.3 (`tsc --showConfig`) maps a package `extends` without `exports`
+    through the package's `typesVersions`: the subpath, or in the directory it names the
+    file the `tsconfig` field names or `tsconfig`, by the key that names it or the pattern
+    with the longest part before its star, and reads the first of its targets that exists,
+    never the path itself once a key matches. A window that edits only the path aliases
+    of the file it reads rebuilds every member, and one that edits a file it does not
+    read rebuilds none."""
+    _versioned_package(tmp_path, spec, manifest)
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    for name in (read, unread):
+        _write(tmp_path, f"packages/config/{name}", json.dumps(aliases))
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+    _write(tmp_path, f"packages/config/{read}", json.dumps(aliases))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{read}"]
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    config = tmp_path / "apps/web/tsconfig.json"
+    assert _MOD._extended_config(config, spec) == tmp_path / "node_modules/@org/config" / read
+    projects = ["apps/web", "apps/admin"]
+    for name, rebuilt in ((read, projects), (unread, [])):
+        assert select_projects_for_delta(projects, [f"packages/config/{name}"], extended) == (
+            rebuilt
+        ), name
+
+
+@pytest.mark.parametrize(
+    ("versions", "picked", "counted"),
+    [
+        (
+            {">=6.0": {"base.json": ["six.json"]}, "*": {"base.json": ["star.json"]}},
+            None,
+            {"six.json", "star.json"},
+        ),
+        (
+            {"*": {"base.json": ["star.json"]}, ">=6.0": {"base.json": ["six.json"]}},
+            "star.json",
+            {"star.json"},
+        ),
+        ({">=6.0": {"base.json": ["six.json"]}}, None, {"six.json", "base.json"}),
+    ],
+    ids=["ranged-first", "ranged-after", "ranged-alone"],
+)
+def test_a_config_a_types_versions_range_maps_counts_but_is_never_picked(
+    tmp_path: Path, versions: dict[str, Any], picked: str | None, counted: set[str]
+) -> None:
+    """TypeScript takes the map of the first `typesVersions` range that holds its own
+    version, which the harness does not test: while a range before `*` could map the
+    subpath, the config a project extends is unknown and each counts, and once `*`
+    matches, the path itself is never read."""
+    _versioned_package(tmp_path, "@org/config/base.json", {"typesVersions": versions})
+    names = {"six.json", "star.json", "base.json"}
+    for name in names:
+        _write(tmp_path, f"packages/config/{name}", "{}")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    extended = _MOD.extended_configs(tmp_path)
+    assert {name for name in names if f"packages/config/{name}" in extended} == counted
+    config = tmp_path / "apps/web/tsconfig.json"
+    got = _MOD._extended_config(config, "@org/config/base.json")
     assert got == (None if picked is None else tmp_path / "node_modules/@org/config" / picked)
 
 
