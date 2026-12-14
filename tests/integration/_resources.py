@@ -381,7 +381,9 @@ def own_scip_batches(monkeypatch: pytest.MonkeyPatch, org: str) -> Iterator[None
     pending = CodeRepo.pending_scip_batches
 
     async def own(self: CodeRepo, **kw: Any) -> list[Any]:
-        return [b for b in await pending(self, **kw) if b["org"] == org]
+        # every namespace's: the pass's cap would count other orgs' batches against `org`
+        everyone = await pending(self, **{**kw, "namespaces": 1_000_000})
+        return [b for b in everyone if b["org"] == org]
 
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "pending_scip_batches", own)
