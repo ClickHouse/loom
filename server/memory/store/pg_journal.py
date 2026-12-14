@@ -44,6 +44,12 @@ _STATE = (
     "FROM pg_class c LEFT JOIN pg_inherits i ON i.inhrelid = c.oid "
     "AND i.inhparent = 'loom.memory_journal'::regclass WHERE c.oid = to_regclass($1)"
 )
+# The partition whose detach stopped after its first transaction, if any: Postgres keeps
+# at most one pending per table and refuses to begin another detach until it is finished.
+_PENDING = (
+    "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+    "WHERE i.inhparent = 'loom.memory_journal'::regclass AND i.inhdetachpending"
+)
 # Serializes two passes that overlap (a lease handover): the second finds the partition.
 _PARTITION_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.memory_journal', 0))"
 # The same lock for the drops, held by their session, which a detach needs outside a
@@ -132,9 +138,10 @@ async def add_partition(hour: datetime) -> bool:
 
 
 async def drop_empty(names: Sequence[str]) -> tuple[int, str]:
-    """Detach and drop, in order, each table of `names` that holds no row: how many it
-    dropped, and the one whose lock was not taken within LOCK_TIMEOUT ("" for none), which
-    ends the step. A table holding a row is kept, attached if it was not."""
+    """Detach and drop, in order, each table of `names` that holds no row, after the one a
+    detach left pending: how many it dropped, and the one whose lock was not taken within
+    LOCK_TIMEOUT ("" for none), which ends the step. A table holding a row is kept,
+    attached if it was not. Nothing is done while another session holds the drops."""
     import asyncpg
 
     dropped = 0
@@ -143,7 +150,13 @@ async def drop_empty(names: Sequence[str]) -> tuple[int, str]:
         # included; the session closes with the step.
         await conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
         if not await conn.fetchval(_DROP_LOCK):
-            return 0, names[0]
+            return 0, ""
+        # The pending detach goes first, or every other one fails. Only this step
+        # detaches, and only a partition behind, so it goes even when `names`, read on
+        # an earlier clock than another pass's, leaves it out.
+        pending = await conn.fetchval(_PENDING)
+        if pending:
+            names = [pending, *(name for name in names if name != pending)]
         for name in names:
             try:
                 dropped += await _drop_if_empty(conn, name)

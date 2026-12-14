@@ -161,22 +161,25 @@ async def test_a_refused_drop_is_tried_again_by_the_next_pass(
 
 
 class _Conn:
-    """A connection that records statements. `state` is what the state read answers,
-    `rows` whether the partition holds a row (a list answers each read in turn),
-    `locked` whether another session holds the drop lock, and `refuse_at` raises a lock
-    timeout on the statement that contains it."""
+    """A connection that records statements. `state` is what the state read answers (a
+    dict answers by table), `rows` whether the partition holds a row (a list answers each
+    read in turn), `pending` the table whose detach is pending, `locked` whether another
+    session holds the drop lock, and `refuse_at` raises a lock timeout on the statement
+    that contains it."""
 
     def __init__(
         self,
         *,
-        state: str | None = None,
+        state: str | None | dict[str, str] = None,
         rows: bool | list[bool] = False,
+        pending: str | None = None,
         locked: bool = False,
         refuse_at: str = "",
     ) -> None:
         self.sql: list[str] = []
         self.state = state
         self.rows = rows if isinstance(rows, list) else [rows] * 3
+        self.pending = pending
         self.locked = locked
         self.refuse_at = refuse_at
         self.committed = 0
@@ -202,6 +205,10 @@ class _Conn:
             return not self.locked
         if "SELECT EXISTS" in sql:
             return self.rows.pop(0)
+        if sql == pg_journal._PENDING:
+            return self.pending
+        if isinstance(self.state, dict):
+            return self.state[args[0].removeprefix("loom.")]
         return self.state
 
 
@@ -320,6 +327,32 @@ async def test_a_detach_left_pending_is_finished_then_dropped(
     assert statements[1:] == ["BEGIN", f"{_DETACH} FINALIZE", f"DROP TABLE loom.{_NAME}", "COMMIT"]
 
 
+async def test_a_detach_left_pending_is_finished_before_any_other_begins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Postgres refuses a second detach while one is pending, so the pending one goes
+    first, ahead of an older empty partition, and none begins while it cannot finish."""
+    older = "memory_journal_2030030404"
+    state = {older: "attached", _NAME: "pending"}
+    conn = _Conn(state=state, pending=_NAME)
+    _pool(monkeypatch, conn)
+    assert await pg_journal.drop_empty([older, _NAME]) == (2, "")
+    assert [s for s in conn.sql if "DETACH" in s] == [
+        f"{_DETACH} FINALIZE",
+        f"ALTER TABLE loom.memory_journal DETACH PARTITION loom.{older} CONCURRENTLY",
+    ]
+    # Left out of the names another pass read on an earlier clock, it still goes first.
+    conn = _Conn(state=state, pending=_NAME)
+    _pool(monkeypatch, conn)
+    assert await pg_journal.drop_empty([older]) == (2, "")
+    assert f"{_DETACH} FINALIZE" in conn.sql
+    # An older snapshot still open: the finish times out and ends the step.
+    conn = _Conn(state=state, pending=_NAME, refuse_at="FINALIZE")
+    _pool(monkeypatch, conn)
+    assert await pg_journal.drop_empty([older, _NAME]) == (0, _NAME)
+    assert not any("CONCURRENTLY" in s or "DROP" in s for s in conn.sql)
+
+
 async def test_a_refused_detach_ends_the_step(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = _Conn(state="attached", refuse_at="CONCURRENTLY")
     _pool(monkeypatch, conn)
@@ -332,5 +365,6 @@ async def test_drops_wait_for_none_while_another_session_holds_them(
 ) -> None:
     conn = _Conn(state="attached", locked=True)
     _pool(monkeypatch, conn)
-    assert await pg_journal.drop_empty([_NAME]) == (0, _NAME)
+    # Skipped, not refused: no lock timed out, and the other session's pass drops them.
+    assert await pg_journal.drop_empty([_NAME]) == (0, "")
     assert not any("DETACH" in s or "EXISTS" in s for s in conn.sql)

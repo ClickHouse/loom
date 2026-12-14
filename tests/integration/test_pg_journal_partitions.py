@@ -2,8 +2,8 @@
 (LOOM_PG_DSN; server/memory/workers/pg_journal_partitions.py): the partitions 48 hours
 ahead with the journal's keys and settings, a partition added beside an open write, one
 refused while the journal's lock is held and added by the next pass, a table left out of
-the journal attached again, the empty past partitions dropped beside an open read, and
-two passes at once."""
+the journal attached again, the empty past partitions dropped beside an open read, a
+pending detach finished before an older partition's, and two passes at once."""
 
 from __future__ import annotations
 
@@ -139,6 +139,37 @@ async def test_a_detach_waits_out_an_open_read_and_the_next_pass_drops_it(conn: 
         await reader.close()
     assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 1, "refused": 0}
     assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{empty}") is None
+
+
+async def test_a_pending_detach_is_finished_before_an_older_partition_is_detached(
+    conn: Any,
+) -> None:
+    """Postgres keeps one detach pending per table: an older partition emptied while a
+    newer one is pending waits for that one to finish rather than failing every pass."""
+    import asyncpg
+
+    assert (await pg_journal_partitions.run_pass())["added"] == 49
+    older, at = await _past(conn, 5)
+    await _row(conn, f"'{at.isoformat()}'")
+    newer, _ = await _past(conn, 4)
+    reader = await asyncpg.connect(settings.pg_dsn)
+    try:
+        # A snapshot older than the detach, as a long erasure holds.
+        tx = reader.transaction(isolation="repeatable_read")
+        await tx.start()
+        await reader.fetchval("SELECT count(*) FROM loom.memory_journal")
+        assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 0, "refused": 1}
+        await conn.execute(f"DELETE FROM loom.{older}")
+        # The pending detach cannot finish while the snapshot is open, and the older
+        # partition, empty now, stays attached behind it.
+        assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 0, "refused": 1}
+        assert older in await _partitions(conn)
+        await tx.rollback()
+    finally:
+        await reader.close()
+    assert await pg_journal_partitions.run_pass() == {"added": 0, "dropped": 2, "refused": 0}
+    for name in (older, newer):
+        assert await conn.fetchval("SELECT to_regclass($1)", f"loom.{name}") is None
 
 
 async def test_a_partition_is_added_beside_an_open_write_and_waits_out_a_held_lock(

@@ -408,11 +408,13 @@ partition, so the worker also drops each partition whose hour ended an hour or m
 and that holds no row: no commit still open stamps a time that old. The detach,
 `DETACH PARTITION ... CONCURRENTLY`, takes no lock a read or a write of the journal
 waits on, then waits for every transaction that could still see the partition; one whose
-wait timed out is finished by `DETACH PARTITION ... FINALIZE` at the next pass. The
-partition is then dropped, or attached again if it gained a row. Every step waits
-`lock_timeout = '100ms'` at most, on a session of its own that holds the partition lock,
-so a second pass skips the drops. A partition holding a row stays, and the floor stays
-empty.
+wait timed out is finished by `DETACH PARTITION ... FINALIZE` at a later pass, before
+any other detach begins, since Postgres refuses a second detach while one is pending.
+The finish waits for every snapshot older than it, so it is retried each pass until a
+long transaction ends. The partition is then dropped, or attached again if it gained a
+row. Every step waits `lock_timeout = '100ms'` at most, on a session of its own that
+holds the partition lock, so a second pass skips the drops. A partition holding a row
+stays, and the floor stays empty.
 
 The stage is UNLOGGED: no WAL and no standby copy, so it is empty after a crash or a
 failover. A redaction's row records the redacted version and its identity.
