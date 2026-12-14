@@ -1380,7 +1380,7 @@ dashboard](living-documents.md#library)).
 
 A document whose original hid text carries a **Hidden text** badge (**New hidden text**
 when a passage arrived after a person's review), one whose extraction did not check for
-it **Not checked for hidden text**, and **Holds hidden text**, in the line under the title
+it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
 (under the search on a phone), lists only those holding it
 (`knowledge.list holds_hidden_text`; a server a release behind lists
 every document, and the page drops the filter and says so). Its preview reads the

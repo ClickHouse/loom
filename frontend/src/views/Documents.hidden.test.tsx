@@ -71,7 +71,7 @@ describe("The Library and hidden text", () => {
     await settle();
     expect(screen.getAllByText("Hidden text").length).toBeGreaterThan(0);
 
-    // One filter, at every width: under the toolbar, which has no room for it.
+    // One filter, at every width: in the figures line (under the search on a phone).
     fireEvent.click(screen.getByRole("checkbox", { name: "Holds hidden text" }));
     await settle();
 
@@ -143,6 +143,13 @@ describe("The Library and hidden text", () => {
     expect(screen.queryByRole("button", { name: "Preview Guide" })).toBeNull();
     const filter = screen.getByRole("checkbox", { name: "Holds hidden text" });
     expect(filter.getAttribute("aria-checked")).toBe("true");
+
+    // The empty list's Clear filters turns the filter off too.
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await settle();
+    expect(api.listKnowledge.mock.calls.at(-1)?.[1]).not.toMatchObject({ holdsHiddenText: true });
+    expect(screen.getByRole("checkbox", { name: "Holds hidden text" }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("button", { name: "Preview Guide" })).toBeTruthy();
   });
 
   it("tells a screen reader what each row's hidden-text badge shows", async () => {

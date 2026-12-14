@@ -2520,6 +2520,7 @@ export function Documents() {
             }
             onClear={() => {
               setQuery("");
+              setHiddenOnly(false);
               if (ranged) setRange({ from: "", to: "" });
             }}
           />

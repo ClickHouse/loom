@@ -49,7 +49,8 @@ for (const { width, height, touch, top } of [
       page,
     }) => {
       await open(page);
-      await expect(page.getByText("Hidden text").first()).toBeVisible();
+      await expect(page.locator(LOADED_ROW).first().getByText("Hidden text", { exact: true })).toBeVisible();
+      await expect(page.getByText("Holds hidden text", { exact: true })).toHaveCount(1);
       await expect(page.getByRole("checkbox", { name: "Holds hidden text" })).toHaveCount(1);
       await inside(page, "Holds hidden text", "checkbox");
       await inside(page, "Find a passage", "button");
