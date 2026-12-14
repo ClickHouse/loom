@@ -53,7 +53,14 @@ from server.knowledge.api.models_covering import (
     KnowledgeCoveringOutput,
     RepositoryDocumentsOut,
 )
-from server.knowledge.app import check_state, code_readers, hidden_reads, marks_read
+from server.knowledge.app import (
+    check_state,
+    code_readers,
+    document_rules,
+    hidden_reads,
+    marks_read,
+)
+from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.hit_documents import page_rows
 from server.knowledge.app.marks_read import Key, ServedDocumentMarks
 from server.knowledge.app.readable import readable_namespaces
@@ -85,10 +92,12 @@ from server.knowledge.domain.covering_rank import (
     row_order,
     tokens,
 )
+from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.mark_notes import (
     CheckView,
     HookLines,
     HookRow,
+    ReaderVerdict,
     ServedMark,
     WriteMode,
 )
@@ -295,6 +304,7 @@ class _Doc:
     row: PageDocument
     marks: ServedDocumentMarks
     owner: TextOwner
+    mode: WriteMode  # how the caller changes its text, under the verdict its write would get
     sections: SectionLookup | None  # its parse record, when current for the live text
     section_marks: Mapping[str, ServedMark]  # section key -> the mark its row carries
 
@@ -315,27 +325,54 @@ async def _deleted_at_head(org: str, docs: Sequence[Key]) -> set[Key]:
 
 
 async def _read_page(org: str, repo: Repository, docs: Sequence[Key]) -> _Page:
-    rows, deleted, page_marks, checks = await asyncio.gather(
+    """The live documents of `docs` with their marks and how the caller changes each one's
+    text (judged after the rows, which name each one's owner and protection, under the
+    review rules read beside them), and the repository's check state."""
+    rows, deleted, page_marks, checks, rules = await asyncio.gather(
         page_rows(org, docs),
         _deleted_at_head(org, docs),
         marks_read.marks_for(org, docs),
         check_state.check_states(org, [repo.repo_id]),
+        document_rules.rules_for_agent(org, {ns for ns, _ in docs}, op=_OP),
     )
     served = marks_read.served(page_marks)
-    live = {
-        key: _doc(r, served[key], page_marks.names)
+    owned = {
+        key: (r, _owner(r, page_marks.names))
         for r in rows
         if (key := (r["namespace"], r["source_uri"])) not in deleted
+    }
+    verdicts = _verdicts(owned, rules)
+    live = {
+        key: _doc(r, served[key], owner, verdicts.get(key, "publish"))
+        for key, (r, owner) in owned.items()
     }
     return _Page(live, checks[repo.repo_id])
 
 
-def _doc(row: PageDocument, marks: ServedDocumentMarks, names: Mapping[str, str]) -> _Doc:
+def _verdicts(
+    owned: Mapping[Key, tuple[PageDocument, TextOwner]],
+    rules: Mapping[str, ReviewRules] | None,
+) -> dict[Key, ReaderVerdict]:
+    """The verdict the caller's write would get on each document under `rules`
+    (`document_rules.rules_for_agent`); none for a person."""
+    if rules is None:
+        return {}
+    return document_rules.verdicts_under(
+        (ReaderDoc(*key, owner.kind, r["protected_by"]) for key, (r, owner) in owned.items()),
+        rules,
+        actor=document_rules.review_actor(),
+    )
+
+
+def _doc(
+    row: PageDocument, marks: ServedDocumentMarks, owner: TextOwner, verdict: ReaderVerdict
+) -> _Doc:
     idx = marks.trusted(row["content_sha256"], row["version"])
     return _Doc(
         row=row,
         marks=marks,
-        owner=_owner(row, names),
+        owner=owner,
+        mode=mark_notes.write_mode(owner, verdict),
         sections=SectionLookup(idx.sections) if idx is not None else None,
         section_marks=_section_marks(marks.marks),
     )
@@ -474,7 +511,6 @@ def _order(p: _Placed) -> tuple[Any, ...]:
 
 def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
     c, doc, row = p.c, p.doc, p.doc.row
-    mode = mark_notes.write_mode(doc.owner)
     view = marks_read.section_view_by_key(
         doc.marks, c.section_key, live_sha256=row["content_sha256"], live_version=row["version"]
     )
@@ -493,7 +529,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         section_sha256=c.section_sha256,
         anchor=_anchor_out(c),
         rank_class=cast(RankClass, c.rank_class),
-        mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.owner, mode=mode)
+        mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.owner, mode=doc.mode)
         if p.mark is not None
         else None,
         use_guidance=document_guidance(row["source_class"], code_state=view.code_state),
@@ -505,7 +541,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         owner=doc.owner,
         served=served,
         checks=checks,
-        write_mode=mode,
+        write_mode=doc.mode,
         section_key=c.section_key,
         glob_rank=c.glob_rank,
         body_span=p.span,
@@ -745,12 +781,11 @@ async def _document_marks(org: str, repo: Repository, path: str) -> list[HookMar
     doc = (await _read_page(org, repo, [key])).docs.get(key)
     if doc is None or not doc.marks.marks:
         return []
-    mode = mark_notes.write_mode(doc.owner)
-    return [_mark_row(doc, m, mode) for m in doc.marks.marks]
+    return [_mark_row(doc, m) for m in doc.marks.marks]
 
 
-def _mark_row(doc: _Doc, m: ServedMark, mode: WriteMode) -> HookMarkRow:
-    row, owner, marks = doc.row, doc.owner, doc.marks
+def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
+    row, owner, marks, mode = doc.row, doc.owner, doc.marks, doc.mode
     location = mark_notes.location(
         owner, source_uri=row["source_uri"], title=row["title"], section_path=m.section_path
     )

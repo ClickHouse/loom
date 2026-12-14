@@ -13,6 +13,7 @@ import pytest
 from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import OntologyEntry
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry, _BulkSetResult
+from server.memory.app.identity import EntityIdentity
 from server.memory.app.projections import value_sha256, write_entity_types
 from server.memory.store import entity_type_rows
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -280,10 +281,13 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     noted: list[str] = []
     monkeypatch.setattr(facts.degradations, "partial", lambda op, reason, *_a: noted.append(reason))
     scope = SimpleNamespace(org="o", namespace="n")
-    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {"maria": "person"}
+    names = EntityIdentity("o", "n")
+    assert await facts._types_of(ch, scope, ["maria"], names, op="facts.list") == {
+        "maria": "person"
+    }
     # Three type rows, read three times, and their memory rows: past a cap of 5 rows.
     monkeypatch.setattr(entity_type_rows, "MAX_ROWS_READ", 5)
-    assert await facts._types_of(ch, scope, ["maria"], op="facts.list") == {}
+    assert await facts._types_of(ch, scope, ["maria"], names, op="facts.list") == {}
     assert noted == ["entity_types_unread"]
 
 

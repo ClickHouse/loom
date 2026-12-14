@@ -317,6 +317,33 @@ join. `facts.traverse` reports the names of one cluster as one node, under the c
 names it reached in `spellings`. Each name a walk or a path reaches brings the other names of its cluster into the
 frontier. `facts.path` reads two names of one cluster as one entity, a zero-hop path, and its `path` names each node by
 its cluster's display name. `memory.related` counts a source entity once, whichever name of its cluster a row shares.
+`facts.list` and `facts.related` give an entity the type that the rows of every name of its cluster the read reached
+voted for most.
+
+### Counts over clusters
+
+`namespace.taxonomy` entities, `namespace.summary` top entities and `memory.outline` hubs list a cluster once, under
+its display name, with the counts or degrees of its names added up, and leave a hidden name out. Each ranks three
+times the entities asked for, reads the identity of those names and keeps the strongest clusters: a name ranked below
+them adds nothing to its cluster's count. A taxonomy community leaves hidden names out of its top entities, and one
+whose label is hidden takes its first remaining top entity as its label, or is left out when none remains.
+
+The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
+every join of the alias map and every decision in force, the decisions read with sequential consistency in the
+read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
+ends: a pair inside one cluster is no pair, a pair that names a hidden name is left out, and the weights of the pairs
+between two clusters add up. When its read held every pair of the namespace and none is left between two clusters (each
+names a hidden name or lies inside one cluster), it removes the namespace's communities, as it does when no live row
+names a pair; a read cut at its bound keeps the last pass. `memory.consolidate` reads two rows as sharing an entity when
+they name one cluster under two names, and a hidden name as shared by no row; when the identity cannot be read, it
+compares the names as written and lists `identity_unavailable` in `degraded`. The export writes one node per cluster,
+under its display name, with its other names (GraphML `aliases`, a JSON list; JSON-LD `owl:sameAs`) and the decisions in
+force (GraphML `decisions` on the graph; JSON-LD `loom:decisions`). It leaves hidden names and the pairs inside a
+cluster out, and keeps each triple with its ends named by their clusters. `--no-identity` exports the names as stored.
+
+`namespace.taxonomy` keeps its answer in each process and publishes it for the others, under the namespace's newest
+memory, map and decision versions: a write, a join, a decision or a revoke makes the next call compute it again. The
+versions are read as the decisions are. An answer computed while the identity could not be read is not kept.
 
 ### `facts.list`
 
@@ -457,8 +484,9 @@ a person asserted (`memory.link`) has no row behind it and is followed as its wr
 as facet edges (`<agent> modifies <file>`, `<agent> about <topic>`) has no row behind it and boosts no row in the
 triple match.
 
-The summary and the outline rank entities first and test the strongest of them: four times the number asked for.
-When fewer than that number pass, they rank further down once, to fifty times it, and answer with what they found.
+The summary and the outline list three times the entities asked for ([counts over clusters](#counts-over-clusters)),
+and test the strongest of them first: four times the number they list. When fewer than the number they list pass,
+they rank further down once, to fifty times it, and answer with what they found.
 An entity is tested on its four strongest pairs. One that has more pairs, none of those four named by a live row, has
 every pair tested in a second read of that entity alone, counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
@@ -504,12 +532,12 @@ Over MCP, call `loom_op` with `op="facts.traverse"`.
 
 ## Maintaining the graph
 
-| Task                                | How                                                                                                                                                         |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                             |
-| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states). |
-| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                         |
-| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                   |
+| Task                                | How                                                                                                                                                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                                                                          |
+| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states; `--no-identity` exports the names as stored). |
+| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                                                                      |
+| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                                                                |
 
 The `entity_communities` worker runs label propagation per namespace into `loom.entity_communities`, read by
 `namespace.taxonomy`, graph-mode expansion and `community_id`. It covers namespaces with consolidation on plus those

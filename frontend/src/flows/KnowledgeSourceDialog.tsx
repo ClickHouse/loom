@@ -39,6 +39,7 @@ import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
+import { SlackAttestation, SlackRefusal } from "./SlackNotice";
 import {
   ACCEPT_ABSENT_IGNORED,
   ACCEPT_ABSENT_SUBMIT,
@@ -49,16 +50,24 @@ import {
   accessRuleWords,
   actorScope,
   ASSIGN_WORDS,
+  CHANNEL_SHORT,
+  channelLabel,
+  channelName,
   copiesWords,
   credentialLabel,
   emptyAssignmentDraft,
   emptySourceForm,
   KIND_FORM,
   KIND_OPTIONS,
+  MEMBERS_NOTIFIED_NOT_APPLIED,
+  missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
   probeCount,
   retiredMessage,
+  sharedOnlyKind,
+  slackFormChange,
+  slackRefusalLines,
   sourceFormFingerprint,
   sourceFormProblems,
   sourceFormTouched,
@@ -69,6 +78,7 @@ import {
   type AccessRule,
   type AssignmentDraft,
   type KnowledgeSource,
+  type KnowledgeSourceChannel,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
   type PlaceNoun,
@@ -98,16 +108,27 @@ function ProbeResult({
   probe,
   lead,
   connected = false,
+  slack = false,
   before,
   children,
 }: {
   probe: KnowledgeSourceProbe;
   lead: string;
   connected?: boolean;
+  /** A slack source's probe: its channels, never documents. */
+  slack?: boolean;
   /** What the review says ahead of the probe: where the copies go and through which account. */
   before?: ReactNode;
   children?: ReactNode;
 }) {
+  if (slack)
+    return (
+      <div className="text-sm space-y-1" role="status">
+        {before}
+        <SlackChannels probe={probe} lead={lead} />
+        {children}
+      </div>
+    );
   return (
     <div className="text-sm space-y-1" role="status">
       {before}
@@ -130,6 +151,55 @@ function ProbeResult({
         </ul>
       )}
       {children}
+    </div>
+  );
+}
+
+/** What a slack probe found of a new source's channels: each one the token reads, then
+ *  what a token without the scopes that name people cannot do. */
+function SlackChannels({ probe, lead }: { probe: KnowledgeSourceProbe; lead: string }) {
+  const channels = probe.channels ?? [];
+  const names = channels.map(channelName);
+  const scope = missingScopeLine(probe);
+  return (
+    <>
+      <p>
+        {names.length === 1 ? `${lead} ${names[0]}.` : `${lead} ${names.length} channels: ${names.join(", ")}.`} Loom
+        reads no message until the source is added.
+      </p>
+      <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Channels">
+        {channels.map((c) => (
+          <li key={c.id} className="break-words">
+            {channelLabel(c)}
+          </li>
+        ))}
+      </ul>
+      {scope && <p className="text-xs text-text-muted">{scope}</p>}
+    </>
+  );
+}
+
+/** A stored slack source's check: each channel's status, with a warning above the list
+ *  when any cannot be read. */
+function SlackCheck({ result }: { result: KnowledgeSourceCheckResult }) {
+  const channels: KnowledgeSourceChannel[] = result.channels ?? [];
+  const unread = channels.filter((c) => c.status !== "ok").length;
+  const scope = missingScopeLine(result);
+  return (
+    <div className="text-sm space-y-1" role="status">
+      {unread === 0 ? (
+        <p>Reachable: {channels.length === 1 ? "1 channel" : `${channels.length} channels`}, all readable.</p>
+      ) : (
+        <Alert state="warning" text={`${unread} of ${channels.length} channels cannot be read.`} />
+      )}
+      <ul className="list-disc pl-5 text-xs text-text-muted" aria-label="Channels">
+        {channels.map((c) => (
+          <li key={c.id} className="break-words">
+            {unread === 0 ? channelName(c) : `${channelName(c)}: ${CHANNEL_SHORT[c.status] ?? c.status}`}
+          </li>
+        ))}
+      </ul>
+      {scope && <p className="text-xs text-text-muted">{scope}</p>}
     </div>
   );
 }
@@ -242,7 +312,11 @@ function SourceRegistration({
   const [assignFooter, setAssignFooter] = useState<HTMLSpanElement | null>(null);
   const closed = destination?.closed ?? null;
   // No form, so no account to read for it.
-  const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
+  const account = useSourceAccount(
+    org,
+    form.kind === "recording" || form.kind === "slack" ? null : form.kind,
+    connected && closed === null,
+  );
   // A shared source's documents may describe a repository the person reads.
   const repos = useReadableRepos(org, form.credentialMode === "shared");
   // The rule is kept with the check that answered it: null when the server stated none.
@@ -250,7 +324,12 @@ function SourceRegistration({
     fingerprint: string;
     probe: KnowledgeSourceProbe;
     rule: AccessRule | null;
+    /** A slack source: the notice to post and its channels as probed. */
+    notice: string;
+    channels: KnowledgeSourceChannel[];
   } | null>(null);
+  // A refused slack check or add, one line per channel or reason.
+  const [refusal, setRefusal] = useState<string[] | null>(null);
   // A Check whose form or account changed before it answered is dropped, and says so.
   const [dropped, setDropped] = useState(false);
   // Add found another audience on the destination than the check saw: nothing was added.
@@ -258,7 +337,11 @@ function SourceRegistration({
   // The pick, by title, that took the shared credential or the worker subject's connection
   // back: the caller does not administer it. `recording`: the kind went with it. `worker`:
   // the account was the worker subject's connection.
-  const [withdrawn, setWithdrawn] = useState<{ title: string; recording: boolean; worker: boolean } | null>(null);
+  const [withdrawn, setWithdrawn] = useState<{
+    title: string;
+    kind: SourceForm["kind"] | null;
+    worker: boolean;
+  } | null>(null);
   const checkButton = useRef<HTMLSpanElement>(null);
   const [preview, setPreview] = useState<{
     fingerprint: string;
@@ -272,14 +355,18 @@ function SourceRegistration({
     const switched = (key === "kind" && value !== form.kind) || key === "credentialMode";
     if (switched) {
       setError(null);
+      setRefusal(null);
       setWithdrawn(null);
     }
-    setForm((f) => ({
-      ...f,
-      [key]: value,
-      ...(switched ? { credential: "" } : {}),
-      ...(key === "kind" && value === "recording" ? { credentialMode: "shared" } : {}),
-    }));
+    // A slack statement never outlives the channels, window or notice it was given for.
+    setForm((f) =>
+      slackFormChange(f, {
+        ...f,
+        [key]: value,
+        ...(switched ? { credential: "" } : {}),
+        ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" } : {}),
+      }),
+    );
   };
   // A pick the caller does not administer withdraws the shared credential, and with it a
   // recording, which has no other account, or the worker subject's connection: the form
@@ -289,18 +376,21 @@ function SourceRegistration({
   const picked = destination?.namespace ?? null;
   const withdrawnOn =
     destination && picked !== null && !allowShared && !connected && assigning !== "saving" ? destination.title : null;
-  const recording = form.kind === "recording";
+  // A kind that has no other account goes with the shared credential.
+  const sharedOnly = sharedOnlyKind(form.kind) ? form.kind : null;
   useEffect(() => {
     if (withdrawnOn === null) return;
     setForm((f) => ({
       ...f,
-      kind: f.kind === "recording" ? emptySourceForm().kind : f.kind,
+      kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
       credential: "",
+      membersNotified: false,
     }));
     setError(saveSaid);
-    setWithdrawn({ title: withdrawnOn, recording, worker });
-  }, [withdrawnOn, recording, worker, saveSaid]);
+    setRefusal(null);
+    setWithdrawn({ title: withdrawnOn, kind: sharedOnly, worker });
+  }, [withdrawnOn, sharedOnly, worker, saveSaid]);
   // Wherever the choice stays, the form says it itself.
   useEffect(() => {
     if (saveSaid !== null) setSaveSaid(null);
@@ -328,7 +418,7 @@ function SourceRegistration({
   const accountReady = !connected || account.ready;
   const currentFingerprint = useRef(fingerprint);
   currentFingerprint.current = fingerprint;
-  const usesLinks = form.inputMode === "links" && form.kind !== "recording";
+  const usesLinks = form.inputMode === "links" && !sharedOnlyKind(form.kind);
   const previewReady = !usesLinks || (preview?.fingerprint === fingerprint && preview.valid);
   // The check answered for the form, account and destination as they are now.
   const answered =
@@ -336,16 +426,21 @@ function SourceRegistration({
   const rule = accessRuleWords(checked?.rule, noun);
   // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
   const passed = answered && rule.stated;
+  // A slack source also needs the person's statement that each channel's members were
+  // told, given for the notice this check answered.
+  const slack = form.kind === "slack";
+  const attested = !slack || (form.membersNotified && !!checked?.notice);
 
   const run = async (dryRun: boolean) => {
     // An add reads every account but the connected one as a shared credential: nothing of
     // a worker subject's connection is sent as one.
     if (worker) return;
     if (!current() || running.current || problems.length || !accountReady || !destinationReady) return;
-    if (!dryRun && !passed) return;
+    if (!dryRun && (!passed || !attested)) return;
     running.current = true;
     setBusy(dryRun ? "check" : "add");
     setError(null);
+    setRefusal(null);
     setDropped(false);
     setAudienceChanged(false);
     const controller = new AbortController();
@@ -391,13 +486,21 @@ function SourceRegistration({
         setDropped(true);
         return;
       }
-      if (dryRun) setChecked({ fingerprint, probe: out.probe, rule: out.access_rule ?? null });
+      if (dryRun)
+        setChecked({
+          fingerprint,
+          probe: out.probe,
+          rule: out.access_rule ?? null,
+          notice: out.notice ?? "",
+          channels: out.channels ?? out.probe.channels ?? [],
+        });
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
         // A server a release behind adds the source without the repository it ignored.
         const [unsaved] = notApplied(out, ["repo"]);
         if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
+        if (notApplied(out, ["members_notified"]).length) toast(MEMBERS_NOTIFIED_NOT_APPLIED, "info");
         onOpenChange(false);
       }
     } catch (e) {
@@ -408,7 +511,9 @@ function SourceRegistration({
       }
       // A refused add preserves the draft; it never switches account or content.
       if (dryRun) setChecked(null);
-      setError(humanizeError(e));
+      const lines = slack ? slackRefusalLines(e) : null;
+      if (lines) setRefusal(lines);
+      else setError(humanizeError(e));
     } finally {
       running.current = false;
       if (!dryRun && destination) destination.adding.current = null;
@@ -471,7 +576,7 @@ function SourceRegistration({
               type="primary"
               htmlType="button"
               loading={busy === "add"}
-              disabled={busy !== null || !passed}
+              disabled={busy !== null || !passed || !attested}
               onClick={() => void run(false)}
             >
               Add source
@@ -515,8 +620,8 @@ function SourceRegistration({
           {withdrawn.worker
             ? ASSIGN_WORDS.withdrawn(withdrawn.title)
             : `Only an admin of ${withdrawn.title} adds a source with a shared credential there${
-                withdrawn.recording
-                  ? `, the only account for ${kindChoice("recording")}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
+                withdrawn.kind
+                  ? `, the only account for ${kindChoice(withdrawn.kind)}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
                   : ": "
               }the account is now My connected account, and the typed credential was cleared.`}
         </p>
@@ -540,8 +645,9 @@ function SourceRegistration({
       {!worker && checked && answered && (
         <ProbeResult
           connected={connected}
-          probe={checked.probe}
-          lead={`${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
+          slack={slack}
+          probe={slack ? { ...checked.probe, channels: checked.channels } : checked.probe}
+          lead={slack ? KIND_FORM.slack.reads : `${KIND_FORM[form.kind].reads}: ${normalisedName(form.name)} lists`}
           before={
             destination && (
               <>
@@ -561,6 +667,18 @@ function SourceRegistration({
           {rule.stated &&
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
         </ProbeResult>
+      )}
+      {/* The notice to post and the statement that it was, for the form this check passed. */}
+      {!worker && slack && checked && answered && rule.stated && (
+        <SlackAttestation
+          notice={checked.notice}
+          names={checked.channels.map(channelName)}
+          contact={form.contact}
+          days={Number(form.backfillDays)}
+          checked={form.membersNotified}
+          onChange={(v) => set("membersNotified", v)}
+          disabled={busy !== null}
+        />
       )}
       {!worker && answered && !rule.stated && (
         <p className="text-xs text-text-muted" role="status">
@@ -587,6 +705,7 @@ function SourceRegistration({
       {!worker && preview?.fingerprint === fingerprint && (
         <SourceLinkPreview links={preview.links} expectedKind={form.kind} />
       )}
+      {refusal && <SlackRefusal lines={refusal} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -599,7 +718,8 @@ export function CheckSourceDialog({
   namespace,
   name,
   connected = false,
-}: DialogProps & { name: string; connected?: boolean }) {
+  kind = "",
+}: DialogProps & { name: string; connected?: boolean; kind?: string }) {
   const [result, setResult] = useState<KnowledgeSourceCheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -634,7 +754,12 @@ export function CheckSourceDialog({
       }
     >
       {running && <Loading layout="inline" label="Checking the source" />}
-      {result?.reachable && <ProbeResult connected={connected} probe={result} lead="Reachable: it lists" />}
+      {result?.reachable &&
+        (kind === "slack" ? (
+          <SlackCheck result={result} />
+        ) : (
+          <ProbeResult connected={connected} probe={result} lead="Reachable: it lists" />
+        ))}
       {result && !result.reachable && <Alert state="warning" text={result.summary || "The source is unreachable."} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>

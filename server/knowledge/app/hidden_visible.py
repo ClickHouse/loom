@@ -38,7 +38,7 @@ class VisibleEdit:
 async def require_person_on_fleet() -> None:
     """403 `person_only` unless a person sets `hidden_visible` over HTTP, then 503
     `rollout_incomplete` until every live replica runs the migration that stores it."""
-    document_rules.require_person("hidden_visible", reason="person_only")
+    document_rules.require_person("hidden_visible")
     await require_fleet()
 
 

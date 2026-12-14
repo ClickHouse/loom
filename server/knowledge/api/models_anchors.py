@@ -90,8 +90,19 @@ class AutomaticOut(BaseModel):
     off_sections: list[str] = []
 
 
+class ProtectedPrefixOut(BaseModel):
+    """An address prefix under which only a person may change a document.
+
+    It covers created and existing documents alike; '' covers every document of the
+    namespace."""
+
+    prefix: str
+    set_by: str
+    set_at: datetime  # UTC
+
+
 class DocumentRulesOut(BaseModel):
-    """A namespace's rules for its documents' anchors."""
+    """A namespace's rules for its documents' anchors and review."""
 
     namespace: str
     # The id of the repository this namespace's documents describe when nothing in a
@@ -107,6 +118,8 @@ class DocumentRulesOut(BaseModel):
     # Who last switched `document_auto_anchors`, and when (UTC).
     auto_anchors_set_by: str = ""
     auto_anchors_set_at: datetime | None = None
+    # The prefixes under which an agent's document act is refused (FR-48).
+    protected_prefixes: list[ProtectedPrefixOut] = []
     # Who last changed the rules, and when (UTC).
     updated_by: str = ""
     updated_at: datetime | None = None

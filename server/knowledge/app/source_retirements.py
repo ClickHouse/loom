@@ -392,7 +392,8 @@ async def retire_listed(item: queue.Retirement, uris: list[str]) -> None:
     retires a copy an upload in flight writes back."""
     try:
         await writes.handle_knowledge_bulk_delete(
-            KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris)
+            KnowledgeBulkDeleteInput(org=item.org, namespace=item.namespace, source_uris=uris),
+            review_route="internal:source-retire",
         )
     except PublicationPending:  # the tombstones are committed; the worker publishes them
         pass

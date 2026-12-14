@@ -290,6 +290,16 @@ their stored originals. Once every server and the extractor run the new release,
 ([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
 `rollout_incomplete`.
 
+## Document protection
+
+Migration 238 adds the columns that hold a document's protection and a namespace's
+protected prefixes ([protected documents](../features/living-documents.md#protected-documents)).
+A build without them writes past protection, so a person can turn protection or a
+prefix on only once every live replica runs the migration: until then the call answers
+503 `rollout_incomplete` with `retry_after_s: 30`. Finish the rollout, then protect.
+Protection also needs sign-in, or a single-user server: on a server that requires no
+sign-in, turning it on answers 422 `signed_out`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -1446,6 +1456,27 @@ There is no migration to undo: the previous build reads and writes the newer sch
 Its version writes to `loom.memory` and the other `ReplacingMergeTree` memory tables
 keep the columns it does not know
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A build without [document protection](#document-protection) enforces none of it: an
+agent's write through it passes. Under the ClickHouse authority the documents it
+rewrites keep their protection, as the memory tables keep their columns, except the
+copy a move makes; under the Postgres authority a document it rewrites while a newer
+build still serves can lose it (rule 285 of
+[rolling upgrades](../architecture/rolling-upgrades.md)). Before rolling back to one,
+list what is protected in each org, so a person can check those documents and protect
+them again after the next upgrade; the namespaces with protected prefixes:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND notEmpty(protected_prefixes)
+```
+
+and the protected documents:
+
+```sql
+SELECT namespace, source_uri FROM loom.documents FINAL
+WHERE org = {org:String} AND protected_by != ''
+```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

@@ -753,7 +753,7 @@ async def _do_promote_to_knowledge(
     )
     # Committed, published by the delivery worker: the decision is recorded as made.
     with contextlib.suppress(PublicationPending):
-        await handle_knowledge_upsert(request)
+        await handle_knowledge_upsert(request, review_route="learnings.review")
     return source_uri
 
 
