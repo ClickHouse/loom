@@ -120,6 +120,9 @@ class Variable:
     dynamic_module: bool  # bound from importlib.import_module / __import__
     type_only: bool  # TS: an interface, a type alias or a type parameter
     value_only: bool  # TS: let/const/var/function/param/catch
+    # TS/JS: a binding token stands in an `export` statement that exports it under its
+    # name (`export class Foo`, not `export default class Foo`)
+    exported: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +191,7 @@ class Binding(NamedTuple):
     imported: str = ""  # 'from m import X as Y' -> 'X'
     value_type: str = ""  # the callee of `x = C(...)`, or the annotation `x: C`
     dynamic_module: bool = False  # bound from importlib.import_module / __import__
+    exported: bool = False  # as `Variable.exported`
 
 
 class ScopeInfo(NamedTuple):
@@ -586,6 +590,7 @@ def _variable(
         dynamic_module=any(b.dynamic_module for *_, b in found),
         type_only=key[2] == "type",
         value_only=key[2] == "value",
+        exported=any(b.exported for *_, b in found),
     )
 
 

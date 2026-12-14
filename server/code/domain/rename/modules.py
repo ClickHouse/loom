@@ -70,8 +70,10 @@ GETATTR = "__getattr__"  # a module's: answers for an attribute it lacks (PEP 56
 @dataclass(frozen=True, slots=True)
 class ModuleSet:
     paths: frozenset[str]  # the files that define or re-export the name
-    # the definition files the set traces (`_traced`): a dotted string names the target
-    # only through one of them
+    # the definition files whose binding of the name the set traces (`_traced`): a
+    # dotted string names the target only through one of them, and a member target's
+    # owner is proven in one; one whose TypeScript or JavaScript module does not export
+    # it under the name is `lost` too
     defs: frozenset[str]
     # the files with a star import of a file of `paths`; all of them only when `facts`
     # holds every file that star-imports a file of the set, those without the name
@@ -95,8 +97,9 @@ class ModuleSet:
     unbound_sites: frozenset[tuple[str, int]]
     # the files outside `paths` that may export the target under its name in a way the
     # set cannot trace, so a dotted string naming one is left to the agent: a definition
-    # file the set cannot trace or its stub twin with no declaration (`_traced`), and the
-    # files `_pending` loses
+    # file the set cannot trace or whose module does not export the target under the
+    # name, or its stub twin with no declaration (`_traced`), and the files `_pending`
+    # loses
     lost: frozenset[str]
     # the twins of definition files (`_twins`) without declaration tokens of their own,
     # outside `paths`: each keeps what it declares under the name (`_traced`)
@@ -505,20 +508,20 @@ def module_set(
     function scope, whose every binding is an import of it from one of them. `decls` holds
     the (path, occ index) of the name's declaration tokens: a module target's own
     (`Placement.decls`), or its owner class's for a member target (`Placement.owner_decls`);
-    their files start the set when the set can trace them (`_traced`, which reads their
-    twins among the `indexed` paths). Imports resolve with `resolve`, the plan's one
-    `resolver`. `facts` holds the parsed candidates and the files followed so far
-    (`followed`, read or not); an import whose file is not in `facts` asks for it in
-    `follow`, up to MAX_FOLLOW files a plan, and is unbound until it is read, or past
-    that cap. Rounds run until one adds no file: the sets only grow, so there are at
-    most as many rounds as files. The caller's rounds of reading `follow` and calling again
-    are bounded apart (MODULE_ROUNDS). With `barrels`, `follow` also asks for the modules
-    a JavaScript barrel or file of the set re-exports through its `export *` lines
-    outside the set, after the imports, and in turn for the ones a module read so
-    re-exports (`_pending`): the shadowing check reads whether one of them exports the
-    new name (`conflicts._star_walks`)."""
+    their files start the set when the set can trace them and their module exports them
+    under the name (`_traced`, which reads their twins among the `indexed` paths).
+    Imports resolve with `resolve`, the plan's one `resolver`. `facts` holds the parsed
+    candidates and the files followed so far (`followed`, read or not); an import whose
+    file is not in `facts` asks for it in `follow`, up to MAX_FOLLOW files a plan, and is
+    unbound until it is read, or past that cap. Rounds run until one adds no file: the
+    sets only grow, so there are at most as many rounds as files. The caller's rounds of
+    reading `follow` and calling again are bounded apart (MODULE_ROUNDS). With `barrels`,
+    `follow` also asks for the modules a JavaScript barrel or file of the set re-exports
+    through its `export *` lines outside the set, after the imports, and in turn for the
+    ones a module read so re-exports (`_pending`): the shadowing check reads whether one
+    of them exports the new name (`conflicts._star_walks`)."""
     defs, untraced, twins = _traced(name, decls, facts, resolve, indexed)
-    g = _Growth(set(defs))
+    g = _Growth(defs - untraced)
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
     grown = True
     while grown:
@@ -556,17 +559,19 @@ def _traced(
     resolve: Resolver,
     indexed: Set[str],
 ) -> tuple[set[str], set[str], set[str]]:
-    """(the definition files the set starts from; the files it loses; the twins it
-    loses). A definition file is lost when its importers may read another object under
-    the name: its module-scope binding of the name has a token beside the declarations
-    (`Foo = wrap(Foo)`, a try/except fallback import, `del Foo`, a `global Foo`
-    assignment in a function), it has none, or something facts do not read may bind it
-    (`binds_unseen`). A twin of a definition file (`_twins`: a stub, or a JavaScript
-    file's declaration file) is traced only through declaration tokens of its own, which
-    a stub the caller folds into the target holds; without them it is lost, since nothing
-    proves what the twin, or the module it describes, binds under the name, and what it
-    declares under the name keeps it. A declaration file is lost with an indexed
-    JavaScript twin it loses: its importers run that file."""
+    """(the definition files whose binding of the name the set traces; the files it
+    loses; the twins it loses). A definition file is lost when its importers may read
+    another object under the name: its module-scope binding of the name has a token
+    beside the declarations (`Foo = wrap(Foo)`, a try/except fallback import, `del Foo`,
+    a `global Foo` assignment in a function), it has none, or something facts do not
+    read may bind it (`binds_unseen`); and, its binding traced, when its TypeScript or
+    JavaScript module does not export it under the name (`_exports_own`). A twin of a
+    definition file (`_twins`: a stub, or a JavaScript file's declaration file) is
+    traced only through declaration tokens of its own, which a stub the caller folds
+    into the target holds; without them it is lost, since nothing proves what the twin,
+    or the module it describes, binds under the name, and what it declares under the
+    name keeps it. A declaration file is lost with an indexed JavaScript twin it loses:
+    its importers run that file."""
     tokens: dict[str, set[int]] = {}
     for path, i in decls:
         tokens.setdefault(path, set()).add(i)
@@ -577,13 +582,43 @@ def _traced(
         ff = facts[path]
         own = [v for v in ff.variables if v.scope == 0 and v.name == name]
         alone = bool(own) and all(mine.issuperset(v.decls) for v in own)
-        (defs if alone and not binds_unseen(path, ff, resolve, tokens.keys()) else lost).add(path)
+        if alone and not binds_unseen(path, ff, resolve, tokens.keys()):
+            defs.add(path)
+            if not _exports_own(name, path, ff, own, resolve, tokens.keys()):
+                lost.add(path)
+        else:
+            lost.add(path)
     runs = {
         d
         for d in defs
         if d.endswith(_DECLARATION_EXTS) and any(t in lost and t in indexed for t in _twins(d))
     }
     return defs - runs, lost | runs, twins
+
+
+def _exports_own(
+    name: str,
+    path: str,
+    ff: FileFacts,
+    own: Iterable[Variable],
+    resolve: Resolver,
+    paths: Set[str],
+) -> bool:
+    """Whether the module of a definition file exports its own binding of `name`, `own`,
+    under the name: always for Python; for TypeScript or JavaScript, when one of `own`
+    is exported by its name (`_exported`) and no other export of the name stands beside
+    it (`_exports_other`, given the definition files `paths`). A declaration that no
+    `export` names exports nothing, and an `export * from` beside it hands out another
+    module's binding of the name."""
+    if not exports_by_name(ff):
+        return True
+
+    def into(spec: str) -> bool:
+        return resolve(path, spec, ff.grammar).path in paths
+
+    return any(_exported(ff, v) for v in own) and not any(
+        _exports_other(o, name, into) for o in ff.occs
+    )
 
 
 def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) -> None:
@@ -621,7 +656,7 @@ def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) ->
             g.aliases.add(key)
         else:
             g.marked.add(key)
-            if _reexports(ff, v):
+            if _exported(ff, v):
                 g.paths.add(path)
     for i, o in enumerate(ff.occs):
         if o.role == "reexport_spec" and o.name == name and into(o.spec):
@@ -647,11 +682,13 @@ def _exports_other(o: Occ, name: str, into: Callable[[str], bool]) -> bool:
     )
 
 
-def _reexports(ff: FileFacts, v: Variable) -> bool:
-    """Whether an import of `ff`'s module reaches its variable `v`: a Python module-level
-    binding always does, a JavaScript one when an `export` names it under its own name."""
+def _exported(ff: FileFacts, v: Variable) -> bool:
+    """Whether an import of `ff`'s module by `v`'s name reaches its variable `v`: a
+    Python module-level binding always does, a JavaScript one when an `export` statement
+    declares it (`Variable.exported`) or an `export` names it under its own name."""
     return v.scope == 0 and (
         not exports_by_name(ff)
+        or v.exported
         or any(o.role == "export_spec" and o.var == v.id and not o.spec for o in ff.occs)
     )
 
@@ -736,7 +773,7 @@ def _pending(
                 continue
             found = _resolved(resolve, path, ff, mine)
             reads.ask(found)
-            exporter = path if path not in g.paths and _reexports(ff, v) else ""
+            exporter = path if path not in g.paths and _exported(ff, v) else ""
             if (
                 not reads.all_read(found)
                 or any(r.kind == "unbound" or r.path in g.paths for r in found)

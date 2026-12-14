@@ -2114,7 +2114,7 @@ def test_an_instance_receiver_in_a_family_with_another_base_is_left_to_check() -
 # Hand-built facts for the roles only the JavaScript walker writes.
 
 _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
-_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False)
+_VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False, False)
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "")
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
 NO_MODULES = ModuleSet(*(frozenset(),) * 10, ())

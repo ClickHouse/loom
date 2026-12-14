@@ -4,9 +4,9 @@ scopes, `var` hoisted to its function, a type and a value of one name kept apart
 tree-sitter nodes arrive as arguments, and `facts.file_facts` drives these functions over
 one file of the `typescript`, `tsx` or `javascript` grammar.
 
-Every node type and field name the rules read is in `NODE_TYPES` and `FIELDS`, which
-`tests/unit/test_code_rename_grammar_probe.py` checks against the loaded grammars (the
-types of `TS_ONLY` against TypeScript's alone): a grammar upgrade that renames a node
+Every node type and field name the rules read is in `NODE_TYPES`, `TOKENS` and `FIELDS`,
+which `tests/unit/test_code_rename_grammar_probe.py` checks against the loaded grammars
+(the types of `TS_ONLY` against TypeScript's alone): a grammar upgrade that renames a node
 fails that test instead of dropping sites.
 
 Two namespaces: a TypeScript interface or type alias binds a type, a `let`, `const`,
@@ -187,6 +187,8 @@ NODE_TYPES = IDENT_TYPES.union(
     JSX_ONLY,
     _OTHER_TYPES,
 )
+# The anonymous tokens the rules read by type, which is a keyword's own text.
+TOKENS = frozenset({"default"})
 # The node types and fields the JavaScript grammar lacks: TypeScript's types, signatures
 # and declarations; and the node types TypeScript's grammars lack: JavaScript's spelling
 # of a class field.
@@ -831,8 +833,9 @@ def import_spec(node: Any, source: bytes) -> str:
 def binding(node: Any, kind: VarKind, source: bytes) -> Binding:
     """What a binding token says about its variable: an import's module and name, a
     variable's or a parameter's type (its annotation, or the class a `const` is
-    constructed from). A `let` or `var` may be assigned another class's object later,
-    which binds nothing, so only its annotation types it."""
+    constructed from), and whether an `export` statement exports it under its name
+    (`_exported`). A `let` or `var` may be assigned another class's object later, which
+    binds nothing, so only its annotation types it."""
     if kind in _IMPORT_KINDS:
         stmt = _statement(node)
         spec = _string_value(stmt.child_by_field_name("source"), source) if stmt else ""
@@ -845,13 +848,28 @@ def binding(node: Any, kind: VarKind, source: bytes) -> Binding:
             imported = node_text(node.parent.child_by_field_name("name"), source)
         return Binding(module_spec=spec, imported=imported)
     parent = node.parent
+    if kind == "param" and parent.type in _PARAMETERS:
+        return Binding(value_type=_annotation(parent.child_by_field_name("type"), source))
+    exported = _exported(node)
     if kind in ("const", "let", "var") and parent.type == "variable_declarator":
         typed = _annotation(parent.child_by_field_name("type"), source)
         value = parent.child_by_field_name("value")
-        return Binding(value_type=typed or (_constructed(value, source) if kind == "const" else ""))
-    if kind == "param" and parent.type in _PARAMETERS:
-        return Binding(value_type=_annotation(parent.child_by_field_name("type"), source))
-    return Binding()
+        constructed = _constructed(value, source) if kind == "const" else ""
+        return Binding(value_type=typed or constructed, exported=exported)
+    return Binding(exported=exported)
+
+
+def _exported(node: Any) -> bool:
+    """Whether the declaration a binding token names stands in an `export` statement of
+    the scope it binds in, which exports it under its name: `export class Foo`,
+    `export const { Foo } = o`; not `export default class Foo`, whose public name is
+    `default`, nor a function expression's own name in an exported value."""
+    scope, holder = enclosing(node), node.parent
+    while holder is not None and holder != scope:
+        if holder.type == "export_statement":
+            return not any(c.type == "default" for c in holder.children)
+        holder = holder.parent
+    return False
 
 
 def _constructed(value: Any, source: bytes) -> str:

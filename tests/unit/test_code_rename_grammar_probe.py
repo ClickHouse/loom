@@ -121,14 +121,20 @@ def test_every_listed_node_type_and_field_exists_in_the_script_grammars(
     language = SCRIPTS[grammar]
     missing = {t for t in js_scopes.NODE_TYPES if language.id_for_node_kind(t, True) is None}
     assert missing == absent
+    assert {t for t in js_scopes.TOKENS if language.id_for_node_kind(t, False) is None} == set()
     assert {f for f in js_scopes.FIELDS if language.field_id_for_name(f) is None} == absent_fields
 
 
-@pytest.mark.parametrize("module", [py_scopes, js_scopes])
-def test_the_rules_read_only_listed_node_types_and_fields(module: ModuleType) -> None:
+@pytest.mark.parametrize(
+    ("module", "listed"),
+    [(py_scopes, py_scopes.NODE_TYPES), (js_scopes, js_scopes.NODE_TYPES | js_scopes.TOKENS)],
+)
+def test_the_rules_read_only_listed_node_types_and_fields(
+    module: ModuleType, listed: frozenset[str]
+) -> None:
     types, fields = _literals_read(inspect.getsource(module))
     assert types and fields
-    assert types - module.NODE_TYPES == set()
+    assert types - listed == set()
     assert fields - module.FIELDS == set()
 
 

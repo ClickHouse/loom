@@ -144,6 +144,9 @@ _KEYED = frozenset({"shorthand", "pattern"})
 _PROPERTY_ROLES = frozenset({"key", "shorthand", "pattern", "commonjs"})
 # The site of a TypeScript or JavaScript occurrence `_proven_other` leaves unproven.
 _UNPROVEN: dict[TargetScope, str] = {"module": "unbound_import", "member": "dynamic_dispatch"}
+# The scope kinds of a TypeScript enum's body (a class's) and a namespace's body (a
+# block's), whose bodies of one name merge (`_merged_read`).
+_MERGED_KINDS = frozenset({"class", "block"})
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
 _LINE = attrgetter("line")
 
@@ -327,8 +330,9 @@ class _File:
     rivals: frozenset[int]
     # a module target: what facts do not read may bind any name here (`binds_unseen`)
     binds_unseen: bool
-    # (enum, member) of each member an enum here declares under a searched name
-    enum_members: frozenset[tuple[str, str]]
+    # (enum or namespace, name) of each searched name an enum's or a named namespace's
+    # body here binds (`_merged_names`)
+    merged: frozenset[tuple[str, str]]
 
     def module_var(self, name: str) -> Variable | None:
         found = self.by_scope.get((0, name), ())
@@ -413,7 +417,7 @@ def bind(
             by_scope=by_scope,
             rivals=_rivals(plan, path, ff, by_scope, mine) if module else frozenset(),
             binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
-            enum_members=_enum_members(ff),
+            merged=_merged_names(ff),
         )
         _bind_file(f, states.get(path, ""), sites)
     whole = [u for u in whole if plan.can_name(u.path)]
@@ -693,24 +697,29 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
         sites.targets[f.path] = f.targets | renamed
 
 
-def _enum_members(ff: FileFacts) -> frozenset[tuple[str, str]]:
-    """(enum, member) of each member a TypeScript enum in `ff` declares under a searched
-    name."""
+def _merged_names(ff: FileFacts) -> frozenset[tuple[str, str]]:
+    """(enum or namespace, name) of each searched name bound directly in a TypeScript
+    enum's body (its members) or a named namespace's body (`namespace N {}`).
+    TypeScript merges the bodies of the declarations of one enum or namespace, so a read
+    in one body may find what another binds."""
     return frozenset(
-        (ff.scopes[v.scope].owner, v.name) for v in ff.variables if "enum_member" in v.kinds
+        (s.owner, v.name)
+        for v in ff.variables
+        if (s := ff.scopes[v.scope]).owner and ("enum_member" in v.kinds or s.kind == "block")
     )
 
 
-def _enum_read(f: _File, o: Occ) -> bool:
-    """Whether `o` is a read in an enum's body of a name that an enum of the same name in
-    the file declares as a member. TypeScript reads the merged enum's member there, which
-    facts bind only in the body that declares it (`enum E { A = 1 }`, then
-    `enum E { B = A }`, in one scope or in two blocks of one namespace)."""
-    members = f.enum_members
-    if not members or o.role not in RESOLVED:
+def _merged_read(f: _File, o: Occ) -> bool:
+    """Whether `o` is a read inside an enum's or a namespace's body of a name that a body
+    of the same name in the file binds (`_merged_names`). TypeScript reads the merged
+    declaration's member there, which facts bind only in the body that declares it
+    (`enum E { A = 1 }`, then `enum E { B = A }`; `namespace N { export const A = 1 }`,
+    then `namespace N { [A] }`)."""
+    merged = f.merged
+    if not merged or o.role not in RESOLVED:
         return False
     return any(
-        s.kind == "class" and (s.owner, o.name) in members for s in chain(f.ff.scopes, o.scope)
+        s.kind in _MERGED_KINDS and (s.owner, o.name) in merged for s in chain(f.ff.scopes, o.scope)
     )
 
 
@@ -726,8 +735,9 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
     read as `answers`, makes it something else: past a class or module binding that may
     not run, or by position in an annotation an eager evaluation reads. Then which
     binding it reads is the agent's (`rebound_name`), as it is for a read in an enum's
-    body of a member of the enum (`_enum_read`) in a file that can name the target."""
-    if f.plan.can_name(f.path) and _enum_read(f, o):
+    or a namespace's body of a name a body of the same name binds (`_merged_read`) in a
+    file that can name the target."""
+    if f.plan.can_name(f.path) and _merged_read(f, o):
         return SITE, "rebound_name"
     got = _classified(f, i, o)
     if any(_classified(f, i, a)[0] != got[0] for a in answers):

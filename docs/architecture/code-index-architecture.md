@@ -1221,10 +1221,12 @@ nothing but its cache rows; the agent applies the diff.
     (`<title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string
     that JSX passes to `createElement`: a mention, never a variable read. Any other tag
     reads its variable, so a new name that starts with a lowercase letter is a shadowing
-    conflict at each tag of the target: `<card />` would name an element. Inside an enum
-    body, a read of a name that an enum of the same name in the file declares as a
-    member is a `rebound_name` site, since TypeScript reads the merged enum's member
-    there (`enum E { A = 1 }`, then `enum E { B = A }`). A class member binds through
+    conflict at each tag of the target: `<card />` would name an element. Inside an
+    enum's or a named namespace's body, a read of a name that a body of the same name in
+    the file binds is a `rebound_name` site, since TypeScript merges those bodies and
+    reads the merged member there (`enum E { A = 1 }`, then `enum E { B = A }`;
+    `namespace N { export const A = 1 }`, then `namespace N { [A] }`), while the
+    walker binds it only in the body that declares it. A class member binds through
     `this` in the class's methods, field initializers and static blocks, and through a
     receiver whose annotation is the class, or a `const` constructed from it: a `let` or
     `var` may be assigned another object later. `require`, `exports`, `module.exports`
@@ -1239,6 +1241,11 @@ nothing but its cache rows; the agent applies the diff.
     may name came through an alias whose name does not end like its file
     (`"@env": ["src/environments/environment.ts"]`), so while the file has one, its
     non-relative imports that name no include are unresolved, not a package's.
+    A definition's file starts the module set only when its module exports the
+    definition under the old name: a declaration no `export` names exports nothing, and
+    `export default` exports it as `default`, so an `export *` there hands out another
+    module's binding of the name. Otherwise imports of the name through the file are
+    unresolved, while the file's own declaration and reads are renamed.
     `export *` and named re-exports join their files to the module set, and `export *`
     binds no local name in its own file. An explicit export beats `export *`, so a
     barrel that exports another binding under the name (`export { Foo } from` a module

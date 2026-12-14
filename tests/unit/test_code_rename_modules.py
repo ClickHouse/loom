@@ -680,6 +680,38 @@ def test_a_barrel_with_its_own_export_of_the_name_stays_out_of_the_set(export: s
 
 
 @pytest.mark.parametrize(
+    ("models", "exported"),
+    [
+        # `export *` hands out the other module's `Foo`: a declaration exports nothing
+        # that no `export` names, or that `export default` names `default`
+        (
+            'function Foo() {}\nexport function run() { return Foo(); }\nexport * from "./other";\n',
+            False,
+        ),
+        ('export default function Foo() {}\nexport * from "./other";\n', False),
+        ("function Foo() {}\nconst X = 1;\nexport { X as Foo };\n", False),
+        ("function Foo() {}\nexport { Foo };\n", True),
+    ],
+)
+def test_a_definition_file_starts_the_set_only_when_its_module_exports_the_name(
+    models: str, exported: bool
+) -> None:
+    """An import of the name through a definition file whose module does not export the
+    target under it is the agent's; the set still traces the file's own binding."""
+    files = {
+        "src/models.ts": models,
+        "src/other.ts": "export const Foo = 1;\n",
+        "src/use.ts": 'import { Foo } from "./models";\nexport const handlers = [Foo];\n',
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    use = {_var(facts, "src/use.ts", 1)}
+    assert got.defs == {"src/models.ts"}
+    assert ("src/models.ts" in got.paths, "src/models.ts" in got.lost) == (exported, not exported)
+    assert (got.import_vars, got.unbound_vars) == ((use, set()) if exported else (set(), use))
+
+
+@pytest.mark.parametrize(
     ("defined", "files", "traced"),
     [
         # a declaration file types the JavaScript file beside it: one without the

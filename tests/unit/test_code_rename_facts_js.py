@@ -636,6 +636,46 @@ def test_an_enum_body_read_of_a_member_of_the_enum_is_the_agents() -> None:
     assert _plan(files, nested, "Grant") == {("src/a.ts", 2): "edit", ("src/a.ts", 3): "edit"}
 
 
+def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents() -> None:
+    """TypeScript merges the bodies of `namespace N`, so `Foo` in the second reads the
+    first's `N.Foo`, not the import its own scopes resolve it to: that read is
+    `rebound_name`, and its file keeps none of its edits."""
+    foo = Def("src.models::Foo", "Foo", "function", "src/models.ts", 1, 1, ("f",))
+    files = {
+        "src/models.ts": "export function Foo() {}\n",
+        "src/use.ts": (
+            'import { Foo } from "./models";\nnamespace N { export const Foo = 1; }\n'
+            "namespace N { export const handlers = [Foo]; }\nFoo();\n"
+        ),
+    }
+    assert _plan(files, foo) == {
+        ("src/models.ts", 1): "edit",
+        ("src/use.ts", 1): "file_not_edited",
+        ("src/use.ts", 3): "rebound_name",
+        ("src/use.ts", 4): "file_not_edited",
+    }
+
+
+def test_a_definition_its_module_does_not_export_is_renamed_in_its_file_alone() -> None:
+    """`export *` hands out another module's `Foo` beside a declaration no `export`
+    names: an import of the name through the file is the agent's, while the file's own
+    declaration and reads are renamed."""
+    foo = Def("src.models::Foo", "Foo", "function", "src/models.ts", 1, 1, ("f",))
+    files = {
+        "src/models.ts": (
+            'function Foo() {}\nexport function run() { return Foo(); }\nexport * from "./other";\n'
+        ),
+        "src/other.ts": "export const Foo = 1;\n",
+        "src/use.ts": 'import { Foo } from "./models";\nexport const handlers = [Foo];\n',
+    }
+    assert _plan(files, foo) == {
+        ("src/models.ts", 1): "edit",
+        ("src/models.ts", 2): "edit",
+        ("src/use.ts", 1): "unbound_import",
+        ("src/use.ts", 2): "unbound_import",
+    }
+
+
 def test_a_shorthand_edit_keeps_its_key() -> None:
     """`{ foo }` names the property `foo` too, whatever the target's scope."""
     foo = Def("src.m::outer::foo", "foo", "function", "src/m.ts", 2, 2, ("n",))
