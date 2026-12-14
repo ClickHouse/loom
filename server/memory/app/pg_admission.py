@@ -25,7 +25,7 @@ import asyncio
 import math
 import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.errors import LoomServerError
 from server.core.ttl_cache import TtlCache
@@ -49,9 +49,16 @@ _recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
 # Stored vectors are lower precision than these: a row this close to the reach is
 # measured on ClickHouse's copy, as a fresh check would measure it.
 _LOCAL_MARGIN = 0.02
-# A batch entry a gap is judged for: (memory type, key, vector, how far its check
-# reaches, its scope key).
-BatchEntry = tuple[str, str, list[float], float, tuple[str, ...]]
+
+
+class BatchEntry(NamedTuple):
+    """A batch entry a gap is judged for."""
+
+    memory_type: str
+    memory_key: str
+    vector: list[float]
+    reach: float  # how far its conflict check reaches
+    scope: tuple[str, ...]  # its `fact_scope.scope_key`
 
 
 class ProjectionBehindError(LoomServerError):
@@ -254,16 +261,18 @@ def set_gap_check(
 
 
 def batch_gap_check(
-    entries: list[BatchEntry], peer_ids: set[str], user_id: str
+    entries: list[BatchEntry], *, peer_ids: set[str], user_id: str
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For a batch's commit, `set_gap_check`'s rule for each entry: a gap clears when no
     row of it is one of the verdicts' peers (`peer_ids`), and every row that could be
-    one of an entry's (`_pairs`) is out of that entry's reach on this process's copy."""
+    one of an entry's (`_peer_pairs`) is out of that entry's reach on this process's
+    copy."""
 
     def check(rows: list[dict[str, Any]]) -> bool:
         if any(str(r["memory_id"]) in peer_ids for r in rows):
             return False
-        return _clear([_local_vector(r) for r in rows], rows, entries, user_id)
+        near, pairs = _peer_pairs(rows, entries, user_id)
+        return _clear([_local_vector(r) for r in near], pairs, entries)
 
     return check
 
@@ -350,65 +359,58 @@ async def gap_is_clear(
     through, rows = gap
     if any(str(r["memory_id"]) in peer_ids for r in rows):
         return None
-    paired = {i for i, _ in _pairs(rows, entries, user_id)}
-    near = [r for i, r in enumerate(rows) if i in paired]
-    if not _clear([_local_vector(r) for r in near], near, entries, user_id):
-        measured = await _measure(org, namespace, through, near)
-        if not _clear(measured, near, entries, user_id):
+    near, pairs = _peer_pairs(rows, entries, user_id)
+    if not _clear([_local_vector(r) for r in near], pairs, entries):
+        if not _clear(await _measure(org, namespace, through, near), pairs, entries):
             return None
     return {**captured, (org, namespace): through}
 
 
-def _pairs(
+def _peer_pairs(
     rows: list[dict[str, Any]], entries: list[BatchEntry], user_id: str
-) -> list[tuple[int, int]]:
-    """(row, entry) for each gap row that could be one of the entry's peers: of its type
-    and another key, and a row its verdict counts as a peer for `user_id` in the entry's
-    scope (`could_be_peer`)."""
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """The gap rows that could be a peer of some entry, and a (row, entry) index pair
+    for each entry it could be one of: of the entry's type and another key, and a row
+    its verdict counts as a peer for `user_id` in the entry's scope (`could_be_peer`)."""
     from server.memory.app.conflicts import could_be_peer
 
-    scopes = {e[4] for e in entries}
-    peer_in = [{s for s in scopes if could_be_peer(r, user_id, s)} for r in rows]
-    return [
-        (i, j)
-        for i, r in enumerate(rows)
-        for j, (memory_type, memory_key, _, _, scope) in enumerate(entries)
-        if r["memory_type"] == memory_type and r["memory_key"] != memory_key and scope in peer_in[i]
-    ]
+    scopes = {e.scope for e in entries}
+    near: list[dict[str, Any]] = []
+    pairs: list[tuple[int, int]] = []
+    for r in rows:
+        peer_in = {s for s in scopes if could_be_peer(r, user_id, s)}
+        paired = [
+            j
+            for j, e in enumerate(entries)
+            if r["memory_type"] == e.memory_type
+            and r["memory_key"] != e.memory_key
+            and e.scope in peer_in
+        ]
+        if paired:
+            pairs.extend((len(near), j) for j in paired)
+            near.append(r)
+    return near, pairs
 
 
 def _clear(
-    vectors: list[list[float] | None],
-    rows: list[dict[str, Any]],
-    entries: list[BatchEntry],
-    user_id: str,
+    vectors: list[list[float] | None], pairs: list[tuple[int, int]], entries: list[BatchEntry]
 ) -> bool:
-    """Whether every row that could be one of an entry's peers (`_pairs`) is out of that
-    entry's reach by the margin; a row with no vector to measure is not. One matrix
-    product for the whole gap."""
-    pairs = _pairs(rows, entries, user_id)
+    """Whether each (row, entry) pair (`_peer_pairs`) is out of the entry's reach by the
+    margin, `vectors` holding the rows'; a row with no vector to measure is not. One
+    matrix product for the whole gap."""
     if not pairs:
         return True
-    width = len(entries[0][2])
-    if any(len(e[2]) != width for e in entries):
+    width = len(entries[0].vector)
+    if any(len(e.vector) != width for e in entries):
         return False
-    for i in {i for i, _ in pairs}:
-        v = vectors[i]
-        if v is None or len(v) != width:
-            return False
+    if any(v is None or len(v) != width for v in vectors):
+        return False
     import numpy as np
 
-    # A row no entry pairs with may hold no vector, or a stub's empty one: it is filled
-    # only to keep the matrix whole, and its distances are never read.
-    m = _unit(
-        np.asarray(
-            [v if v is not None and len(v) == width else [0.0] * width for v in vectors],
-            dtype=np.float32,
-        )
-    )
-    e = _unit(np.asarray([x[2] for x in entries], dtype=np.float32))
+    m = _unit(np.asarray(vectors, dtype=np.float32))
+    e = _unit(np.asarray([x.vector for x in entries], dtype=np.float32))
     dist = 1.0 - m @ e.T
-    reach = np.asarray([x[3] for x in entries], dtype=np.float32) + _LOCAL_MARGIN
+    reach = np.asarray([x.reach for x in entries], dtype=np.float32) + _LOCAL_MARGIN
     return all(dist[i, j] > reach[j] for i, j in pairs)
 
 

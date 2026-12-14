@@ -298,6 +298,30 @@ async def test_the_postgres_gap_reach_resolves_from_the_calls_namespace_row(monk
 
 
 @pytest.mark.asyncio
+async def test_a_bulk_entry_is_judged_at_the_gap_in_its_own_scope_key() -> None:
+    """Each entry carries its row's scope key to the gap check, which pairs it only with
+    gap rows of that key: a session's or a branch's entry is not judged as one that holds
+    everywhere."""
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    state = _BulkWriteState()
+    state.floors = {"semantic": (0.8, 0.2)}
+    row = {"org": "o", "namespace": "n", "memory_type": "semantic", "session_id": "s"}
+    state.embedding_rows = [
+        {**row, "memory_key": key, "tags": tags, "embedding": [0.6, 0.8]}
+        for key, tags in [
+            ("a", []),
+            ("b", ["scope:session"]),
+            ("c", ["scope:branch", "repo:r", "branch:main"]),
+        ]
+    ]
+    scopes = [e.scope for e in await bulk_set._reach_of(state)]
+    assert scopes == [EVERYWHERE_KEY, ("session", "s"), ("branch", "r", "main")]
+
+
+@pytest.mark.asyncio
 async def test_a_bulk_call_reads_its_configuration_once_and_each_facts_peers_codes_first(
     monkeypatch,
 ) -> None:

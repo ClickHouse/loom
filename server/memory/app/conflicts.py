@@ -522,6 +522,7 @@ async def _substitution_verdict(
 async def _read_peers(
     org: str,
     namespace: str,
+    *,
     memory_type: str,
     memory_key: str,
     embedding: list[float],
@@ -570,7 +571,6 @@ async def check_on_commit(
     resolved_policy: str | None = None,
     allowlisted_keys: dict[str, tuple[str, str]] | None = None,
     write_scope: tuple[str, ...],
-    peer_ids: set[str] | None = None,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
     and applies merge/conflict flags on insert.
@@ -605,9 +605,8 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
-    `peer_ids`: gets the memory id of every row of the write's scope the verdict was
-    reached on (a batch's commit sends a gap that changed one back to its verdicts,
-    `pg_admission.batch_gap_check`)."""
+    The result's `read_ids` hold the memory id of every row of the write's scope the
+    verdict was reached on."""
     # Non-searchable types (episodic) carry no embedding → skip cleanly.
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
@@ -624,18 +623,57 @@ async def check_on_commit(
         else await _resolve_threshold(org, namespace, memory_type=memory_type)
     )
     scope = _writer_scope(new_user_id)
-    keyed = memory_type in KEY_IDENTIFIED_TYPES
     # Rows passed in (`peer_rows`) carry their pinned arm already; a decision needs none.
     if candidate_rows is not None:
         rows = [dict(r) for r in candidate_rows]
     else:
         rows = await _read_peers(
-            org, namespace, memory_type, memory_key, new_embedding, threshold, scope, write_scope
+            org,
+            namespace,
+            memory_type=memory_type,
+            memory_key=memory_key,
+            embedding=new_embedding,
+            threshold=threshold,
+            scope=scope,
+            write_scope=write_scope,
         )
     rows = await without_erased(org, namespace, rows)
     rows = fact_scope.peers_for(rows, write_scope)
-    if peer_ids is not None:
-        peer_ids.update(str(r["memory_id"]) for r in rows)
+    result = await _verdict_on(
+        rows,
+        org=org,
+        namespace=namespace,
+        memory_type=memory_type,
+        memory_key=memory_key,
+        new_value=new_value,
+        new_run_id=new_run_id,
+        new_valid_at=new_valid_at,
+        threshold=threshold,
+        scope=scope,
+        resolved_policy=resolved_policy,
+        resolved_duplicate_threshold=resolved_duplicate_threshold,
+        allowlisted_keys=allowlisted_keys,
+    )
+    return dataclasses.replace(result, read_ids=frozenset(str(r["memory_id"]) for r in rows))
+
+
+async def _verdict_on(
+    rows: list[dict[str, Any]],
+    *,
+    org: str,
+    namespace: str,
+    memory_type: str,
+    memory_key: str,
+    new_value: str,
+    new_run_id: str,
+    new_valid_at: datetime | None,
+    threshold: float,
+    scope: ReadFilters | None,
+    resolved_policy: str | None,
+    resolved_duplicate_threshold: float | None,
+    allowlisted_keys: dict[str, tuple[str, str]] | None,
+) -> ConflictResult:
+    """`check_on_commit`'s verdict on the peers it read (`rows`, of the write's scope)."""
     if not rows:
         return ConflictResult(verdict="clear", peers=[])
 
@@ -656,7 +694,7 @@ async def check_on_commit(
     # Merge, the pinned fence, substitution and duplicate read `peers`; a conflict and the
     # resolver's mark read only the peers a write can dispute.
     disputed = [p for p in all_peers if not p.undecided]
-    if keyed:
+    if memory_type in KEY_IDENTIFIED_TYPES:
         return _disputed_verdict(disputed, threshold)
     new_canonical = canonical(new_value)
     # A pinned row outside the writer's scope still blocks it. A restatement of it
