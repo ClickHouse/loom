@@ -461,12 +461,13 @@ _REVIEWED: dict[str, tuple[str, str]] = {
     ),
     "out_status": (
         _WORD,
-        "memory.get memory.set memory.pin memory.get_by_id memory_schema.register "
-        "memory_schema.propose memory_schema.approve knowledge.source.worker.claim "
-        "knowledge.source.worker.commit knowledge.source.worker.put "
-        "knowledge.source.worker.put_identities knowledge.source.push_configure "
-        "knowledge.source.push_status knowledge.source.push_confirm decision.review "
-        "namespace.join namespace.register_ontology code.scip_status code.paths_status "
+        "memory.get memory.set memory.pin memory.get_by_id memory.held_status "
+        "memory_schema.register memory_schema.propose memory_schema.approve "
+        "knowledge.source.worker.claim knowledge.source.worker.commit "
+        "knowledge.source.worker.put knowledge.source.worker.put_identities "
+        "knowledge.source.push_configure knowledge.source.push_status "
+        "knowledge.source.push_confirm decision.review namespace.join "
+        "namespace.register_ontology code.scip_status code.paths_status "
         "memory.user_corrections.accept",
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),

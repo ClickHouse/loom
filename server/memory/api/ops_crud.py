@@ -21,6 +21,8 @@ from server.memory.api.models_crud import (
     MemoryGetByIdOutput,
     MemoryGetInput,
     MemoryGetOutput,
+    MemoryHeldStatusInput,
+    MemoryHeldStatusOutput,
     MemoryKeysInput,
     MemoryKeysOutput,
     MemoryListInput,
@@ -66,6 +68,7 @@ from server.memory.app.handlers import (
     handle_memory_touch,
     handle_memory_unpin,
 )
+from server.memory.app.held_writes import handle_memory_held_status
 from server.memory.app.query import (
     handle_memory_keys,
     handle_memory_list_op,
@@ -77,7 +80,7 @@ from server.memory.app.read_receipts import (
     records_write_check,
 )
 from server.memory.app.restore import handle_memory_restore
-from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
+from server.memory.app.update import handle_memory_update, handle_memory_update_by_id_op
 from server.memory.app.verify import handle_memory_verify, verify_audit_subject
 from server.memory.app.write import handle_memory_set_op
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
@@ -259,11 +262,24 @@ memory_get_by_id = Operation(
     row_scoped=True,  # The handler authorizes the row's namespace
 )
 
+# What became of a write answered `admission: "held"`, by its org-wide held_id.
+memory_held_status = Operation(
+    name="memory.held_status",
+    maturity="experimental",
+    input_model=MemoryHeldStatusInput,
+    output_model=MemoryHeldStatusOutput,
+    handler=handle_memory_held_status,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+    row_scoped=True,  # The handler authorizes the held write's namespace
+)
+
 memory_update_by_id = Operation(
     name="memory.update_by_id",
     input_model=MemoryUpdateByIdInput,
     output_model=MemoryUpdateByIdOutput,
-    handler=handle_memory_update_by_id,
+    handler=handle_memory_update_by_id_op,
     idempotent=True,
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row, in the row's namespace

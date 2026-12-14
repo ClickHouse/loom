@@ -253,6 +253,7 @@ def test_every_sealing_purpose_is_resealed() -> None:
     its module holds it, or for an argument that names no such string, the
     purposes `_variable_purposes` reads for it."""
     from server.core.sealed_columns import STORED, STORED_PG
+    from server.memory.store import pg_held
 
     found: set[object] = set()
     variable: set[tuple[str, str]] = set()
@@ -266,6 +267,9 @@ def test_every_sealing_purpose_is_resealed() -> None:
     assert variable == set(purposes), "read each in _variable_purposes"
     found |= set().union(*purposes.values())
     listed = {c.purpose for c in (*STORED, *STORED_PG)}
+    # The signing key identity the held writes' claims keep: `pg_held.reseal_signing`.
+    listed.add(pg_held.SIGNING_PURPOSE)
+    assert pg_held.SIGNING_PURPOSE in found
     unlisted = found - listed - set(SHORT_LIVED) - set(UNREACHED)
     assert found and not unlisted, unlisted
 
@@ -386,6 +390,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
 
     from server.cli import secrets
     from server.core import pg
+    from server.memory.store import pg_held
 
     purpose = "org_oidc_connections.client_secret"
     old_root = seal(purpose, "kept")
@@ -443,6 +448,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(pg_held, "reseal_signing", _nothing_resealed)
     key = "loom.org_oidc_connections.client_secret_sealed"
     keys = "loom.signing_keys.sealed_key"
     repo_key = "loom.code_repos.github_token_enc"
@@ -454,6 +460,7 @@ async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value
         "loom.provider_configuration.progress": 0,
         "loom.audit_keys.sealed_private": 0,
         "loom.governance_journal_keys.sealed_key": 0,
+        secrets.HELD_WRITES: 0,
     }
     assert await secrets.reseal_postgres(dry_run=True) == (resealed, {key: ["beta/c-2"]})
     assert written == {} and marked == []
@@ -712,6 +719,35 @@ async def test_reseal_clears_a_removed_registry_rows_credential_and_never_lists_
     assert written["live"]["version"] == 5
     monkeypatch.setattr(settings, "sealing_secret_previous", "")
     assert unseal(purpose, written["live"][column]) == "stale-credential"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dry_run", [True, False])
+async def test_reseal_covers_the_held_writes(
+    monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    """Under the Postgres authority the reseal also seals the held writes' signing key
+    identity again, and counts what is left to reseal and what no root opens; with every
+    row opened, none is named lost."""
+    from server.cli import secrets as cli
+    from server.core import pg
+    from server.memory.store import pg_held
+
+    asked: list[tuple[bool, int]] = []
+    unopened = [["o/h1"], []]
+
+    async def _reseal(*, dry_run: bool, page: int) -> tuple[int, list[str]]:
+        asked.append((dry_run, page))
+        return 2, unopened.pop(0)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(cli, "_reseal_pg_table", _nothing_resealed)
+    monkeypatch.setattr(pg_held, "reseal_signing", _reseal)
+    counts, lost = await cli.reseal_postgres(dry_run=dry_run)
+    assert asked == [(dry_run, cli._PG_BATCH)]
+    assert counts[cli.HELD_WRITES] == 2 and lost == {cli.HELD_WRITES: ["o/h1"]}
+    counts, lost = await cli.reseal_postgres(dry_run=dry_run)
+    assert counts[cli.HELD_WRITES] == 2 and lost == {}
 
 
 @pytest.mark.asyncio
@@ -1421,3 +1457,52 @@ def test_the_names_of_the_roots_follow_the_configuration(
     monkeypatch.setattr(settings, "sealing_kms_key", "wrapped")
     assert secrets_at_rest.root_names() == "LOOM_SEALING_KMS_KEY or LOOM_SEALING_SECRET_PREVIOUS"
     assert secrets_at_rest.root_name("sealing") == "the root LOOM_SEALING_KMS_KEY unwraps"
+
+
+def test_reseal_names_a_held_write_no_root_opens_as_refused_at_admission(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A held write is not entered again: its line says the admission refuses it, where
+    another value's says to enter it again. The check fails while a held write is left to
+    reseal or opens under no root, as for any value."""
+    import argparse
+
+    from server.cli import secrets as cli
+    from server.core import secrets_at_rest
+
+    # The held writes are resealed with the Postgres values (`reseal_postgres`).
+    results = iter(
+        [
+            (
+                {cli.HELD_WRITES: 1},
+                {cli.HELD_WRITES: ["o/h1"], "loom.signing_keys.sealed_key": ["k1"]},
+            ),
+            ({cli.HELD_WRITES: 0}, {cli.HELD_WRITES: ["o/h1"]}),
+            ({cli.HELD_WRITES: 1}, {}),
+            ({cli.HELD_WRITES: 0}, {}),
+        ]
+    )
+
+    async def fake_all(ch, *, dry_run):
+        return {}, {}, {}
+
+    async def fake_postgres(*, dry_run):
+        return next(results)
+
+    async def none_in_flight(ch):
+        return 0, 0
+
+    monkeypatch.setattr(cli, "reseal_all", fake_all)
+    monkeypatch.setattr(cli, "reseal_postgres", fake_postgres)
+    monkeypatch.setattr(cli, "in_flight", none_in_flight)
+    monkeypatch.setattr(cli, "run_connected", lambda go, **_declared: asyncio.run(go(object())))
+    check = argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
+    assert cli._cmd_reseal(check) == 1
+    out = capsys.readouterr().out
+    lost = f"opens under no root ({secrets_at_rest.root_names()})"
+    assert f"! {cli.HELD_WRITES}: {lost}, refused at admission: o/h1" in out
+    assert f"! loom.signing_keys.sealed_key: {lost}, enter it again: k1" in out
+    assert cli._cmd_reseal(check) == 1
+    assert f"! {cli.HELD_WRITES}: {lost}, refused at admission: o/h1" in capsys.readouterr().out
+    assert cli._cmd_reseal(check) == 1
+    assert cli._cmd_reseal(check) == 0

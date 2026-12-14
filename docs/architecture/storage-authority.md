@@ -239,6 +239,7 @@ that moves it.
 | `loom.content_seal`                     | singleton                                                  | set once a boot sealed every row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `loom.answer_keys`                      | `(org, day)`                                               | the random 32-byte key the org's replay answers claimed on that UTC day are sealed under, made by Postgres in the transaction that first stores one, deleted by the expiry sweep once they have all expired and by an erasure's fence ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                                          |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `loom.memory_held_writes`               | `(org, held_id)`                                           | a write held for a later admission ([held writes](#held-writes)): its key, op, validated input (an `only_for` line in its tags), writer and the writer's claims (the last three cleared at its verdict), the hash of its value, the key's head `seq` and `memory_id` when held, its verdict and what it committed                                                                                                                                                                                                                                                                              |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, the roles the answer records its handler was admitted at on a namespace, the namespace the answer of a call by a row's id records, a lease and its token                                                                                                                                                                                                                                                                                                                           |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -607,10 +608,10 @@ seals what an earlier build or the authority copy stored plain before anything s
 (below). A row lock that waited on a commit returns the row that commit wrote, while the key
 subquery still reads the statement's snapshot, taken before the commit inserted the key: a
 read that locks heads selects again, under the lock, the key of each head that came back
-without one (`pg_memory._with_keys`). No statement reads content in SQL: the length filter
-reads `value_len`, and a guidance read takes a procedure's whole body to open it, and of
-another head its row without the ciphertext (`row - 'enc'`) and without its key. The
-delivery claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
+without one (`pg_memory._with_keys`). No statement reads a sealed row's content in SQL: the
+length filter reads `value_len`, and a guidance read takes a procedure's whole body to open
+it, and of another head its row without the ciphertext (`row - 'enc'`) and without its key.
+The delivery claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
 memories no head, shared head or journal row still holds ([erasure](#erasure)): a user's
@@ -817,7 +818,9 @@ readable in freed pages, the WAL and base backups until the source's last row an
 go, where a purge of older versions rotates the key (above). An ingestion job
 (`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
 expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
-freed pages, the WAL and base backups as a plain row's do, outside the bound above.
+freed pages, the WAL and base backups as a plain row's do, outside the bound above. A [held
+write](#held-writes) keeps its request, its value included, plain until its verdict clears
+it; an erasure deletes the row, and its bytes stay there as a job's do.
 
 A replay answer (`loom.idempotency`) is stored sealed in `response_body` under an answer key
 of its org, one random 32-byte row of `loom.answer_keys` per org and UTC day of the answers'
@@ -1006,18 +1009,20 @@ sequenceDiagram
    locks and the users' `user_erasure` locks, tried together in one statement; then the
    users' refusal locks, sorted, shared except a forget's user scope, which it takes
    exclusively; then the policy scopes' advisory locks, sorted and shared; then heads by
-   key; then generation rows by `(org, scope)`; then deliveries by seq; then the
-   idempotency key's row; then the orgs' `loom.org_usage_counts` rows by org). The
-   generation rows and every lock after them are taken by the commit's one write
-   statement (below) and held through the COMMIT after it; a commit of one namespace
-   whose statement misses keeps its row while it judges again, without waiting for a
-   head (below). The first commit that judges a namespace inserts its generation row one
-   statement earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
-   page takes them exclusively, and while one holds or waits for one of them the commit
-   answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
-   the organization's refusal lock: erasure pages order among themselves on it
-   ([erasure](#erasure)). Each later lock is waited for at most
-   `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
+   key; then generation rows by `(org, scope)`; then deliveries by seq; then the idempotency
+   key's row; then the orgs' `loom.org_usage_counts` rows by org; then the
+   [held writes](#held-writes) a commit forgets, by `(org, held_id)` in each of its two
+   statements). The generation rows and every lock after them but the held writes are taken
+   by the commit's one write statement (below) and held through the COMMIT after it; a
+   commit that forgets held writes takes them after that statement, and only when a write is
+   held to its key. A commit of one namespace whose statement misses keeps its row while it
+   judges again, without waiting for a head (below). The first commit that judges a
+   namespace inserts its generation row one statement earlier. The namespace and
+   `user_erasure` locks are not waited for: only an erasure page takes them exclusively, and
+   while one holds or waits for one of them the commit answers 503 POSTGRES_UNAVAILABLE at
+   once (`refusals.RefusalLocked`). No commit takes the organization's refusal lock: erasure
+   pages order among themselves on it ([erasure](#erasure)). Each later lock is waited for
+   at most `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
      behind it), then their generations are read, in a statement of their own, and
@@ -1622,7 +1627,10 @@ proves neither a shared text nor another, so the key has no vector to measure an
 Other keys' revisions are not waited for, so another writer's unpublished write to another
 key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
 deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first
-commit).
+commit); a `memory.set` that ends there is held as one that reaches the deadline re-checking
+is (see [held writes](#held-writes)). So is one whose check starts with its namespace's
+ClickHouse copy more than `LOOM_PG_ADMISSION_GAP_ROWS` revisions behind, which first waits
+for that copy to catch up, until the same deadline (`pg_admission.capture`).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
@@ -1636,6 +1644,168 @@ more namespaces, or more replicas, raise the rate.
 
 Time-based state is not tracked by a generation: a lock's or an expiry's passing is
 judged at commit, on the head as it is then.
+
+### Held writes
+
+A `memory.set` whose admission check reaches `LOOM_PG_ADMISSION_DEADLINE_MS`, or a
+`memory.set` or `memory.update_by_id` whose embedder is unreachable, is held instead of
+refused while its bounds allow (this build accepts only 0 for them, so it holds nothing: see
+Bounds): it answers `admission: "held"` with a `held_id` (and, for a `memory.set`, whether
+the op computed its label, as a stored write's answer says), and `loom.memory_held_writes`
+keeps its validated input (with the line a `memory.set`'s `only_for` names written into its
+tags, as a replay has no request headers), the writer's claims (no secret: its signing key's
+identity, sealed under the sealing root and sealed again by `loom secrets reseal` after a
+rotation), the hash of its value and the `seq` of the key's head when it was held. A held
+write is not a revision and owes no delivery, so nothing publishes it, and no read serves
+its value: search and `memory.get` serve what the key held before, and `memory.get` adds
+`held_version` (its id, time, hash and op), on an answer that found no head too: the newest
+write held to the key under the reader's user, any agent's, in the sessions a delete of the
+key forgets (any, or only the one a read as agent `*` names, or its own for a token that
+reads its own session). An answer that serves the caller's private note instead carries
+none: the note is a row of the person's own namespace. The `memory.get` op reads it with one
+more Postgres read, of the index of undecided held writes, after the read itself, when its
+`fields` keep `held_version`; an in-process reader does not. `memory.held_status` answers
+what became of one: `held`, then `admitted`, `merged`, `refused` or `superseded`, to a
+caller that reads its namespace and its user and session.
+
+Never held:
+
+- an in-process caller of the write path, and a dry run;
+- a `memory.set` under an audience that narrows its reach: its replay binds no audience, so
+  its conflict check would read other users' rows, and the audience would not be checked
+  again;
+- a private note: its save reads the address the call came with, which its replay has not;
+- a `memory.set` whose row's label (its own with the served head's, `labels.stored_label`)
+  names a namespace, or a `memory.update_by_id` of a row in the [derived
+  shadow](labels.md#storing-a-labelled-write): the row is the shadow's, whose readers alone
+  are served it, while the target's readers would read its `held_version`;
+- a `memory.set` whose row's label carries removals, or a `memory.update_by_id` of a head
+  that carries them, which its revision keeps: a reader without them is not served the row,
+  while `held_version` and `memory.held_status` would tell that reader of it;
+- a `memory.set` that failed before it read its key: where its row would go is not known;
+- a request whose JSON does not keep it (a NaN or an infinity);
+- a conditional `memory.set` or `memory.update_by_id` (`if_match_sha256`): its precondition
+  is on a head the hold does not keep;
+- a `memory.update_by_id` that sends no value: the hold's refusal check reads the value;
+- a write to the namespaces `*` or `''`, the org's policy scope, which its commit refuses;
+- text Postgres cannot store (`pg.unstorable`), which its commit refuses too;
+- a write that failed after its commit: holding it would store a committed write a second
+  time;
+- `memory.update`, `memory.bulk_set` and `memory.delete`;
+- a pin (`memory.pin`, or a `memory.set` with `pinned`);
+- a write labelled `high`: a `high` value is not embedded, so it meets neither the embedder
+  nor the admission's rounds, and the held hashes `memory.get` and `memory.held_status`
+  serve are never a `high` value's, which a reader gets only with the value.
+
+A held `memory.update_by_id` answers `updated: false`: a client that does not read
+`admission` sees the update as not made, which it is not yet.
+
+- **Bounds.** A namespace holds at most `LOOM_PG_HELD_WRITES_PER_NAMESPACE` writes and an
+  org `LOOM_PG_HELD_WRITES_PER_ORG`, counted under the org's hold lock; past either the
+  write answers the 503 it failed with, and nothing is stored. A hold takes that lock before
+  any other, waiting for its turn up to `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` (or
+  `LOOM_PG_STATEMENT_TIMEOUT_MS`, if shorter); one whose turn does not come by then answers
+  the 503 its write failed with and stores nothing, so a hold waiting on a later lock (its
+  user's, which a forget takes alone; its namespace's generation row, which a commit or a
+  redaction there takes alone; the org's claim lock, which an erasure's fence takes alone;
+  or the org's answer key for the day, which another store may be adding) delays the org's
+  other holds by up to that timeout. A hold whose scope an erasure holds answers 503
+  `POSTGRES_UNAVAILABLE` at once, as its commit would (`refusals.RefusalLocked`). A hold
+  that cannot reach Postgres, or waits past the timeout on a later lock, answers 503
+  `POSTGRES_UNAVAILABLE` too, and one whose process's pool stays full answers 503
+  `OVERLOADED` ([connection budget](../operations/postgres.md#connection-budget)). A hold
+  shares the namespace's generation row (made at 0 when the namespace has none), which each
+  commit of the namespace takes alone in its write statement, so it waits for a commit that
+  has written there and not yet ended, the first one included, and the next commit's write
+  waits for it. This build admits no held write, so it accepts only 0 for either bound,
+  which holds none. Its hold ships all the same, so that the readers, the erasure, the
+  redaction and `memory.delete` are tested against the rows the real hold writes rather than
+  hand-made ones, and clients get the `admission`, `held_id` and `held_version` fields
+  before a build fills them. Its reads are not gated on its own bounds: the `memory.get` op
+  reads `held_version` whenever its `fields` keep it, and a `memory.delete` of a key with no
+  head reads the table on every call: a rollback that skipped the drain leaves rows a build
+  that holds wrote, which this one must serve and erase
+  ([rule 919](rolling-upgrades.md#the-rules)).
+- **Replay.** The hold stores its answer as the request's replay answer, sealed under the
+  org's answer key ([content keys](#content-keys)), in the same transaction, so a retry
+  under the stored answer replays it (a held `memory.update_by_id`'s answer records the
+  namespace that holds its row, as the transport's store does, and is served to a caller
+  with the op's role there). It records none of the handler's other checks
+  (`handler_checks`), as a `committed` key records none, until the transport stores the
+  call's answer with them under the same token. A claim a retry took over refuses the hold
+  (`IDEMPOTENT_TAKEN_OVER`). A retry after an erasure in the org deleted the replay answers,
+  or one without a key after a lost commit answer, holds a second copy, as a committed
+  write's retry commits a second revision.
+- **Revisions.** A `memory.update_by_id` is held only while the head it read, that memory at
+  that version, is the key's; a commit since answers the 503 the write failed with.
+- **Erasure.** A hold takes its scope's admission locks, which each page of an erasure of
+  the scope holds alone: a hold that commits before a page is deleted by that page or a
+  later one, and one tried while a page holds them is refused (`RefusalLocked`). The hold
+  checks the erasures' refusals as a commit does: text an erasure refused, or a scope an
+  unfinished erasure may reach, is not held, so between pages the erasure's open ledger row
+  refuses the hold. The step records the held text in the erasure's refusals, and in the
+  [refusal twin](#erasure), before it deletes the rows, as it does a committed revision's,
+  so a write sending that text again is refused. A page deletes the writes held over its
+  memories, and a user erasure's over their dependents and the undecided consolidated ones
+  whose `src:` tag names a key of the page too; the last page also deletes every one left in
+  the scope, those held while their key had no head. An erasure of a label namespace, which
+  takes only the heads it reaches in another namespace, deletes only the writes held over
+  them there: the rest of that namespace stays. A write the user held to another user's
+  key or a shared key, and not taken above, keeps the user as its writer, and its claims,
+  until its verdict: it stands for a request the user would otherwise send again, its
+  admission judges it by those claims then, and a version it commits is written after the
+  erasure, whose rewrite of the user's name reaches only what memories hold at the time
+  ([rule 685](rolling-upgrades.md#the-rules)). The table is in the residue census
+  (`pg:loom.memory_held_writes`), and an org's deletion deletes its rows with the org's
+  other Postgres rows. A reconcile after a Postgres restore counts the writes held after an
+  erasure it would run again completed (`held_at`), as it counts revisions committed then
+  ([backup and recovery](../operations/backup-and-recovery.md#after-a-postgres-failover)).
+- **Delete.** A `memory.delete` that names no version supersedes the held writes to what it
+  deletes: it marks them `superseded`, clears their requests, claims and writer and refuses
+  their text, in its tombstone's commit, after the write statement, and only when a read
+  before the commit finds a write held to the key (a write held meanwhile may survive the
+  delete, as a `memory.set` sent meanwhile may). Those are the writes held to the key of the
+  head it deletes, under the namespace it names also when the head is stored in its derived
+  shadow, where nothing is held: a key has one current version under either name, and the
+  delete removes the versions under both, so in a commit order the row such a write would
+  have committed goes with it. For a key it deletes as such (a head the any-agent lookup
+  found, or a delete as agent `*`), they are every agent's to the key the call names, under
+  the deleter's user in the sessions its lookup reads, except a write whose agent's live
+  head is still the head it was held over (the same `seq`: this build moves no held write's
+  base, so a head any commit revised since, an unpin too, is another head). That is more
+  than a commit order would delete, where only the newest head goes: the deleter named the
+  key, not a head, so a write held to the key with no head of its own goes with it rather
+  than landing after the delete. Under the code namespaces' member rule a member's delete
+  supersedes only the writes that member held. For a key with no head it first reads, with
+  no lock, whether any write is held there; only when one is does it mark them in a
+  transaction of its own under the user's admission lock, answering 503
+  `POSTGRES_UNAVAILABLE` at once while an erasure holds the scope, past
+  `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` on a lock, and 503 `OVERLOADED` when the process's pool
+  stays full; its answer says in `next` how many it withdrew. A versioned delete
+  (`memory.apply`'s) names that row alone, found or not, and supersedes no held write;
+  `memory.clear`, `memory.delete_version` and the decision purge
+  (`pg_memory.delete_pg_memory_keys`) leave held writes for the admission to judge.
+- **Redaction.** A hold shares the namespace's generation row, which a redaction locks; a
+  redaction refuses each held write of its key whose value is the redacted text, and clears
+  its request, claims and writer, unless the key's live head still holds that text.
+- **Locks.** Every statement that locks several held writes takes them by `(org, held_id)`
+  (`pg_held._HELD_ORDER`): a redaction shares no earlier lock with a forget, and a user's
+  last erasure page reaches namespaces whose generation rows it does not hold, so only this
+  order keeps either from deadlocking with a redaction. A redaction and an erasure page take
+  held writes after the shared heads and jobs they lock, and the page then takes only rows
+  no redaction takes: refusals, its saga step, its counter row and its org's content key
+  retirement row (`content_keys.mark_deleted`). The other lockers meet before they reach
+  held writes: a redaction, a commit and an erasure page on a namespace's generation row
+  inside the page's cut, and an erasure page, a forget and a commit that forgets held writes
+  on the scope's admission locks, such a commit of a derived shadow's row also on its
+  target's refusal lock, which it tries too, as the writes it forgets are named under the
+  target (`pg_memory.commit_versions`). Such a commit shares no earlier lock with a
+  redaction in the target, which takes the writes held to its head's own key in one
+  ordered statement: the commit takes those in one too, before the writes held to the key
+  under the user's other agents and sessions (`pg_held.forget_in_commit`). A statement of
+  `reseal_signing` locks one row.
+- **Rolling upgrades.** Build N-1 neither reads nor erases the table
+  ([rule 919](rolling-upgrades.md#the-rules)).
 
 ## Search
 
@@ -2423,114 +2593,112 @@ then these steps, in this order, before `pg_memory.delete`:
 - `knowledge_source_push.delete` and `pg_source_push.delete`: delete the namespace's
   source push setup in ClickHouse and in Postgres.
 
-`pg_memory.delete` (`steps_pg._erase_once`) removes the scope in pages: transactions of
-at most `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
-revisions is a page of its own), so a page's hold grows with the page, not the scope,
-except a user page's read of its dependents, which scans the consolidated heads of its
-namespaces (no index on the tags bounds it).
-Each page is cut from what the scope still holds, with no cursor or list carried
-between pages, so a rerun after a crash resumes where the last committed page left off.
-A memory whose head is gone is found by its journal rows and its redaction rows, which can
-outlive its journal rows by up to the horizon.
-Each page takes the scope's refusal locks exclusively (`refusals.lock_erasure`,
-`refusals.lock_namespaces`). A namespace page takes its namespaces' locks. A user page
-takes the user's `user_erasure` lock, which every commit of the user's rows tries, reads
-its cut, then takes, in sorted order, the locks of the cut's namespaces, where the
-consolidated rows the user's rows fed are; a commit of another user into another
-namespace is not refused by the page's locks.
-Erasure pages order among themselves on the organization's refusal lock, which no commit
-takes: a namespace page shares it and a user page holds it exclusively, so no other
-erasure removes rows of a user page's cut between its read and its namespace locks.
-Between pages the erasure holds no lock: publishers and a migration's lock wait for at
-most one page. The open ledger row of the erasure refuses every commit it may reach, on a
-page and between pages: a user erasure's, every memory write of the organization
-([memory consent](memory-consent.md)). A commit that has not taken its refusal locks yet
-answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuses a write
-of a memory the erasure removed, and a verdict in flight that links one is reached again.
-A ClickHouse send is refused at once the same way: a lane's pass releases that namespace's
-claims and sends the rest, and the embedding worker leaves that namespace's stubs for its
-next pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is held back
-with no attempt counted: a delivery pass and the embedding worker hold back a namespace the
-row reaches whole, as for the refusal lock. A namespace that only session erasures refuse is
-held back in part: a delivery pass releases each claim the row refuses and publishes the
-others, and the embedding worker sends that namespace's vectors again a session at a time,
-leaving only the refused sessions' stubs for its next pass.
-A commit that holds the locks makes the erasure wait, and the erasure removes what
-that commit wrote in the erased scope. A user's page takes, before the user's own rows,
-the consolidated rows those rows fed in their own namespace, so a user row leaves in the
-same page as its summaries: a later page finds a summary only through the keys the user
-still holds. Each page then advances the generation of every namespace it removes rows
+`pg_memory.delete` (`steps_pg._erase_once`) removes the scope in pages: transactions of at
+most `pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
+revisions is a page of its own), so a page's hold grows with the page, not the scope, except
+a user page's reads of its dependents, which scan the consolidated heads and the held writes
+of its namespaces (no index on the tags bounds them), and the last page's delete of the held
+writes left in the scope, decided ones included, which grows with the scope's held rows.
+Each page is cut from what the scope still holds, with no cursor or list carried between
+pages, so a rerun after a crash resumes where the last committed page left off. A memory
+whose head is gone is found by its journal rows and its redaction rows, which can outlive
+its journal rows by up to the horizon. Each page takes the scope's refusal locks exclusively
+(`refusals.lock_erasure`, `refusals.lock_namespaces`). A namespace page takes its
+namespaces' locks. A user page takes the user's `user_erasure` lock, which every commit of
+the user's rows tries, reads its cut, then takes, in sorted order, the locks of the cut's
+namespaces, where the consolidated rows the user's rows fed are; a commit of another user
+into another namespace is not refused by the page's locks. Erasure pages order among
+themselves on the organization's refusal lock, which no commit takes: a namespace page
+shares it and a user page holds it exclusively, so no other erasure removes rows of a user
+page's cut between its read and its namespace locks. Between pages the erasure holds no
+lock: publishers and a migration's lock wait for at most one page. The open ledger row of
+the erasure refuses every commit it may reach, on a page and between pages: a user
+erasure's, every memory write of the organization ([memory consent](memory-consent.md)). A
+commit that has not taken its refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once,
+and its retry after the erasure refuses a write of a memory the erasure removed, and a
+verdict in flight that links one is reached again. A ClickHouse send is refused at once the
+same way: a lane's pass releases that namespace's claims and sends the rest, and the
+embedding worker leaves that namespace's stubs for its next pass. A send the open ledger row
+refuses (`refusals.ErasureUnfinished`) is held back with no attempt counted: a delivery pass
+and the embedding worker hold back a namespace the row reaches whole, as for the refusal
+lock. A namespace that only session erasures refuse is held back in part: a delivery pass
+releases each claim the row refuses and publishes the others, and the embedding worker sends
+that namespace's vectors again a session at a time, leaving only the refused sessions' stubs
+for its next pass. A commit that holds the locks makes the erasure wait, and the erasure
+removes what that commit wrote in the erased scope. A user's page takes, before the user's
+own rows, the consolidated rows those rows fed in their own namespace, so a user row leaves
+in the same page as its summaries: a later page finds a summary only through the keys the
+user still holds. Each page then advances the generation of every namespace it removes rows
 from, after locking the page's heads, in a commit's lock order, so an admission that
 captured the old one checks the gap again, a commit that judged it judges again, and a
 redaction waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
-staged vectors, redaction rows, their deliveries and heads, then the
-[content key](#content-keys) of each of its memories that no head, shared head or journal
-row holds any more, and reads the latest lease among the deliveries it removed. A user's
-last page marks the saga's step, so a restore to a point between pages runs the step again;
-a namespace's step marks it after the wait below, in the transaction that deletes the
-namespaces' [unconfirmed markers](#confirmed-publication).
-Between pages, a head read can find part of the scope removed and part still served.
-After the last page the step waits until every publisher of a delivery any page removed
-has stopped: a publisher sends nothing past its lease, every insert it sent starts on
-the server within a transit allowance of the lease's end (a later one is refused,
-carried table or not), and it runs for at most the write limit (the ClickHouse write
-timeout, or 60 s when it is 0). What the wait covers is what the authority publishes:
-the memory rows, search documents, audit rows, decision records and old vectors' retirements
-its deliveries owe, and the session digests sent through `loom.summary_deliveries`, whose
-latest lease in the scope (the user's rows, or the namespaces') each page reads under the
-lock a digest's checking transaction shares. A write's own ClickHouse copies of search rows
-after its publish (a delete's or expiry's vector retirement, a fence, a lift, a status or
-expiry mirror) and the embedding worker's fills are content sends, which the step waits for
-as well (below). What else is derived from a write (the graph projection, conflict judging,
-the other background workers) is a write like any other: one racing an erasure of its scope
-is the race it is under the ClickHouse authority, and the erasure's ClickHouse steps and
-residue census cover what lands before the census. A delivery another holder took over and
-finished is kept settled until that bound has passed after both its lease and its
-`fenced_until`, since the publisher it replaced may still be sending, so the erasure waits
-for it too; a parked delivery is waited for by its `fenced_until`, the last moment a holder
-that no longer holds it may send (the lease of its last holder when a claim parks it, or the
-time of a failed publish). The ClickHouse steps run after that wait, which is part of
-`erasure.request`'s answer when it runs the saga: about 80 s past the latest such lease
-with the default settings. The step also reads, once and before its pages, the [content
+staged vectors, redaction rows, their deliveries and heads, then the [content
+key](#content-keys) of each of its memories that no head, shared head or journal row holds
+any more, then its [held writes](#held-writes), whose text it refuses first, and reads the
+latest lease among the deliveries it removed. The last page also deletes every held write
+left in the scope. A user's last page marks the saga's step, so a restore to a point between
+pages runs the step again; a namespace's step marks it after the wait below, in the
+transaction that deletes the namespaces' [unconfirmed markers](#confirmed-publication).
+Between pages, a head read can find part of the scope removed and part still served. After
+the last page the step waits until every publisher of a delivery any page removed has
+stopped: a publisher sends nothing past its lease, every insert it sent starts on the server
+within a transit allowance of the lease's end (a later one is refused, carried table or
+not), and it runs for at most the write limit (the ClickHouse write timeout, or 60 s when it
+is 0). What the wait covers is what the authority publishes: the memory rows, search
+documents, audit rows, decision records and old vectors' retirements its deliveries owe, and
+the session digests sent through `loom.summary_deliveries`, whose latest lease in the scope
+(the user's rows, or the namespaces') each page reads under the lock a digest's checking
+transaction shares. A write's own ClickHouse copies of search rows after its publish (a
+delete's or expiry's vector retirement, a fence, a lift, a status or expiry mirror) and the
+embedding worker's fills are content sends, which the step waits for as well (below). What
+else is derived from a write (the graph projection, conflict judging, the other background
+workers) is a write like any other: one racing an erasure of its scope is the race it is
+under the ClickHouse authority, and the erasure's ClickHouse steps and residue census cover
+what lands before the census. A delivery another holder took over and finished is kept
+settled until that bound has passed after both its lease and its `fenced_until`, since the
+publisher it replaced may still be sending, so the erasure waits for it too; a parked
+delivery is waited for by its `fenced_until`, the last moment a holder that no longer holds
+it may send (the lease of its last holder when a claim parks it, or the time of a failed
+publish). The ClickHouse steps run after that wait, which is part of `erasure.request`'s
+answer when it runs the saga: about 80 s past the latest such lease with the default
+settings. The step also reads, once and before its pages, the [content
 delivery](#content-deliveries) rows of its scope (a namespace erasure its namespaces', a
 user erasure every one of the org's), and waits, alongside the publishers, until each is
 gone or past its lease and the insert bound. Between the wait and those steps,
-`memory.refusals.delivered` records refusals from the scope's memory rows, search
-documents, session digests, evidence and chunks in ClickHouse, the one capture of those
-five tables: `memory.refusals` reads none of them under this authority, and runs no drain,
-as no send takes any fence there ([content deliveries](#content-deliveries)). A replay after
-a restore does not run it; a resumed saga that runs `pg_memory.delete` again runs it again
-too, and an erasure requeued after a Postgres restore runs both captures again, which
-record only what ClickHouse still holds. So each capture page's refusal rows also go to
-ClickHouse's `loom.memory_refusals`, the refusal twin: a page of `memory.refusals` or
+`memory.refusals.delivered` records refusals from the scope's memory rows, search documents,
+session digests, evidence and chunks in ClickHouse, the one capture of those five tables:
+`memory.refusals` reads none of them under this authority, and runs no drain, as no send
+takes any fence there ([content deliveries](#content-deliveries)). A replay after a restore
+does not run it; a resumed saga that runs `pg_memory.delete` again runs it again too, and an
+erasure requeued after a Postgres restore runs both captures again, which record only what
+ClickHouse still holds. So each capture page's refusal rows also go to ClickHouse's
+`loom.memory_refusals`, the refusal twin: a page of `memory.refusals` or
 `memory.refusals.delivered` once its transaction has committed and before the step's
 checkpoint, and a page of `pg_memory.delete`, whose commit removes the history its refusals
 come from, before it commits, so a twin insert that fails rolls the page back.
 `loom reconcile` copies an erasure's rows from there back into Postgres before any of its
 steps runs again: a refusal the restore undid whose source rows the saga already removed
 comes back too ([backup and
-recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds
-every row Postgres committed and is read only by that copy; a ClickHouse restore loses
-those written after its point ([rolling-upgrade rule 265](rolling-upgrades.md#the-rules)
-says what that leaves). Each removed id's evidence in
-`loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
-still land a row: a run that finds the rows already gone (an earlier one deleted them
-and stopped before its wait) waits until then: for a namespace scope, that namespace's
-evidence; for a user's, the org's, which names no user, so another erasure's wait in
-the org is waited out too.
-The idempotency step fences the org's claims in flight (a new token: none of them
-stores an answer) and records when in `loom.idempotency_fences`, holding the org's claim
-lock for those two statements only; a request that meets the lock answers
-`IDEMPOTENT_IN_PROGRESS` and retries. It then deletes the answers claimed before that
-time, which the census also counts; a retry that takes over a fenced claim restarts its
-`created_at`, so its answer is not residue. A user erasure's rewrite of the user's name
-on other writers' documents (`document_people.scrub`) marks nothing: the replay after a
-Postgres restore runs its Postgres side whatever the restored row marks, on the heads
-and owed rows that name the user with a name set up to the second the erasure completed
-in, but those of a held document the erasure waits on or that ClickHouse still names the
-user on
-([backup and recovery](../operations/backup-and-recovery.md#restoring-one-store)).
+recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds every
+row Postgres committed and is read only by that copy; a ClickHouse restore loses those
+written after its point ([rolling-upgrade rule 265](rolling-upgrades.md#the-rules) says what
+that leaves). Each removed id's evidence in `loom.erased_memories` keeps `quiet_at`, when no
+publisher of what that run removed can still land a row: a run that finds the rows already
+gone (an earlier one deleted them and stopped before its wait) waits until then: for a
+namespace scope, that namespace's evidence; for a user's, the org's, which names no user, so
+another erasure's wait in the org is waited out too. The idempotency step fences the org's
+claims in flight (a new token: none of them stores an answer) and records when in
+`loom.idempotency_fences`, holding the org's claim lock for those two statements only; a
+request that meets the lock answers `IDEMPOTENT_IN_PROGRESS` and retries. It then deletes
+the answers claimed before that time, which the census also counts; a retry that takes over
+a fenced claim restarts its `created_at`, so its answer is not residue. A user erasure's
+rewrite of the user's name on other writers' documents (`document_people.scrub`) marks
+nothing: the replay after a Postgres restore runs its Postgres side whatever the restored
+row marks, on the heads and owed rows that name the user with a name set up to the second
+the erasure completed in, but those of a held document the erasure waits on or that
+ClickHouse still names the user on ([backup and
+recovery](../operations/backup-and-recovery.md#restoring-one-store)).
 
 Two steps of a user erasure rewrite rows of any writer in place rather than remove the
 user's own: `pg_memory_principals.scrub` writes `<erased>` where a memory head or journal

@@ -1207,10 +1207,10 @@ No clone and no fetch starts for such a URL, whichever entry holds it
 
 ### Row-scoped operations
 
-An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklist
-`pattern_id`), such as `memory.get_by_id`, gets no namespace check from the transport.
-It declares `row_scoped=True` on its `Operation`, and the transport admits a flat token
-on its own role and a namespace-scoped token on its best namespace role in the org.
+An op addressed by an org-wide id alone (a `memory_id`, `erasure_id`, held write's `held_id`
+or blacklist `pattern_id`), such as `memory.get_by_id`, gets no namespace check from the
+transport. It declares `row_scoped=True` on its `Operation`, and the transport admits a flat
+token on its own role and a namespace-scoped token on its best namespace role in the org.
 The handler authorizes the caller on the scope that holds the row, on one of two paths:
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
@@ -1221,12 +1221,13 @@ The handler authorizes the caller on the scope that holds the row, on one of two
   calls `memory.get_by_id` or `memory.update_by_id` for a row it read in a namespace
   names that namespace (`id_namespace.namespace_named`): the caller is checked on it
   alone, at the op's role, whether or not it is soft-deleted.
-- **After the read.** `memory.redact`, `erasure.status` and `blacklist.remove` fetch the
-  row and then check the caller on its scope: `authz.row_in_scope` for a row held in a
-  namespace. `memory.redact` names a version, so it acts on the row of a soft-deleted
-  namespace too. An erasure saga of a user needs the org-wide view, and a saga over several
-  namespaces needs flat membership of the org. An org blacklist pattern of the caller's
-  own org needs `ORG_ADMIN` and a global pattern needs `PLATFORM_ADMIN`.
+- **After the read.** `memory.redact`, `erasure.status`, `blacklist.remove` and
+  `memory.held_status` fetch the row and then check the caller on its scope:
+  `authz.row_in_scope` for a row held in a namespace. `memory.redact` names a version, so it
+  acts on the row of a soft-deleted namespace too. An erasure saga of a user needs the
+  org-wide view, and a saga over several namespaces needs flat membership of the org. An org
+  blacklist pattern of the caller's own org needs `ORG_ADMIN` and a global pattern needs
+  `PLATFORM_ADMIN`.
 
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
@@ -6015,15 +6016,20 @@ the governance outbox cannot excuse a checkpoint row it deleted or rewrote.
 
 ### Credential inventory
 
-Every column holding a sealed value is one entry of `server/core/sealed_columns.py`:
-`STORED` for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets
-reseal` walks the registry, and a removed repository's or tracker source's row
-(`clear_retired`) is written empty there, whichever root opens it. One under the current
-seal root or none is counted apart, as a removed row to clear, and `--check` fails only on
-one another root opens; `--check-open` and the doctor do not count it. Each entry that holds a credential names its kind and its owning
-scope: a namespace, the org, or the deployment. An entry's `in_force` filter (a signing
-key not retired, the committed model configuration) names the rows whose value serves
-now: the inventory and its hourly count read those alone, and the reseal reads every row.
+Each entry of `server/core/sealed_columns.py` is a column holding a sealed value: `STORED`
+for ClickHouse and `STORED_PG` for Postgres under its authority. `loom secrets reseal` walks
+the registry, and a removed repository's or tracker source's row (`clear_retired`) is
+written empty there, whichever root opens it. One under the current seal root or none is
+counted apart, as a removed row to clear, and `--check` fails only on one another root
+opens; `--check-open` and the doctor do not count it. A held write's signing key identity
+(`loom.memory_held_writes.principal`) is not an entry: the reseal seals it again one row per
+statement (`pg_held.reseal_signing`), so it holds one held write's lock at a time, and
+`--check-open` and the doctor read it with the entries
+([held writes](storage-authority.md#held-writes)). Each entry that holds a credential names
+its kind and its owning scope: a namespace, the org, or the deployment. An entry's
+`in_force` filter (a signing key not retired, the committed model configuration) names the
+rows whose value serves now: the inventory and its hourly count read those alone, and the
+reseal reads every row.
 
 `credentials.list` ([Credential inventory](../features/credentials.md)) reads each entry
 keyset-paged by its key, beside the sources synced through a sync-worker profile, the

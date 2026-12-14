@@ -635,8 +635,10 @@ instead of replacing:
   generation below the oldest carried one is out of this deployment's files); a queue to
   the source's ClickHouse, which must be empty (`OWED`: a delivery there would name a
   ClickHouse whose copy is here already, a re-sent task event would land twice, and a
-  security mirror the ClickHouse copy brings would stay behind its head; a records
-  commit's unsent `record.publish` job refuses it too, while a finished one is carried);
+  security mirror the ClickHouse copy brings would stay behind its head; a records commit's
+  unsent `record.publish` job refuses it too, while a finished one is carried. A write the
+  source holds for its admission refuses it too, since only the source's workers decide one;
+  a decided one is carried with its verdict, so `memory.held_status` answers for it here);
   left behind (the source's sends, claims, enrolled workers, replays, cache counters,
   sign-in state, upstream budgets, read-your-writes marks, the governance outbox and the
   grants to SQL users, as in the ClickHouse copy; the content directory stays behind too:

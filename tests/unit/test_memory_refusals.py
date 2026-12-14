@@ -766,6 +766,133 @@ async def test_native_erasure_captures_journal_rows_and_heads_under_their_typed_
     assert dependents == ([journal, head] if user_id else [])
 
 
+@pytest.mark.parametrize("user_id", [None, "u"])
+async def test_an_erasure_refuses_a_scopes_held_text_a_batch_at_a_time_before_deleting_it(
+    monkeypatch, user_id
+):
+    """Each batch's refusals go to Postgres and the refusal twin before the delete, which
+    removes the rows they come from."""
+    from types import SimpleNamespace
+
+    from server.erasure.store import consent, refusals, steps_pg
+    from server.memory.store.refusals import held_text_rows
+
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
+    events = []
+
+    class Connection:
+        async def cursor(self, sql, *args):
+            # The scope's undecided held writes only.
+            assert "FROM loom.memory_held_writes WHERE org=$1 AND verdict = 'held'" in sql
+            assert args == ("o",)
+            for i in range(1001):
+                yield {**identity, "session_id": "s", "v": f"held fact {i}"}
+
+        async def fetchval(self, sql, *args):
+            # Decided rows too: a verdict kept past its write goes with the scope. They are
+            # locked in the order a forget and a redaction lock them.
+            assert "DELETE FROM loom.memory_held_writes WHERE (org, held_id) IN (" in sql
+            assert "WHERE org=$1 ORDER BY org, held_id FOR UPDATE)" in sql
+            assert "verdict" not in sql
+            assert args == ("o",)
+            events.append("delete")
+            return 1001
+
+    async def record(conn, rows, **kwargs):
+        # The held text is refused in the erasure's own scope, as the committed rows' is.
+        assert kwargs == {
+            "scope_kind": "user_id" if user_id else "namespace",
+            "scope_value": user_id,
+        }
+        events.append(rows)
+        return rows
+
+    async def twin(ch, rows):
+        events.append(f"twin {len(rows)}")
+
+    policy = SimpleNamespace(
+        record_postgres=record, insert_clickhouse=twin, held_text_rows=held_text_rows
+    )
+    monkeypatch.setattr(consent, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_default_client", lambda: None)
+    assert await steps_pg._erase_held_writes(Connection(), "org=$1", ["o"], user_id) == 1001
+    assert [e if isinstance(e, str) else len(e) for e in events] == [
+        1000,
+        "twin 1000",
+        1,
+        "twin 1",
+        "delete",
+    ]
+    # In the shape a commit's refusal check reads.
+    assert events[0][0] == {
+        **identity,
+        "session_id": "s",
+        "value_json": '"held fact 0"',
+        "value": '"held fact 0"',
+        "tombstoned_at": None,
+    }
+
+
+async def test_a_user_page_reads_only_undecided_writes_for_those_built_from_its_keys(
+    monkeypatch,
+):
+    """A decided write keeps no request, so no tag of it can name a key: the search by source
+    tag reads undecided writes only, which the index of undecided writes covers. The last
+    page still deletes the user's decided writes."""
+    from server.erasure.store import steps_pg
+
+    calls = []
+
+    async def _erase_held_writes(conn, where, args, user_id):
+        calls.append((where, args))
+        return 0
+
+    monkeypatch.setattr(steps_pg, "_erase_held_writes", _erase_held_writes)
+    sources = [{"namespace": "n", "tag": "src:k"}]
+    await steps_pg._erase_page_held_writes(
+        None, "o", ["n"], "u", "w", ["o"], sources, True, reach=None
+    )
+    [page, (from_sources, args), last] = calls
+    assert page == ("w", ["o"]) and args == ["o", ["n"], ["src:k"]]
+    assert "AND verdict = 'held' " in from_sources
+    assert last == ("org = $1 AND user_id = $2", ["o", "u"])
+
+
+async def test_a_namespace_erasure_s_last_page_deletes_every_held_write_left_in_its_namespaces(
+    monkeypatch,
+):
+    """Those held while their key had no head included, which no page's rows select; an
+    earlier page deletes only its own, and so does the last page of a label reach, which
+    leaves the rest of the namespace (`delete_pg_reached`)."""
+    from server.erasure.store import steps_pg
+
+    calls = []
+
+    async def _erase_held_writes(conn, where, args, user_id):
+        calls.append((where, args, user_id))
+        return 1
+
+    monkeypatch.setattr(steps_pg, "_erase_held_writes", _erase_held_writes)
+    names = ["n", "m"]
+
+    async def page(last: bool, reach: Any = None) -> int:
+        return await steps_pg._erase_page_held_writes(
+            None, "o", names, None, "w", ["o"], [], last, reach=reach
+        )
+
+    assert await page(False) == 1
+    assert await page(True) == 2
+    assert calls == [
+        ("w", ["o"], None),
+        ("w", ["o"], None),
+        ("org = $1 AND namespace = ANY($2::text[])", ["o", ["n", "m"]], None),
+    ]
+    calls.clear()
+    assert await page(True, steps_pg.LabelReach((7,), (), None)) == 1
+    assert calls == [("w", ["o"], None)]
+
+
 @pytest.mark.parametrize("value", [None, "", 0, False, {"b": 2, "a": 1}, [1, 2]])
 def test_canonical_values_are_refused(value):
     assert matches(value, fingerprint(value))

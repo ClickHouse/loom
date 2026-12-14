@@ -1,38 +1,39 @@
 """Erasure of the Postgres memory authority: heads, revisions, their deliveries, journal
-rows, staged vectors, redaction rows and content keys, and the replay answers, the first
-step of a saga so nothing is published again from what it removes.
+rows, staged vectors, redaction rows, content keys and held writes, and the replay
+answers, the first step of a saga so nothing is published again from what it removes.
 
 The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads and
-revisions, each cut from what the scope still holds, so a page's hold grows with the
-page, not the scope, but for one read: a user page tests the tags of every consolidated
-head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
-scope's refusal locks exclusively, which orders it against commits and their erasure and
-refusal checks: a namespace page its namespaces; a user page the user's `user_erasure`
-lock, then, once it has read its cut, the cut's namespaces, so a commit of another user
-in another namespace is not refused by the page's locks (`refusals.lock_erasure`,
-`refusals.lock_namespaces`). A commit that has not taken its refusal locks yet answers
-503 at once (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a
-memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its
-verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
-wait, and the erasure removes what that commit wrote in the erased scope. On a page and
-between pages, the open ledger row of the erasure refuses every commit it may reach
-(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
-page then advances the generations of the namespaces it removes rows from, so an
-admission that captured the old one checks the gap again. A user's scope also takes the
-consolidated rows the user's memories fed in their own namespace, in the same page as
-the rows that fed them, so a crash leaves both or neither. A page takes the scope's
-shared heads too: a namespace's, and for a user those the user's sources name and the
-copies of the summaries it deletes, with every pending version of them in a
-`shared.publish` job, listed in the saga's ledger row (`shared_erased`) for its
-ClickHouse steps. A user's last page marks the saga's step. Then the step waits out
-every publisher that may still be sending what any page deleted: a publisher stops
-sending when its lease is about to end, an insert it sent before then starts within the
-transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most the
-write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow then
-find every copy that arrives within that bound. After the wait a namespace's step
-deletes every unconfirmed marker of the namespaces and marks the saga's step in one
-transaction: a digest send a page waited out commits its marker once its insert has
-landed, holding no lock a page takes.
+revisions, each cut from what the scope still holds, so a page's hold grows with the page,
+not the scope, but for two reads and a delete: a user page tests the tags of every
+consolidated head in its namespaces for its dependents (`_DEPENDENTS`) and those of every
+undecided write held there (`_HELD_WRITES_FROM_SOURCES`), and the last page deletes every
+held write left in the scope, decided ones included. Each page first takes the scope's
+refusal locks exclusively, which orders it against commits, holds and their erasure and
+refusal checks: a namespace page its namespaces; a user page the user's `user_erasure` lock,
+then, once it has read its cut, the cut's namespaces, so a commit of another user in another
+namespace is not refused by the page's locks (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A commit that has not taken its refusal locks yet answers 503
+at once (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory
+the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
+links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and the
+erasure removes what that commit wrote in the erased scope. On a page and between pages, the
+open ledger row of the erasure refuses every commit it may reach
+(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A page
+then advances the generations of the namespaces it removes rows from, so an admission that
+captured the old one checks the gap again. A user's scope also takes the consolidated rows
+the user's memories fed in their own namespace, in the same page as the rows that fed them,
+so a crash leaves both or neither. A page takes the scope's shared heads too: a namespace's,
+and for a user those the user's sources name and the copies of the summaries it deletes,
+with every pending version of them in a `shared.publish` job, listed in the saga's ledger
+row (`shared_erased`) for its ClickHouse steps. A user's last page marks the saga's step.
+Then the step waits out every publisher that may still be sending what any page deleted: a
+publisher stops sending when its lease is about to end, an insert it sent before then starts
+within the transit allowance of the lease's end (`pg_lease.leased`), and it runs for at most
+the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that follow then
+find every copy that arrives within that bound. After the wait a namespace's step deletes
+every unconfirmed marker of the namespaces and marks the saga's step in one transaction: a
+digest send a page waited out commits its marker once its insert has landed, holding no lock
+a page takes.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's heads,
 deliveries, ingestion jobs, uploads and dataset catalog rows, a namespace's source worker
@@ -94,7 +95,15 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime
 from functools import partial
 from typing import Any, NamedTuple
@@ -191,6 +200,18 @@ _ROWS = (
     "UNION ALL SELECT org, namespace, user_id, memory_id, NULL FROM loom.memory_redactions"
 )
 
+# The page's cut ($2, $3) and the `src:<key>` tags of the keys the user ($4) holds in it,
+# each with its namespace.
+_PAGE_SOURCES = """
+cut AS (SELECT * FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)),
+mine AS (
+    SELECT DISTINCT namespace, 'src:' || k AS tag FROM (
+        SELECT c.namespace, c.memory_key AS k FROM loom.memory_current c JOIN cut
+        USING (namespace, memory_id)
+        WHERE c.org = $1 AND c.memory_id = ANY($3::uuid[]) AND c.user_id = $4
+        UNION SELECT r.namespace, r.memory_key FROM loom.memory_journal r
+        JOIN cut USING (namespace, memory_id)
+        WHERE r.org = $1 AND r.memory_id = ANY($3::uuid[]) AND r.user_id = $4) AS keys)"""
 # The consolidated heads a page's user rows fed, under any identity, with their revision
 # counts: tagged `consolidated` and `src:<key>` with a key the user ($4) holds in the
 # page's cut ($2, $3), in the head's own namespace (`predicates.CONSOLIDATED_IN`), the
@@ -200,15 +221,7 @@ _ROWS = (
 # head of the cut's namespaces, so its cost grows with those namespaces until the tags
 # have an index.
 _DEPENDENTS = f"""
-WITH cut AS (SELECT * FROM unnest($2::text[], $3::uuid[]) AS p(namespace, memory_id)),
-mine AS (
-    SELECT DISTINCT namespace, 'src:' || k AS tag FROM (
-        SELECT c.namespace, c.memory_key AS k FROM loom.memory_current c JOIN cut
-        USING (namespace, memory_id)
-        WHERE c.org = $1 AND c.memory_id = ANY($3::uuid[]) AND c.user_id = $4
-        UNION SELECT r.namespace, r.memory_key FROM loom.memory_journal r
-        JOIN cut USING (namespace, memory_id)
-        WHERE r.org = $1 AND r.memory_id = ANY($3::uuid[]) AND r.user_id = $4) AS keys),
+WITH {_PAGE_SOURCES},
 tagged AS MATERIALIZED (
     SELECT c.namespace, c.memory_id, t.tag FROM loom.memory_current c
     CROSS JOIN LATERAL jsonb_array_elements_text(c.row->'tags') AS t(tag)
@@ -225,6 +238,18 @@ SELECT h.namespace, h.memory_id, (SELECT count(*) FROM ({_ROWS}) r
         AS entries
 FROM hits h
 """
+# The `src:<key>` tags of the page's user rows (`_PAGE_SOURCES`), with their namespaces.
+_SOURCE_TAGS = f"WITH {_PAGE_SOURCES} SELECT namespace, tag FROM mine"
+# An undecided consolidated write held with one of those sources ($2, $3) in its tags, which
+# would be a dependent once admitted: one held while its key had no head has no memory_id to
+# find. A decided write keeps no request, so it has no tags to match.
+_HELD_WRITES_FROM_SOURCES = (
+    "org = $1 AND namespace = ANY($2::text[]) AND verdict = 'held' "
+    "AND request::jsonb->'tags' @> '[\"consolidated\"]' "
+    "AND EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS m(namespace, tag) "
+    "WHERE m.namespace = memory_held_writes.namespace "
+    "AND memory_held_writes.request::jsonb->'tags' @> jsonb_build_array(m.tag))"
+)
 
 # The shared heads whose current sources hold one of the entries ($2), the `promoted_from`
 # entries of the summaries a user page deletes, with the entry.
@@ -456,6 +481,7 @@ async def _erase_page(
                 conn, org, user_id, candidates, cut, limit
             )
         last = read_all and len(cut) == len(candidates)
+        sources = await _source_tags(conn, org, cut, user_id)
         pairs = list(dict.fromkeys([*dependents, *cut, *copies]))
         args: list[Any] = [org, [ns for ns, _ in pairs], [i for _, i in pairs]]
         where_c, where_r = _page_where(""), _page_where("r.")
@@ -527,6 +553,9 @@ async def _erase_page(
         # wrap the key sits under and the backups and WAL archived before then expire
         # (storage-authority.md).
         keys_deleted = await conn.execute(DELETE_CONTENT_KEYS_SQL, *args[:3]) != "DELETE 0"
+        held_writes = await _erase_page_held_writes(
+            conn, org, names, user_id, where_c, args, sources, last, reach=reach
+        )
         if last and user_id is not None:
             await _mark_step(conn, org)
         # Last, the org's counter row and then its retirement row, as a decision purge takes
@@ -535,7 +564,7 @@ async def _erase_page(
         if keys_deleted:
             await _mark_keys_deleted(conn, org)
     leases = [float(x) for x in [*removed["left_s"], *earlier, *sends, *job_leases]]
-    return int(heads["n"]) + shared + int(follow), leases, last
+    return int(heads["n"]) + shared + int(follow) + held_writes, leases, last
 
 
 async def _erase_shared(
@@ -616,6 +645,54 @@ async def _summary_copies(
     for c in await conn.fetch(_SUMMARY_COPIES, org, entries) if entries else []:
         heads.setdefault(c["entry"], []).append((c["namespace"], c["memory_id"]))
     return {d: [h for e in found for h in heads.get(e, [])] for d, found in entries_of.items()}
+
+
+async def _source_tags(
+    conn: Any, org: str, cut: Sequence[tuple[str, UUID]], user_id: str | None
+) -> list[Any]:
+    """The source tags the user's rows of the page's cut give consolidated writes
+    (`_SOURCE_TAGS`), read before the page deletes those rows; none for a namespace page."""
+    if user_id is None or not cut:
+        return []
+    return list(
+        await conn.fetch(_SOURCE_TAGS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id)
+    )
+
+
+async def _erase_page_held_writes(
+    conn: Any,
+    org: str,
+    names: list[str],
+    user_id: str | None,
+    where_c: str,
+    args: list[Any],
+    sources: Sequence[Any],
+    last: bool,
+    *,
+    reach: LabelReach | None,
+) -> int:
+    """The page's held writes (those `where_c` selects), and a user's held over its
+    dependents or built from its keys (`sources`); the last page of a namespace's or a
+    user's erasure also takes every one left in the scope, those held while their key had
+    no head (`memory_id` NULL). A label reach takes none beyond the heads it reaches, since
+    the rest of the namespace stays (`delete_pg_reached`). How many it deleted."""
+    held = await _erase_held_writes(conn, where_c, args, user_id)
+    if sources:
+        held += await _erase_held_writes(
+            conn,
+            _HELD_WRITES_FROM_SOURCES,
+            [org, [s["namespace"] for s in sources], [s["tag"] for s in sources]],
+            user_id,
+        )
+    if not last or reach is not None:
+        return held
+    if user_id is None:
+        held += await _erase_held_writes(
+            conn, "org = $1 AND namespace = ANY($2::text[])", [org, names], None
+        )
+    else:
+        held += await _erase_held_writes(conn, "org = $1 AND user_id = $2", [org, user_id], user_id)
+    return held
 
 
 # The latest lease of the verified digest sends in flight (`summary_sources`) in the
@@ -775,19 +852,71 @@ async def _capture_history(
         f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row, {key_sql('c')} AS content_key "
         f"FROM loom.memory_current c WHERE {where_c}"
     )
+
+    async def sources() -> AsyncIterator[Any]:
+        for stored in (journal, heads):
+            async for source in conn.cursor(stored, *args):
+                # The payload is its row, opened, with its typed columns laid over it.
+                yield {**dict(source), "row": head_row(source)}
+
+    await _in_batches(sources(), capture)
+
+
+async def _erase_held_writes(conn: Any, where: str, args: list[Any], user_id: str | None) -> int:
+    """Deletes the held writes `where` selects, decided ones too, the undecided ones' text
+    refused first as a committed one's is, in the shape a commit's refusal check reads (a
+    decided one keeps no request). None was committed, so none leaves deletion evidence. A
+    hold takes the scope's admission locks, which this transaction holds
+    (`pg_held.hold`)."""
+    from server.erasure.store.consent import current_policy
+    from server.erasure.store.refusals import record_with_twin
+
+    refusals = current_policy()
+
+    async def capture_held(held: list[dict[str, Any]]) -> None:
+        # In the refusal twin too, before the page commits: the delete below removes the
+        # rows they come from.
+        await record_with_twin(
+            conn,
+            refusals.held_text_rows(held),
+            scope_kind="namespace" if user_id is None else "user_id",
+            scope_value=user_id,
+        )
+
+    await _in_batches(
+        conn.cursor(
+            "SELECT org, namespace, agent, user_id, session_id, memory_key, "
+            "request->'value' AS v "
+            f"FROM loom.memory_held_writes WHERE {where} AND verdict = 'held'",
+            *args,
+        ),
+        capture_held,
+    )
+    # Locked in the order a forget and a redaction lock them (`pg_held._HELD_ORDER`): a
+    # user's last page reaches namespaces whose generation rows it does not hold.
+    return int(
+        await conn.fetchval(
+            "WITH gone AS (DELETE FROM loom.memory_held_writes WHERE (org, held_id) IN ("
+            f"SELECT org, held_id FROM loom.memory_held_writes WHERE {where} "
+            "ORDER BY org, held_id FOR UPDATE) RETURNING 1) SELECT count(*) FROM gone",
+            *args,
+        )
+    )
+
+
+async def _in_batches(
+    rows: AsyncIterable[Any], flush: Callable[[list[dict[str, Any]]], Awaitable[None]]
+) -> None:
+    """Hands `flush` the rows 1,000 at a time, and the rest at the end, so a large scope is
+    never read into memory whole."""
     batch: list[dict[str, Any]] = []
-
-    async def add(source: dict[str, Any]) -> None:
-        batch.append(source)
+    async for row in rows:
+        batch.append(dict(row))
         if len(batch) >= 1000:
-            await capture(batch)
-            batch.clear()
-
-    for stored in (journal, heads):
-        async for source in conn.cursor(stored, *args):
-            # The payload is its row, opened, with its typed columns laid over it.
-            await add({**dict(source), "row": head_row(source)})
-    await capture(batch)
+            await flush(batch)
+            batch = []
+    if batch:
+        await flush(batch)
 
 
 async def _mark_step(conn: Any, org: str) -> None:
@@ -4657,6 +4786,7 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_redactions": "pg_memory.delete",
     # A revision's markers, and in a namespace scope a direct write's (`pg_residue`).
     "pg:loom.memory_unconfirmed": "pg_memory.delete",
+    "pg:loom.memory_held_writes": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
@@ -5294,6 +5424,7 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
     "loom.memory_vector_stage": "",
+    "loom.memory_held_writes": "",
     "loom.knowledge_heads": "",
     "loom.knowledge_deliveries": "",
     "loom.knowledge_jobs": "",
@@ -5402,18 +5533,18 @@ PG_IN_USE_FROZEN = frozenset(
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether the Postgres authority holds a memory head, revision or staged vectors, a
-    knowledge document head or delivery, an ingestion job, an upload, a dataset catalog row,
-    a source worker enrollment challenge, approval, account or reader row, a schema-check
-    definition, a knowledge report, a correction, an original's catalog row or upload
-    record, an active document source, a push setup, a live mirror, a pending source
+    """Whether the Postgres authority holds a memory head, revision, staged vectors or held
+    write, a knowledge document head or delivery, an ingestion job, an upload, a dataset
+    catalog row, a source worker enrollment challenge, approval, account or reader row, a
+    schema-check definition, a knowledge report, a correction, an original's catalog row or
+    upload record, an active document source, a push setup, a live mirror, a pending source
     retirement, a record head, a job, a learning candidate or supporter, a task, a
     conversation thread head, a working-memory block, a conflict allowlist pair, a live
     repository entry, a live grant, a live tree row, a single sign-on link, a SQL surface
     grant, a shared head or a context offload head of (org, namespace): one committed but
-    not yet delivered to ClickHouse is in no census table there, a block, a pair or an
-    offload head, never sent there, is in none, and a grant's, a tree row's, a link's or a
-    SQL surface grant's ClickHouse row is frozen (`PG_IN_USE_FROZEN`).
+    not yet delivered to ClickHouse is in no census table there, a held write, a block, a
+    pair or an offload head, never sent there, is in none, and a grant's, a tree row's, a
+    link's or a SQL surface grant's ClickHouse row is frozen (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
     passed: the head reads empty before."""
@@ -5882,6 +6013,7 @@ async def _scope_label_state(
 # from its proposal or its decision, whichever is later.
 _WRITE_TIMES = {
     "loom.memory_journal": "committed_at",
+    "loom.memory_held_writes": "held_at",  # a held write is answered as one
     "loom.knowledge_heads": "committed_at",
     "loom.knowledge_jobs": "created_at",
     "loom.knowledge_uploads": "created_at",

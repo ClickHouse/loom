@@ -109,11 +109,11 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # The key to read: tried under this identity, then the same user's row under any
     # agent. A `chunk:<session_id>:<index>` key returns that chunk and its neighbours.
     memory_key: str
-    # Version precondition: the version the caller already
-    # holds. When the live row still carries it, the response is
-    # `unchanged: true` with the row's id, version, type, class, `updated_at` and `pinned`
-    # and no body — a poll that holds the row pays one point read and no payload. None =
-    # always return the body.
+    # Version precondition: the version the caller already holds. When the live row still
+    # carries it, the response is `unchanged: true` with the row's id, version, type, class,
+    # `updated_at` and `pinned` and no body — a poll that holds the row pays one point read
+    # (under the Postgres authority, also the held-write lookup while `fields` keep
+    # `held_version`) and no payload. None = always return the body.
     if_version: int | None = None
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
@@ -252,6 +252,22 @@ def without_unset_code_state(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+class HeldWriteVersion(BaseModel):
+    """A write to the key still held for its admission (`admission: "held"`).
+
+    Its value is not served until it is admitted; `memory.held_status` with its
+    `held_id` says what became of it."""
+
+    # The id the write answered with; memory.held_status reads its verdict.
+    held_id: str
+    # When the write was held.
+    held_at: datetime
+    # SHA-256 of the held value.
+    content_sha256: str = ""
+    # The op that was held: memory.set or memory.update_by_id.
+    operation: str = ""
+
+
 class MemoryGetOutput(
     ProjectedRow,
     PastTimeItem,
@@ -282,6 +298,9 @@ class MemoryGetOutput(
         # An org that never synced an instruction file pays no tokens for the field.
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        # `held_version` only while a write to the key is held.
+        if self.held_version is None:
+            data.pop("held_version", None)
         # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
         if not self.events:
             data.pop("events", None)
@@ -346,6 +365,13 @@ class MemoryGetOutput(
     # True when `if_version` matched the live row: id, version, type, class, `updated_at`
     # and `pinned` below, no body.
     unchanged: bool = False
+    # The newest write to the key asked for still held for its admission, on a `memory.get`
+    # answer for the present, found or not, while one is held; never on a bulk_get entry or
+    # on an answer that serves the caller's private note. It is the reader's user's write in
+    # any session, or only in the one a read as agent `*` names, or its own for a token that
+    # reads only its own session; with `follow`, the write to the key asked for
+    # (`resolved_from`).
+    held_version: HeldWriteVersion | None = None
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
     memory_id: str = ""
@@ -909,7 +935,9 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # of a pinned row.
     pinned: bool = False
     memory_id: str = ""  # UUID assigned to this insert; usable with memory.get_by_id
-    # SHA-256 of the just-written value; usable as if_match_sha256 on next write.
+    # SHA-256 of the row the write left, for if_match_sha256 on the next write; on a merge,
+    # of the row it merged into when the caller can read it, else of the value sent, as for
+    # a held write (which matches once committed).
     content_sha256: str = ""
     # The written row's lifecycle status (`active`, `conflicted`, `duplicate`,
     # `proposed`), as stored once the conflict check flagged it; "" on a write that
@@ -983,7 +1011,7 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the write states no fact: a dry run, a proposal, a
-    # 'high' row, or a merge into another writer's row.
+    # 'high' row, a merge into another writer's row, or a held write.
     ontology_notes: list[OntologyNote] = ontology_notes_field()
     # True when the memory was saved as the person's private note, in `namespace`, their own.
     # An answer to `private: true` without it is a failed save. The three fields are left out
@@ -994,6 +1022,12 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # Said when the team's namespace records conversations: the note is private, the
     # conversation it was written in is not.
     recorded_conversation_note: str = Field(default="", exclude_if=operator.not_)
+    # "held" when memory.set stored the write for a later admission instead of committing it
+    # (`version` 0; memory.held_status says what became of it); left out otherwise.
+    # memory.pin never holds, so its answer never has it.
+    admission: str = Field(default="", exclude_if=operator.not_)
+    # The held write's id for memory.held_status; left out unless `admission` is "held".
+    held_id: str = Field(default="", exclude_if=operator.not_)
     # Not on the wire: the row this write stored, for an in-process caller that ranks it
     # without reading it back (`standing.behind`); empty when nothing was stored.
     _row: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -1079,9 +1113,9 @@ class MemoryDeleteOutput(BaseModel):
     # session (under the `*` agent with a session named, in that session) — already
     # deleted, or never written.
     found: bool = True
-    # When nothing was deleted, why, and the user_id the key is live under when the call
-    # named no user (under the `*` agent with a session named, in that session); "" when a
-    # row was deleted.
+    # When nothing was deleted, why, the user_id the key is live under when the call named
+    # no user (under the `*` agent with a session named, in that session), and how many
+    # writes held to the key it withdrew; "" when a row was deleted.
     next: str = ""
     # Consolidated summaries you can read built from this key (tag `src:<key>`): retired
     # when none of their sources survive, else downgraded to `conflicted`.
@@ -1975,13 +2009,14 @@ class MemoryUpdateByIdInput(BaseModel):
 
 
 class MemoryUpdateByIdOutput(BaseModel):
-    # False when memory_id has no live row in a namespace the caller can write that is
-    # not soft-deleted, or the caller can write more than one holding a live row of it
-    # (a restored namespace keeps the ids; use memory.update by key there).
+    # False when the revision was held (`admission`), or the caller can write no namespace
+    # that is not soft-deleted and holds a live row of memory_id, or more than one (a
+    # restored namespace keeps the ids; use memory.update by key there).
     updated: bool
     # Nanosecond version of the written row; 0 when nothing was written.
     new_version: int = 0
-    content_sha256: str = ""  # SHA-256 of the just-written value
+    # SHA-256 of the revision's value: the one sent, or the kept one when none is sent.
+    content_sha256: str = ""
     # The semantic conflict verdict on the new value, as
     # memory.set computes it — "" when the check did not run (flag off or a
     # non-searchable type), else clear | duplicate | merge | conflict | refines.
@@ -1998,11 +2033,16 @@ class MemoryUpdateByIdOutput(BaseModel):
     # Notes on terms this write used that the namespace's vocabulary does not hold as
     # written. A note never means the write failed; nothing needs retrying. Empty, and
     # left out of the answer, when the revision states no fact (a 'high' row) or wrote
-    # nothing (a replay).
+    # nothing (a replay, a held revision).
     ontology_notes: list[OntologyNote] = ontology_notes_field()
     # Not on the wire: whether the revision states its `relations` on its row
     # (`graph_holders.states_graph_facts`); its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # "held" when the revision was stored for a later admission (`updated` is false;
+    # memory.held_status says what became of it); left out otherwise.
+    admission: str = Field(default="", exclude_if=operator.not_)
+    # The held revision's id for memory.held_status; left out unless `admission` is "held".
+    held_id: str = Field(default="", exclude_if=operator.not_)
 
 
 class MemoryApplyEverywhereInput(BaseModel):
@@ -2441,3 +2481,48 @@ class MemoryVerifyOutput(BaseModel):
     # attestation stays as it was, its time included, and the marks are cleared. For a
     # decision, True when a person's own confirmation stands at this content.
     attestation_kept: bool = False
+
+
+class MemoryHeldStatusInput(ReplyResume):
+    """What became of a held memory write: still held, or its admission's verdict."""
+
+    org: str
+    # The `held_id` a memory.set or memory.update_by_id answered with `admission: "held"`.
+    held_id: str
+    # The user a token whose read scope is its own user reads as, when the token does not
+    # pin one, as on memory.get; a held write of another user answers as not found.
+    user_id: str | None = None
+    # The session a token whose read scope is its own session reads as; a held write of
+    # another session answers as not found.
+    session_id: str | None = None
+
+
+class MemoryHeldStatusOutput(BaseModel):
+    # False when no held write of that id is in a namespace the caller reads and in its read
+    # scope.
+    found: bool
+    # The id asked about, when found.
+    held_id: str = ""
+    # held, admitted, merged, refused or superseded; `detail` says why a write was refused
+    # or superseded.
+    status: str = ""
+    # The namespace the write was to.
+    namespace: str = ""
+    # The key the write was to.
+    memory_key: str = ""
+    # The op that was held: memory.set or memory.update_by_id.
+    operation: str = ""
+    # SHA-256 of the held value.
+    content_sha256: str = ""
+    # Why it was held: `embedder_unreachable` or `deadline`.
+    reason: str = ""
+    # When the write was held.
+    held_at: datetime | None = None
+    # When the verdict was recorded; None while it is held.
+    decided_at: datetime | None = None
+    # The memory an admission committed or merged into; "" otherwise.
+    memory_id: str = ""
+    # The version an admission committed; 0 otherwise.
+    version: int = 0
+    # Why a write was refused or superseded (`redacted`, `deleted`); "" otherwise.
+    detail: str = ""

@@ -390,7 +390,8 @@ async def test_a_postgres_set_past_its_end_watches_no_peer(monkeypatch, end: str
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import pg_admission, set_commit, write
 
-    async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
+    async def capture(org: str, namespace: str, *, deadline: float) -> dict[tuple[str, str], int]:
+        assert deadline == 5.0  # the write's admission deadline
         return {(org, namespace): 7}
 
     async def unread(*_: Any, **__: Any) -> None:
@@ -408,11 +409,11 @@ async def test_a_postgres_set_past_its_end_watches_no_peer(monkeypatch, end: str
         policy={("o", "*"): 3},
         memory_row={"memory_type": "semantic", end: datetime(2020, 1, 1)},
     )
-    assert await write._verdict_generations(w) == w.policy
+    assert await write._verdict_generations(w, 5.0) == w.policy
     await set_commit._pg_peer_rows(w, NS(policy="auto_reinforce"))
     assert (w.peer_rows, w.max_distance) == ([], 0.0)
     w.memory_row[end] = datetime(2100, 1, 1)
-    assert await write._verdict_generations(w) == {("o", "n"): 7, **w.policy}
+    assert await write._verdict_generations(w, 5.0) == {("o", "n"): 7, **w.policy}
 
 
 def test_a_row_that_disputes_nothing_retires_no_value_update_neighbour() -> None:
