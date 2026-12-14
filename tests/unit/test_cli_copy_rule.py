@@ -1048,6 +1048,8 @@ def test_list_prints_what_each_rule_selects(
         {**RULE, "rule_id": "later", "readable": False}
         | {"conditions": {"verified": True, "newer": {"b": 1, "a": "é"}}},
         {**RULE, "rule_id": "odd", "readable": True, "conditions": {"key_prefix": "run\nbook/"}},
+        # A no-break space is not printable, and JSON does not escape it on its own.
+        {**RULE, "rule_id": "spaced", "readable": True, "conditions": {"tags_all": ["a\u00a0b"]}},
     ]
     _wired(monkeypatch, tmp_path, _Rules(rules))
     code, out, err = _copy_rule(capsys, "list")
@@ -1061,8 +1063,13 @@ def test_list_prints_what_each_rule_selects(
         "(this server cannot read these conditions: the rule selects nothing here)",
         "odd" + line,
         '  selects: {"key_prefix": "run\\nbook/"}',
+        "spaced" + line,
+        '  selects: {"tags_all": ["a\\u00a0b"]}',
         "",
     ]
+    # The line is what a rule file takes: its JSON reads back as the conditions.
+    shown = out.split("\n")[-2].removeprefix("  selects: ")
+    assert json.loads(shown) == {"tags_all": ["a\u00a0b"]}
 
 
 def test_list_schedule_and_resume_say_when_unattended_runs_are_off(

@@ -79,9 +79,11 @@ lists them). `--rule` prints one rule's records from the page that was read, and
 count line says how many records the page held. A caller who does not read a rule's
 source is printed `source counts withheld` in place of the counts over that source.
 
-Every action but `schedule` prints the op's answer with `--json`. The fields a server
-did not apply and the parts of an answer that could not be read are printed on
-standard error.
+With `--json`, every action but `schedule` prints the op's answer and nothing else on
+standard output. A dry run of `save` or `delete` with `--json` sends no request and
+prints the body `--apply` would send, and `runs --rule` keeps that rule's records in
+`rows`. Without `--json`, the fields a server did not apply and the parts of an answer
+that could not be read are printed on standard error.
 
 Exit codes: 0 for a listing, a dry run, a preview, a save, a pause or resume, a delete
 or a rule already deleted, and a run recorded `ran` or `waiting`. 1 when the server
@@ -380,8 +382,10 @@ def _rule_head(rule: Mapping[str, Any]) -> str:
 
 def _conditions(value: object) -> str:
     """Conditions as JSON on one line with sorted keys: exact, and what a rule file
-    takes, so a condition a later build adds prints as served."""
-    return _line(json.dumps(value, sort_keys=True, ensure_ascii=False))
+    takes, so a condition a later build adds prints as served. A character that is not
+    printable is written as JSON escapes it, so the line stays JSON."""
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in text)
 
 
 def _selects(rule: Mapping[str, Any]) -> str:
