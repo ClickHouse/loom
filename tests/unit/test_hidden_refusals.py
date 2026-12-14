@@ -118,3 +118,31 @@ def test_a_person_over_http_may_read_hidden_passages(
         document_rules.require_person("include_hidden", reason="include_hidden_person_only")
 
     assert refusals == []
+
+
+@pytest.mark.parametrize(
+    ("actor", "transport", "why"),
+    [("process:ci-bot", "http", "agent"), ("human:ana", "mcp", "mcp")],
+    ids=["agent over HTTP", "person over MCP"],
+)
+async def test_hidden_visible_is_refused_person_only_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: list[tuple[str, str]],
+    actor: str,
+    transport: str,
+    why: str,
+) -> None:
+    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+    from server.knowledge.app import writes
+
+    _as(monkeypatch, actor)
+    body = KnowledgeUpdateMetadataInput(
+        org=ORG, namespace=NS, source_uri=URI, hidden_visible="all_current"
+    )
+
+    with _transport(transport), pytest.raises(AuthInsufficientError) as refused:
+        await writes.handle_knowledge_update_metadata(body)
+
+    assert refused.value.extra == {"reason": "person_only"}
+    assert refused.value.message == mark_notes.refusal_text("person_only")
+    assert refusals == [("hidden_visible", why)]

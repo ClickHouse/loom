@@ -68,6 +68,8 @@ from server.knowledge.api.models_inspect import (
     ExtractionCoverage,
     ExtractionTotals,
     FailureClass,
+    HiddenReasonCount,
+    HiddenTextTotals,
     IngestFinding,
     IngestionTotals,
     IngestJob,
@@ -83,6 +85,7 @@ from server.knowledge.api.models_inspect import (
 from server.knowledge.app import (
     copy_freshness,
     document_checks,
+    extractors,
     ingest_jobs,
     inspect_living,
     links_read,
@@ -93,7 +96,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.document_rules import text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
-from server.knowledge.domain import check_rules, mark_notes
+from server.knowledge.domain import check_rules, hidden_text, mark_notes
 from server.knowledge.domain import chunk_terms as terms
 from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.ingest_states import OPEN_STATES
@@ -1004,6 +1007,38 @@ class _Inspect:
         uris = [(u, "") for u in await self.named([str(u) for u in health["incomplete_uris"]])]
         return out, self._finding(code, out.incomplete, out.documents, uris)
 
+    async def hidden_text(self) -> HiddenTextTotals:
+        """The namespace's hidden-text totals: a failed read leaves its counts null and
+        names it in `skipped`; samples name only the documents the reader may see."""
+        i = self.inp
+        out = HiddenTextTotals(extractors_without=list(extractors.hidden_text_missing() or ()))
+        health = await self.guarded(
+            "hidden_text", lambda: store.hidden_text_health(i.org, i.namespace), None
+        )
+        if health is not None:
+            out.checkable, out.holding = int(health["checkable"]), int(health["holding"])
+            out.not_checked = int(health["not_checked"])
+            out.not_checked_no_original = int(health["not_checked_no_original"])
+            out.new_since_review = int(health["new_since_review"])
+            n = i.sample_limit
+            out.not_checked_listed = (await self.named(list(health["not_checked_uris"])))[:n]
+            out.no_original_listed = (await self.named(list(health["no_original_uris"])))[:n]
+        none: list[dict[str, Any]] = []
+        reasons = await self.guarded(
+            "hidden_text.by_reason", lambda: store.hidden_text_by_reason(i.org, i.namespace), none
+        )
+        out.by_reason = [
+            HiddenReasonCount(
+                reason=str(r["reason"]),
+                label=hidden_text.label(str(r["reason"])),
+                excluded=str(r["reason"]) not in hidden_text.LABELLED_ONLY,
+                documents=int(r["documents"]),
+                samples=(await self.named([str(u) for u in r["samples"]]))[: i.sample_limit],
+            )
+            for r in reasons
+        ]
+        return out
+
     async def listed(self, model: str) -> list[InspectDocument]:
         i = self.inp
         if not i.sample_limit:
@@ -1208,7 +1243,9 @@ class _Inspect:
         # not served: the row's owner alone
         i = self.inp
         key = (i.namespace, i.source_uri)
-        page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
+        page = await marks_read.marks_for(
+            i.org, [key], tracking=False, history=True, replaced_by=True
+        )
         served = marks_read.served(page)[key]
         row = None
         if any(m.closed is None for m in served.marks):
@@ -1368,6 +1405,7 @@ _NAMESPACE_SECTIONS = (
     "findings",
     "ingestions",
     "extraction",
+    "hidden_text",
     "ingest_findings",
     "memory_findings",
     "anchors",
@@ -1539,6 +1577,7 @@ async def _ordinary_inspect(
     extraction, incomplete = await run.extraction()
     if incomplete is not None:
         ingest_findings.append(incomplete)
+    hidden = await run.hidden_text()
     listed = await run.listed(model)
     # The decision rows and the audit's findings are memory rows: under Postgres they are
     # read once ClickHouse holds what the namespace committed, in one wait the audit
@@ -1571,6 +1610,7 @@ async def _ordinary_inspect(
         ingestions=ingestions,
         extraction=extraction,
         ingest_findings=ingest_findings,
+        hidden_text=hidden,
         coverage=run.rules.coverage,
         memory_findings=memory_findings,
         anchors=anchors,

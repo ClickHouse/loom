@@ -2268,11 +2268,11 @@ def test_grep_and_the_folder_listing_name_and_count_nothing_of_another_namespace
 
 
 def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, tokens) -> None:
-    """`property_equals` keeps documents of the namespaces the list reads only. A's
-    document holds a property whose value is a nonce: B's list of its own namespace by
-    that pair answers no row and no nonce, and naming namespace A, by `namespace` or in
-    `namespaces`, is a 403. A, listing by the same pair, finds its document, so the check
-    is not vacuous."""
+    """`property_equals`, alone and with `exclude_replaced`, keeps documents of the
+    namespaces the list reads only. A's document holds a property whose value is a nonce:
+    B's list of its own namespace by that pair answers no row and no nonce, and naming
+    namespace A, by `namespace` or in `namespaces`, is a 403. A, listing by the same pair,
+    finds its document, so the check is not vacuous."""
     nonce = _canary()
     uri, pair = f"props://owned-{nonce}", {"owner": nonce}
     r = _post(
@@ -2288,21 +2288,25 @@ def test_list_filters_stay_in_readable_namespaces(control_plane_url, seed, token
     )
     assert r.status_code == 200, r.text[:200]
 
-    def listed(who: str, namespace: str, **extra: Any) -> httpx.Response:
-        body = {"org": seed.org, "namespace": namespace, "property_equals": pair, **extra}
+    def listed(who: str, namespace: str, filters: dict[str, Any], **extra: Any) -> httpx.Response:
+        body = {"org": seed.org, "namespace": namespace, **filters, **extra}
         return _past_own_pace(control_plane_url, tokens[who], "knowledge.list", body)
 
-    a_list = listed("a_writer", seed.ns_a)
-    assert a_list.status_code == 200, a_list.text[:200]
-    assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
-    for who in ("b_writer", "b_viewer"):
-        r = listed(who, seed.ns_b)
-        assert r.status_code == 200, r.text[:200]
-        assert r.json()["rows"] == [] and nonce not in r.text, (who, r.text[:200])
-    for who in ("b_writer", "b_viewer", "other_org"):
-        for r in (listed(who, seed.ns_b, namespaces=[seed.ns_a]), listed(who, seed.ns_a)):
-            assert r.status_code in (403, 404), (who, r.status_code, r.text[:200])
-            assert nonce not in r.text, (who, r.text[:200])
+    for filters in ({"property_equals": pair}, {"property_equals": pair, "exclude_replaced": True}):
+        a_list = listed("a_writer", seed.ns_a, filters)
+        assert a_list.status_code == 200, a_list.text[:200]
+        assert [row["source_uri"] for row in a_list.json()["rows"]] == [uri], a_list.text[:200]
+        for who in ("b_writer", "b_viewer"):
+            r = listed(who, seed.ns_b, filters)
+            assert r.status_code == 200, r.text[:200]
+            assert r.json()["rows"] == [] and nonce not in r.text, (who, filters, r.text[:200])
+        for who in ("b_writer", "b_viewer", "other_org"):
+            for r in (
+                listed(who, seed.ns_b, filters, namespaces=[seed.ns_a]),
+                listed(who, seed.ns_a, filters),
+            ):
+                assert r.status_code in (403, 404), (who, filters, r.status_code, r.text[:200])
+                assert nonce not in r.text, (who, filters, r.text[:200])
 
 
 @pytest.mark.usefixtures("ch_target_required", "reference_extractor")
@@ -10907,3 +10911,53 @@ def test_a_token_scoped_to_namespaces_lists_no_user_erasure_and_no_other_request
         r = listed(token)
         assert ids(r) == {own}, r.text[:300]
         assert nonce not in r.text, f"a token scoped to a namespace lists another's: {r.text[:300]}"
+
+
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_filters_and_counts(control_plane_url, mint_test_token) -> None:
+    """Neither the hidden-text filters of `knowledge.list` nor the samples of
+    `knowledge.inspect` name another namespace's document. Fails when any of Bob's
+    answers names Ann's document."""
+    from tests.integration._hidden_docx import ingest
+
+    org, nonce, tag = unique_org("hidden-text-leak"), _canary(), uuid.uuid4().hex[:6]
+    ns_a, ns_b = f"ann-{tag}", f"bob-{tag}"
+    uri = f"policies/{nonce}.docx"  # a refusal may name the namespace asked, never this
+    ann = mint_test_token(
+        org=org, namespaces=[ns_a], subject=f"ann-{tag}", is_service_account=False
+    )
+    bob = mint_test_token(
+        org=org,
+        namespaces=[ns_b],
+        roles=["viewer"],
+        subject=f"bob-{tag}",
+        is_service_account=False,
+    )
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns_a, uri, ann)
+    filters = ({"holds_hidden_text": True}, {"hidden_not_checked": True})
+
+    # The control: Ann's own reads find her document.
+    mine = {"org": org, "namespace": ns_a}
+    held = _past_own_pace(control_plane_url, ann, "knowledge.list", {**mine, **filters[0]})
+    assert [r["source_uri"] for r in held.json()["rows"]] == [uri], held.text[:300]
+    seen = _past_own_pace(control_plane_url, ann, "knowledge.inspect", mine)
+    assert uri in json.dumps(seen.json()["hidden_text"]), seen.text[:300]
+
+    theirs = {"org": org, "namespace": ns_b}
+    for body in filters:
+        r = _past_own_pace(control_plane_url, bob, "knowledge.list", {**theirs, **body})
+        assert r.status_code == 200 and r.json()["rows"] == [], r.text[:300]
+        named = _past_own_pace(
+            control_plane_url, bob, "knowledge.list", {**theirs, **body, "namespaces": [ns_a]}
+        )
+        assert named.status_code in (403, 404) and nonce not in named.text, named.text[:300]
+        r = _past_own_pace(control_plane_url, bob, "knowledge.list", {**mine, **body})
+        assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]
+    inspected = _past_own_pace(control_plane_url, bob, "knowledge.inspect", theirs)
+    assert inspected.status_code == 200, inspected.text[:300]
+    assert nonce not in inspected.text
+    hidden = inspected.json()["hidden_text"]
+    assert (hidden["holding"], hidden["by_reason"]) == (0, []), hidden
+    r = _past_own_pace(control_plane_url, bob, "knowledge.inspect", mine)
+    assert r.status_code in (403, 404) and nonce not in r.text, r.text[:300]

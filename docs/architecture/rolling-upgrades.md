@@ -5348,8 +5348,79 @@ full stop covers it.
      rollback leaves the edges, which N-1 reads as before; the mixed-version gate does
      not check this rule.
 
-274. **A session erasure's audit rows around its ledger rows** (migration
-     `231_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+274. **A person's review of hidden passages, and the recheck of earlier documents**
+     (`loom.documents.hidden_visible`, `hidden_visible_by`, `hidden_visible_at`,
+     `hidden_reviewed`, migration `231_hidden_text_review.sql`): gated on the fleet.
+     `knowledge.update_metadata hidden_visible` and `knowledge.ingest recheck_hidden`
+     answer 503 `OVERLOADED` (`reason: rollout_incomplete`, `retry_after_s` 30) until
+     every live replica runs migration 231 (`machines.fleet_at`). Without the gate an
+     N-1 replica would serve a shown passage as hidden and its next write would drop the
+     choice, and an N-1 worker would read a recheck job as an upload and publish a new
+     revision. N carries the four columns as sticky on every write. After a rollback, a
+     version row N-1 writes keeps them under the ClickHouse authority (`rmt_carry`, rule
+     2), so N serves the choice again once it is back; under the Postgres authority N-1
+     commits the head from the columns it knows (rule 38), which drops them, and the
+     passages read as hidden again, which fails closed. N's `knowledge.list`
+     `holds_hidden_text` and `hidden_not_checked` are fields N-1 names in `ignored_args`
+     and lists every document; `APPLIED_FIELDS` names them, so the SDKs raise
+     `NotAppliedError`, the dashboard drops its filter and says so, and
+     `loom docs recheck-hidden` exits 2 on such an answer, on a 422 whose `errors` say
+     `upload_id` is missing and on `rollout_incomplete`. N's list fields
+     `hidden_checked`, `holds_hidden_text`, `hidden_new_since_review` and
+     `hidden_reviewed_by` ride a row unasked when set, and the dashboard never names
+     them in `fields`, which N-1 refuses for a name it does not know; they and
+     `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
+     an absent field as not served. A rollback leaves the columns, which N-1 ignores.
+
+275. **The worklist's upstream changes** (the `upstream_changed` kind and `upstream_key` of
+     `namespace.worklist`, `staleness.upstream_flagged`, `upstream_flagged_lower_bound`
+     and `upstream_edges` of `memory.health`, `dependents_total` of `memory.backlinks`):
+     nothing is gated, nothing is stored and no migration runs; every answer is read from
+     the edges and versions both builds write. N-1 does not know the kind: it names it
+     in `unknown_kinds` and answers no total for it, and
+     `loom worklist --kind upstream_changed` exits 1 on that answer. It names
+     `upstream_key` in `ignored_args`, and `APPLIED_FIELDS` names the field, so the
+     Python and TypeScript SDKs raise `NotAppliedError`. The three staleness fields and
+     `dependents_total` are absent from N-1's answers, and a client reads an absent field
+     as not served. A rollback leaves nothing behind; the mixed-version gate does not
+     check this rule.
+
+276. **Replaces links** (no migration, `PARSE_VERSION` 5): nothing is gated. N's
+     `knowledge.add`, `knowledge.upsert`, `knowledge.update_metadata` and
+     `knowledge.bulk_add` entries take `replaces`, and `knowledge.list` takes
+     `exclude_replaced`; N-1 names them in `ignored_args` (an entry's field is dropped
+     unnamed), links nothing and answers no `replaces_linked`, which `APPLIED_FIELDS`
+     names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1 parses at
+     version 4 and makes no frontmatter edge; N's reconcile leg re-parses those records
+     (`parse_version < 5`, never `!=`, so N-1 never re-parses N's down) and makes them.
+     An N-1 edit that drops a frontmatter key leaves its edge: a parse over a record of
+     an older version (the reconcile's, or N's next write's) reads the document's edges
+     whatever the text names, so that edge ends there.
+     N-1 runs no replaces effects: a mark N-1 opens on a replaced document stays open
+     until N's links leg closes it `replaced`, and a replacer N-1 deletes keeps its
+     edges until the links leg ends them, while N's reads skip a replacer that is not
+     live. N-1 reads a `replaced` close as A2 wrote it. N serves `replaced_by` on hits,
+     `knowledge.get`, list rows and a `replaced` close of a mark's history, `replaces` on
+     `knowledge.get`, `link_warnings` on write answers and the `document_replaced`
+     guidance reason; N-1 serves none of them. A client built from a closed enum of
+     reasons reads `document_replaced` once regenerated, and an older Rust client fails
+     to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
+     inert rows.
+
+277. **The Library shows built-from pages, replacements and properties** (no migration):
+     N's dashboard sends `property_equals` and `exclude_replaced` on `knowledge.list`
+     when a property filter or Hide replaced is on, and `replaces` on
+     `knowledge.update_metadata` from Replaces…. An N-1 replica names them in
+     `ignored_args`, and the dashboard shows that the server does not support the field
+     in place of the rows (on a later page too: N-1 takes N's list cursor) or the saved
+     list. N-1 serves no `derived_from`, `replaces`, `properties` or `replaced_by` on
+     `knowledge.get`, no `derived_into` on `knowledge.inspect` and no source marks, so
+     the document view shows no Built from, Built into or Properties panel, no Replaces…
+     action and no built-from callout for its answers. A rollback serves N-1's
+     dashboard, which sends none of them.
+
+278. **A session erasure's audit rows around its ledger rows** (migration
+     `232_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -5359,7 +5430,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 230: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 231: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window, the shutdown drain and the 7 days a session

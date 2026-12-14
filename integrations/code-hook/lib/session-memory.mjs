@@ -49,9 +49,11 @@ const ASK_FIELDS = new Set([
 
 /** Real {role, content, timestamp} turns from transcript JSONL objects:
  *  user prompts (string content, or an array when an image was pasted — it
- *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
- *  returned an image, which leaves one `tool` placeholder turn; system-injected
- *  turns start with "<"), assistant text blocks joined. Sidechains skipped, and
+ *  becomes a "[image: …]" placeholder), each read without the client blocks
+ *  that open it, such as an IDE's open-file block (`userRowText`); tool
+ *  results are skipped unless a tool returned an image, which leaves one
+ *  `tool` placeholder turn; a row whose text still starts with "<" is the
+ *  client's and skipped. Assistant text blocks joined. Sidechains skipped, and
  *  a hook's feedback (a row the client wrote itself, `isMeta`, that starts
  *  "<event> hook feedback:"), which the user did not say. Another `isMeta` row
  *  is kept: the body of a slash command or a skill the user invoked is one,
@@ -72,6 +74,7 @@ import {
   redactSecrets,
   resolveToken,
   toolImageTurn,
+  userRowText,
 } from "./loom-client.mjs";
 import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -294,7 +297,7 @@ export function transcriptTurns(objs) {
         if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
-      const content = contentText(msg.content).trim();
+      const content = userRowText(o);
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
       out.push({ role: "user", content, timestamp: ts, ...id });

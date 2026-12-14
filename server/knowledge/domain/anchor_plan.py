@@ -651,12 +651,14 @@ class MarkPlanInput:
     doc_version: int = 0  # the published row's version: a write-path open's row version
     # how a close by automatic anchors turned off is attributed: the switch's setter
     auto_close: Close | None = None
+    replaced: bool = False  # a live document replaces this one: no part opens
 
 
 @dataclass(frozen=True)
 class MarkPlan:
     changes: list[tuple[Mark | None, Mark]]  # (the open mark read or None, its new version)
     anchors: list[AnchorRow]  # `anchor_plan.rows`, each live row naming its open mark
+    opens: bool = False  # the write would open a part (none opened when `replaced`)
 
 
 _LOST = ("missing", "unresolved")
@@ -835,7 +837,7 @@ def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
     section or a deleted document closes every part of its marks, a section that only
     moved takes its marks along, and an anchor the changed text still cites that now
     resolves to nothing opens a part in its section's code mark (a source mark takes no
-    code part). At most one version per mark."""
+    code part), unless a live document replaces this one. At most one version per mark."""
     pl = _MarkPlanner(inp, at)
     p = inp.anchor_plan
     if not inp.deleted:
@@ -843,6 +845,9 @@ def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
             pl.removed(row, removal)
         for s, n, reanchor in p.reanchored:
             pl.reanchored(s, n, reanchor)
+    opens = bool(pl.opens)
+    if inp.replaced:
+        pl.opens.clear()
     rekey = {old["anchor_key"]: new["anchor_key"] for old, new in p.relocated}
     changes: list[tuple[Mark | None, Mark]] = []
     for before in sorted(inp.open_marks, key=lambda m: m.section_key):
@@ -855,7 +860,9 @@ def plan_marks(inp: MarkPlanInput, *, at: datetime) -> MarkPlan:
     for section_key in sorted(pl.opens):
         if (new := pl.raised(None, section_key)) is not None:
             changes.append((None, new))
-    return MarkPlan(changes, _with_marks(p.rows, [m for _, m in changes], inp.open_marks))
+    return MarkPlan(
+        changes, _with_marks(p.rows, [m for _, m in changes], inp.open_marks), opens=opens
+    )
 
 
 def _with_marks(

@@ -1088,3 +1088,43 @@ def test_past_4000_rows_per_section_rows_go_first_then_the_last_automatic_ones()
         for r in out.live
         if r["channel"] == "automatic" and r["section_key"] == billing
     ] == ["b0"]
+
+
+def test_a_document_another_one_replaces_opens_no_mark() -> None:
+    from server.knowledge.domain import marks
+    from server.knowledge.domain.anchor_plan import AnchorPlan, MarkPlanInput, plan_marks
+
+    sections, _, first = _first_write()
+    row = first.rows[0]
+    lost = anchor_row({**row, "state": "missing"}, version=row["version"] + 1)
+    lost_plan = AnchorPlan(
+        rows=(lost,),
+        removed=(),
+        reanchored=((row, lost, "section_changed"),),
+        live=(lost,),
+        changed_sections=frozenset({row["section_key"]}),
+    )
+    close = marks.Close(how="text_changed", by="human:ada", by_kind="person", channel="", at=T1)
+
+    def marked(replaced: bool) -> Any:
+        return plan_marks(
+            MarkPlanInput(
+                org="acme",
+                namespace="docs",
+                source_uri=URI,
+                anchor_plan=lost_plan,
+                sections_after=sections,
+                previous_tokens={s.key: s.token_sha256 for s in sections},
+                open_marks=[],
+                anchor_commit={},
+                close=close,
+                doc_version=99,
+                replaced=replaced,
+            ),
+            at=T1,
+        )
+
+    opened = marked(False)
+    assert opened.opens and [before for before, _ in opened.changes] == [None]
+    kept = marked(True)
+    assert kept.opens and kept.changes == []

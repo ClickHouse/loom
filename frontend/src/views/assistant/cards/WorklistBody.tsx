@@ -267,7 +267,16 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
   return listOf(answer.entries)
     .filter((e) => e.kind === kind)
     .map((entry) => ({
-      key: JSON.stringify([entry.kind, entry.target_kind, entry.ref, entry.agent, entry.target_key]),
+      // An `upstream_changed` row has an entry per upstream and relation it rests on.
+      key: JSON.stringify([
+        entry.kind,
+        entry.target_kind,
+        entry.ref,
+        entry.agent,
+        entry.target_key,
+        entry.upstream?.key,
+        entry.upstream?.relation,
+      ]),
       entry,
     }));
 }

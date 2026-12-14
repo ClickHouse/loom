@@ -80,6 +80,7 @@ from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.list_order import Position
+from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_parses
@@ -93,24 +94,30 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link, a date, anchor warnings, the properties and the living fields come with a list
-# row whatever `fields` names: a reader that asked for one by name would get a 422 from a
-# replica still on a build without it. A projected row carries no key for one that is
-# None, a count of 0 or an empty list; `properties` is `{}`, not None, for a document
-# parsed with no property.
-_LIST_WHEN_SET = (
-    "source_link",
-    "source_modified_at",
-    "anchor_warnings",
-    "properties",
-    "text_owner",
-    "marks",
-    "tracks_code_in",
-    "steward",
-    "responsible",
-)
+# A link, a date, anchor warnings, the properties, the living fields and a replacer come
+# with a list row whatever `fields` names: a reader that asked for one by name would get a
+# 422 from a replica still on a build without it. A projected row carries no key for one
+# that holds the value of a document without it, given here; `properties` is `{}`, not
+# None, for a document parsed with no property.
+_LIST_WHEN_SET: Mapping[str, object] = {
+    "source_link": None,
+    "source_modified_at": None,
+    "anchor_warnings": 0,
+    "properties": None,
+    "text_owner": None,
+    "marks": [],
+    "tracks_code_in": [],
+    "steward": None,
+    "responsible": None,
+    "hidden_checked": None,
+    "holds_hidden_text": False,
+    "hidden_new_since_review": False,
+    "hidden_reviewed_by": "",
+    "replaced_by": None,
+}
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
+Key = tuple[str, str]  # (namespace, source_uri)
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -200,9 +207,19 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 
 
 @dataclass(frozen=True)
+class ListFacts:
+    """What the ordinary rows of a list page carry beside their columns (`list_facts`)."""
+
+    # what the live rows' parse records add to them (`list_parses`)
+    parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
+    # the live document that replaces a row
+    replaced_by: Mapping[Key, ServedReplacer] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
-    parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
+    facts: ListFacts = field(default_factory=ListFacts)
     living: Living | None = None
     stale_cursor: str | None = None  # the stale_since order's cursor past the page
 
@@ -212,7 +229,7 @@ class _ListRenderer:
         return _list_output(
             self.selected(ordinary, mirrored),
             self.request,
-            self.parsed,
+            self.facts,
             self.living,
             self.stale_cursor,
         )
@@ -314,7 +331,8 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    if input.stale or input.mine:  # lists the namespaces' own documents: no mirrored leg
+    # A stale, `mine` or hidden-text list lists the namespaces' own documents: no mirrored leg.
+    if input.stale or input.mine or list_living.hidden_filters(input):
         return await run_checked_list(request, ReadPlan(input.org))
     plan = await source_access.prepare(input.org, list(request.namespaces))
     return await run_checked_list(request, plan)
@@ -341,7 +359,7 @@ async def run_checked_list(
     with private_work() if plan.marked else nullcontext():
         with own_write_reads():  # a document added a call ago
             ordinary, stale_cursor = await _ordinary_rows(request, selection, withheld)
-            parsed = await list_parses(input.org, ordinary)
+            facts = await list_facts(input.org, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -350,7 +368,7 @@ async def run_checked_list(
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request, parsed, stale_cursor=stale_cursor)
+        renderer = _ListRenderer(request, facts, stale_cursor=stale_cursor)
         merged = renderer.selected(ordinary, mirrored)
         if living:
             served = _servable(ordinary, merged, input.limit)
@@ -394,7 +412,7 @@ async def _ordinary_rows(
 ) -> tuple[list[DocumentListRow], str | None]:
     """The namespaces' own rows of the page (one more than `limit` by time), and for the
     stale_since order the cursor past them."""
-    # served: hidden_text.served
+    # served: hidden_text.served — `list_entries` cuts each preview (`hidden_text.preview`)
     from server.knowledge.store import documents as documents_repo
 
     input, namespaces = request.input, list(request.namespaces)
@@ -424,10 +442,22 @@ async def _ordinary_rows(
         order=input.order,
         cursor=request.cursor,
         limit=input.limit + 1,
+        exclude_replaced=input.exclude_replaced,
         exclude=selection.exclude(input.org, namespaces, withheld.sql),
         property_equals=input.property_equals,
+        hidden=list_living.hidden_filters(input),
     )
     return rows, None
+
+
+async def list_facts(org: str, rows: list[DocumentListRow]) -> ListFacts:
+    """What the parse records of the live rows of `rows` add to them (`list_parses`) and
+    each row's replacer, in concurrent reads."""
+    parsed, replacers = await asyncio.gather(
+        list_parses(org, rows),
+        links_read.replacers(org, [(r["namespace"], r["source_uri"]) for r in rows]),
+    )
+    return ListFacts(parsed, replacers)
 
 
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
@@ -443,7 +473,7 @@ async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.
 def _list_output(
     raw_rows: list[DocumentListRow],
     request: ListRequest,
-    parsed: document_parses.PageParses,
+    facts: ListFacts,
     living: Living | None = None,
     stale_cursor: str | None = None,
 ) -> KnowledgeListOutput:
@@ -458,7 +488,7 @@ def _list_output(
         )
     keys = [list_living.stored_at(r) for r in page]
     return KnowledgeListOutput(
-        rows=list_entries(page, input, parsed, living),
+        rows=list_entries(page, input, facts, living),
         next_cursor=next_cursor,
         checked=living.checked(keys) if living is not None else [],
         mine_note=living.selection.mine_note if living is not None else "",
@@ -468,11 +498,11 @@ def _list_output(
 def list_entries(
     page: list[DocumentListRow],
     input: KnowledgeListInput,
-    parsed: document_parses.PageParses,
+    facts: ListFacts,
     living: Living | None = None,
 ) -> list[_KnowledgeListEntry]:
     """The answer rows of `page`, in its order, each kept to the fields `input` names, with
-    what `parsed` (`list_parses`) adds to them and what `living` read of their marks."""
+    what `facts` (`list_facts`) adds to them and what `living` read of their marks."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -488,13 +518,14 @@ def list_entries(
             blob_size=int(r.get("blob_size") or 0),
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
-            content_preview=hidden_text.preview(
-                r.get("content_preview") or "", r.get("hidden_json") or ""
-            ).strip(),
+            **_hidden_fields(r),
             source_link=link,
             source_modified_at=date,
-            anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
-            properties=parsed.properties.get((r["namespace"], r["source_uri"])),
+            anchor_warnings=facts.parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            properties=facts.parsed.properties.get((r["namespace"], r["source_uri"])),
+            replaced_by=links_read.replaced_by_out(
+                facts.replaced_by.get((r["namespace"], r["source_uri"]))
+            ),
             **(living.fields(r) if living is not None else {}),
         )
         for r, (link, date) in zip(page, served, strict=True)
@@ -503,8 +534,34 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0, [])}
+            e._projection = keep | {
+                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) != unset
+            }
     return rows
+
+
+def _hidden_fields(r: DocumentListRow) -> dict[str, Any]:
+    """A list row's preview, cut at the first passage its text hides from readers, and its
+    hidden-text fields. The spans are not verified: a list reads no text past the
+    preview."""
+    hidden_json = r.get("hidden_json") or ""
+    spans = hidden_text.spans_of(hidden_json)
+    visible = r.get("hidden_visible") or []
+    reviewed_by = r.get("hidden_visible_by") or ""
+    checked_format = hidden_text.rendering_of(
+        r.get("format") or "", {"ingested_format": r.get("ingested_format") or ""}
+    )
+    reviewed = r.get("hidden_reviewed") or []
+    return {
+        "content_preview": hidden_text.preview(
+            r.get("content_preview") or "", hidden_json, visible
+        ).strip(),
+        "hidden_checked": bool(r.get("hidden_checked")) if checked_format else None,
+        "holds_hidden_text": any(s.reason in hidden_text.DETECTED for s in spans),
+        "hidden_new_since_review": bool(reviewed_by)
+        and bool(hidden_text.new_since_review(spans, reviewed)),
+        "hidden_reviewed_by": reviewed_by,
+    }
 
 
 def _list_cursor(
@@ -797,6 +854,10 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             stored = (row.namespace, row.source_uri)  # a mirrored copy's marks are its own
             page = await _page_marks(input.org, stored, marks_task if stored == key else None)
             _living(output, row, page)
+        else:  # a deleted address names its replacer, as after a rename; it has no marks
+            _drop(marks_task)
+            replacers = await links_read.replacers(input.org, [key])
+            output.replaced_by = links_read.replaced_by_out(replacers.get(key))
         return output
     finally:
         _drop(marks_task)
@@ -811,8 +872,11 @@ def _drop(task: asyncio.Task[PageMarks]) -> None:
 
 
 async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
-    """The marks read of a get: its answer names no tracking section, so none is read."""
-    return await marks_read.marks_for(org, [stored], tracking=False)
+    """The marks read of a get, with the documents it replaces and the one that replaces
+    it: its answer names no tracking section, so none is read."""
+    return await marks_read.marks_for(
+        org, [stored], tracking=False, replaces=True, replaced_by=True
+    )
 
 
 async def _page_marks(
@@ -830,7 +894,8 @@ async def _page_marks(
 def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None) -> None:
     """Set where the document's text is changed, the line on how to change it and, when
     its marks were read, its open marks with each section's heading line and, when its
-    links were read too, the documents it was built from."""
+    links were read too, the documents it was built from, the documents it replaces and
+    the one that replaces it."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -850,8 +915,10 @@ def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
     index = doc.trusted(row.content_sha256, row.version)
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
     output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
-    if doc.sources is not None:
+    if doc.sources is not None:  # the links were read
         output.derived_from = links_read.derived_from_out(doc.sources)
+        output.replaced_by = links_read.replaced_by_out(doc.replaced_by)
+        output.replaces = list(doc.replaces)
 
 
 async def document_copy(
@@ -954,7 +1021,7 @@ def _get_output(
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
-        row.content, row.hidden_json, op="knowledge.get", include=include_hidden
+        row.content, row.hidden_json, row.hidden_visible, op="knowledge.get", include=include_hidden
     )
     content = s.text
     passages = list(s.passages)

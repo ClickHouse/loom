@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Protocol, cast
 
@@ -35,7 +35,7 @@ from server.knowledge.domain.anchor_rows import (
 )
 from server.knowledge.domain.marks import Mark, PartChange, PartState, Place
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, from_record
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.document_marks import DocIdentity
 
 RETRY_DOCS_MAX = 2_000  # not a setting: busy documents a retry cursor keeps
@@ -198,7 +198,8 @@ class DocumentAnchors:
         """Write `edits` one claim wave of documents at a time: under the wave's claims the
         documents' rows, sections and open marks are read again, an edit whose row a write
         replaced since is dropped, and the parts of the rest are raised into their
-        sections' marks. A busy document goes to the retry cursor."""
+        sections' marks, none for a document a live document replaces. A busy document
+        goes to the retry cursor."""
         by_doc: dict[DocKey, list[Edit]] = defaultdict(list)
         for e in edits:
             by_doc[(e.row["namespace"], e.row["source_uri"])].append(e)
@@ -206,15 +207,18 @@ class DocumentAnchors:
             return
 
         async def plan(wave: list[DocKey]) -> WavePlan:
-            stored, parses, open_all = await asyncio.gather(
+            stored, parses, open_all, replaced = await asyncio.gather(
                 document_anchors.for_documents_many(self.org, wave, code_namespaces=[self.cns]),
                 document_parses.sections_of_many(self.org, wave),
                 document_marks.open_of_documents(self.org, wave),
+                document_links.replaced(self.org, wave),
             )
             out = WavePlan()
             for key in wave:
                 live = {self.key_of(r): r["version"] for r in stored.get(key, [])}
                 kept = [e for e in by_doc[key] if live.get(self.key_of(e.row)) == e.row["version"]]
+                if key in replaced:  # its rows advance; it raises nothing while replaced
+                    kept = [replace(e, change=None) for e in kept]
                 if kept:
                     doc = _Doc(
                         sections={s.key: s for s in from_record(parses.get(key, []))},

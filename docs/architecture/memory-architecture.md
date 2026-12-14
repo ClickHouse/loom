@@ -1608,17 +1608,27 @@ and shared duplicate selection by phrase completion.
    window reads name their chunks, so they read only those chunks' parents from `memory`,
    by key; the candidate read names none and reads the namespace's rows.
 
+   Under the Postgres authority the chunk statements read no `memory`. The leg reads the
+   candidates' parent heads after stage 1, by the same identity and in both anonymous
+   spellings, and drops the chunks of a parent the read would not serve. While fewer than
+   stage 1's LIMIT remain, stage 1 runs again at double its last LIMIT, reading only the new
+   parents' heads, until a run comes back short or LIMIT reaches 8 times the first. The
+   window rows' new parents are read once, after the last window read. The same read dates
+   a chunk whose session has no digest, so stage 2 joins no parent dates: a chunk takes the
+   newest `temporal_anchor` and `valid_at` over the live heads of its parent's key under
+   any identity, as the ClickHouse statement takes them over the key's rows.
+
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
-   then keyed reads of their values over `memory`, a form field at a time, only when a
-   private-scope pool holds such a chunk. A chunk none of those rows' values cuts is
-   dropped, and so is every chunk of the pool when the read fails. Under shared scope
-   (`fold_shared_set_chunks`) a chunk folds onto a pooled fact of its key, or becomes the
-   hit of the key's promoted row `(_shared, -, -)`. The match recomputes a row's chunks
-   with the running build's chunker (`set_chunks.py`): a change to its geometry leaves
-   stored chunks unmatched until their keys are re-set, and lowering the chunk cap leaves
-   the chunks past the new cap unmatched.
+   then keyed reads of their values over `memory` (the rows' heads under the Postgres
+   authority), a form field at a time, only when a private-scope pool holds such a chunk. A
+   chunk none of those rows' values cuts is dropped, and so is every chunk of the pool when
+   the read fails. Under shared scope (`fold_shared_set_chunks`) a chunk folds onto a pooled
+   fact of its key, or becomes the hit of the key's promoted row `(_shared, -, -)`. The
+   match recomputes a row's chunks with the running build's chunker (`set_chunks.py`): a
+   change to its geometry leaves stored chunks unmatched until their keys are re-set, and
+   lowering the chunk cap leaves the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
    (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts

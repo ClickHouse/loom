@@ -26,11 +26,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.source.add": {"repo": ""},
     "knowledge.source.update": {"repo": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
-    # that reads `derived_from` answers `sources_linked`.
-    "knowledge.add": {"derived_from": "", "expected_revision": "outcome"},
+    # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
+    # `replaces_linked`.
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
         "entries[].expected_revision": "outcomes",
+        "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
@@ -41,11 +43,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {
         "delimiter": "",
+        "exclude_replaced": "",
+        "hidden_not_checked": "",
+        "holds_hidden_text": "",
         "mine": "",
         "property_equals": "",
         "repo": "",
         "stale": "",
     },
+    # A recheck answers a job like an upload's ingest.
+    "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {"include_hidden": ""},
     "knowledge.synthesize": {"include_hidden": ""},
@@ -54,8 +61,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "auto_anchors": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
+        "hidden_visible": "hidden_visible",
+        "replaces": "",
     },
-    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
     # A server a release behind stores the edge as a plain re-link: the call's fields and
@@ -63,4 +72,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.link": {"reaffirm": "", "successor_key": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
+    # No answer field proves it was applied: `ignored_args` alone tells.
+    "namespace.worklist": {"upstream_key": ""},
 }

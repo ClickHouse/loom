@@ -9,9 +9,12 @@ that left. Every statement reads plainly, inside a caller's sequential scope too
 can show for the replica lag after a settle, where sequential statements would make every
 read that serves a row wait. The reader's read scope bounds every row counted or named.
 
-It never raises: a read that fails or outruns its slice, a history cut below the
-reference time, or a Postgres head the history does not hold yet answers `unknown`,
-never `changed`, and names `upstream_unavailable` in `degraded`.
+`notes_for_rows` never raises: a read that fails or outruns its slice, a history cut
+below the reference time, or a Postgres head the history does not hold yet answers
+`unknown`, never `changed`, and names `upstream_unavailable` in `degraded`.
+
+`edge_notes`, the worklist's read of many rows at once, reads as its caller reads and
+raises a failed read.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -63,9 +66,10 @@ from server.observability import degradations
 
 log = logging.getLogger(__name__)
 
-# not a setting: the most a read waits for its notes. A row whose upstream changed takes
-# three statements one after another (edges, versions, the values whose hashes differ),
-# about 18 ms on a local ClickHouse; a page with no watched edge pays one, about 3 ms.
+# A row whose upstream changed takes three statements one after another (edges, versions,
+# the values whose hashes differ), about 18 ms on a local ClickHouse; a page with no
+# watched edge pays one, about 3 ms.
+# not a setting: the most a read waits for its notes
 SLICE_S: Final = 0.05
 # not a setting: the changes memory.get lists, newest first
 GET_CHANGES: Final = 10
@@ -105,7 +109,7 @@ _UNKNOWN: Final = RowNotes("unknown")
 
 
 @dataclass
-class _Progress:
+class Progress:
     """What one namespace's read learned before it ended: the row keys with a watched
     edge, once read, and why a row answered unknown."""
 
@@ -130,7 +134,7 @@ async def notes_for_rows(
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
-    progress = {ns: _Progress() for ns in by_ns}
+    progress = {ns: Progress() for ns in by_ns}
     out: dict[RowRef, RowNotes] = {}
 
     async def one(namespace: str, refs: list[RowRef]) -> None:
@@ -139,23 +143,30 @@ async def notes_for_rows(
         )
         out.update(found)
 
-    reasons = set()
     try:
         with plain_reads(), statement_timeout(slice_s):
             async with asyncio.timeout(slice_s):
                 await asyncio.gather(*(one(ns, refs) for ns, refs in by_ns.items()))
     except Exception as e:  # noqa: BLE001 — an unread upstream answers unknown, never fails the read
         log.debug("upstream notes unavailable: %s", type(e).__name__)
-        reasons.add(type(e).__name__)
         for ns, refs in by_ns.items():
             keys = progress[ns].edge_keys
             for ref in refs:
                 if ref not in out and (keys is None or ref.memory_key in keys):
                     out[ref] = _UNKNOWN
-    reasons |= {p.unknown_reason for p in progress.values() if p.unknown_reason}
+        _note_unknown(op, progress.values(), type(e).__name__)
+        return out
+    _note_unknown(op, progress.values())
+    return out
+
+
+def _note_unknown(op: str, progress: Iterable[Progress], failure: str = "") -> None:
+    """A read's one `upstream_unavailable` note: the kind of the failure that ended it
+    (`failure`) and each namespace's own reason a row answered unknown, joined. A read
+    with neither notes nothing."""
+    reasons = {failure, *(p.unknown_reason for p in progress)} - {""}
     if reasons:
         degradations.partial(op, "upstream_unavailable", ", ".join(sorted(reasons)))
-    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +200,7 @@ async def _namespace_notes(
     refs: list[RowRef],
     scope: ReadFilters,
     with_others: bool,
-    progress: _Progress,
+    progress: Progress,
 ) -> dict[RowRef, RowNotes]:
     edges = [
         e
@@ -214,7 +225,7 @@ async def _judge(
     read: KeysRead,
     scope: ReadFilters,
     with_others: bool,
-    progress: _Progress,
+    progress: Progress,
 ) -> dict[RowRef, RowNotes]:
     """The notes of each of `refs` that rests on one of `edges`, judged on `read`, without
     the successors of departed rows (`_fill_successors`); a row whose history or an
@@ -249,7 +260,37 @@ async def _judge(
         progress.unknown_reason = "history_cut"
     if not with_others:
         return {ref: found[ref] for ref in asked}
-    return {ref: replace(found[ref], others=_others(ref, dependents, found, now)) for ref in asked}
+    # Each row is counted against the rows at its own key only, so a batch of many keys
+    # costs in proportion to its rows, not to their square.
+    at_key: dict[str, list[RowRef]] = {}
+    for r in dependents:
+        at_key.setdefault(r.memory_key, []).append(r)
+    return {
+        ref: replace(found[ref], others=_others(ref, at_key[ref.memory_key], found, now))
+        for ref in asked
+    }
+
+
+async def edge_notes(
+    org: str,
+    namespace: str,
+    edges: Sequence[Edge],
+    scope: ReadFilters,
+    progress: Progress,
+    *,
+    with_others: bool,
+) -> dict[RowRef, RowNotes]:
+    """The notes of every live row inside `scope` at the `from_key` of `edges`, on those
+    counted edges, with the successors of departed upstream rows and, `with_others`, the
+    other writers' rows at each key (`RowNotes.others`). The rows' keys and the upstream
+    keys are read together (`read_keys`)."""
+    read = await read_keys(
+        org, namespace, [*(e.from_key for e in edges), *(e.to_key for e in edges)], scope=scope
+    )
+    states, _ = _states(read.versions)
+    refs = _live_rows(namespace, {e.from_key for e in edges}, states, datetime.now(UTC))
+    found = await _judge(org, namespace, refs, edges, read, scope, with_others, progress)
+    return await _fill_successors(org, namespace, found, scope)
 
 
 async def rows_notes(
@@ -274,7 +315,7 @@ async def rows_notes(
     refs = [RowRef(namespace, *v.identity) for v in heads.values() if alive(v, now)]
     if not refs or not edges:
         return {}
-    progress = _Progress()
+    progress = Progress()
     found = await _judge(org, namespace, refs, edges, read, scope, False, progress)
     if progress.unknown_reason:
         degradations.partial(op, "upstream_unavailable", progress.unknown_reason)
@@ -326,6 +367,27 @@ def _states(versions: Mapping[str, list[Version]]) -> tuple[_States, dict[str, l
         for c in fixes:
             corrections.setdefault(c.memory_id, []).append(c)
     return states, corrections
+
+
+def _live_rows(
+    namespace: str, keys: Collection[str], states: _States, now: datetime
+) -> list[RowRef]:
+    """The rows live now at `keys`, one a writer identity."""
+    return list(
+        dict.fromkeys(
+            RowRef(namespace, *vs[-1].identity)
+            for key in keys
+            for vs in states.get(key, {}).values()
+            if alive(vs[-1], now)
+        )
+    )
+
+
+def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:
+    """The keys of `versions` (as `upstream_reads.ladder_versions` reads them) that hold a
+    row live at `now`."""
+    states, _ = _states(versions)
+    return {r.memory_key for r in _live_rows("", versions, states, now)}
 
 
 def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
@@ -382,14 +444,14 @@ def _row_notes(
 
 
 def _others(
-    ref: RowRef, dependents: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
+    ref: RowRef, at_key: Sequence[RowRef], found: Mapping[RowRef, RowNotes], now: datetime
 ) -> dict[tuple[str, str], int]:
-    """Per edge, the live rows at `ref`'s key that someone other than the caller wrote and
-    whose note on that edge is open."""
+    """Per edge, the live rows of `at_key`, the rows at `ref`'s key, that someone other
+    than the caller wrote and whose note on that edge is open."""
     counts: Counter[tuple[str, str]] = Counter()
-    for other in dependents:
+    for other in at_key:
         notes = found[other].notes
-        if other == ref or other.memory_key != ref.memory_key or not notes:
+        if other == ref or not notes:
             continue
         head = notes[0].dependent
         if alive(head, now) and others_writer(head.actor):
@@ -506,7 +568,11 @@ def keep_call(args: KeepArgs) -> KeepCall:
     return KeepCall(arguments=KeepCallArguments.model_validate(args._asdict()))
 
 
-def _entry(note: Note, c: Change, notes: RowNotes, call: KeepCall | None) -> UpstreamChange:
+def change_entry(
+    note: Note, c: Change, others: Mapping[tuple[str, str], int], call: KeepCall | None
+) -> UpstreamChange:
+    """One change of `note` as the wire lists it: `others` is the row's `RowNotes.others`,
+    and `call` the keep call it carries."""
     successor = c.successor
     return UpstreamChange(
         key=c.row.memory_key,
@@ -532,7 +598,7 @@ def _entry(note: Note, c: Change, notes: RowNotes, call: KeepCall | None) -> Ups
         version_then_at=c.then.stamped_at if c.then else None,
         version_then_by=(c.then.actor or None) if c.then else None,
         version_now=str(c.row.version),
-        also_settles_other_writers=notes.others.get((c.edge.to_key, c.edge.relation), 0),
+        also_settles_other_writers=others.get((c.edge.to_key, c.edge.relation), 0),
         keep_call=call,
     )
 
@@ -552,7 +618,7 @@ def change_entries(notes: RowNotes, namespace: str) -> tuple[list[UpstreamChange
         edge = (n.edge.to_key, n.edge.relation)
         call = None if edge in called else keep_call(keep_args(namespace, n))
         called.add(edge)
-        entries.append(_entry(n, c, notes, call))
+        entries.append(change_entry(n, c, notes.others, call))
     return entries, max(0, len(flat) - GET_CHANGES)
 
 

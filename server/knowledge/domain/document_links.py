@@ -1,9 +1,12 @@
-"""Edges between documents: the sources a page was built from (`derived_from`).
+"""Edges between documents: the sources a page was built from (`derived_from`) and the
+documents it replaces (`replaces`).
 
-An edge names a target address and the revision the declaring document used. The rules
-here decide what an edge is now (`observe`), what a write that sends `derived_from` does
-to the stored edges and the source mark (`plan_derived`), and what a reader is told.
-Current edges are always keyed by `edge_id`: every erased edge has `target_key` 0.
+An edge names a target address; a `derived_from` edge also the revision the declaring
+document used. The rules here decide what an edge is now (`observe`), what a write that
+sends `derived_from` does to the stored edges and the source mark (`plan_derived`), what
+the field and frontmatter `replaces` of a document do to its replaces edges
+(`plan_replaces`), what a written address names (`parse_address`), and what a reader is
+told. Current edges are always keyed by `edge_id`: every erased edge has `target_key` 0.
 
 Pure: no I/O.
 """
@@ -11,18 +14,26 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
+import posixpath
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
+from server.code.domain.index import repo_documents
+from server.core.naming import validate_namespace_name
 from server.knowledge.domain import marks
 from server.memory.domain.use_guidance import SourceState
 
 Kind = Literal["derived_from", "replaces"]
 EdgeState = Literal["live", "revised", "deleted", "gone"]
 DeclaredBy = Literal["field", "frontmatter"]
+LinkKey = Literal["replaces", "supersedes"]  # the frontmatter keys that declare replaces
+LinkWarningCode = Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]
 
 DERIVED_FROM_MAX = 50  # not a setting: sources one write may name
+REPLACES_MAX = 10  # not a setting: documents one field or one frontmatter may replace
+UNVERIFIED = "unverified"  # a replaces_unknown detail: no request could check the writer
+KNOWLEDGE_PREFIX = "knowledge:"
 SOURCE_CAUSE: marks.Cause = "source"
 # the open source parts whose source is gone or deleted read as missing; revised or back
 # to the text used as changed
@@ -115,6 +126,18 @@ class LinkDiff:
 
     def empty(self) -> bool:
         return not (self.writes or self.raise_parts or any(self.close.values()))
+
+    def newly_replaced(self) -> list[tuple[str, tuple[str, str]]]:
+        """(edge id, target address) of each replaces edge this diff creates: the documents
+        whose open marks it closes."""
+        return [
+            (
+                str(w.fields["edge_id"]),
+                (str(w.fields["target_namespace"]), str(w.fields["target_uri"])),
+            )
+            for w in self.writes
+            if w.prior is None and w.fields.get("kind") == "replaces"
+        ]
 
     def __add__(self, other: LinkDiff) -> LinkDiff:
         close = {
@@ -286,6 +309,131 @@ def plan_derived(
     ended = tuple(EdgeWrite(e, {}, end=True) for e in dropped)
     closed = tuple(e.edge_id for e in dropped if e.edge_id in open_parts)
     return diff + LinkDiff(ended, close={"source_dropped": closed})
+
+
+@dataclass(frozen=True)
+class ResolvedFacts:
+    """One replaces target a declarer names, checked: its address and its writer."""
+
+    target_namespace: str
+    target_uri: str
+    target_key: int
+    target_user_id: str
+
+
+@dataclass(frozen=True)
+class LinkWarning:
+    """A frontmatter replaces entry that was stored but not linked."""
+
+    code: LinkWarningCode
+    key: LinkKey  # the frontmatter key that declared it
+    declared: str  # the entry as written; '' for limit_exceeded
+    # bad_syntax: why; limit_exceeded: the count; replaces_unknown: '' or UNVERIFIED
+    detail: str = ""
+
+
+def _replaces_edge(r: ResolvedFacts, declared_by: DeclaredBy, edge_id: str) -> dict[str, object]:
+    return {
+        "edge_id": edge_id,
+        "kind": "replaces",
+        "declared_by": declared_by,
+        "target_namespace": r.target_namespace,
+        "target_uri": r.target_uri,
+        "target_key": r.target_key,
+        "target_user_id": r.target_user_id,
+        "state": "live",
+    }
+
+
+def stored_facts(e: EdgeFacts) -> ResolvedFacts:
+    return ResolvedFacts(e.target_namespace, e.target_uri, e.target_key, e.target_user_id)
+
+
+def plan_replaces(
+    current: Sequence[EdgeFacts],
+    *,
+    field: Sequence[ResolvedFacts] | None,
+    frontmatter: Sequence[ResolvedFacts] | None,
+    new_id: Callable[[], str],
+) -> LinkDiff:
+    """The replaces edges of one document: `current` its live replaces edges, `field` and
+    `frontmatter` what each declarer names now (None keeps that declarer's stored
+    edges). The desired set is both, by address; an address the field names is
+    field-declared, so a frontmatter removal never ends a link the field still names.
+    A new address is a new live edge, a stored one no declarer names ends, and a kept one
+    whose declarer changed takes a new version."""
+    desired: dict[tuple[str, str], tuple[ResolvedFacts, DeclaredBy]] = {}
+    kept = {"field": field is None, "frontmatter": frontmatter is None}
+    for e in current:
+        if e.target_key and kept[e.declared_by]:
+            desired[(e.target_namespace, e.target_uri)] = (stored_facts(e), e.declared_by)
+    for r in frontmatter or ():
+        at = (r.target_namespace, r.target_uri)
+        if at not in desired or desired[at][1] != "field":
+            desired[at] = (r, "frontmatter")
+    for r in field or ():
+        desired[(r.target_namespace, r.target_uri)] = (r, "field")
+    writes: list[EdgeWrite] = []
+    stored: set[tuple[str, str]] = set()
+    for e in current:
+        at = (e.target_namespace, e.target_uri)
+        if not e.target_key or at not in desired or at in stored:
+            writes.append(EdgeWrite(e, {}, end=True))
+            continue
+        stored.add(at)
+        if desired[at][1] != e.declared_by:
+            writes.append(EdgeWrite(e, {"declared_by": desired[at][1]}))
+    for at, (r, declared_by) in desired.items():
+        if at not in stored:
+            writes.append(EdgeWrite(None, _replaces_edge(r, declared_by, new_id())))
+    return LinkDiff(tuple(writes))
+
+
+def end_all(current: Sequence[EdgeFacts]) -> LinkDiff:
+    """Every edge of `current` ended: a deleted document replaces nothing."""
+    return LinkDiff(tuple(EdgeWrite(e, {}, end=True) for e in current))
+
+
+def _repository_path(raw: str, repo_path: str) -> str:
+    """A path a repository document names, from the repository root: '/x' from the root,
+    any other relative to the document's own directory; '' when it leaves the
+    repository."""
+    base = "" if raw.startswith("/") else posixpath.dirname(repo_path)
+    path = posixpath.normpath(posixpath.join(base, raw.lstrip("/")))
+    return "" if path in (".", "..") or path.startswith("../") else path
+
+
+def parse_address(
+    raw: str, *, namespace: str, source_uri: str, repo: str, repo_path: str
+) -> tuple[str, str] | str:
+    """A replaces entry as (namespace, source_uri), or why it is not a document address.
+    Forms, first match wins: `knowledge:<namespace>/<source_uri>`; in a repository's own
+    document (`repo` set), an absolute `repo-doc:` address, a path from the repository
+    root (`/x`) or one relative to the document's directory; any other text is an address
+    in the declaring document's namespace. Naming the declaring document is refused."""
+    text = raw.strip(" \t\n\r\f\v")
+    if not text:
+        return "empty"
+    at = _address_of(text, namespace=namespace, repo=repo, repo_path=repo_path)
+    if isinstance(at, str):
+        return at
+    return "names this document" if at == (namespace, source_uri) else at
+
+
+def _address_of(text: str, *, namespace: str, repo: str, repo_path: str) -> tuple[str, str] | str:
+    if text.startswith(KNOWLEDGE_PREFIX):
+        ns, _, uri = text.removeprefix(KNOWLEDGE_PREFIX).partition("/")
+        try:
+            valid = validate_namespace_name(ns) == ns
+        except ValueError:
+            valid = False
+        if not valid:
+            return "not a namespace"
+        return (ns, uri) if uri else "no address after the namespace"
+    if not repo or text.startswith("repo-doc:"):
+        return (namespace, text)
+    path = _repository_path(text, repo_path)
+    return (namespace, repo_documents.address(repo, path)) if path else "leaves the repository"
 
 
 def opener(parts: Sequence[marks.PartChange]) -> marks.PartChange | None:
