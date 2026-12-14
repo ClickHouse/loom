@@ -53,7 +53,7 @@ class RequirementView(BaseModel):
     id: str
     # What it requires; empty when run.begin gave no text.
     text: str = ""
-    # True when a check naming it passed and no later check of the same name failed.
+    # Whether a recorded check covers it; false while no check names the requirement.
     covered: bool = False
 
 

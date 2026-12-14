@@ -100,9 +100,16 @@ IDLE_CLOSES_AT_ONCE = 8
 IDLE_CLOSE_BUDGET_S = 120.0
 # A session run's first begin writes this minus its start (in ns) as its version, so
 # of two web processes that both found no row the earlier start and its owner win
-# under FINAL. Every later write takes the server's ns clock, which is above it
-# while start + now exceeds the base (any start after mid-2025).
+# under FINAL. Every later write is above it: the server's ns clock while start + now
+# exceeds the base (any start after mid-2025), or one above the row it read (a session
+# brief's summary fill).
 _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
+# The idle close writes this far (1 s in ns) above the row the sweep read. That stands
+# over any chain of session brief fills since, each one version above the row it read
+# (`fill_summary_from_brief`), and stays below a begin or complete since, which takes
+# the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
+# (at least 1) ago.
+_IDLE_CLOSE_VERSION_GAP = 1_000_000_000
 
 
 def _iso(value: Any) -> str:
@@ -535,11 +542,9 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         existing,
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
-        # Two above the row the sweep read: a begin or complete that landed since
-        # carries the clock's version and stands under FINAL, whatever the insert order,
-        # and a session brief's summary fill from the same row takes one above it
-        # (`fill_summary_from_brief`), so the close stands over the fill.
-        version=version + 2,
+        # Under FINAL, whatever the insert order, a begin or complete that landed since
+        # stands over the close, and the close over the brief fills since.
+        version=version + _IDLE_CLOSE_VERSION_GAP,
     )
     return True
 
@@ -1470,35 +1475,30 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     from server.tasks.app import run_progress
 
     run = _row_to_model(existing)
-    try:
-        async with asyncio.TaskGroup() as tg:
-            # The summary, requirements and decisions wait on none of the reads below.
-            story = tg.create_task(run_progress.run_story(existing, input))
-            await hide_store_writes([run], input.org, input.namespace)
-            # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
-            # so it always reads the whole namespace.
-            written = await runs_store.written_keys(
-                ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-            )
-            observations = await runs_store.observation_count(
-                ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-            )
-            recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
-            # The keys the plugin's hooks saw served under this session join the trace-derived
-            # set (MCP reads are ledgered under the connection's own run and never reach the
-            # trace query above).
-            stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
-            if stashed:
-                recalled = _merge_recalled(recalled, stashed)
-            since, until = _run_window(existing)
-            elapsed = max(0, int((until - since).total_seconds()))
-            turns, unpriced, cost = 0, 0, 0.0
-            if names_session(run.session_id):
-                turns, unpriced, cost = await runs_store.run_cost(
-                    ch, input.org, input.namespace, run.session_id, since, until
-                )
-    except ExceptionGroup as eg:
-        raise eg.exceptions[0] from None  # a read's own error, as when the reads ran alone
+    await hide_store_writes([run], input.org, input.namespace)
+    # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
+    # so it always reads the whole namespace.
+    written = await runs_store.written_keys(
+        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+    )
+    observations = await runs_store.observation_count(
+        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+    )
+    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
+    # The keys the plugin's hooks saw served under this session join the trace-derived
+    # set (MCP reads are ledgered under the connection's own run and never reach the
+    # trace query above).
+    stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
+    if stashed:
+        recalled = _merge_recalled(recalled, stashed)
+    since, until = _run_window(existing)
+    elapsed = max(0, int((until - since).total_seconds()))
+    turns, unpriced, cost = 0, 0, 0.0
+    if names_session(run.session_id):
+        turns, unpriced, cost = await runs_store.run_cost(
+            ch, input.org, input.namespace, run.session_id, since, until
+        )
+    story = await run_progress.run_story(existing, input)
     return RunGetOutput(
         found=True,
         run=run,
@@ -1516,7 +1516,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
             cost_usd=cost,
             elapsed_seconds=elapsed,
         ),
-        **story.result(),
+        **story,
     )
 
 

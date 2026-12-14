@@ -211,9 +211,9 @@ async def run_heads(
     concurrency: int = 1,
 ) -> list[dict[str, Any]]:
     """`columns` of the row of each run `pairs` names as `(namespace, run_id)`, for those
-    the ledger holds: the one read of several runs' rows. The pairs are bound a slice at
-    a time, `concurrency` slices at once; a slice of one bound field holds fewer pairs
-    than the statement's LIMIT."""
+    the ledger holds, each pair in its own namespace of the org. The pairs are bound a
+    slice at a time, `concurrency` slices at once; a slice of one bound field holds fewer
+    pairs than the statement's LIMIT."""
     return await query_all_sliced(
         ch,
         f"""

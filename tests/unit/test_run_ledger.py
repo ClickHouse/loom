@@ -1170,9 +1170,10 @@ def test_the_sweep_closes_a_client_run_no_request_named(env, monkeypatch) -> Non
     assert table == "loom.agent_runs"
     assert (written["status"], written["completed_at"]) == ("completed", NOW)
     assert json.loads(written["metadata"]) == {"k": 1, "closed_by": "idle", "retain": "keep"}
-    # Two above the version the sweep read: a begin or complete that landed since stands,
-    # and a session brief's summary fill from the same read, one above it, does not.
-    assert written["version"] == PICKED_VERSION + 2
+    # One second of ns above the version the sweep read: a begin or complete that landed
+    # since stands, and the session brief fills since, each one above the row it read, do
+    # not.
+    assert written["version"] == PICKED_VERSION + 1_000_000_000
     assert events == []  # no outcome: nothing credited
     kind, sql, params = fake.calls[0]
     assert kind == "all" and "ORDER BY rand()" in sql and params == {"idle": IDLE, "lim": 500}

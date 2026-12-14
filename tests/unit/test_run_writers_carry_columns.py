@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
@@ -24,7 +25,7 @@ from server.tasks.api.models_run import (
     RunSummary,
 )
 from server.tasks.store import runs as runs_store
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.ch_fake import RecordingCH, Rows
 from tests.unit.test_run_ledger import _run_row
 
 SUMMARY = '{"done":"pinned the runner image","dropped":["a retry loop"]}'
@@ -32,14 +33,17 @@ REQUIREMENTS = '[{"id":"R1","text":"CI is green"}]'
 STORED = {"summary": SUMMARY, "requirements": REQUIREMENTS}
 
 
-def _store(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> RecordingCH:
-    """A store whose run `r1` is `row`, serving the run handlers."""
+def _store(
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | Callable[[str, dict[str, Any]], Rows]
+) -> RecordingCH:
+    """A store whose run `r1` is `row` (or what a callable answers), serving the run
+    handlers."""
     from server.memory import store as memory_repo
 
     async def record(**_: Any) -> None:
         return None
 
-    ch = RecordingCH(strict=False).on("FROM loom.agent_runs FINAL", [row])
+    ch = RecordingCH(strict=False).on("FROM loom.agent_runs FINAL", row if callable(row) else [row])
     monkeypatch.setattr(memory_repo, "record_usage_event", record)
     return ch.install(monkeypatch, "server.tasks.app.run")
 
@@ -131,20 +135,34 @@ def test_the_idle_close_keeps_both(env) -> None:
     assert _columns(_written(ch)) == (SUMMARY, REQUIREMENTS)
 
 
-def test_the_idle_close_stands_over_a_brief_fill_from_the_same_read(
+def test_the_idle_close_stands_over_the_brief_fills_after_its_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both read version 7: the fill writes 8 and the close 9, so under FINAL the run is
-    closed, never put back to active by the fill."""
+    """The sweep re-reads version 7, and before its close lands two saves fill the
+    summary, the second from the row the first wrote (8, then 9): the close writes above
+    both, so under FINAL the run is closed, never put back to active by a fill."""
     from server.tasks.app import run as h
 
-    ch = _store(monkeypatch, _run_row(requirements=REQUIREMENTS, version=7))
+    stored = _run_row(requirements=REQUIREMENTS, version=7)
+
+    def newest(_: str, params: dict[str, Any]) -> Rows:
+        top = max([stored, *ch.inserted("agent_runs")], key=lambda r: r["version"])
+        return [top] if params.get("version", top["version"]) == top["version"] else []
+
+    async def fills_land(*_: Any) -> None:
+        for done in ("a", "b"):
+            assert await h.fill_summary_from_brief("o", "n", "r1", [done], [])
+
+    ch = _store(monkeypatch, newest)
+    # Between the sweep's re-check and its insert.
+    monkeypatch.setattr(runs_store, "last_request_at", fills_land)
     picked = {"org": "o", "namespace": "n", "run_id": "r1", "version": 7}
-    assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["a"], []))
     assert asyncio.run(h._complete_idle_client_run(picked, 3600))
-    filled, closed = ch.inserted("agent_runs")
-    assert (filled["status"], filled["version"]) == ("active", 8)
-    assert (closed["status"], closed["version"]) == ("completed", 9)
+    first, second, closed = ch.inserted("agent_runs")
+    assert [(r["status"], r["version"]) for r in (first, second)] == [("active", 8), ("active", 9)]
+    assert json.loads(second["summary"])["done"] == "a; b"
+    assert closed["status"] == "completed"
+    assert closed["version"] > second["version"]
 
 
 def test_a_grade_keeps_both(env, monkeypatch: pytest.MonkeyPatch) -> None:

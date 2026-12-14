@@ -5100,8 +5100,9 @@ full stop covers it.
      sent again to N with the requirements stores them; otherwise the requirements of a
      run N-1 rewrote stay lost. N reads a stored value that does not parse as none.
      N-1's idle close writes one version above the row it read, as N's brief fill does,
-     so a fill and an N-1 idle close that read the same row tie: the run may read
-     `active` again until the next sweep closes it, or the fill's additions are lost.
+     so a fill from the same row ties with it and a fill after that one lands above it:
+     the run may read `active` again until the next sweep closes it, or the fill's
+     additions are lost.
      Erasure is unchanged: `agent_runs.delete` removes the row with both columns. A
      rollback leaves the columns, which N-1 neither reads nor writes.
      `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries

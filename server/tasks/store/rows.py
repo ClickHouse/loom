@@ -249,5 +249,9 @@ class RunLedgerRow(TypedDict, total=False):
     summary: str
     # The requirements run.begin was given, as a JSON list of `{id, text}`.
     requirements: str
-    # Set only by a session run's first begin; every other write takes the server's clock.
+    # Present when the writer sets it (a session run's first begin from its start, the
+    # idle close and a session brief's summary fill from the row each read, the curator's
+    # rows from `PASS_VERSION_BASE`) or the row was read with it
+    # (`fetch_run(versioned=True)`, the idle sweep's picks). Every other write takes the
+    # server's clock.
     version: int

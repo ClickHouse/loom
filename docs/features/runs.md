@@ -147,10 +147,11 @@ work of earlier sessions on that line. As each save adds its own, a session that
 compacts and saves once a window gets every window's items. A summary `run.complete`
 sent is never changed by a save; a close that sends none keeps the briefs' summary,
 which later saves still add to. The fill writes one version above the row it read, and
-a close writes above it (`run.complete` at the clock's version, the idle close two
-above the row it read), so a close that lands at the same moment stands with the
-summary it sent or kept, and of two saves that land together only one's additions are
-kept. A run the caller's token does not reach, a curator pass or request
+a close writes above every fill made since it read the row (`run.complete` at the
+clock's version, the idle close one second of the nanosecond clock above the row it
+read), so a close that lands at the same moment stands with the summary it sent or
+kept, and of two saves that land together only one's additions are kept. A run the
+caller's token does not reach, a curator pass or request
 ([ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
 or dead end are left alone. With conversation recording off, an automatic save
 (`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
@@ -1207,9 +1208,10 @@ worker closes such a run once no request has named it for
 - **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
   stands as on any closed run: its status, outcome and `retain` apply, and `closed_by`
   goes. A `run.complete` or `run.begin` that lands while the sweep is closing the run
-  wins too: the sweep's row is written two versions above the row it read, below any
-  write made since at the clock's version. A session brief's summary fill from the same
-  row writes one above it, so the sweep's close stands over the fill.
+  wins too: the sweep's row is written one second of the nanosecond clock above the row
+  it read, which nothing wrote within the idle window, so it stays below any write made
+  since at the clock's version. A session brief's summary fill writes one version above
+  the row it read, so the sweep's close stands over every fill made since its read.
 - **After the close.** `run.grade` lands on the run. A request that names the run again
   does not re-open it; a `run.begin` sent again with its id does.
 
