@@ -49,7 +49,9 @@ COMPUTED_TARGETS = {
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/core/write_stamps.py", "<module>"): "the Postgres write stamps",
-    ("server/erasure/store/steps_principals.py", "_rewrite"): "principal and directory rows",
+    ("server/erasure/store/steps_principals.py", "rewrite_live_rows"): (
+        "principal, directory, document rules and index state rows, each rewritten in place"
+    ),
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
     ("server/insights/store/provider_prefix.py", "derive_staged_prefixes"): "provider tables",
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
