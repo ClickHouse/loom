@@ -47,7 +47,7 @@ async def read(org: str, hits: Sequence[_SearchHit], *, op: str) -> ServedPage:
     """The served marks of the documents `hits` read; unread, after a degradation note
     in `op`'s name, when the read failed."""
     try:
-        page = await marks_read.marks_for(org, [stored_at(h) for h in hits])
+        page = await marks_read.marks_for(org, [stored_at(h) for h in hits], replaced_by=True)
     except Exception as e:  # noqa: BLE001 — a failed marks read serves the hits as unknown, never fails the search
         degradations.partial(op, "marks_unread", error_summary(e))
         return ServedPage.unread(org)

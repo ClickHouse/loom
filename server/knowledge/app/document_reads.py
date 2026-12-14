@@ -872,9 +872,11 @@ def _drop(task: asyncio.Task[PageMarks]) -> None:
 
 
 async def _marks(org: str, stored: tuple[str, str]) -> PageMarks:
-    """The marks read of a get, with the documents it replaces: its answer names no
-    tracking section, so none is read."""
-    return await marks_read.marks_for(org, [stored], tracking=False, replaces=True)
+    """The marks read of a get, with the documents it replaces and the one that replaces
+    it: its answer names no tracking section, so none is read."""
+    return await marks_read.marks_for(
+        org, [stored], tracking=False, replaces=True, replaced_by=True
+    )
 
 
 async def _page_marks(

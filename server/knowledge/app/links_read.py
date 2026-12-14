@@ -1,14 +1,14 @@
 """The read side of document links: a page of documents' edges, and what one reader may
 know of the documents they name (FR-37, FR-37a, FR-39, FR-40).
 
-`page_links` reads the edges the documents declare and the replaces edges naming them;
-`serve` decides, in one readability read for every document those name and one read of
-the live ones, what each edge says to the reader: a source they cannot read, or one that
-is no longer available, is named by its state alone, and so is a replacer they cannot
-read. `page_served` does both for a read of marks, and a failed read serves the page
-without its sources and replacers. `derived_from` serves the same sources to a read
-without marks, `derived_into` lists the readable live pages built from a document, and
-`replacers` each document's live replacer.
+`page_links` reads the edges the documents declare and, when asked, the replaces edges
+naming them; `serve` decides, in one readability read for every document those name and
+one read of the live ones, what each edge says to the reader: a source they cannot read,
+or one that is no longer available, is named by its state alone, and so is a replacer
+they cannot read. `page_served` does both for a read of marks, and a failed read serves
+the page without its sources and replacers. `derived_from` serves the same sources to a
+read without marks, `derived_into` lists the readable live pages built from a document,
+and `replacers` each document's live replacer.
 """
 
 from __future__ import annotations
@@ -267,13 +267,19 @@ async def replacers(org: str, docs: Sequence[Key]) -> Mapping[Key, ServedReplace
 
 
 async def page_served(
-    org: str, docs: Sequence[Key], *, include_ended: bool = False, replaces: bool = False
+    org: str,
+    docs: Sequence[Key],
+    *,
+    include_ended: bool = False,
+    replaces: bool = False,
+    replaced_by: bool = False,
 ) -> ServedLinks:
-    """`serve` of the edges `docs` declare and the replaces edges naming them
-    (`page_links`); LINKS_UNREAD when a read failed, after a degradation note."""
+    """`serve` of the edges `docs` declare and, with `replaced_by`, the replaces edges
+    naming them (`page_links`); LINKS_UNREAD when a read failed, after a degradation
+    note."""
     try:
         links = await page_links(
-            org, docs, include_ended=include_ended, replaces=replaces, replaced_by=True
+            org, docs, include_ended=include_ended, replaces=replaces, replaced_by=replaced_by
         )
         return await serve(org, links)
     except Exception as e:  # noqa: BLE001 — a failed links read leaves the sources out, never the marks

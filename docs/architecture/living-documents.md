@@ -922,20 +922,20 @@ document with no live row is dropped, so a page can hold fewer rows than `limit`
 cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
 filters reach that statement as a term over the two key columns
 (`documents.documents_term`), built only when one is set, from the clauses the list by
-time uses, so each keeps the same documents in either order. A list's cursor is bound to the org, its order and its namespaces
-(`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
-are derived and gated again on every page, so one that gains its first open mark in the
-repository or loses its last between two pages leaves the keyset valid. A stale or
-`mine` list never reads the mirrored leg: it pages a namespace's own documents by their
-open marks or stewardship items, and a source's copy carries its marks where it is read
-(hits, `knowledge.get`, `knowledge.outline`, a plain list's row), keyed by the address it
-is stored at (`list_living.stored_at` on a list row). `mine` keeps the documents whose
-stewardship item the caller is responsible for, by the derivation `stewardship.list`
-uses, and fails the list when a namespace's items cannot be derived, never serving a cut
-list as whole. A stale list derives the same items after its rows are read, for the
-namespaces on the page alone, to fill `steward` and `responsible`, which degrade
-(`stewards_unread`) when a namespace's items cannot be derived or it holds more than one
-read derives.
+time uses, so each keeps the same documents in either order. A list's cursor is bound to
+the org, its order and its namespaces (`encode_bound_cursor`), and a `repo` list's to the
+repository alone: its namespaces are derived and gated again on every page, so one that
+gains its first open mark in the repository or loses its last between two pages leaves
+the keyset valid. A stale or `mine` list never reads the mirrored leg: it pages a
+namespace's own documents by their open marks or stewardship items, and a source's copy
+carries its marks where it is read (hits, `knowledge.get`, `knowledge.outline`, a plain
+list's row), keyed by the address it is stored at (`list_living.stored_at` on a list
+row). `mine` keeps the documents whose stewardship item the caller is responsible for, by
+the derivation `stewardship.list` uses, and fails the list when a namespace's items
+cannot be derived, never serving a cut list as whole. A stale list derives the same items
+after its rows are read, for the namespaces on the page alone, to fill `steward` and
+`responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
+derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
@@ -1727,16 +1727,18 @@ edges even when neither text names a link (`LinkItem.older_record`), and ends an
 whose key that build's edit dropped.
 
 **Reads.** `links_read.page_links(..., replaced_by=True)` reads, beside a page's own
-edges, the live replaces edges naming its documents (S2), and `links_read.serve` picks
-each document's replacer: of the live ones (`page_documents`), one the reader reads first,
-then the newest edge version. One the reader cannot read is served as `readable: false`
-alone. A hit with a replacer ranks below its peers as a demoting mark does, its note leads
-with the replaced line (`mark_notes.replaced_line`) and its guidance gives the reason
-`document_replaced` with `next_step: "recheck_source"`. `knowledge.get` answers
-`replaced_by`, also on `found: false`, and `replaces`; a list row answers `replaced_by`
+edges, the live replaces edges naming its documents (S2), only for the marks reads that
+serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's history),
+and `links_read.serve` picks each document's replacer: of the live ones
+(`page_documents`), one the reader reads first, then the newest edge version. One the
+reader cannot read is served as `readable: false` alone. A hit with a replacer ranks
+below its peers as a demoting mark does, its note leads with the replaced line
+(`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced` with
+`next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
+`found: false`, and `replaces`; a list row answers `replaced_by`
 (`links_read.replacers`), and a list whose links read fails serves its rows without it
-and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document
-whose link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
+and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
+link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
 `page_links` also reads the ended replaces edges naming the document, and `serve` maps
 each edge id to its declaring document as the reader may know of it. `exclude_replaced`
 adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range

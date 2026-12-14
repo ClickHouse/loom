@@ -2,14 +2,14 @@
 
 `marks_for` reads in two dependent rounds of concurrent statements: the open marks and
 the parse records first, then, from the repositories and code namespaces those name, the
-sections that track code, whether the caller reads each repository, and each
-repository's check state; the documents' edges to the documents they were built from,
-and the live documents that replace them, are read and served beside them
-(`links_read.page_served`), and a failed links read leaves the sources and replacers out
-and the marks in. `served` turns what it read into the reader's view: it is the one place
-that leaves out a repository's code details (places, names, lines, commits, authors,
-check commits, lag, errors) for a caller who cannot read that repository, and it runs no
-statement. `section_view` is what one search hit's section reads as, and
+sections that track code, whether the caller reads each repository, and each repository's
+check state; the documents' edges to the documents they were built from, and for a get, a
+search page or a history the live documents that replace them, are read and served beside
+them (`links_read.page_served`), and a failed links read leaves the sources and replacers
+out and the marks in. `served` turns what it read into the reader's view: it is the one
+place that leaves out a repository's code details (places, names, lines, commits,
+authors, check commits, lag, errors) for a caller who cannot read that repository, and it
+runs no statement. `section_view` is what one search hit's section reads as, and
 `section_view_by_key` what a section named by its key reads as.
 """
 
@@ -201,17 +201,19 @@ async def marks_for(
     history: bool = False,
     repos: Collection[str] = (),
     replaces: bool = False,
+    replaced_by: bool = False,
 ) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements, and beside them what the
-    reader may know of the documents' sources and of the live documents that replace
-    them; `repos` adds repositories whose check state and readability are read with no
-    document naming them. Without `tracking` (a get, an outline or a history, whose answer
-    names no tracking section) round two reads only for the repositories the code marks
-    name and `repos`; a page where nothing names a repository has no round two. With
-    `history`, each document's marks are its episodes, open and closed, newest first, at
-    most HISTORY_MAX + 1 (`with_history`), and its ended edges are read too; with
-    `replaces`, the documents each replaces are read too."""
+    reader may know of the documents' sources; `repos` adds repositories whose check state
+    and readability are read with no document naming them. Without `tracking` (a get, an
+    outline or a history, whose answer names no tracking section) round two reads only for
+    the repositories the code marks name and `repos`; a page where nothing names a
+    repository has no round two. With `history`, each document's marks are its episodes,
+    open and closed, newest first, at most HISTORY_MAX + 1 (`with_history`), and its ended
+    edges are read too; with `replaces`, the documents each replaces are read too; with
+    `replaced_by` (a get, a search page, a history's `replaced` closes), the documents
+    that replace them."""
     keys = sorted(set(docs))
     known = configured_repositories(org)
     names = display_names(known)
@@ -220,7 +222,9 @@ async def marks_for(
         return PageMarks(org, {}, {}, {}, names, owners)
     page, links = await asyncio.gather(
         _code_marks(org, keys, names, owners, repos, tracking=tracking, history=history),
-        links_read.page_served(org, keys, include_ended=history, replaces=replaces),
+        links_read.page_served(
+            org, keys, include_ended=history, replaces=replaces, replaced_by=replaced_by
+        ),
     )
     return replace(page, links=links)
 

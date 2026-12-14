@@ -421,9 +421,15 @@ class Stubs:
             return self._answer(self.model)
 
         async def marks_for(
-            org: str, keys: list[Any], *, tracking: bool = True, history: bool = False
+            org: str,
+            keys: list[Any],
+            *,
+            tracking: bool = True,
+            history: bool = False,
+            replaced_by: bool = False,
         ) -> PageMarks:
-            self.calls.setdefault("marks_for", []).append((org, keys, tracking, history))
+            call = (org, keys, tracking, history, replaced_by)
+            self.calls.setdefault("marks_for", []).append(call)
             return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in keys}, {}, {}, {})
 
         monkeypatch.setattr(ki, "document_decision_tally", decisions)
@@ -549,8 +555,9 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "serve",
         "run_checks",
     }
-    # a history names no tracking section, so none is read
-    assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True)]
+    # a history names no tracking section, so none is read; its `replaced` closes name
+    # their replacers
+    assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True, True)]
     # The document check runs over the one document alone; the chunk checks do not run.
     assert [(kw["source_uri"], kw["codes"]) for *_, kw in stubs.calls["run_checks"]] == [
         ("docs/b.md", CODES)

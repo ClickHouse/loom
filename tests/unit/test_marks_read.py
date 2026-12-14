@@ -19,7 +19,8 @@ from datetime import datetime
 from typing import Any
 
 from server.code.app.repo_scope import Repository
-from server.knowledge.app import marks_read
+from server.knowledge.api.models_knowledge import _SearchHit
+from server.knowledge.app import document_reads, hit_marks, list_living, marks_read
 from server.knowledge.app.links_read import NO_LINKS, PageLinks, ServedLinks
 from server.knowledge.app.marks_read import (
     AnchorView,
@@ -509,6 +510,35 @@ async def test_two_dependent_rounds(monkeypatch: Any) -> None:
     assert all(began[name] >= first for name in ("tracking", "reads", "checks"))
     assert "links" in began["sources"]
     assert marks_read.served(page)[KEY].marks[0].latest_commit == LATEST
+
+
+async def test_a_list_page_reads_no_replacers_beside_its_marks_and_a_get_and_a_hit_page_do(
+    monkeypatch: Any,
+) -> None:
+    """Fails when a list page's marks read also reads the replaces edges naming its
+    documents, which it serves nowhere (a list row reads its replacer in `list_facts`),
+    or when a get's or a search page's leaves them out."""
+    asked: list[bool] = []
+
+    async def links(*_a: Any, replaced_by: bool = False, **_k: Any) -> PageLinks:
+        asked.append(replaced_by)
+        return PageLinks({})
+
+    _install_reads(monkeypatch, links)
+    hit = _SearchHit(
+        source_uri=URI,
+        chunk_idx=0,
+        content="auth",
+        tags=[],
+        distance=0.2,
+        similarity=0.8,
+        namespace=NS,
+        source_class="authored",
+    )
+    await list_living._page_marks("acme", [KEY], set())
+    await document_reads._marks("acme", KEY)
+    await hit_marks.read("acme", [hit], op="knowledge.search")
+    assert asked == [False, True, True]
 
 
 async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
