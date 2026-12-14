@@ -119,6 +119,12 @@ def rewind_definitions(detail: dict[str, Any], paths: list[str], versions: dict[
 
 
 def _rewind_to(detail: dict[str, Any], paths: list[str], changed: str) -> None:
+    origins = detail.get("definition_origins", {})
+    # Descending winners include collisions exposed by an earlier rewind.
+    outputs = detail.get("definition_outputs", {})
+    for key, output in sorted(outputs.items(), key=lambda item: item[1][0], reverse=True):
+        if output[0] >= changed and key in origins:
+            changed = min(changed, origins[key])
     position = bisect.bisect_left(paths, changed)
     through = paths[position - 1] if position else ""
     detail["definition_versions"] = {
@@ -128,6 +134,7 @@ def _rewind_to(detail: dict[str, Any], paths: list[str], changed: str) -> None:
         detail["definition_outputs"] = {
             k: v for k, v in detail["definition_outputs"].items() if v[0] <= through
         }
+        detail["definition_origins"] = {k: p for k, p in origins.items() if p <= through}
     detail["definition_through"] = through
     clear_inputs(detail)
     detail.update(phase="definitions", completed=False, hierarchy_dirty=False)

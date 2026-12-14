@@ -947,6 +947,7 @@ async def _rechunk_batch(
     total: int,
     publications: dict[str, int] | None = None,
     definitions: dict[str, list[str]] | None = None,
+    origins: dict[str, str] | None = None,
 ) -> tuple[int, int]:
     """Heal one re-chunk batch under the pass budget; returns (paths
     attempted, files identical). A heal the budget cut
@@ -993,6 +994,8 @@ async def _rechunk_batch(
             outputs = getattr(stats, "definition_outputs", None)
             if definitions is not None and outputs is not None:
                 for key, output in outputs.items():
+                    if origins is not None:
+                        origins[key] = min(origins.get(key, stats.path), stats.path)
                     previous = definitions.get(key)
                     if previous is None or int(output[2]) >= int(previous[2]):
                         definitions[key] = output
@@ -1104,6 +1107,7 @@ async def _definition_page(
             )
             if "symbol" in stages:
                 repair["definition_outputs"] = {}
+                repair["definition_origins"] = {}
         if rechunk_dependents.rewind_definitions(repair, paths, publications):
             repairing = False
         if repair.get("phase") == "definitions":
@@ -1303,6 +1307,7 @@ async def _maybe_rechunk(
                 total=len(paths),
                 publications=publications,
                 definitions=repair.get("definition_outputs") if repair else None,
+                origins=repair.get("definition_origins") if repair else None,
             )
         identical += identical_now
         cursor += attempted

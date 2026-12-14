@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.integration.test_code_rechunk_dependents import _completed_definition_walk
 from tests.integration.test_code_reconcile_dependents import _commit, _index
 from tests.integration.test_code_reconcile_dependents import env as env
 
@@ -142,16 +143,9 @@ async def test_leaf_before_base_replays_before_receipt_completes(env, monkeypatc
     symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
 
-    # A completed definition walk from a build without the separate caller receipt.
     current = "hierarchy-extractor"
     monkeypatch.setattr(extractor_stamp, "extractor_stamp", lambda: current)
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", current, detail='{"completed":true}'
-    )
-    for stage, stamp in extractor_stamp.stage_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
-    for lang, stamp in extractor_stamp.language_stamps().items():
-        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_lang_{lang}", stamp)
+    await _completed_definition_walk(repo, cfg, current)
     monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
     monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
