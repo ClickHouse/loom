@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
 from server.tasks.store import runs as runs_store
@@ -105,7 +105,7 @@ def test_slices_come_back_in_order_with_at_most_concurrency_at_once(concurrency:
     ch = _Slow()
     rows = asyncio.run(query_all_sliced(ch, "SELECT", {"ids": IDS}, "ids", concurrency=concurrency))
     assert [r["id"] for r in rows] == IDS
-    assert ch.most == min(concurrency, 5)
+    assert ch.most == min(concurrency, len(list(chunks(IDS))))
 
 
 def test_a_failed_slice_raises_its_own_error() -> None:

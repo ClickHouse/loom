@@ -4,7 +4,8 @@ A run row is rewritten whole, and `run_row` fills a column the row lacks with it
 default, so a writer that builds its row without the two columns clears them. Each
 writer below starts from a stored row that holds both and must write them back as
 read, unless it is the writer of that column: `run.begin` of `requirements`,
-`run.complete` of `summary`, and a session brief's fill of a `summary` the run lacks.
+`run.complete` of `summary`, and a session brief's fill of a `summary` the run lacks or
+that briefs wrote.
 """
 
 from __future__ import annotations
@@ -155,7 +156,9 @@ def test_the_curator_rows_start_empty_and_keep_what_they_read(env) -> None:
     assert [_columns(closed), _columns(taken)] == [(SUMMARY, REQUIREMENTS)] * 2
 
 
-def test_a_brief_fills_only_a_run_without_a_summary(env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_brief_fills_a_summary_the_close_did_not_send(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ch, h = env
     assert not asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["a"], []))
     assert ch.inserted("agent_runs") == []
@@ -163,7 +166,16 @@ def test_a_brief_fills_only_a_run_without_a_summary(env, monkeypatch: pytest.Mon
     ch = _store(monkeypatch, _run_row(requirements=REQUIREMENTS, version=7))
     assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["a", "b"], ["c"]))
     written = _written(ch)
-    assert json.loads(written["summary"]) == {"done": "a; b", "dropped": ["c"]}
+    filled = {"done": "a; b", "dropped": ["c"], "from_brief": True}
+    assert json.loads(written["summary"]) == filled
     assert written["requirements"] == REQUIREMENTS
     # One above the row it read: a close at the clock wins over the fill.
     assert written["version"] == 8
+
+    ch = _store(
+        monkeypatch, _run_row(requirements=REQUIREMENTS, summary=written["summary"], version=8)
+    )
+    assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["d"], []))
+    written = _written(ch)
+    assert json.loads(written["summary"]) == {**filled, "done": "a; b; d"}
+    assert (written["requirements"], written["version"]) == (REQUIREMENTS, 9)

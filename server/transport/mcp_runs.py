@@ -37,8 +37,9 @@ _NEVER_STAMPED_PREFIXES = ("run.", "code.")
 # addressed without it ever reads it. They stay labelled on the ledger.
 _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
-# update that names none keeps it.
-_RUN_SCOPED_OPS = frozenset({"conversation.update"})
+# update that names none keeps it; a brief save's names the run whose change summary
+# the save fills, which the session's run is not, so a save that names none fills none.
+_RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # Ops whose handler reads the `run_id` it is given in the call's own namespace and refuses
 # one that namespace does not hold. The session's run is filed in the session's default
 # namespace, so such an op takes it only in a call addressed there (`addressed_home`),
@@ -160,10 +161,10 @@ def stamps_run(op: Any, *, at_home: bool = True) -> bool:
     that is not `read_only` (a read's `run_id` is a filter) among those
     `takes_run` admits — the rule the MCP `readOnlyHint` reads, so an
     audited or `writes` op a viewer may call is stamped like any write — except
-    ops whose `run_id` scopes or binds the row (`_RUN_SCOPED_PREFIXES`,
-    `_RUN_SCOPED_OPS`), and except an op that reads its run (`_RUN_READ_OPS`) in a
-    call that is not `at_home`: addressed to the namespace that holds the session's run
-    (`addressed_home`)."""
+    ops whose `run_id` scopes or binds the row, or names the run a brief fills
+    (`_RUN_SCOPED_PREFIXES`, `_RUN_SCOPED_OPS`), and except an op that reads its run
+    (`_RUN_READ_OPS`) in a call that is not `at_home`: addressed to the namespace that
+    holds the session's run (`addressed_home`)."""
     name = str(getattr(op, "name", ""))
     if not takes_run(op) or name.startswith(_RUN_SCOPED_PREFIXES) or name in _RUN_SCOPED_OPS:
         return False

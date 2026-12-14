@@ -325,9 +325,10 @@ def _source_sessions(live: dict[str, Any] | None, session_id: str) -> tuple[list
 async def _fill_run_summary(
     inp: SessionBriefSaveInput, prev: sb.BriefSections | None, saved: sb.BriefSections
 ) -> None:
-    """Give the run the save names, if any, a summary from what this save added to the
-    brief (its new done items and dead ends) when the run has none. The brief of a branch
-    holds the work of every session on it, so only the save's own additions are the run's."""
+    """Add what this save added to the brief (its new done items and dead ends) to the
+    change summary of the run the save names, if any (`fill_summary_from_brief`). The
+    brief of a branch holds the work of every session on it, so only the save's own
+    additions are the run's."""
     if not named(inp.run_id):
         return
     from server.tasks.app.run import fill_summary_from_brief
@@ -339,7 +340,7 @@ async def _fill_run_summary(
         await fill_summary_from_brief(inp.org, inp.namespace, inp.run_id, done, dropped)
     except Exception as e:  # noqa: BLE001 — the brief is stored; the run's summary never fails it
         log.warning("session.brief_save: the summary of run %s was not filled: %s", inp.run_id, e)
-        degradations.partial("session_brief", "run_summary_failed", e)
+        degradations.partial("session.brief_save", "run_summary_failed", e)
 
 
 async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefSaveOutput:

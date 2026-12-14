@@ -138,16 +138,22 @@ up to 800 characters, `dropped` up to 5 items of up to 200 characters each. A cl
 sends no `summary` keeps the stored one, and a close that sends an empty one clears it.
 
 **A summary from a session brief.** `session.brief_save` takes `run_id`, a field not
-listed over MCP. When that run, in the brief's namespace, has no summary, the save
-fills it from what it added to the brief: the new done items joined with "; " and cut to
-800 characters, and the new dead ends (5 at most, each cut to 200 characters). Only the
+listed over MCP, which the MCP session's own run is never stamped into. The save adds
+what it added to the brief to that run's summary, in the brief's namespace: its new done
+items joined with "; " after those of earlier saves, and its new dead ends after theirs,
+until `done` reaches 800 characters and `dropped` 5 items of 200 characters. Only the
 save's own additions count, because a brief keyed by project and branch also holds the
-work of earlier sessions on that line. The fill writes one version above the row it read,
-so a `run.complete` that lands at the same moment keeps the summary it sent or kept. A
-run that already has a summary, a run the caller's token does not reach and a save that
-adds no done item or dead end are left alone. With conversation recording off the save
-stores nothing and fills nothing. A fill that fails never fails the save: the answer
-lists `session_brief: run_summary_failed` in `degraded`.
+work of earlier sessions on that line. As each save adds its own, a session that
+compacts and saves once a window gets every window's items. A summary `run.complete`
+sent is never changed by a save; a close that sends none keeps the briefs' summary,
+which later saves still add to. The fill writes one version above the row it read, so a
+`run.complete` that lands at the same moment keeps the summary it sent or kept, and of
+two saves that land together only one's additions are kept. A run the caller's token does not
+reach and a save that adds no done item or dead end are left alone. With conversation
+recording off, an automatic save (`precompact`, `session_end`, `stop`) stores nothing
+and fills nothing; a `manual` or `model` save stores the brief and fills the summary. A
+fill that fails never fails the save: the answer lists
+`session.brief_save: run_summary_failed` in `degraded`.
 
 **Requirements.** `run.begin` takes up to 20 `requirements`, each `{"id": "…", "text": "…"}`:
 an `id` of 1 to 40 characters from letters, digits and `._:-`, unique in the run (a
@@ -163,6 +169,14 @@ first, at most 50. A decision record names its run only in its fields, so findin
 run's decisions reads every active decision record of the namespace; a value that does
 not parse reads as none, and a decision read that fails leaves `decisions` empty and
 lists `run_get: decisions_failed` in `degraded`.
+
+**Erasure.** The summary and requirements live on the run's row and leave with it. A
+`user_id` erasure deletes the runs filed under that user id; a run filed under no user,
+as a coding plugin's are, stays with its goal, summary and requirements, and a `session`
+erasure deletes no run row. A summary filled from a brief filed under a user, for a run
+filed under none, therefore outlives the brief: a `user_id` erasure deletes the brief and
+leaves the run. A `namespace` erasure deletes both
+([retention and erasure](memory/retention-and-erasure.md#erasure)).
 
 ## Recalled is not relied on
 
@@ -1208,7 +1222,8 @@ it (see [MCP](../reference/mcp.md)). A call is run-scoped when its op takes a
 [read receipt](../architecture/read-receipts.md), so a session that only reads
 documents has a run too. A write that names no run carries the session's run
 (`working_memory.*` and `conversation.update` apart, where `run_id` scopes or
-binds the row), and a read is labelled with it: its receipts, its request
+binds the row, and `session.brief_save`, where it names the run whose summary the save
+fills), and a read is labelled with it: its receipts, its request
 ledger row and its exposure row are filed under it.
 [Reading the table](../architecture/read-receipts.md#reading-the-table) names
 the calls that are filed otherwise, and those that begin no run.

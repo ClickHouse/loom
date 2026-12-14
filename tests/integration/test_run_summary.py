@@ -1,6 +1,6 @@
 """A run's change summary, requirements and decisions, end to end against a running server.
 
-`run.complete(summary)` and a session brief saved under the run store a summary,
+`run.complete(summary)` and the session briefs saved under the run store a summary,
 `run.begin(requirements)` stores requirements, and `run.get` answers both with the
 decisions recorded under the run's id. Each value is written, read back and compared
 whole.
@@ -61,36 +61,44 @@ async def test_a_requirement_id_given_twice_is_refused(agent: Any) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_brief_saved_under_the_run_fills_a_summary_it_lacks(agent: Any) -> None:
+async def test_briefs_saved_under_the_run_build_its_summary_until_a_close_sends_one(
+    agent: Any,
+) -> None:
     run_id = (await agent.run.begin(goal="Move invoices to the new ledger"))["run_id"]
-    sections = {
-        "goal": "move invoices to the new ledger",
-        "done": [{"what": "migrated the schema"}, {"what": "backfilled 2026-08"}],
-        "dead_ends": [{"tried": "a trigger per table", "why_not": "too slow"}],
-    }
-    out = await agent.call(
-        "session.brief_save",
-        {"brief_key": f"ledger-{run_id}", "run_id": run_id, "sections": sections},
+
+    async def save(sections: dict[str, Any]) -> None:
+        body = {"brief_key": f"ledger-{run_id}", "run_id": run_id, "sections": sections}
+        assert (await agent.call("session.brief_save", body))["changed"]
+
+    await save(
+        {
+            "goal": "move invoices to the new ledger",
+            "done": [{"what": "migrated the schema"}, {"what": "backfilled 2026-08"}],
+            "dead_ends": [{"tried": "a trigger per table", "why_not": "too slow"}],
+        }
     )
-    assert out["changed"]
-    filled = {
+    assert (await _get(agent, run_id))["summary"] == {
         "done": "migrated the schema; backfilled 2026-08",
         "dropped": ["a trigger per table"],
     }
-    assert (await _get(agent, run_id))["summary"] == filled
 
-    # A later save leaves the filled summary, and a close that sends none keeps it.
-    more = {"done": [{"what": "switched reads"}]}
-    await agent.call(
-        "session.brief_save",
-        {"brief_key": f"ledger-{run_id}", "run_id": run_id, "sections": more},
-    )
+    # A later save adds what it added, and a close that sends no summary keeps it.
+    await save({"done": [{"what": "switched reads"}]})
     await agent.run.complete(run_id)
-    assert (await _get(agent, run_id))["summary"] == filled
+    built = {
+        "done": "migrated the schema; backfilled 2026-08; switched reads",
+        "dropped": ["a trigger per table"],
+    }
+    assert (await _get(agent, run_id))["summary"] == built
+    await save({"dead_ends": [{"tried": "a view per month", "why_not": "too many"}]})
+    built["dropped"].append("a view per month")
+    assert (await _get(agent, run_id))["summary"] == built
 
-    # A close that sends a summary replaces it.
-    await agent.run.complete(run_id, summary={"done": "moved invoices", "dropped": []})
-    assert (await _get(agent, run_id))["summary"] == {"done": "moved invoices", "dropped": []}
+    # A close that sends a summary replaces it, and no save changes that one.
+    closed = {"done": "moved invoices", "dropped": []}
+    await agent.run.complete(run_id, summary=closed)
+    await save({"done": [{"what": "dropped the old table"}]})
+    assert (await _get(agent, run_id))["summary"] == closed
 
 
 @pytest.mark.asyncio

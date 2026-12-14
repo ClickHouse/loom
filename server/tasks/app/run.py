@@ -64,7 +64,7 @@ from server.tasks.api.models_run import (
     RunRetractCreditOutput,
     RunRow,
 )
-from server.tasks.app import run_as_served, run_progress
+from server.tasks.app import run_as_served
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
@@ -1265,18 +1265,21 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def fill_summary_from_brief(
     org: str, namespace: str, run_id: str, done: Sequence[str], dropped: Sequence[str]
 ) -> bool:
-    """Give the run `run_id` the summary a session brief saved under it gives (`done`
-    joined, `dropped`, each cut to a summary's bounds) when the run has none; True when
-    it wrote one. Another user's run, and a curator row, are left as a missing one is.
-    The row is written one version above the one read, never at the clock, so a close
-    that landed meanwhile stands with the summary it wrote or kept."""
-    summary = summary_json(brief_summary(done, dropped))
-    if not summary or is_curator_run_id(run_id):
+    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`) to
+    the run's summary when the run has none or briefs wrote the one it has (`brief_summary`);
+    True when it wrote one. A summary `run.complete` sent is kept, and another user's run
+    and a curator row are left as a missing one is. The row is written one version above
+    the one read, never at the clock, so a close that landed meanwhile stands with the
+    summary it wrote or kept."""
+    if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
         return False
     ch = get_client()
     with sequential_reads():
         row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
-    if row is None or row.get("summary") or not _run_in_scope(row):
+    if row is None or not _run_in_scope(row):
+        return False
+    summary = brief_summary(str(row.get("summary") or ""), done, dropped)
+    if not summary:
         return False
     filled = RunLedgerRow(**row)
     filled.update({"summary": summary, "version": int(row["version"]) + 1})
@@ -1462,31 +1465,38 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunGetOutput(found=False)
+    from server.tasks.app import run_progress
+
     run = _row_to_model(existing)
-    await hide_store_writes([run], input.org, input.namespace)
-    # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
-    # so it always reads the whole namespace.
-    written = await runs_store.written_keys(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-    )
-    observations = await runs_store.observation_count(
-        ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
-    )
-    recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
-    # The keys the plugin's hooks saw served under this session join the trace-derived
-    # set (MCP reads are ledgered under the connection's own run and never reach the
-    # trace query above).
-    stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
-    if stashed:
-        recalled = _merge_recalled(recalled, stashed)
-    since, until = _run_window(existing)
-    elapsed = max(0, int((until - since).total_seconds()))
-    turns, unpriced, cost = 0, 0, 0.0
-    if names_session(run.session_id):
-        turns, unpriced, cost = await runs_store.run_cost(
-            ch, input.org, input.namespace, run.session_id, since, until
-        )
-    story = await run_progress.run_story(existing, input)
+    try:
+        async with asyncio.TaskGroup() as tg:
+            # The summary, requirements and decisions wait on none of the reads below.
+            story = tg.create_task(run_progress.run_story(existing, input))
+            await hide_store_writes([run], input.org, input.namespace)
+            # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
+            # so it always reads the whole namespace.
+            written = await runs_store.written_keys(
+                ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+            )
+            observations = await runs_store.observation_count(
+                ch, input.org, input.namespace, input.run_id, scope=WHOLE_NAMESPACE
+            )
+            recalled = await _recalled_keys(ch, input.org, input.namespace, input.run_id)
+            # The keys the plugin's hooks saw served under this session join the trace-derived
+            # set (MCP reads are ledgered under the connection's own run and never reach the
+            # trace query above).
+            stashed = run.metadata.get("recalled_keys") if isinstance(run.metadata, dict) else None
+            if stashed:
+                recalled = _merge_recalled(recalled, stashed)
+            since, until = _run_window(existing)
+            elapsed = max(0, int((until - since).total_seconds()))
+            turns, unpriced, cost = 0, 0, 0.0
+            if names_session(run.session_id):
+                turns, unpriced, cost = await runs_store.run_cost(
+                    ch, input.org, input.namespace, run.session_id, since, until
+                )
+    except ExceptionGroup as eg:
+        raise eg.exceptions[0] from None  # a read's own error, as when the reads ran alone
     return RunGetOutput(
         found=True,
         run=run,
@@ -1504,7 +1514,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
             cost_usd=cost,
             elapsed_seconds=elapsed,
         ),
-        **story,
+        **story.result(),
     )
 
 

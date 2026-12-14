@@ -1,6 +1,5 @@
-"""What `run.get` answers about a run beyond its row and the memory reads that derive
-from it: the change summary and requirements its row stores, and the decisions recorded
-under its id."""
+"""The run's story as `run.get` answers it: the change summary and requirements its row
+stores, and the decisions recorded under its id."""
 
 from __future__ import annotations
 

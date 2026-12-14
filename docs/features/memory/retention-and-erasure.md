@@ -411,6 +411,13 @@ Session search's word statistics (`loom.session_term_freq`) carry no user either
 namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
 counting once `loom lexical-stats-rebuild` rebuilds the namespace.
 
+A run's row (`loom.agent_runs`) leaves with a `user_id` erasure of the user id it is
+filed under. A run filed under no user, as a coding plugin's are, stays with its goal,
+change summary and requirements, and a `session` erasure deletes no run row; a
+`namespace` erasure removes it. A summary filled from a session brief filed under the
+user can therefore stay after the erasure deletes the brief
+([change summary and requirements](../runs.md#change-summary-and-requirements)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires

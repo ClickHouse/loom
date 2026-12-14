@@ -769,6 +769,20 @@ def test_a_run_without_a_session_reads_no_cost(env) -> None:
     assert not [c for c in fake.calls if "agent_turn_usage" in c[1]]
 
 
+def test_a_read_of_run_get_that_fails_raises_its_own_error(env, monkeypatch) -> None:
+    """The decisions are read beside the run's other reads; a read that fails still
+    raises its own error, never a group of them, so the transport maps it as before."""
+    fake, _, h = env
+    fake.one.append(_run_row())
+
+    async def failing(*_: Any, **__: Any) -> int:
+        raise LookupError("written keys")
+
+    monkeypatch.setattr(h.runs_store, "written_keys", failing)
+    with pytest.raises(LookupError, match="written keys"):
+        asyncio.run(h.handle_run_get(RunGetInput(org="o", namespace="n", run_id="r1")))
+
+
 def test_a_begin_refuses_a_requirement_id_given_twice(env) -> None:
     fake, _, h = env
     from server.core.errors import ValidationError as Refused
