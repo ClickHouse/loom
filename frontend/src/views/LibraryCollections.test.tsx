@@ -152,6 +152,38 @@ describe("LibraryCollections", () => {
     expect(screen.queryByRole("menuitem", { name: "Delete collection" })).not.toBeInTheDocument();
   });
 
+  it("offers Take it up for a collection not taken up, and not once it is", async () => {
+    const onTakeUp = vi.fn();
+    const sent = { ...ROWS[0], in_sessions: false };
+    const { rerender } = render(
+      <Picker
+        org="acme"
+        namespace="team"
+        collections={read([sent])}
+        current={sent}
+        onPick={() => undefined}
+        onTakeUp={onTakeUp}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Take it up" }));
+    expect(onTakeUp).toHaveBeenCalledWith(sent);
+    rerender(
+      <Picker
+        org="acme"
+        namespace="team"
+        collections={read([sent])}
+        current={sent}
+        onPick={() => undefined}
+        onTakeUp={onTakeUp}
+        takenUp={new Set([sent.namespace])}
+      />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
+    expect(await screen.findByRole("menuitem", { name: "Budget…" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Take it up" })).not.toBeInTheDocument();
+  });
+
   it("on a phone shows the path as one back button and leaves the collections inside to the select", () => {
     matchOnly(PHONE_QUERY);
     const rows = [

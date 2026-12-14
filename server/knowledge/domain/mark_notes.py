@@ -4,9 +4,9 @@
 of the string catalogue; the functions below pick and fill them: how a write that stored
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
-`mark_note`), a repository's check state (`check_line`) and an anchor warning
-(`warning_text`). A template's `[...]` part is printed only when every value it names is
-set (`_fill`). Pure: no I/O."""
+`mark_note`), a repository's check state (`check_line`), an anchor warning
+(`warning_text`) and how a line names a section (`location`). A template's `[...]` part
+is printed only when every value it names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
 
@@ -197,6 +198,11 @@ TEMPLATES: dict[str, str] = {
         "not tracked: write it with its file (`path#Name`)"
     ),
     "warnings_note": "Stored; {n} anchor{s} {is_are} not tracked: {first}[; +{more} more].",
+    # How a line names a section (`location`): a repository's document by its file, any
+    # other by its address and title. The document level and the preamble drop the
+    # heading part.
+    "hook.location_repository": "{repo_path} › {heading_path}",
+    "hook.location": "[{source_uri}] {title} › {heading_path}",
 }
 
 REFUSALS: dict[str, str] = {
@@ -405,6 +411,28 @@ class CheckView:
     anchored: bool  # the trunk holds a live anchor
     repo_id: str
     readable: bool
+
+
+# ---- Where a section is ----
+
+_HEADING_PART = " › {heading_path}"
+
+
+def location(owner: TextOwner, *, source_uri: str, title: str, section_path: Sequence[str]) -> str:
+    """How a line names a section: `docs/specs/auth.md › Token validation` for a
+    repository's document, else `[source_uri] Title › Heading`; the heading part is left
+    out for the document level and the preamble (an empty `section_path`). Filled without
+    `_fill`, whose `[...]` would take the address's brackets for an optional part."""
+    if owner.kind == "repository":
+        key, fields = "hook.location_repository", {"repo_path": owner.repo_path or source_uri}
+    else:
+        key, fields = "hook.location", {"source_uri": source_uri, "title": title}
+    template = TEMPLATES[key]
+    if not section_path:
+        template = template.replace(_HEADING_PART, "")
+    if key == "hook.location" and not title:
+        template = template.replace(" {title}", "")
+    return template.format_map({**fields, "heading_path": ALT_SEPARATOR.join(section_path)})
 
 
 # ---- Where the text is fixed ----

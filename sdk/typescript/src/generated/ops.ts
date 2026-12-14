@@ -2830,6 +2830,8 @@ export interface CollectionEntry {
   title?: string;
   /** Live documents directly in this collection, excluding children; null unless requested. */
   document_count?: number | null;
+  /** Whether you took the collection up, so the coding plugins' file hook offers its documents; null when the state could not be read, or where the knowledge fan-out */
+  in_sessions?: boolean | null;
 }
 
 export interface CollectionListOutput {
@@ -5634,6 +5636,141 @@ export interface KnowledgeCorrectionsOpenOutput {
   resumed: boolean;
 }
 
+export interface KnowledgeCoveringInput {
+  org: string;
+  namespace: string;
+  path?: string;
+  symbol?: string;
+  repo: string;
+  namespaces?: string[];
+  limit?: number;
+}
+
+export interface CoveringRow {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  text_owner: TextOwner;
+  location: string;
+  section: string;
+  section_path?: string[];
+  section_ordinal?: number;
+  section_sha256: string;
+  anchor: CoveringAnchor;
+  rank_class: "symbol" | "file" | "glob";
+  mark?: MarkOut | null;
+  use_guidance: UseGuidance;
+  in_hook: boolean;
+  not_in_hook?: "" | "not_taken_up" | "host_loaded" | "glob_without_prefix";
+}
+
+export interface TextOwner {
+  kind: "loom" | "repository" | "source" | "file";
+  repo?: string;
+  repo_name?: string;
+  repo_path?: string;
+  link?: string;
+  source_name?: string;
+  source_link?: string;
+}
+
+export interface CoveringAnchor {
+  declared: string;
+  channel: "frontmatter" | "inline" | "automatic";
+  kind: "symbol" | "file" | "glob";
+  path?: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+  tracks: boolean;
+}
+
+export interface MarkOut {
+  mark_id: string;
+  cause: "code" | "source";
+  section: string;
+  section_path?: string[];
+  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
+  demotes: boolean;
+  sorts_last: boolean;
+  repos?: string[];
+  change_readable: boolean;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_commit_author?: string;
+  since: string; // date-time
+  changed_at: string; // date-time
+  section_sha256?: string;
+  parts?: PartOut[];
+  note?: string;
+  trust?: "possibly_stale" | "code_changed_body" | "code_moved" | "back";
+  cannot_check_note?: string;
+  line?: number;
+}
+
+export interface PartOut {
+  key: string;
+  kind: "symbol" | "file" | "glob" | "derived_from";
+  channel?: "frontmatter" | "inline" | "automatic" | "";
+  declared?: string;
+  declared_in?: string;
+  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
+  repo?: string;
+  change_readable?: boolean;
+  change_kind?: "" | "signature" | "body";
+  anchored_commit?: string;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_author?: string;
+  place?: PlaceOut | null;
+  was?: PlaceOut | null;
+  opened_at: string; // date-time
+  returned_at?: string | null;
+  closed?: CloseOut | null;
+}
+
+export interface PlaceOut {
+  path: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+}
+
+export interface CloseOut {
+  at: string; // date-time
+  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed";
+  by: string;
+  by_kind: "person" | "agent" | "worker";
+  by_channel?: string;
+  note?: string;
+  revision?: number;
+  commit?: string;
+  commit_author?: string;
+}
+
+export interface CheckStateOut {
+  repo: string;
+  state: "checked" | "behind" | "failing" | "backfilling" | "not_checked";
+  reason?: "" | "no_mirror" | "worker_off" | "not_indexed" | "unknown";
+  reason_text?: string;
+  name?: string;
+  code_namespace?: string;
+  checked_commit?: string;
+  indexed_head?: string;
+  lag_s?: number;
+  error?: string;
+  documents_off?: boolean;
+  note?: string;
+}
+
+export interface KnowledgeCoveringOutput {
+  repo: string;
+  code_namespace: string;
+  rows: CoveringRow[];
+  total: number;
+  checked: CheckStateOut;
+}
+
 export interface KnowledgeDatasetApproveInput {
   org: string;
   namespace: string;
@@ -5830,79 +5967,6 @@ export interface KnowledgeGetInput {
   known_as_of?: string | null;
   revision?: number | null;
   lines?: LineRange | null;
-}
-
-export interface TextOwner {
-  kind: "loom" | "repository" | "source" | "file";
-  repo?: string;
-  repo_name?: string;
-  repo_path?: string;
-  link?: string;
-  source_name?: string;
-  source_link?: string;
-}
-
-export interface MarkOut {
-  mark_id: string;
-  cause: "code" | "source";
-  section: string;
-  section_path?: string[];
-  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
-  demotes: boolean;
-  sorts_last: boolean;
-  repos?: string[];
-  change_readable: boolean;
-  first_commit?: string;
-  latest_commit?: string;
-  latest_commit_author?: string;
-  since: string; // date-time
-  changed_at: string; // date-time
-  section_sha256?: string;
-  parts?: PartOut[];
-  note?: string;
-  trust?: "possibly_stale" | "code_changed_body" | "code_moved" | "back";
-  cannot_check_note?: string;
-  line?: number;
-}
-
-export interface PartOut {
-  key: string;
-  kind: "symbol" | "file" | "glob" | "derived_from";
-  channel?: "frontmatter" | "inline" | "automatic" | "";
-  declared?: string;
-  declared_in?: string;
-  state: "moved" | "changed" | "unresolved" | "missing" | "returned" | "revised" | "deleted" | "gone";
-  repo?: string;
-  change_readable?: boolean;
-  change_kind?: "" | "signature" | "body";
-  anchored_commit?: string;
-  first_commit?: string;
-  latest_commit?: string;
-  latest_author?: string;
-  place?: PlaceOut | null;
-  was?: PlaceOut | null;
-  opened_at: string; // date-time
-  returned_at?: string | null;
-  closed?: CloseOut | null;
-}
-
-export interface PlaceOut {
-  path: string;
-  name?: string;
-  start_line?: number;
-  end_line?: number;
-}
-
-export interface CloseOut {
-  at: string; // date-time
-  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed";
-  by: string;
-  by_kind: "person" | "agent" | "worker";
-  by_channel?: string;
-  note?: string;
-  revision?: number;
-  commit?: string;
-  commit_author?: string;
 }
 
 export interface DocumentPassage {
@@ -16925,6 +16989,7 @@ export type OpName =
   | "knowledge.corrections.get"
   | "knowledge.corrections.list"
   | "knowledge.corrections.open"
+  | "knowledge.covering"
   | "knowledge.dataset_approve"
   | "knowledge.dataset_get"
   | "knowledge.dedup_list"
@@ -17430,6 +17495,7 @@ export interface OpMap {
   "knowledge.corrections.get": { input: KnowledgeCorrectionsGetInput; output: KnowledgeCorrectionsGetOutput };
   "knowledge.corrections.list": { input: KnowledgeCorrectionsListInput; output: KnowledgeCorrectionsListOutput };
   "knowledge.corrections.open": { input: KnowledgeCorrectionsOpenInput; output: KnowledgeCorrectionsOpenOutput };
+  "knowledge.covering": { input: KnowledgeCoveringInput; output: KnowledgeCoveringOutput };
   "knowledge.dataset_approve": { input: KnowledgeDatasetApproveInput; output: KnowledgeDatasetApproveOutput };
   "knowledge.dataset_get": { input: KnowledgeDatasetGetInput; output: KnowledgeDatasetGetOutput };
   "knowledge.dedup_list": { input: KnowledgeDedupListInput; output: KnowledgeDedupListOutput };
@@ -17935,6 +18001,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.corrections.get", group: "knowledge", method: "correctionsGet", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "knowledge.corrections.list", group: "knowledge", method: "correctionsList", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "knowledge.corrections.open", group: "knowledge", method: "correctionsOpen", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "knowledge.covering", group: "knowledge", method: "covering", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "knowledge.dataset_approve", group: "knowledge", method: "datasetApprove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.dataset_get", group: "knowledge", method: "datasetGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.dedup_list", group: "knowledge", method: "dedupList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },

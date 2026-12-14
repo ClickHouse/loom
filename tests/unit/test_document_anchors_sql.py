@@ -43,25 +43,6 @@ pytestmark = [
 AT = datetime(2026, 1, 5, 12, 0, 0, 123000)  # naive UTC, as the write path takes it
 HEAD = "c" * 40
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
-# The read that finds the anchors covering a path: point ranges at the path and at each
-# bucket a covering glob is stored at, then RE2 for the `#regex:` rows. Inside the lambda
-# each file is a column, the haystack shape `match` takes with a column pattern.
-COVERING = """
-SELECT namespace, source_uri, section_key, section_path, anchor_key, channel, kind, declared,
-       path, qualified_name, start_line, end_line, state, glob_class, glob_rank, tracks,
-       cited_names
-FROM loom.document_anchors FINAL
-WHERE org = {org:String}
-  AND code_namespace = {cns:String}
-  AND (path IN {paths:Array(String)}
-       OR (path, qualified_name) IN {points:Array(Tuple(String, String))})
-  AND namespace IN {scope:Array(String)}
-  AND tombstoned_at IS NULL
-  AND resolvable = 1
-  AND (glob_class != 'regex' OR arrayExists(f -> match(f, glob_re2), {files:Array(String)}))
-ORDER BY kind, glob_rank DESC
-LIMIT {limit:UInt32}
-"""
 TEXT = (
     "---\npaths: [src/billing.py]\nowner: ada\nreplaces: doc://old.md\nloom-check: true\n---\n"
     "# Guide\n\n## Billing\n\n<!-- loom:covers #charge -->\n\nCall `charge`.\n"
@@ -361,8 +342,9 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
 async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
     ch: KeptCH,
 ) -> None:
-    """A path finds every stored glob that matches it, and no other: the subtree, ext,
-    basename and all classes by their bucket alone, a regex one by RE2 as well."""
+    """`covering_candidates` finds from a path every stored glob that matches it, and no
+    other: the subtree, ext, basename and all classes by their bucket alone, a regex one
+    by RE2 as well."""
     globs = [
         "src/**",
         "**/*.ts",
@@ -384,17 +366,15 @@ async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
         "tools/Makefile",
         "docs/guide.md",
     ):
-        found = await ch.query_all(
-            COVERING,
-            {
-                "org": "acme",
-                "cns": BILLING.code_namespace,
-                "paths": [path],
-                "points": buckets(path),
-                "scope": ["docs"],
-                "files": [path],
-                "limit": 2_000,
-            },
+        found = await document_anchors.covering_candidates(
+            "acme",
+            BILLING.code_namespace,
+            paths=[path],
+            points=buckets(path),
+            files=[path],
+            scope=["docs"],
+            limit=2_000,
+            ch=ch,  # type: ignore[arg-type]
         )
         assert {r["declared"] for r in found} == {
             g for g in globs if matches(compile_glob(g), path)

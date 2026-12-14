@@ -5039,7 +5039,18 @@ full stop covers it.
      and `loom_search` may name `out_marked_sections`, which N-1's never do. A rollback
      leaves nothing behind.
 
-258. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
+258. **Coverage lookups and collection take-up** (no migration): nothing is gated and
+     nothing stored changes. N serves `knowledge.covering`; N-1 answers 404 for it, and
+     no agent depends on it. N's `namespace.list_mine` and `collection.list` answer
+     `in_sessions` for a collection the knowledge fan-out spans; N-1 answers null or no
+     field, which the dashboard reads as stating nothing. N counts a visit
+     (`namespace.mark_seen`, which both builds write the same way) as taking up a
+     namespace the caller holds no live grant on; N-1 does not, and reads no visit for
+     it. Memory reads are unchanged on both. N's `instruction_lines.loaded_path` also
+     takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
+     not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
+
+259. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
      setting `memory_extract_declared_source_class`, default off; no migration): N stores
      every fact the request extracts with the declared downgrade, and its queued payload
      carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1

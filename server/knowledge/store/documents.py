@@ -458,8 +458,9 @@ class PageDocument(TypedDict):
     """What a page of search hits reads of one live document: its address and title,
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
     none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
-    its `metadata`, and its version and content hash (which decide whether its parse
-    record is current)."""
+    its `metadata`, its version and content hash (which decide whether its parse record
+    is current), and its tags, format and source class (where its text is changed and
+    how far to trust it, for a read that has no hit to carry them)."""
 
     namespace: str
     source_uri: str
@@ -470,28 +471,34 @@ class PageDocument(TypedDict):
     metadata: str
     version: int
     content_sha256: str
+    tags: list[str]
+    format: str
+    source_class: str
 
 
 async def page_documents(
     org: str, addresses: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[PageDocument]:
-    """The live documents at these `(namespace, source_uri)` addresses, in one keyed
-    read for a page of search hits: each address is one point of the sort key, and no
-    document text is read. No address, no read."""
+    """The live documents at these `(namespace, source_uri)` addresses, in keyed reads
+    of a form field's worth of addresses each (one for a page of search hits): each
+    address is one point of the sort key, and no document text is read. No address, no
+    read."""
     wanted = sorted(set(addresses))
     if not wanted:
         return []
     # No LIMIT: the addresses bound the answer at one live row each, and with a LIMIT
     # ClickHouse reads the wide columns in a second pass over the same granules.
-    rows = await (ch or _default_client()).query_all(
+    rows = await query_all_sliced(
+        ch or _default_client(),
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata, version, content_sha256 "
+        "actor, metadata, version, content_sha256, tags, format, source_class "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
         "AND superseded_at IS NULL",
-        params={"org": org, "addresses": wanted},
+        {"org": org, "addresses": wanted},
+        "addresses",
     )
     return [
         PageDocument(
@@ -504,6 +511,9 @@ async def page_documents(
             metadata=str(r.get("metadata") or ""),
             version=int(r.get("version") or 0),
             content_sha256=hash_text(r.get("content_sha256")),
+            tags=[str(t) for t in r.get("tags") or ()],
+            format=str(r.get("format") or ""),
+            source_class=str(r.get("source_class") or ""),
         )
         for r in rows
     ]

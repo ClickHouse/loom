@@ -25753,6 +25753,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "reports": {
+     "prog": "loom reports",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
@@ -26009,6 +26033,7 @@
     "proposals": "loom proposals",
     "history": "loom history",
     "corrections": "loom corrections",
+    "reports": "loom reports",
     "worklist": "loom worklist",
     "memory": "loom memory",
     "namespace": "loom namespace",
@@ -26447,6 +26472,11 @@
      "dest": "corrections",
      "help": "List a namespace's corrections, read one, cancel an open one, and accept or reject a change plan (`loom corrections --help`).",
      "metavar": "corrections"
+    },
+    {
+     "dest": "reports",
+     "help": "List a namespace's reports on memories and documents, read, file and settle one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
+     "metavar": "reports"
     },
     {
      "dest": "worklist",

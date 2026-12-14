@@ -178,6 +178,7 @@ module ClickHouse
         "knowledge.corrections.get" => OpSpec.new("knowledge.corrections.get", "knowledge", "corrections_get", true, false, "writer", "experimental", %w[org namespace correction_id].freeze, %w[org namespace correction_id].freeze),
         "knowledge.corrections.list" => OpSpec.new("knowledge.corrections.list", "knowledge", "corrections_list", true, false, "writer", "experimental", %w[org namespace states plan_states interrupted report_id limit cursor].freeze, %w[org namespace].freeze),
         "knowledge.corrections.open" => OpSpec.new("knowledge.corrections.open", "knowledge", "corrections_open", true, false, "writer", "experimental", %w[org namespace agent user_id session_id inputs limits run_id].freeze, %w[org namespace inputs].freeze),
+        "knowledge.covering" => OpSpec.new("knowledge.covering", "knowledge", "covering", true, true, "viewer", "experimental", %w[org namespace path symbol repo namespaces limit].freeze, %w[org namespace repo].freeze),
         "knowledge.dataset_approve" => OpSpec.new("knowledge.dataset_approve", "knowledge", "dataset_approve", false, false, "writer", "experimental", %w[org namespace source_uri dataset_id snapshot_id columns].freeze, %w[org namespace source_uri dataset_id snapshot_id].freeze),
         "knowledge.dataset_get" => OpSpec.new("knowledge.dataset_get", "knowledge", "dataset_get", true, true, "viewer", "experimental", %w[org namespace source_uri dataset_id sample_rows].freeze, %w[org namespace source_uri].freeze),
         "knowledge.dedup_list" => OpSpec.new("knowledge.dedup_list", "knowledge", "dedup_list", true, false, "admin", "experimental", %w[org namespace limit include_chunk_clusters].freeze, %w[org namespace].freeze),
@@ -1683,6 +1684,13 @@ module ClickHouse
         # Required: org, namespace, inputs.
         def corrections_open(body = nil, request_options: nil, **fields)
           call_op("knowledge.corrections.open", body, fields, request_options)
+        end
+
+        # `knowledge.covering` (viewer, read-only, experimental).
+        # The sections that describe one file or one symbol of a repository.
+        # Required: org, namespace, repo.
+        def covering(body = nil, request_options: nil, **fields)
+          call_op("knowledge.covering", body, fields, request_options)
         end
 
         # `knowledge.dataset_approve` (writer, writes, experimental).

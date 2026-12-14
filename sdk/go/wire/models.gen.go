@@ -721,6 +721,22 @@ type ChangedFile struct {
 	Definitions *[]string `json:"definitions,omitempty"`
 }
 
+// CheckStateOut is a model used by Loom operations.
+type CheckStateOut struct {
+	Repo          string  `json:"repo"`
+	State         string  `json:"state"`
+	Reason        *string `json:"reason,omitempty"`
+	ReasonText    *string `json:"reason_text,omitempty"`
+	Name          *string `json:"name,omitempty"`
+	CodeNamespace *string `json:"code_namespace,omitempty"`
+	CheckedCommit *string `json:"checked_commit,omitempty"`
+	IndexedHead   *string `json:"indexed_head,omitempty"`
+	LagS          *int64  `json:"lag_s,omitempty"`
+	Error         *string `json:"error,omitempty"`
+	DocumentsOff  *bool   `json:"documents_off,omitempty"`
+	Note          *string `json:"note,omitempty"`
+}
+
 // ChecksHeld is a model used by Loom operations.
 type ChecksHeld struct {
 	MemoryKey     string          `json:"memory_key"`
@@ -3405,6 +3421,7 @@ type CollectionEntry struct {
 	Description   *string         `json:"description,omitempty"`
 	Title         *string         `json:"title,omitempty"`
 	DocumentCount Optional[int64] `json:"document_count,omitempty"`
+	InSessions    Optional[bool]  `json:"in_sessions,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -4833,6 +4850,37 @@ type Coverage struct {
 	RetentionDays   *int64               `json:"retention_days"`
 	ValidBasis      Optional[ValidBasis] `json:"valid_basis,omitempty"`
 	Summary         string               `json:"summary"`
+}
+
+// CoveringAnchor is a model used by Loom operations.
+type CoveringAnchor struct {
+	Declared  string  `json:"declared"`
+	Channel   string  `json:"channel"`
+	Kind      string  `json:"kind"`
+	Path      *string `json:"path,omitempty"`
+	Name      *string `json:"name,omitempty"`
+	StartLine *int64  `json:"start_line,omitempty"`
+	EndLine   *int64  `json:"end_line,omitempty"`
+	Tracks    bool    `json:"tracks"`
+}
+
+// CoveringRow is a model used by Loom operations.
+type CoveringRow struct {
+	Namespace      string            `json:"namespace"`
+	SourceURI      string            `json:"source_uri"`
+	Title          string            `json:"title"`
+	TextOwner      TextOwner         `json:"text_owner"`
+	Location       string            `json:"location"`
+	Section        string            `json:"section"`
+	SectionPath    *[]string         `json:"section_path,omitempty"`
+	SectionOrdinal *int64            `json:"section_ordinal,omitempty"`
+	SectionSHA256  string            `json:"section_sha256"`
+	Anchor         CoveringAnchor    `json:"anchor"`
+	RankClass      string            `json:"rank_class"`
+	Mark           Optional[MarkOut] `json:"mark,omitempty"`
+	UseGuidance    UseGuidance       `json:"use_guidance"`
+	InHook         bool              `json:"in_hook"`
+	NotInHook      *string           `json:"not_in_hook,omitempty"`
 }
 
 // CrossRepoBlock is a model used by Loom operations.
@@ -7325,6 +7373,30 @@ type KnowledgeCorrectionsOpenOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Correction  Correction         `json:"correction"`
 	Resumed     bool               `json:"resumed"`
+}
+
+// KnowledgeCoveringInput is the request to knowledge.covering.
+type KnowledgeCoveringInput struct {
+	Org        string    `json:"org"`
+	Namespace  string    `json:"namespace"`
+	Path       *string   `json:"path,omitempty"`
+	Symbol     *string   `json:"symbol,omitempty"`
+	Repo       string    `json:"repo"`
+	Namespaces *[]string `json:"namespaces,omitempty"`
+	Limit      *int64    `json:"limit,omitempty"`
+}
+
+// KnowledgeCoveringOutput is the response from knowledge.covering.
+type KnowledgeCoveringOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Repo          string             `json:"repo"`
+	CodeNamespace string             `json:"code_namespace"`
+	Rows          []CoveringRow      `json:"rows"`
+	Total         int64              `json:"total"`
+	Checked       CheckStateOut      `json:"checked"`
 }
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.

@@ -221,3 +221,34 @@ class MarkOut(BaseModel):
     # knowledge.get only: the first line of the section's heading in the text this answer
     # serves; 0 for the document level and on other reads.
     line: int = 0
+
+
+class CheckStateOut(BaseModel):
+    """One repository's check: whether Loom has checked its documents' anchors against
+    its indexed code."""
+
+    # The repository's id (10 hex); the reference as sent when it is unknown.
+    repo: str
+    # `checked` (marks follow the code up to `checked_commit`), `behind` (the check trails
+    # the indexed code by more than 30 minutes), `failing` (the last checks failed),
+    # `backfilling` (existing documents are still being anchored) or `not_checked`.
+    state: Literal["checked", "behind", "failing", "backfilling", "not_checked"]
+    # Why not checked: no_mirror, worker_off, not_indexed (configured, not indexed yet) or
+    # unknown (unknown to this server, or you cannot read it); '' otherwise.
+    reason: Literal["", "no_mirror", "worker_off", "not_indexed", "unknown"] = ""
+    # The state's reason in words, for a client to print as is; '' when checked.
+    reason_text: str = ""
+    # The repository's owner/name and trunk code namespace, the commit checked up to, the
+    # indexed head, how far behind in seconds, and the last error; '' or 0 for a caller who
+    # cannot read the repository.
+    name: str = ""
+    code_namespace: str = ""
+    checked_commit: str = ""
+    indexed_head: str = ""
+    lag_s: int = 0
+    error: str = ""
+    # The repository's own Markdown files are not documents (turn them on with loom docs
+    # enable).
+    documents_off: bool = False
+    # The state in one line.
+    note: str = ""

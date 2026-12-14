@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from typing import Any
@@ -330,6 +330,22 @@ async def candidates(
     rows = await CodeRepo().parser_definitions(
         org, namespace, names=names, qualified_names=qualified_names
     )
+    return _definitions(rows)
+
+
+async def symbol_definitions(
+    org: str, namespace: str, mention: str, *, file: str, limit: int
+) -> tuple[list[Definition], bool]:
+    """The definitions `mention` names (`anchor.names_symbol`), of `file` unless it is ''
+    (`anchor.path_matches`), in (path, qualified_name) order from a read of at most
+    `limit` rows, and whether the read held more: a definition that names it was not
+    read."""
+    rows, cut = await CodeRepo().symbol_definitions(org, namespace, mention, file=file, limit=limit)
+    return _definitions(rows), cut
+
+
+def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
+    """One definition per (path, qualified_name) of `rows`, in their order."""
     unique = {(str(r["path"]), str(r["qualified_name"])): r for r in rows}
     return [
         Definition(

@@ -7491,6 +7491,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections.
     "knowledge.get": 30,
+    # One read of the anchors on a path's point ranges, then four keyed reads of the page.
+    "knowledge.covering": 150,
     # A page: key and text reads of up to 512 MiB, none started after 2 s, and a line scan
     # of at most 64 MiB of matching text.
     "knowledge.grep": 3000,

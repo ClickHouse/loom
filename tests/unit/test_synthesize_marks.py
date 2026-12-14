@@ -29,6 +29,9 @@ def _row(uri: str, namespace: str = NS) -> PageDocument:
         metadata="{}",
         version=1,
         content_sha256="sha",
+        tags=[],
+        format="",
+        source_class="asserted",
     )
 
 
