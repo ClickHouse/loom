@@ -1,4 +1,13 @@
-# Agent instructions
+---
+title: Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+description: Paste this block into AGENTS.md or CLAUDE.md so a coding agent uses ClickHouse Loom for memory linked to code, the code index, documents, decisions and run history.
+seo:
+  title: Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+---
+
+# Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+
+Paste the block below into `AGENTS.md` or `CLAUDE.md`. It tells a coding agent when to use ClickHouse Loom for memory linked to code, the code index, documents, decisions and run history.
 
 A short block in an agent's instruction file tells it when to load Loom's context, save
 a fact and use the code index instead of grepping or reading files. This page gives that

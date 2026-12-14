@@ -15,9 +15,10 @@ module ClickHouse
 
     # The ops of one group, as methods: client.memory is a MemoryOps. Each generated
     # method takes the op's fields as keywords, an optional body Hash under them, and
-    # request_options: { idempotency_key:, retry_policy: }.
+    # request_options: { idempotency_key:, retry_policy:, automatic_capture: }, each as
+    # Client#call takes it.
     class OpGroup
-      REQUEST_OPTIONS = %i[idempotency_key retry_policy].freeze
+      REQUEST_OPTIONS = %i[idempotency_key retry_policy automatic_capture].freeze
 
       def initialize(client)
         @client = client

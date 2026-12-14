@@ -193,7 +193,7 @@ module ClickHouse
         "knowledge.ingest_cancel" => OpSpec.new("knowledge.ingest_cancel", "knowledge", "ingest_cancel", true, false, "writer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.ingest_status" => OpSpec.new("knowledge.ingest_status", "knowledge", "ingest_status", true, true, "viewer", "experimental", %w[org namespace ingestion_id].freeze, %w[org namespace ingestion_id].freeze),
         "knowledge.inspect" => OpSpec.new("knowledge.inspect", "knowledge", "inspect_", true, true, "viewer", "experimental", %w[org namespace sample_limit source_uri].freeze, %w[org namespace].freeze),
-        "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals order limit cursor delimiter fields].freeze, %w[org namespace].freeze),
+        "knowledge.list" => OpSpec.new("knowledge.list", "knowledge", "list", true, true, "viewer", "stable", %w[org namespace namespaces tags tags_every tags_none since until uri_prefix include_superseded property_equals order limit cursor delimiter fields stale repo mine].freeze, %w[org namespace].freeze),
         "knowledge.move" => OpSpec.new("knowledge.move", "knowledge", "move", true, false, "writer", "experimental", %w[org namespace to_namespace source_uris].freeze, %w[org namespace to_namespace source_uris].freeze),
         "knowledge.outline" => OpSpec.new("knowledge.outline", "knowledge", "outline", true, true, "viewer", "experimental", %w[org namespace source_uri section_path include_children].freeze, %w[org namespace source_uri].freeze),
         "knowledge.query" => OpSpec.new("knowledge.query", "knowledge", "query", true, true, "viewer", "experimental", %w[org namespace datasets where joins group_by aggregates select order_by limit].freeze, %w[org namespace datasets].freeze),
@@ -538,6 +538,47 @@ module ClickHouse
         "search.query" => [%w[known_as_of as_of].freeze, "coverage"].freeze,
         "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
       }.freeze
+
+      # The session-content ops: a client with a session protection store refuses to send
+      # one on its own once the store reads anything but clean.
+      SESSION_CONTENT_OPS = [
+        "code.diagram",
+        "code.edit_context",
+        "code.enclosing",
+        "code.hook_events",
+        "code.impact",
+        "code.outcome",
+        "code.outline",
+        "code.read",
+        "code.search",
+        "code.symbol",
+        "code.test_gate",
+        "context.pack",
+        "conversation.append",
+        "conversation.create",
+        "conversation.import",
+        "conversation.save_message",
+        "conversation.update",
+        "cost.record_turns",
+        "knowledge.search",
+        "memory.append_batch",
+        "memory.bulk_set",
+        "memory.for_file",
+        "memory.instructions_plan",
+        "memory.search",
+        "memory.set",
+        "memory.set_from_messages",
+        "namespace.validate",
+        "observe.crystallize",
+        "observe.record",
+        "run.begin",
+        "run.complete",
+        "session.brief_save",
+        "tracker.duplicate_check",
+        "ui.vitals",
+        "working_memory.append",
+        "working_memory.set",
+      ].freeze
 
       # The `admin.*` operations.
       class AdminOps < OpGroup

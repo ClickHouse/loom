@@ -70,7 +70,7 @@ class Scenario:
     write: Callable[[Store, Place, Sequence[int]], Awaitable[dict[str, Any]]]
     checks: Mapping[str, Callable[[Store, Place, dict[str, Any]], Awaitable[World]]]
     orders: tuple[tuple[int, ...], ...] = ((),)
-    # The `loom history` commands its checks run.
+    # The `loom history` commands it runs.
     commands: frozenset[str] = field(default_factory=frozenset)
 
 
@@ -458,10 +458,8 @@ class Store:
                 key, user_id=place.user_id, as_of=world, known_as_of=known_as_of
             )
 
-    async def cli(self, command: str, *argv: str, namespace: str, as_json: bool = True) -> Any:
-        """One `loom history <command>` as a subprocess with an empty home: the parsed
-        answer, or with `as_json=False` the printed text."""
-        tail = ["--namespace", namespace, "--org", self.org, *(["--json"] if as_json else [])]
+    async def _history(self, command: str, *argv: str) -> subprocess.CompletedProcess[str]:
+        """One `loom history <command>` as a subprocess with an empty home."""
 
         def run() -> subprocess.CompletedProcess[str]:
             with tempfile.TemporaryDirectory() as home:
@@ -473,7 +471,7 @@ class Store:
                     "LOOM_API_KEY": self.token,
                 }
                 return subprocess.run(
-                    [sys.executable, "-m", "loom", "history", command, *argv, *tail],
+                    [sys.executable, "-m", "loom", "history", command, *argv],
                     env=env,
                     capture_output=True,
                     text=True,
@@ -481,9 +479,24 @@ class Store:
                     check=False,
                 )
 
-        done = await asyncio.to_thread(run)
+        return await asyncio.to_thread(run)
+
+    async def cli(self, command: str, *argv: str, namespace: str, as_json: bool = True) -> Any:
+        """One `loom history <command>` that exits 0: the parsed answer, or with
+        `as_json=False` the printed text."""
+        tail = ["--namespace", namespace, "--org", self.org, *(["--json"] if as_json else [])]
+        done = await self._history(command, *argv, *tail)
         assert done.returncode == 0, f"loom history {command}: {done.stdout[-400:]} {done.stderr}"
         return json.loads(done.stdout) if as_json else done.stdout
+
+    async def cli_refused(self, command: str, *argv: str, namespace: str) -> str:
+        """One `loom history <command>` that exits 1 with nothing on standard output:
+        what it printed on standard error."""
+        done = await self._history(command, *argv, "--namespace", namespace, "--org", self.org)
+        assert (done.returncode, done.stdout) == (1, ""), (
+            f"loom history {command}: {done.returncode} {done.stdout[-400:]} {done.stderr}"
+        )
+        return done.stderr
 
     async def mcp(self, tool: str, arguments: Mapping[str, Any], *, token: str = "") -> Any:
         """One tool call in an MCP session of its own: the result, with the text the

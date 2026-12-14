@@ -418,8 +418,9 @@ export function ReviewQueue() {
           if (t !== "stewardship") for (const key of STEWARDSHIP_ITEM_KEYS) setViewParam(key, null);
           // A review candidate belongs to the Learnings tab, which opens its review.
           if (t !== "learnings") setViewParam("candidate", null);
-          // A correction belongs to the Corrections tab, which opens it.
-          if (t !== "corrections") setViewParam("correction", null);
+          // A correction, and the report the corrections are filtered to, belong to the
+          // Corrections tab.
+          if (t !== "corrections") for (const key of ["correction", "for_report"]) setViewParam(key, null);
           // The name the differing definitions are filtered to belongs to Definitions.
           if (t !== "definitions") setViewParam("term", null);
           // The states the checks are filtered to belong to Schema checks.

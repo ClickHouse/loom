@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import math
 import re
@@ -38,14 +39,51 @@ class FenceUnavailableError(BackendUnavailableError):
         self.fence = fence
 
 
+class _ScopeBusy(FenceUnavailableError):
+    """A write met a deletion's live gate or a scope with every stripe held: `_admit`
+    retries it with growing pauses. A held key (a writer mutex, a key fence) is a plain
+    FenceUnavailableError, retried every 0.1 s."""
+
+
+@dataclass(eq=False)
+class _RefusalBlock:
+    """The block of a refusal admission (`fenced_many` with `slots` or `gates`): open from
+    the admission until its body has ended. A task the block creates shares it."""
+
+    open: bool = True
+
+
+# The refusal block the running code is inside, if any (`fenced_many`).
+_refusal_block: ContextVar[_RefusalBlock | None] = ContextVar(
+    "lease_writes_refusal_block", default=None
+)
+
+
+def leave_refusal_block(ctx: contextvars.Context) -> contextvars.Context:
+    """`ctx` for a deferred task, which starts outside any refusal block: the block that
+    started it never waits for it, so the task may take refusal fences of its own."""
+    ctx.run(_refusal_block.set, None)
+    return ctx
+
+
 _DIGEST_NAME = re.compile(r"[^/]+/([0-9a-f]{64})/(\d+)")
 _GATE_NAME = re.compile(r"memory_gate/([0-9a-f]{64})")
 
+# What a zero-wait admission answers when a key it needs is held, its take raced another
+# holder, or a scope has every stripe held: to its caller, one more write in flight.
+_SETTLING = "a previous leased write is still settling"
+# What a zero-wait write answers when a deletion holds the gate of one of its scopes.
+_GATED = "a deletion in this scope holds its writes"
 # What a deletion answers when a fence another write left to expire frees later than its
 # wait allows. Nothing the deletion sent is in doubt, so it never says "outcome".
 _LEFT_TO_EXPIRE = (
     "another write in this scope may still land; the deletion waits for its hold to expire"
 )
+
+# A write refused for a deletion's gate or a full scope waits with growing, jittered
+# pauses, from the first up to the most.
+_PAUSE_FIRST_S = 0.05  # not a setting: pacing of a wait bounded by `wait_s`
+_PAUSE_MAX_S = 1.0  # not a setting: pacing of a wait bounded by `wait_s`
 
 # A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited for.
 # not a setting: this much later, a timeout ends only a lease statement that hangs past that wait
@@ -159,9 +197,7 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
                     together = await leases.take_free(wave, ttl_s=ttl, ch=ch)
                 except leases.LeaseBusy as busy:
                     raise FenceUnavailableError(
-                        "a previous leased write is still settling",
-                        kind="busy",
-                        fence=fence_id(busy.name),
+                        _SETTLING, kind="busy", fence=fence_id(busy.name)
                     ) from None
                 if together is not None:
                     held.extend(together)
@@ -176,11 +212,7 @@ async def _take_all(names: list[str], ttl: float, ch: Any) -> list[leases.Lease]
                     if isinstance(result, BaseException):
                         raise result
                     if result is None:
-                        raise FenceUnavailableError(
-                            "a previous leased write is still settling",
-                            kind="busy",
-                            fence=fence_id(name),
-                        )
+                        raise FenceUnavailableError(_SETTLING, kind="busy", fence=fence_id(name))
             finally:
                 for task in tasks:
                     if not task.done():
@@ -200,6 +232,37 @@ async def _release_all(held: list[leases.Lease]) -> None:
         )
 
 
+async def _take(
+    names: list[str], slots: Sequence[leases.SlotGroup], ttl: float, ch: Any
+) -> list[leases.Lease]:
+    """A write's leases, all or none. With `slots`: its first wave of `names` and one free
+    stripe of each group in one read and one insert (`leases.take_one_of_each`), refused
+    while a deletion holds a group's gate, then the rest of `names` in waves. Without:
+    every name, in waves (`_take_all`)."""
+    if not slots:
+        return await _take_all(names, ttl, ch)
+    size = _wave_size()
+    first, rest = names[:size], names[size:]
+    try:
+        held = await leases.take_one_of_each(slots, fixed=first, ttl_s=ttl, ch=ch)
+    except leases.Gated as gated:
+        raise _ScopeBusy(_GATED, kind="busy", fence=fence_id(gated.name)) from None
+    except leases.LeaseBusy as busy:
+        # A held key fence admits one waiter when it frees; a full scope is saturation,
+        # paced like a gate.
+        refused = FenceUnavailableError if busy.name in first else _ScopeBusy
+        raise refused(_SETTLING, kind="busy", fence=fence_id(busy.name)) from None
+    if held is None:  # the insert or a takeover raced another holder
+        raise FenceUnavailableError(_SETTLING, kind="busy")
+    if rest:  # only after the gates were read: a gated write takes no key fence
+        try:
+            held += await _take_all(rest, ttl, ch)
+        except BaseException:
+            await finish_cleanup(_release_all(held), name="lease_writes.release")
+            raise
+    return held
+
+
 def _work_deadlines(held: list[leases.Lease], ttl: float) -> tuple[float, float]:
     # Sample both clocks before work_left: a suspension cannot extend the holder.
     loop_now = asyncio.get_running_loop().time()
@@ -216,9 +279,33 @@ def _past_deadline(fence: str) -> FenceUnavailableError:
     )
 
 
-async def _admit(names: list[str], ttl: float, ch: Any, wait_s: float) -> list[leases.Lease]:
-    """The leases on `names`, retried while a key is busy for up to `wait_s`. The wait,
-    and the last busy fence met, go to `counting_admission`'s list when one is set."""
+async def _pause_before_retry(
+    refused: FenceUnavailableError, pause: float, remaining: float
+) -> float:
+    """Wait before an admission takes again, and return the pause to grow from next time.
+    A deletion's gate frees every waiter at once, and a full scope is saturated, where
+    polling lengthens every hold, so its writers back off with growing, jittered pauses,
+    each cut at the deadline so the next check ends the wait there. A held key, or a race,
+    admits one waiter when it frees: a long pause would hand it to a newcomer, so it is
+    polled every 0.1 s."""
+    if isinstance(refused, _ScopeBusy):
+        await asyncio.sleep(min(leases._pause(pause, jitter=True), remaining))
+        return min(pause * 1.5, _PAUSE_MAX_S)
+    await asyncio.sleep(min(0.1, remaining))
+    return pause
+
+
+async def _admit(
+    names: list[str],
+    ttl: float,
+    ch: Any,
+    wait_s: float,
+    slots: Sequence[leases.SlotGroup] = (),
+) -> list[leases.Lease]:
+    """The leases on `names`, and one stripe of each group of `slots` (`_take`), retried
+    while busy for up to `wait_s`. The wait, and the last busy fence met, go to
+    `counting_admission`'s list when one is set. A write's refusal admission (`slots`)
+    refused at its deadline logs one warning."""
     started = time.monotonic()
     last_busy = ""
     loop = asyncio.get_running_loop()
@@ -227,17 +314,26 @@ async def _admit(names: list[str], ttl: float, ch: Any, wait_s: float) -> list[l
     deadline = asyncio.timeout_at(loop_until)
     held: list[leases.Lease] = []
     admitted = False
+    pause = _PAUSE_FIRST_S
 
     def left() -> float:
         return min(until - time.monotonic(), loop_until - loop.time())
 
     def past_deadline() -> FenceUnavailableError:
-        return _past_deadline(last_busy)
+        refused = _past_deadline(last_busy)
+        if slots:
+            log.warning(
+                "lease_writes: admission refused: kind=%s fence=%s waited_s=%.2f side=publish",
+                refused.kind,
+                refused.fence or "-",
+                time.monotonic() - started,
+            )
+        return refused
 
     try:
         if wait_s <= 0:
             try:
-                return await _take_all(names, ttl, ch)
+                return await _take(names, slots, ttl, ch)
             except FenceUnavailableError as e:
                 last_busy = e.fence
                 raise
@@ -246,14 +342,14 @@ async def _admit(names: list[str], ttl: float, ch: Any, wait_s: float) -> list[l
                 if left() <= 0:
                     raise past_deadline()
                 try:
-                    held = await _take_all(names, ttl, ch)
+                    held = await _take(names, slots, ttl, ch)
                 except FenceUnavailableError as e:
                     last_busy = e.fence
                     remaining = left()
                     if remaining <= 0:
                         raise past_deadline() from None
-                    # Release partial batches before waiting for overlapping keys.
-                    await asyncio.sleep(min(0.1, remaining))
+                    # A take holds nothing while it waits: it released what it took.
+                    pause = await _pause_before_retry(e, pause, remaining)
                     continue
                 # A completed take need not yield to the timeout after suspension.
                 if left() <= 0:
@@ -390,27 +486,43 @@ async def fenced_many(
     """Admit keys in bounded waves and fence sends before the earliest holder expires.
     A send left uncertain leaves its leases to expire, and logs why.
 
+    With `slots` alone, a write's refusal admission: its first wave of `names` and one
+    free stripe of each group in one read and one insert, none while a deletion holds a
+    group's gate, then the rest of `names` in waves (`_take`).
+
     With `gates`, a deletion's admission: the gates first, then `names` and one free
     stripe of each group of `slots`, in one sorted order, each held while a later one is
     waited for (`_admit_ordered`). It needs a positive `wait_s`. A send left uncertain
     releases the gates all the same: the stripes keep writes out, the gates only hold
-    writers back while a deletion waits."""
+    writers back while a deletion waits.
+
+    A refusal admission (`slots` or `gates`) asked for inside another one's block raises
+    RuntimeError before it takes anything: a deletion holding the scope's gate would wait
+    for the outer block while it refuses the inner admission. A task the block starts and
+    never waits for leaves the block first (`leave_refusal_block`)."""
+    refusal = bool(slots or gates)
+    if refusal and (outer := _refusal_block.get()) is not None and outer.open:
+        raise RuntimeError("a refusal fence block takes no other refusal admission")
     ttl = lease_ttl_s(rmt_carry.send_bound_s())
     if gates:
         rest: list[str | leases.SlotGroup] = [*set(names), *slots]
         steps = [*sorted(set(gates)), *sorted(rest, key=_order_key)]
         held = await _admit_ordered(steps, ttl, ch, wait_s)
     else:
-        held = await _admit(names, ttl, ch, wait_s)
+        held = await _admit(names, ttl, ch, wait_s, slots)
     admitted_at = time.monotonic()
     uncertain = False
     cause: BaseException | None = None
+    block = _RefusalBlock() if refusal else None
+    entered: contextvars.Token[_RefusalBlock | None] | None = None
 
     def mark_uncertain(value: bool) -> None:
         nonlocal uncertain
         uncertain = value
 
     try:
+        if block is not None:
+            entered = _refusal_block.set(block)
         if slots:
             _require_one_of_each(held, slots)
         loop_deadline, send_deadline = _work_deadlines(held, ttl)
@@ -431,9 +543,14 @@ async def fenced_many(
         cause = e
         raise
     finally:
+        if block is not None:
+            # The body has ended, so nothing in it waits for a take started now: a task it
+            # left running may take its own admission, which waits for this release.
+            block.open = False
         if uncertain:
-            # Until their TTL runs out, every other send on these fences is refused busy.
-            # A gate guards no send, so it is released.
+            # Until their TTL runs out, a deletion of these scopes waits for them and a
+            # write of the same key is refused busy; other writes take another stripe. A
+            # gate guards no send, so it is released.
             expiring = [lease for lease in held if lease.name not in gates]
             ids = [i for i in (fence_id(lease.name) for lease in expiring) if i]
             log.warning(
@@ -448,3 +565,5 @@ async def fenced_many(
             for lease in expiring:
                 lease.let_expire()
         await finish_cleanup(_release_all(held), name="lease_writes.release")
+        if entered is not None:
+            _refusal_block.reset(entered)

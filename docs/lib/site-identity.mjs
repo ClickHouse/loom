@@ -1,7 +1,7 @@
 export const siteUrl = "https://loom.clickhouse.com/";
 export const repositoryUrl = "https://github.com/ClickHouse/loom";
 export const siteDescription =
-  "ClickHouse Loom is memory for coding agents, linked to your code. It is an open-source, self-hosted server that a team's coding agents share: long-term memory, document search with citations, and a code index in ClickHouse. A lesson that names a function or file is linked to that code.";
+  "ClickHouse Loom is memory for coding agents, linked to your code. An open-source, self-hosted server for shared memory, a code index, document search, decision records, and run history. A lesson that names a function or file is flagged when that code changes.";
 
 export const application = {
   "@type": "SoftwareApplication",

@@ -229,12 +229,17 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
                 "blob_size",
                 "blob_content_type",
                 "original_filename",
+                "actor",
+                "format",
+                "ingestion_id",
             )
         } | {
             "content_preview": content.encode("utf-8")[:220].decode("utf-8", "replace"),
-            # The row's metadata holds no source link and no source date.
+            # The row's metadata holds no source link, date, name or repository path.
             "source_link": "",
             "source_modified_at": "",
+            "source_name": "",
+            "repo_path": "",
         }
         assert await source_documents.list_chunk_count(org, mirror, uri, 0, serving) == 2
         assert (

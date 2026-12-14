@@ -45,9 +45,26 @@ The marketplace plugin id is `loom`, not `clickhouse-loom`. Then run `codex` onc
 
 Hook differences from Claude Code, the token file, and how to check capture are on the [Codex page](../features/integrations/codex.md). Sharing the namespace with Claude Code is in [connect a coding agent](../getting-started/connect-a-coding-agent.md#how-do-i-give-codex-shared-memory).
 
-## Where another tool fits
+## When not to pick ClickHouse Loom
 
 Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want its hosted MCP server. Stay with Supermemory when you want its memory API or the shared project container its plugin documents. Keep standing rules in `AGENTS.md`. ClickHouse Loom stores what agents learn while they work. It does not replace that file.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want its hosted MCP server. Stay with Supermemory when you want its memory API or the shared project container its plugin documents. Keep standing rules in AGENTS.md. ClickHouse Loom stores what agents learn while they work. It does not replace that file."
+      }
+    }
+  ]
+}
+</script>
 
 ## Sources
 

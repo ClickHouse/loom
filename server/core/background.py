@@ -13,7 +13,9 @@ task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_s
 `stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
 takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
 Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
-where a short wait would only fail work nobody retries.
+where a short wait would only fail work nobody retries. Nor is it inside the memory refusal
+fence block that started it (`server.core.lease_writes.leave_refusal_block`): that block
+never waits for it, so it may take refusal fences of its own.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -73,11 +75,12 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 
 
 def _outside_lane() -> contextvars.Context:
-    # Imported here: ch loads the driver.
-    from server.core import pg
+    # Imported here: ch loads the driver, and lease_writes imports leases, which imports
+    # this module.
+    from server.core import lease_writes, pg
     from server.core.ch import shared_context
 
-    return pg.leave_request(shared_context())
+    return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:

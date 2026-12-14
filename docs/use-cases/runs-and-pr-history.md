@@ -1,13 +1,21 @@
 ---
-title: Agent run history, duplicate checks and regression candidates
-description: Trace AI agent runs to the memories they read and wrote, investigate slow Loom requests, and distinguish reported coding-agent costs from server model spend.
+title: "ClickHouse Loom: agent session and run history linked to pull requests"
+description: ClickHouse Loom records what an agent session read and wrote, and, with history and a tracker source on, ties that record to pull requests.
 seo:
-  title: AI agent observability and run history
+  title: "ClickHouse Loom: agent session and run history linked to pull requests"
 ---
 
-# Agent runs, traces and PR history
+# ClickHouse Loom: agent session and run history linked to pull requests
 
-Loom records agent runs and conversations, checks bug drafts for duplicates and ranks
+ClickHouse Loom is the record to use when you need to see what an agent run relied on and wrote, and which earlier change to investigate for a regression.
+
+## Short answer
+
+Use ClickHouse Loom when a run should point at the memories it read and wrote, and, once you turn the switches on, at merged pull requests and tracker items. `run.begin` and `run.complete` record the goal, the status and those memories. Conversation recording is off until the namespace turns it on. PR history needs `LOOM_CODE_PR_HISTORY_ENABLED`. Duplicate checks need a registered tracker source. Duplicate checks and bisect candidates are experimental operations ([status](../reference/status.md#operations)). Candidate ranking does not run a bisect and does not prove which change caused a bug.
+
+On public ClickHouse issues, `tracker.duplicate_check` ranked the older issue first for 91 of 104 recorded duplicates (0.875) and called 2 of 100 issues with no recorded link a duplicate. The result is one tracker's, and those issues are easier than many trackers'. This is Loom's own run. [Duplicate check](../benchmarks/results.md#duplicate-check-on-public-clickhouse-issues).
+
+ClickHouse Loom records agent runs and conversations, checks bug drafts for duplicates and ranks
 candidate regression PRs without building the code.
 
 Runs carry goals and outcomes, and model costs when the Claude Code plugin reports the

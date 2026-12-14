@@ -7,6 +7,7 @@ require "securerandom"
 require "uri"
 
 require_relative "errors"
+require_relative "session_protection"
 require_relative "version"
 require_relative "configuration"
 require_relative "credentials"
@@ -54,6 +55,10 @@ module ClickHouse
     # deduplicates gets one Idempotency-Key that every resend repeats. The client does not
     # follow redirects, so a memory body and token never go to another origin: a 3xx
     # answer raises an Error.
+    #
+    # Given a session protection store (see SessionProtection), the client checks every
+    # answer for the mirrored mark before it returns it, and refuses a call the
+    # application sends on its own once the store reads protected.
     class Client
       include Generated::GroupAccessors
 
@@ -62,6 +67,10 @@ module ClickHouse
                        SocketError, Net::OpenTimeout].freeze
       NETWORK_ERRORS = [SystemCallError, SocketError, IOError, Timeout::Error, Net::ProtocolError,
                         OpenSSL::SSL::SSLError].freeze
+      # What an attempt returns for an answer a client with a store could not read. The
+      # answer is refused by the caller of the attempt, after the attempt's rescue ended.
+      UNCHECKED = Object.new.freeze
+      private_constant :UNCHECKED
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -82,9 +91,19 @@ module ClickHouse
       # out 429 answers (default 15, 0 raises the first). +logger+ and +log_level+ turn on
       # logging (see Logging; off unless a logger is given). +sleeper+ is called with the
       # seconds to wait between attempts (a test seam; default Kernel#sleep).
+      #
+      # +session_protection+ is the conversation's store (see SessionProtection for its
+      # contract): with one, every answer is checked for the mirrored mark before it is
+      # returned, and a call made with automatic_capture is refused once the store reads
+      # anything but :clean. +declare_session_protection+ true also sends the
+      # X-Loom-Session-Protection header with every request; it needs a store. Neither
+      # has a ClickHouse::Loom.configure default: a store belongs to one conversation. A
+      # declaration that is not true or false, a store without read and mark, and the
+      # declaration without a store each raise ArgumentError.
       def initialize(base_url: nil, api_key: nil, token_provider: nil, org: nil, namespace: nil, agent: nil,
                      open_timeout: nil, read_timeout: nil, retry_policy: nil, rate_limit_max_wait: nil, logger: nil,
-                     log_level: nil, sleeper: nil)
+                     log_level: nil, sleeper: nil, session_protection: nil, declare_session_protection: false)
+        bind_session_protection(session_protection, declare_session_protection)
         config = Loom.configuration
         @base_url = first_non_blank(base_url, config.base_url, ENV.fetch("LOOM_BASE_URL", nil),
                                     DEFAULT_BASE_URL).sub(%r{/+\z}, "").freeze
@@ -106,7 +125,8 @@ module ClickHouse
       # A client that labels every call it makes with a run: each request, every attempt of
       # a resent call included, carries X-Loom-Run-Id, and the server lists the call under
       # that run. The label adds nothing to a call's body, so a read is not filtered by it.
-      # The copy shares this client's settings; this client stays unlabelled.
+      # The copy shares this client's settings and its session protection; this client
+      # stays unlabelled.
       #
       # +run_id+ is stripped. An id that is then empty, or that holds a character outside
       # printable ASCII, cannot be a header value: the copy sends no header and its calls
@@ -125,12 +145,19 @@ module ClickHouse
       # no Idempotency-Key unless one is given, and resent only when it provably never ran.
       # A request that asks the op for another time and gets an answer with no coverage
       # block raises PastTimeNotAnswered: that server served today's state.
-      def call(op, input = nil, idempotency_key: nil, retry_policy: nil)
+      #
+      # +automatic_capture+ (any truthy value) says the application sends this call on its
+      # own, from a callback, a background job or a hook, and no agent chose it. Before
+      # each attempt of such a call of a session-content op (Generated::SESSION_CONTENT_OPS),
+      # or of an op the generated table does not know, the client reads its store and
+      # raises AutomaticCaptureSuppressed once it reads anything but :clean; a client
+      # without a store raises SessionProtectionUnavailable. Nothing is sent either way.
+      def call(op, input = nil, idempotency_key: nil, retry_policy: nil, automatic_capture: false)
         spec = Generated::OPS[op]
         sent = @identity.merge((input || {}).transform_keys(&:to_s))
         policy = RetryPolicy.resolve(@retry_policy, retry_policy, "call #{op}")
         headers = request_headers(spec, idempotency_key)
-        answer = send_with_retries(op, spec, JSON.generate(sent), headers, policy)
+        answer = send_with_retries(op, spec, JSON.generate(sent), headers, policy, automatic_capture)
         require_coverage(op, sent, answer, headers["X-Request-Id"])
         answer
       end
@@ -191,11 +218,30 @@ module ClickHouse
 
       private
 
+      # Checks the two session protection arguments and keeps the latch over the store.
+      # A store that is not one, or a declaration with nothing to keep it, builds no
+      # client: it would otherwise protect nothing without saying so.
+      def bind_session_protection(store, declare)
+        unless [true, false, nil].any? { |allowed| allowed.equal?(declare) }
+          raise ArgumentError, "Client: declare_session_protection must be true or false"
+        end
+        unless store.nil? || (store.respond_to?(:read) && store.respond_to?(:mark))
+          raise ArgumentError, "Client: session_protection must respond to read and mark"
+        end
+        if declare && store.nil?
+          raise ArgumentError, "Client: declare_session_protection needs a session_protection store"
+        end
+
+        @protection = store.nil? ? nil : SessionProtection::Latch.new(store)
+        @declare_protection = declare == true && !@protection.nil?
+      end
+
       def request_headers(spec, idempotency_key)
         headers = { "Content-Type" => "application/json", "Accept" => "application/json",
                     "User-Agent" => SDK_IDENT, "X-Loom-SDK" => SDK_IDENT, "X-Request-Id" => SecureRandom.uuid }
         headers["Authorization"] = "Bearer #{@api_key}" if @api_key
         headers["X-Loom-Run-Id"] = @run_label if @run_label
+        headers[SessionProtection::HEADER] = SessionProtection::DECLARATION if @declare_protection
         # The server keeps no replay of a read-only op: its resend just runs again.
         key = idempotency_key || (SecureRandom.uuid if spec&.deduplicated?)
         headers["Idempotency-Key"] = key.to_s if key
@@ -221,15 +267,23 @@ module ClickHouse
 
       # One call: attempts until an answer to return or an error to raise. Every attempt
       # sends the same body and headers, so the same Idempotency-Key and X-Request-Id.
-      def send_with_retries(op, spec, body, headers, policy)
+      # +automatic+ is the call's automatic_capture: such a call is checked against the
+      # store before every attempt, since an answer may have marked it in between.
+      def send_with_retries(op, spec, body, headers, policy, automatic)
         state = { op: op, attempt: 1, sent: 0, slept: 0.0, paced: 0.0, started: now,
                   request_id: headers["X-Request-Id"] }
         loop do
           headers["X-Loom-Retry-Count"] = state[:sent].to_s
           provider_bearer(headers, state) if @token_provider
+          automatic_allowed!(op, spec) if automatic
           state[:sent] += 1
           response = attempt(op, spec, body, headers, policy, state)
           next if response.nil?
+          # Here and not in the attempt's rescue: the error rescued there is not current while the store runs.
+          refuse_answer if response.equal?(UNCHECKED)
+
+          # Before the answer is decoded, kept as a refusal or put in an error.
+          observe_answer(response)
           return succeeded(op, response, state) if response.is_a?(Net::HTTPSuccess)
 
           # The server's echo of X-Request-Id, else the id this call sent (an error answer may not echo it).
@@ -240,10 +294,68 @@ module ClickHouse
           next if resend_after_answer?(response, error, spec, policy, state)
 
           raise error
-        rescue Error => e
+        rescue Error, SessionProtectionUnavailable, AutomaticCaptureSuppressed => e
           @log.error("#{op} failed after #{elapsed_ms(state)} ms: #{describe(e)} (rid=#{state[:request_id]})")
           raise
         end
+      end
+
+      # Refuses a call the application sends on its own when +op+ is session content and
+      # the store does not read clean. An op the generated table lacks (a newer server's)
+      # counts as session content. A client with no store has nothing that can say the
+      # session is clean, so it refuses too.
+      def automatic_allowed!(op, spec)
+        return if spec && !Generated::SESSION_CONTENT_OPS.include?(op)
+        raise SessionProtectionUnavailable.new, cause: nil if @protection.nil?
+        raise AutomaticCaptureSuppressed.new, cause: nil if @protection.protected?
+      end
+
+      # Checks one answer for the mirrored mark before any byte of it reaches the caller.
+      # A marked answer is released only after the store confirms the protected state. An
+      # answer that cannot be checked is withheld and marks the store. Not named observe:
+      # that is the accessor of the observe.* group.
+      def observe_answer(response)
+        return if @protection.nil?
+
+        marked = begin
+          carries_mark?(response)
+        rescue StandardError
+          nil
+        end
+        # After the rescue: the error rescued there is not current while the store runs, and
+        # a mark the store did not confirm is not tried twice.
+        refuse_answer if marked.nil?
+        @protection.mark! if marked
+      end
+
+      # Whether the answer's body carries the mark. Raises for a body that is not one
+      # JSON object, a mark that is not a Boolean and an answer past the walk's limits.
+      # An empty body is nothing to check only where the status has none.
+      def carries_mark?(response)
+        text = response.body.to_s
+        if text.empty?
+          return false if %w[204 304].include?(response.code)
+
+          raise SessionProtectionUnavailable.new, cause: nil
+        end
+        parsed = JSON.parse(text)
+        raise SessionProtectionUnavailable.new, cause: nil unless parsed.is_a?(Hash)
+
+        SessionProtection.marked?(parsed)
+      end
+
+      # Withholds an answer that could not be checked. It may have carried mirrored text,
+      # so the store is marked; whether the store confirms changes nothing here. Called
+      # after the rescue that found the answer unreadable has ended: the error rescued
+      # there quotes the answer, and Ruby attaches the current error as the cause of
+      # anything raised meanwhile, an error that leaves the store included.
+      def refuse_answer
+        begin
+          @protection.mark!
+        rescue SessionProtectionUnavailable
+          nil
+        end
+        raise SessionProtectionUnavailable.new, cause: nil
       end
 
       # The credential, first found wins: the token_provider: argument, the api_key:
@@ -319,13 +431,17 @@ module ClickHouse
         out
       end
 
-      # The answer of one attempt, or nil after a connection failure the policy resends.
+      # The answer of one attempt, nil after a connection failure the policy resends, or
+      # UNCHECKED for an answer a client with a store could not read.
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
+        state[:answering] = false
         @log.debug("#{op} → POST #{@base_url}/v1/#{op} attempt #{state[:attempt]} waits #{(@read_timeout * 1000).round} " \
                    "ms bytes #{body.bytesize} #{Logging.redact_headers(headers)}")
-        post(op, body, headers)
+        post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
+        # An answer whose head arrived and whose body did not cannot be checked.
+        return UNCHECKED if @protection && state[:answering]
         # A TLS failure (certificate verification stays on) does not pass by resending.
         raise Error.network(op, e) if e.is_a?(OpenSSL::SSL::SSLError)
 
@@ -336,6 +452,13 @@ module ClickHouse
         raise Error.network(op, e) unless resend && pause_before_next(policy, state, nil, e.message)
 
         nil
+      rescue StandardError => e
+        # With a store, an answer that is not HTTP or that failed after its head cannot be
+        # checked either; the error's message quotes what the peer sent.
+        unreadable = state[:answering] || e.is_a?(Net::HTTPBadResponse) || e.is_a?(Net::HTTPHeaderSyntaxError)
+        raise unless @protection && unreadable
+
+        UNCHECKED
       end
 
       def resend_after_answer?(response, error, spec, policy, state)
@@ -396,14 +519,15 @@ module ClickHouse
         parsed
       end
 
-      def post(op, body, headers)
+      def post(op, body, headers, state)
         uri = URI("#{@base_url}/v1/#{op}")
         request = Net::HTTP::Post.new(uri)
         headers.each { |name, value| request[name] = value }
         request.body = body
         Net::HTTP.start(uri.hostname, uri.port, use_ssl: uri.scheme == "https",
                                                 open_timeout: @open_timeout, read_timeout: @read_timeout) do |http|
-          http.request(request)
+          # The block runs once the answer's head is read and before its body is.
+          http.request(request) { state[:answering] = true }
         end
       end
 
@@ -415,8 +539,11 @@ module ClickHouse
       end
 
       # An error as a log line names it: its class, code and status, never its message.
+      # An error that is not an Error has neither, so its class is the whole of it.
       def describe(error)
         name = error.class.name.split("::").last
+        return name unless error.is_a?(Error)
+
         name += " #{error.code}" unless error.code.to_s.empty?
         name += " (#{error.status})" unless error.status.to_i.zero?
         name
