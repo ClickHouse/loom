@@ -174,8 +174,8 @@ tracker_links = Operation(
 )
 
 # Org-level (no namespace to bind); the handler checks the
-# caller belongs to the org. Two directory reads, one cached contract verdict
-# and two cached count reads per source.
+# caller belongs to the org. Two directory reads, one state read for every source's
+# feed report, one cached contract verdict and two cached count reads per source.
 tracker_source_list = Operation(
     name="tracker.source.list",
     input_model=TrackerSourceListInput,

@@ -1,6 +1,7 @@
 import type { CodeRepoSummary } from "../api";
 import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
+  feedUnfilled,
   freshnessOf,
   heldRole,
   namespaceState,
@@ -187,6 +188,8 @@ export interface RecordFacet {
   sources: TrackerSource[];
   /** The first source that carries counts, else null. */
   freshness: TrackerFreshness | null;
+  /** That source holds nothing and no feed run was reported (`feedUnfilled`). */
+  unfilled: boolean;
   /** Every source lacks a credential: nothing can be read yet. */
   unconfigured: boolean;
   restricted: boolean;
@@ -230,10 +233,12 @@ export function buildRecordFacet(
   const sources: TrackerSource[] = [];
   for (const e of entries) if (!sources.includes(e.source)) sources.push(e.source);
   const configured = sources.filter((s) => s.configured && s.breaker.state !== "unconfigured");
+  const counted = sources.find((s) => freshnessOf(s) !== null);
   return {
     namespaces,
     sources,
-    freshness: sources.map(freshnessOf).find((f) => f !== null) ?? null,
+    freshness: counted ? freshnessOf(counted) : null,
+    unfilled: counted !== undefined && feedUnfilled(counted),
     unconfigured: sources.length > 0 && configured.length === 0,
     restricted: namespaces.length > 0 && namespaces.every((n) => n.scope === "private"),
     joined: namespaces.filter((n) => n.state === "member"),

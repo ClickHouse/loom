@@ -39,6 +39,8 @@ import {
   bindableRecords,
   canAdminister,
   freshnessOf,
+  UNFILLED_BADGE,
+  UNFILLED_NOTE,
   type BindableRecord,
   type TrackerNamespaceState,
   type TrackerSource,
@@ -578,6 +580,7 @@ function RecordFacetLine({
             <span>
               {fmtInt(f.issues)} issues · {fmtInt(f.prs)} PRs
             </span>
+            {r.unfilled && <Badge text={UNFILLED_BADGE} state="warning" size="sm" />}
             {f.last_refresh_at && (
               <TipTarget tip={`Last refresh ${absoluteTime(f.last_refresh_at)}`} underline>
                 · refreshed {listTime(f.last_refresh_at)}
@@ -594,6 +597,7 @@ function RecordFacetLine({
           <span>read live · counts not available right now</span>
         )}
       </div>
+      {r.unfilled && <p className="mt-1 text-xs text-text-muted">{UNFILLED_NOTE}</p>}
       <ul className="mt-2 flex flex-wrap items-center gap-2 list-none p-0 m-0" aria-label="Tracker scopes">
         {r.namespaces.map((n) => (
           <li key={n.ns.namespace} className="inline-flex max-w-full">

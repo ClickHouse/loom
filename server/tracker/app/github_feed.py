@@ -201,6 +201,16 @@ async def _stored_provider(
     return marker or ("github" if configured else None)
 
 
+async def feed_provider(ch: _CHClient, *, org: str, owner_uuid: str, repo: str) -> str:
+    """The provider the repository is configured for, as a feed report names it: a key
+    of `_PROVIDERS`, or "" for a repository not configured. The marker is a row of the
+    team's own database, so a value that names no provider is not copied."""
+    version = await require_owner(ch, org, owner_uuid)
+    configured = bool(await store.repository(ch, org, repo))
+    name = await _stored_provider(ch, org, repo, version, configured) or ""
+    return name if name in _PROVIDERS else ""
+
+
 async def _refuse_other_provider(
     ch: _CHClient, org: str, repo: str, version: int, configured: bool, spec: _Provider
 ) -> None:

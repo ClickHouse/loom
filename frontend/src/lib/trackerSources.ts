@@ -55,6 +55,16 @@ export interface TrackerFreshness {
   last_refresh_at: string;
 }
 
+/** How the source's last feed run ended, as the feed reported it. */
+export interface TrackerFeed {
+  /** `github`, `linear`, or "" when the run could not name it. */
+  provider: string;
+  last_run_at: string;
+  ok: boolean;
+  /** "" when `ok`, else a code `FEED_ERROR_TEXT` has words for. */
+  error: string;
+}
+
 /** Where a source's entry came from: the operator's config, or the self-service
  *  registry a team wrote to. */
 export type TrackerSourceOrigin = "config" | "registry";
@@ -77,6 +87,9 @@ export interface TrackerSource {
   /** Read through a mapping of the team's own tables, or loom's views. */
   mode?: "mapping" | "views";
   mapping?: SourceMapping | null;
+  /** Absent: the server is a release behind or could not read it. `null`: no run was
+   *  reported. */
+  feed?: TrackerFeed | null;
 }
 
 export interface TrackerSourceListResponse {
@@ -89,6 +102,57 @@ export interface TrackerSourceListResponse {
 export function freshnessOf(s: Pick<TrackerSource, "freshness">): TrackerFreshness | null {
   const { issues, prs, last_refresh_at } = s.freshness;
   return typeof issues === "number" && typeof prs === "number" ? { issues, prs, last_refresh_at } : null;
+}
+
+// ---------------------------------------------------------------------------
+// What fills a source: Loom reads its database, a feed or the team's own job writes it.
+// ---------------------------------------------------------------------------
+
+export const FILLS_NOTE =
+  "Loom reads this database and does not fill it. A tracker feed run on a host, or a job of your own, writes the issues and pull requests.";
+export const FILLS_LINK = "Set up a feed";
+export const FILLS_DOCS_PAGE = "features/tracker/overview.md";
+export const FILLS_DOCS_ANCHOR = "what-fills-a-tracker";
+export const UNFILLED_BADGE = "Nothing fills it yet";
+export const UNFILLED_NOTE =
+  "No issue or pull request has been written to this tracker's database. Run a feed on a host to fill it.";
+export const FILLED_BY_LABEL = "Filled by";
+export const LAST_FILLED_LABEL = "Last filled";
+export const LAST_FEED_ERROR_LABEL = "Last feed error";
+export const FEED_NOT_REPORTED = "Not reported";
+
+/** No run was reported and the source holds no issue and no pull request, so nothing
+ *  fills it yet. Never a guess: an absent `feed`, unread counts or a mapped source (a
+ *  feed cannot write one) says nothing. */
+export function feedUnfilled(s: Pick<TrackerSource, "feed" | "freshness" | "mode">): boolean {
+  const counts = freshnessOf(s);
+  return s.feed === null && counts !== null && counts.issues === 0 && counts.prs === 0 && s.mode !== "mapping";
+}
+
+const FEED_PROVIDER_LABEL: Record<string, string> = { github: "GitHub", linear: "Linear" };
+
+/** The provider's name as a person writes it; a value this build does not know as sent. */
+export function feedProviderLabel(provider: string): string {
+  if (!provider) return FEED_NOT_REPORTED;
+  return Object.hasOwn(FEED_PROVIDER_LABEL, provider) ? FEED_PROVIDER_LABEL[provider] : provider;
+}
+
+/** The sentence for each result code a failed feed run reports
+ *  (`FEED_ERROR_CODES`, server/tracker/app/sources.py). */
+export const FEED_ERROR_TEXT: Record<string, string> = {
+  credential: "The provider refused the feed's credential. Give the feed a valid token or application key.",
+  provider: "The provider did not answer, or gave an answer the feed does not accept. The job's output names it.",
+  capacity: "The run reached its page limit before it could move on. Raise the feed's page limit.",
+  refused:
+    "The feed refused to run: its settings, a credential or the tracker's database did not pass a check. The job's output says which.",
+  timeout: "The run passed its time limit.",
+  internal: "The feed stopped on an error. The job's output names it.",
+};
+
+export function feedErrorText(code: string): string {
+  if (!code) return "The feed failed.";
+  // An own key only: a code is the server's text, and "toString" names no sentence.
+  return Object.hasOwn(FEED_ERROR_TEXT, code) ? FEED_ERROR_TEXT[code] : `The feed failed (${code}).`;
 }
 
 /** The role the caller reads a namespace with (`held_role`). */
