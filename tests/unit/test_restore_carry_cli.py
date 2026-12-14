@@ -1833,7 +1833,7 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
 ) -> None:
     """A shorter audit retention followed by a longer one: a part written under the
     shorter one keeps its expiry, so the record holds session erasures from the longer
-    one's landing, or the export less the shorter one when that is later, and a saga's 7
+    one's landing, or the export less the shorter one when that is earlier, and a saga's 7
     days, not from the longer one's bound. Landed 20 days ago, a 15-day-old point is
     refused; 2 days ago, every point is, as before its `landed` row."""
     from server.storage.audit_retention import ISSUED, LANDED

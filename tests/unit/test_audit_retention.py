@@ -137,6 +137,19 @@ class _Settings:
         raise AttributeError(name)
 
 
+def _audit_log_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reconcile pass over the audit log alone, with no stamps and no org defaults:
+    clickhouse-local starts a process for each statement."""
+
+    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {}
+
+    audit_log = tuple(t for t in retention_overrides.TARGETS if t.table == "loom.audit_log")
+    monkeypatch.setattr(retention_overrides, "TARGETS", audit_log)
+    monkeypatch.setattr(retention_overrides, "backfilled_stamps", none)
+    monkeypatch.setattr(retention_overrides, "fetch_org_defaults", none)
+
+
 @needs_clickhouse
 @pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
 @pytest.mark.asyncio
@@ -151,11 +164,7 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
     from server.cli import restore_carry
     from server.observability import audit
 
-    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    monkeypatch.setattr(retention_overrides, "backfilled_stamps", none)
-    monkeypatch.setattr(retention_overrides, "fetch_org_defaults", none)
+    _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
 
     async def run(days: int) -> list[Note]:
@@ -320,11 +329,7 @@ async def test_a_part_written_under_the_shorter_retention_drops_at_its_expiry(
 
     from server.observability.audit import audit_row
 
-    async def none(*_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    monkeypatch.setattr(retention_overrides, "backfilled_stamps", none)
-    monkeypatch.setattr(retention_overrides, "fetch_org_defaults", none)
+    _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
     await ch.execute("ALTER TABLE loom.audit_log MODIFY SETTING merge_with_ttl_timeout = 0")
 
@@ -333,14 +338,42 @@ async def test_a_part_written_under_the_shorter_retention_drops_at_its_expiry(
         await retention_overrides.apply(settings_obj, ch, namespace_overrides=[], leader=True)
 
     await run(7)
-    old = datetime.now(UTC) - 7 * DAY + timedelta(seconds=3)
+    old = datetime.now(UTC) - 7 * DAY + timedelta(seconds=4)
     await ch.insert("loom.audit_log", [audit_row("erasure.completed", "o", "n", "a", {}, ts=old)])
+    receipts = "SELECT count() AS n FROM loom.audit_log WHERE event_type = 'erasure.completed'"
     await run(30)
+    assert await ch.query_all(receipts) == [{"n": 1}]  # still there once 30 are installed
     await asyncio.sleep(4)
     await ch.execute("OPTIMIZE TABLE loom.audit_log")
-    left = await ch.query_all(
-        "SELECT count() AS n FROM loom.audit_log WHERE event_type = 'erasure.completed'"
-    )
-    assert left == [{"n": 0}]
+    assert await ch.query_all(receipts) == [{"n": 0}]
     rows = await audit_retention.notes(ch)
     assert audit_retention.kept_from(rows, 30, datetime.now(UTC)) > old
+
+
+@needs_clickhouse
+@pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
+@pytest.mark.asyncio
+async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On clickhouse-local, with no row yet: 14 days, and an ALTER to 30 that fails. The
+    TTL still carries the 14 days its `issued` row read, which no `seen` row follows, so
+    the bound is the export less 14 days, not the export."""
+    _audit_log_alone(monkeypatch)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
+    await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 14 DAY")
+    execute = ch.execute
+
+    async def refused(sql: str, *args: Any, **kwargs: Any) -> None:
+        if "MODIFY TTL" in sql:
+            raise RuntimeError("Code: 517. the ALTER is not assigned yet")
+        await execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(ch, "execute", refused)
+    await retention_overrides.apply(
+        _Settings(retention_audit_log_days=30), ch, namespace_overrides=[], leader=True
+    )
+    rows = await audit_retention.notes(ch)
+    assert [(n.step, n.before, n.after) for n in rows] == [(ISSUED, 14, 30)]
+    at = rows[0].at + DAY
+    assert audit_retention.kept_from(rows, 14, at) == at - 14 * DAY

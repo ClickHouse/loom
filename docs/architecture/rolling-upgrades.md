@@ -5336,12 +5336,13 @@ full stop covers it.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains. N's export
-     takes the retention from the audit log's TTL and holds session erasures from no
-     earlier than a longer retention's landing, or the export less the shortest one
-     before it when that is later, plus the 7 days: a part keeps the expiry it recorded. N-1 alters the TTL with no row: the ALTERs it sends land while it runs,
-     before `receipts_from`, and one N's pass then finds unexplained is counted from that
-     pass. A longer retention N-1 planned and did not install is one N's pass installs,
-     after its own row, reading the shorter one from the TTL.
+     takes the retention from the audit log's TTL. A part keeps the expiry it recorded,
+     so after a longer retention lands the export holds session erasures from the
+     landing, or from the export less the shortest retention before it when that is
+     earlier, plus the 7 days. N-1 alters the TTL with no row: the ALTERs it sends land
+     while it runs, before `receipts_from`, and one N's pass then finds unexplained is
+     counted from that pass. A longer retention N-1 planned and did not install is one
+     N's pass installs, after its own row, reading the shorter one from the TTL.
      `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_restore_carry_cli.py`,
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.

@@ -736,7 +736,8 @@ written by a build that keeps no census. The receipt's fields:
 
 The receipt is Loom's count. Keep the answer: `erasure.status` serves the ledger row for 89
 days after the request, and the `erasure.completed` audit row, which carries the census too,
-is kept for `LOOM_RETENTION_AUDIT_LOG_DAYS`. It is written after the completed row on a
+is kept for the audit log's retention as its TTL carried it when the row was written
+(`LOOM_RETENTION_AUDIT_LOG_DAYS`): a longer one installed later does not extend it. It is written after the completed row on a
 best-effort basis, except for a session erasure, whose ledger rows expire after 7 days:
 its saga writes the row first and fails when the write fails. When the requester got no answer (a
 saga the recovery worker finished, one run detached, a call that timed out), read

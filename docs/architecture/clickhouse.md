@@ -595,9 +595,9 @@ holds each table's recorded default, run times and fold. Before an ALTER that ch
 `retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
 fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a
 `landed` row, and a `seen` row for a TTL no row explains. The store keeps no other
-history of a TTL, and a part keeps the expiry its rows were written or last merged
-under: after a longer retention lands, a part written under the shorter one still drops
-whole at its own expiry (`server/storage/audit_retention.py`).
+history of a TTL, and a part keeps the expiry recorded when it was written until a TTL
+merge recomputes it: after a longer retention lands, a part written under the shorter
+one may still drop whole at its own expiry (`server/storage/audit_retention.py`).
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.

@@ -1,13 +1,13 @@
 """The audit log's record of its own retention changes, which `loom restore-carry export`
 reads to tell from when the log holds every row.
 
-A part keeps the expiry its rows were written or last merged under and drops whole once
-that passes: the reconcile pass's ALTER changes the clause and no part's recorded expiry.
-So a row stays only while it is younger than the shortest retention the TTL carried from
-its time on, and a longer retention keeps what the shorter one would have dropped only
-for rows written, or merged, after it. The store keeps no history of its TTL, so the
-pass writes one in `retention.audit_log_ttl` rows at the server's time, org and
-namespace `-`:
+A part keeps the expiry recorded when it was written and drops whole once that passes:
+the reconcile pass's ALTER changes the clause and no part's recorded expiry, which only a
+TTL merge recomputes under the clause installed then. So a row is held only while it is
+younger than the shortest retention the TTL carried from its time on, and a longer
+retention keeps what the shorter one would have dropped only for rows written after it.
+The store keeps no history of its TTL, so the pass writes one in `retention.audit_log_ttl`
+rows at the server's time, org and namespace `-`:
 
 - `issued`, before an ALTER that changes the audit log's delete retention, with the days
   its TTL carried and the days it gets. It is not fail-open: the ALTER waits for the next
@@ -45,8 +45,8 @@ ISSUED = "issued"
 LANDED = "landed"
 SEEN = "seen"
 
-# The record's rows, oldest first: one or two a change. A row leaves with the parts it
-# was written in, which `kept_from` accounts for.
+# The record's rows, oldest first: one or two a change. A row leaves with the part it was
+# written in: a proof row carries what an `issued` row before it named.
 _ROWS = (
     "SELECT toUnixTimestamp64Milli(ts) AS ms, subject FROM loom.audit_log "
     "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} ORDER BY ts"
@@ -160,6 +160,8 @@ async def note_seen(ch: Any) -> None:
     named = _named(proved, held)
     if days == proved or days in [n.after for n in held]:
         subject = {"step": LANDED, "after_days": days, "held_days": _shortest([days, *named])}
+    elif days in _known(proved, held):
+        return  # the TTL a row read before its ALTER, which has not landed: no change
     else:
         subject = {"step": SEEN, "after_days": days, "held_days": None}
     await _write(ch, subject)
@@ -174,7 +176,7 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
     since and `installed`, or `at` itself when they do not explain `installed`. With no
     row, the retention's own bound."""
     stretches: list[tuple[datetime, int | None]] = []  # each proof and its stretch's shortest
-    proved: int | None | object = _NONE
+    proved: int | None = None  # no proof yet
     held: list[Note] = []
     for n in rows:
         if n.step == ISSUED:
@@ -184,7 +186,7 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
         stretches.append((n.at, _shortest(named)))
         proved, held = n.after, []
     named = _named(proved, held)
-    explained = not rows or installed == proved or installed in [n.after for n in held]
+    explained = not rows or installed in _known(proved, held)
     suffix = _shortest([installed, *named]) if explained else None
     kept = _less(at, suffix)
     for end, shortest in reversed(stretches):
@@ -193,29 +195,32 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
     return kept
 
 
-_NONE = object()  # no proof yet
-
-
-def _since_proof(rows: list[Note]) -> tuple[int | None | object, list[Note]]:
-    """The days the last `landed` or `seen` row proves (`_NONE` when none does) and the
-    rows after it."""
+def _since_proof(rows: list[Note]) -> tuple[int | None, list[Note]]:
+    """The days the last `landed` or `seen` row proves (None when none does) and the rows
+    after it."""
     for i in range(len(rows) - 1, -1, -1):
         if rows[i].step != ISSUED:
             return rows[i].after, rows[i + 1 :]
-    return _NONE, rows
+    return None, rows
 
 
-def _named(proved: int | None | object, held: list[Note]) -> list[int | None]:
+def _named(proved: int | None, held: list[Note]) -> list[int | None]:
     """The retentions the TTL may have carried in a stretch: the last proof's, and those
     its `issued` rows name. A row that read days nothing before it in the stretch names
     saw a change no row records: not known."""
-    known = [] if proved is _NONE else [proved]
-    out: list[int | None] = list(known)  # type: ignore[arg-type]
+    known: list[int | None] = [] if proved is None else [proved]
+    out = list(known)
     for n in held:
         explained = not known or n.before in known
         out += [n.before if explained else None, n.after]
         known += [n.before, n.after]
     return out
+
+
+def _known(proved: int | None, held: list[Note]) -> list[int]:
+    """The retentions a stretch's rows account for: the last proof's, and the ones its
+    `issued` rows read and gave, but not one read where nothing named it."""
+    return [d for d in _named(proved, held) if d is not None]
 
 
 def _shortest(named: list[Any]) -> int | None:
