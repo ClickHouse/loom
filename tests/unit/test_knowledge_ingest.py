@@ -2670,12 +2670,13 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     assert ids() == ["c", "a", "b"]  # the next pass leads with ClickHouse's
 
 
-def test_under_postgres_clickhouse_s_queue_leaves_the_jobs_postgres_holds_open_to_it(
+def test_under_postgres_the_jobs_postgres_holds_open_follow_its_org_s_turn(
     monkeypatch: pytest.MonkeyPatch, on_pg: None
 ) -> None:
     """ClickHouse's queue reads every org, so a job of another org Postgres holds open
-    waits for that org's turn in Postgres's queue. A job only ClickHouse holds, and a
-    projection behind its ended job, are still offered."""
+    comes after the org Postgres's queue offers, and after a job only ClickHouse holds
+    and a projection behind its ended job: a process that loses the take of org a's job
+    to another still has org b's and org c's to try."""
     import itertools
 
     from server.knowledge.app import ingest_jobs
@@ -2687,10 +2688,16 @@ def test_under_postgres_clickhouse_s_queue_leaves_the_jobs_postgres_holds_open_t
         return [job("a", "a1")]
 
     async def projected(limit: int, **_: Any) -> list[dict[str, Any]]:
-        return [job("b", "b1"), job("b", "only-clickhouse"), job("b", "ended")]
+        return [
+            job("a", "a1"),
+            job("b", "b1"),
+            job("b", "only-clickhouse"),
+            job("b", "ended"),
+            job("c", "c1"),
+        ]
 
     async def open_among(jobs: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
-        return {("a", "ns", "a1"), ("b", "ns", "b1")} & {
+        return {("a", "ns", "a1"), ("b", "ns", "b1"), ("c", "ns", "c1")} & {
             (j["org"], j["namespace"], j["ingestion_id"]) for j in jobs
         }
 
@@ -2700,7 +2707,7 @@ def test_under_postgres_clickhouse_s_queue_leaves_the_jobs_postgres_holds_open_t
     monkeypatch.setattr(ingest_jobs, "_passes", itertools.count(1))  # ClickHouse's lead
     monkeypatch.setattr(ingest_jobs, "_last_org", "")
     offered = asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
-    assert [j["ingestion_id"] for j in offered] == ["only-clickhouse", "a1", "ended"]
+    assert [j["ingestion_id"] for j in offered] == ["only-clickhouse", "a1", "ended", "b1", "c1"]
 
 
 def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(

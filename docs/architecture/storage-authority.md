@@ -2221,11 +2221,14 @@ in place, and beside it the columns the queue reads
 `knowledge.ingest_cancel` read it, and the ingest worker's queue reads the table with
 the rules `ingestions.due` describes, one org a statement and the orgs in turn: each pass
 reads the first org with a job to offer past the one the process read last, wrapping to the
-first. The statement reads the open jobs in org order and probes `knowledge_jobs_open` for
-an earlier open job of the source of each one due, so it stops at the org it picks, and
-reads every open job only when no org has one to offer (the oldest open job of each source
-leased or waiting out a retry). The due jobs ClickHouse's queue reads that Postgres holds
-open are left to this queue.
+first. The statement reads the open jobs in org order from the cursor, and probes
+`knowledge_jobs_open` for an earlier open job of the source of each due one, until it
+reaches the org it picks: a pass reads the open jobs of every org from the cursor to its
+pick, with one probe for each due job. When one org has a job to offer, or none does, that
+is every open job of the cell, and each due job waiting behind its source's oldest open job
+(leased or waiting out a retry) costs a probe that also reads the oldest job's row. The due
+jobs ClickHouse's queue reads that Postgres holds open come after this queue's org, so a
+worker that loses a take to another process still has other orgs' jobs to try.
 
 - **Projection.** Once a version commits it is also inserted into
   `loom.knowledge_ingestions`, which reports and `knowledge.inspect` read. The insert is
