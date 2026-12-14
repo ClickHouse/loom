@@ -878,7 +878,7 @@ def _upstream_entry(
         label=key,
         waiting_since=AT,
         user_id=more.pop("user_id", "-"),
-        session_id="-",
+        session_id=more.pop("session_id", "-"),
         upstream=UpstreamChange(
             key=upstream_key,
             memory_id="up-1",
@@ -992,6 +992,29 @@ def test_upstream_changes_print_under_their_upstream_with_the_commands_that_sett
         {"from_key": "ops/{ns} $env", **removed, "relation": "derived_from"},
         kept[3],
         {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
+    ]
+
+
+def test_session_copies_at_one_key_print_as_different_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        _upstream_entry(
+            "decisions/db", "runbooks/deploy", flagged=2, user_id="ada", session_id="s1"
+        ),
+        _upstream_entry(
+            "decisions/db", "runbooks/deploy", flagged=2, user_id="ada", session_id="s2"
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    rows = [line for line in out.split("\n") if line.startswith("    decisions/db")]
+    assert rows == [
+        "    decisions/db  depends_on  by sre-agent user ada session s1",
+        "    decisions/db  depends_on  by sre-agent user ada session s2",
     ]
 
 

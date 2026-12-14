@@ -373,9 +373,10 @@ def _member_lines(
     change = entry["upstream"]
     line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
     line += f"  by {_line(entry.get('agent') or '-')}"
-    # Two users' copies at one key are two entries, told apart by the user.
-    if entry.get("user_id") not in (None, "", "-"):
-        line += f" user {_line(entry['user_id'])}"
+    # Two copies at one key are two entries, told apart by the user and the session.
+    for name, label in (("user_id", "user"), ("session_id", "session")):
+        if entry.get(name) not in (None, "", "-"):
+            line += f" {label} {_line(entry[name])}"
     if others := change.get("also_settles_other_writers"):
         line += f"  (+{_line(others)} rows of other writers at this key)"
     lines = [line]

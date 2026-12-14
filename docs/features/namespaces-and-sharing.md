@@ -1385,11 +1385,12 @@ loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corre
 and `--json` prints the operation's answer. A row of `evidence_changed` prints its
 `state` after its key. Under `upstream_changed` each upstream key is a header with its
 change, its date, who made it and how many memories rest on it; each memory under it
-prints its key, its link's relation and its writer. Under each memory a `settle:` line
-is its entry's `keep_call` as a ready `loom call memory.link ... reaffirm:=true`, and
-under a memory whose upstream was retired or expired a `remove:` line is a ready
-`loom call memory.link ... tombstone:=true` that removes the link; both name the
-namespace and each `--org`, `--server` and `--profile` given.
+prints its key, its link's relation and its writer, and the user and session when the
+row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
+ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
+retired or expired a `remove:` line is a ready `loom call memory.link ...
+tombstone:=true` that removes the link; both name the namespace and each `--org`,
+`--server` and `--profile` given.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
