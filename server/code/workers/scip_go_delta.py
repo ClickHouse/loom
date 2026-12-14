@@ -566,8 +566,8 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
             if not await _bare_clone(cfg, result):
                 return False
             await _keep_owed(repo, cfg, kept, await _retire_owed(repo, cfg, kept, "", target))
-        if not uploaded:  # an upload's batch vouches only for the modules it holds
-            await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
+        # a watermark a batch wrote stays: the batch vouches only for the modules it holds
+        await restamp_current(repo, cfg, PRODUCER, WATERMARK, target, stamp)
         return not await _kept_when_nothing_built(repo, cfg)  # compiler tier is current
     elif uploaded:
         # An upload's batch moved the watermark for the modules it holds, and a module it

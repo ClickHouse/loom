@@ -1669,16 +1669,15 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
         assert (base, head, deleted_only) == (_B, _T, True)  # only the window's deletions
         return ["a/gone.go", "a/README.md"]
 
-    restamp, applied = AsyncMock(), AsyncMock()
+    applied = AsyncMock()
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
-    monkeypatch.setattr(w, "restamp_current", restamp)
     monkeypatch.setattr(w, "_changed_paths", changed)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
     assert built == runs
-    restamp.assert_not_awaited()
+    # no restamp either: the batch's watermark stays as it wrote it
     assert state[w.WATERMARK] == (_B if not runs else target)
     assert repo.details[w.WATERMARK] == ("batch-1" if not runs else "")
     # the full run past the batch still retires the files the window deletes
@@ -1845,13 +1844,12 @@ async def test_a_watermark_set_to_the_target_after_a_clear_still_retires_the_kep
         windows.append((base, head))
         return ["a/gone.go"]
 
-    applied, restamp, harness = AsyncMock(), AsyncMock(), AsyncMock()
+    applied, harness = AsyncMock(), AsyncMock()
     _host(monkeypatch, tmp_path)
     monkeypatch.setattr(w, "git", AsyncMock(side_effect=[RuntimeError("fetch failed"), None, None]))
     monkeypatch.setattr(w, "_run_harness", harness)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["a"]))
     monkeypatch.setattr(w, "_changed_paths", changed)
-    monkeypatch.setattr(w, "restamp_current", restamp)
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:
@@ -1867,8 +1865,8 @@ async def test_a_watermark_set_to_the_target_after_a_clear_still_retires_the_kep
     assert windows == [(_B, _T)]
     assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
     assert state[w.DELETED_SINCE] == ""
+    # the watermark stays as its writer set it, a batch's id with it
     assert (state[w.WATERMARK], repo.details[w.WATERMARK]) == (_T, detail)
-    assert restamp.await_count == (0 if detail else 1)  # a batch vouches for its modules only
 
 
 @pytest.mark.asyncio

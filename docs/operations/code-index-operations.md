@@ -1812,15 +1812,16 @@ fence's deadline, stays pending, with the namespace's later batches for its wate
 the next pass applies them again (`batches_held` in the pass's outcome). A native pass
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
-TypeScript or Go pass before it builds, or at its restamp when it finds the tier current,
-a C++ or Python delta pass after it applied its delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
-pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
-seconds, for as long as a fence an unanswered insert left can live and one wait more
-(about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a
-C++ full run runs again after `code_scip_full_retry_s`, a Python one at the next pass. An
-insert that failed while the server had not answered it leaves the fence to expire
-(`lease_writes: fences left to expire` in the log), and for that lifetime the namespace's
-moves wait; one that landed on the client's retry releases it.
+TypeScript or Go pass before it builds, or when it restamps a tier it finds current; a C++
+or Python delta pass after it applied its delta, which the next pass applies again. A full
+run's move, the C++ tier's or a Python pass with no watermark yet, takes the fence again
+five seconds after each wait of up to 30 seconds, for as long as a fence an unanswered
+insert left can live and one wait more (about three minutes with the default
+`ch_timeout_write_s`), and then fails the pass: a C++ full run runs again after
+`code_scip_full_retry_s`, a Python one at the next pass. An insert that failed while the
+server had not answered it leaves the fence to expire (`lease_writes: fences left to
+expire` in the log), and for that lifetime the namespace's moves wait; one that landed on
+the client's retry releases it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor
