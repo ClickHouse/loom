@@ -67,3 +67,30 @@ test("a place of a finding opens its document's preview", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Runbook 1: lane 1 recovery" })).toBeVisible();
   await expect(page).toHaveURL(/[?&]doc=/);
 });
+
+test("the Checks toggle under the title row opens the check, and the title row keeps one line", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4 });
+  await page.route("**/v1/knowledge.inspect", (route: Route) =>
+    route.fulfill({
+      json: {
+        findings: CODES.map((c) => finding(c)),
+        coverage: { rules_run: CODES, rules_skipped: [], complete: true },
+        skipped: [],
+      },
+    }),
+  );
+  await page.goto("/library");
+  const heading = page.getByRole("heading", { name: "Library", level: 1 });
+  const add = page.getByRole("button", { name: "Add document" });
+  await expect(add).toBeVisible();
+  // The title's actions stay beside the title rather than wrapping under it.
+  const [title, action] = [await heading.boundingBox(), await add.boundingBox()];
+  expect(action!.y).toBeLessThan(title!.y + title!.height);
+  const toggle = page.getByRole("button", { name: "Checks" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(page).toHaveURL(/[?&]checks=1/);
+  await expect(page.locator(`#${await toggle.getAttribute("aria-controls")}`)).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
