@@ -479,7 +479,8 @@ completed row, and a write that fails fails the saga, which the recovery worker 
 again, so a session erasure its saga completed has it. A build from migration
 `205_session_erasure.sql` to 223 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds session erasures from the last time such a build ran.
+holds session erasures from the last time such a build ran, or an older build ran after
+migration 205.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
 live replica runs a build that knows it ([rolling upgrades](../../architecture/rolling-upgrades.md)).

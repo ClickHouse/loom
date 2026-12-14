@@ -290,12 +290,12 @@ _SESSIONS_OPEN = (
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
-# How long ago a process that wrote a session saga's audit rows best effort last beat: a
-# build from the session scope's migration to the receipts', or an older one that beat
-# after the scope's migration was applied. Such an older build erased no session, but one
-# before migration 176 prunes every beat an hour old, so after a rollback past the scope
-# its own beat may be the only one left of that time. One that stopped before the scope's
-# migration was applied, 1.4's at the full stop, sets no bound.
+# How long ago a process that may have written a session saga's audit rows best effort
+# last beat: a build from the session scope's migration to the receipts'. An older build
+# erased no session, but one before migration 176 prunes every beat an hour old, so after
+# a rollback past the scope its own beat may be the only one left of that time: it counts
+# when it beat after the scope's migration was applied. One that stopped before then,
+# 1.4's at the full stop, sets no bound.
 _BEST_EFFORT_BEAT = (
     "SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms "
     "FROM loom.instances WHERE schema_version < {receipts:UInt32} "

@@ -468,26 +468,18 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     head_sql = "SELECT max(version) FROM loom.memory WHERE org = {o:String} AND memory_key = 'k12'"
     assert _count(ch_client, head_sql, o.org) > max(deletes_of_k12(entries))
 
-    # A process of a build below the session receipts' migration that beat since the
-    # point: a session erasure it ran may have neither audit row, so the point is refused.
-    # One of 1.4 (schema 119), which stopped before this build applied the session scope's
-    # migration, erased no session.
+    # A process of a build from the session scope's migration to the receipts' that beat
+    # since the point: a session erasure it ran may have neither audit row, so the point is
+    # refused.
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
 
-    unscoped, older = (f"restore-carry-drill-{uuid.uuid4()}" for _ in range(2))
-    beat = ["instance_id", "schema_version", "stopped", "heartbeat_at"]
-    scope_sql = "SELECT min(applied_at) FROM loom._migrations WHERE startsWith(filename, '205_')"
-    scoped_at = ch_client.query(scope_sql).result_rows[0][0]
-    stop = [[unscoped, 119, 1, scoped_at - timedelta(minutes=1)]]
-    ch_client.insert("loom.instances", stop, column_names=beat)
+    older = f"restore-carry-drill-{uuid.uuid4()}"
+    ch_client.insert(  # beating now, the server's clock
+        "loom.instances",
+        [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]],
+        column_names=["instance_id", "schema_version", "stopped"],
+    )
     try:
-        before_scope = tmp_path / "before-scope.jsonl"
-        assert await restore_carry.export(store, before_scope, orgs={o.org}) == 0
-        since = json.loads(before_scope.read_text().splitlines()[0])["receipts_from"]
-        assert datetime.fromisoformat(since) < point
-        ch_client.insert(  # beating now, the server's clock
-            "loom.instances", [[older, SESSION_RECEIPTS_MIGRATION - 1, 1]], column_names=beat[:3]
-        )
         mixed = tmp_path / "mixed.jsonl"
         assert await restore_carry.export(store, mixed, orgs={o.org}) == 0
         since = json.loads(mixed.read_text().splitlines()[0])["receipts_from"]
@@ -499,6 +491,6 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
         assert "older than the last run of a build that wrote a session erasure's" in err, err
     finally:
         ch_client.command(
-            "ALTER TABLE loom.instances DELETE WHERE instance_id IN {i:Array(String)}",
-            parameters={"i": [unscoped, older]},
+            "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",
+            parameters={"i": older},
         )

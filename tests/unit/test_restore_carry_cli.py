@@ -67,7 +67,7 @@ def _instances(ch: RecordingCH, older_build: timedelta | None = None) -> Recordi
     receipts best effort (a build from migration 205 to 223) `older_build` ago, by
     default none ever (the epoch)."""
     age = older_build if older_build is not None else datetime.now(UTC) - EPOCH
-    row = {"newest_age_ms": age // timedelta(milliseconds=1), "live": 0}
+    row = {"newest_age_ms": age // timedelta(milliseconds=1)}
     return ch.on("WHERE schema_version <", [row])
 
 
@@ -1810,13 +1810,11 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A build from the session scope's migration (205) to the receipts' (224) wrote a
-    session erasure's audit rows best effort, so one it ran may have neither once the
-    ledger drops the saga, whatever the audit log keeps. The record holds session erasures from that build's last beat,
+    """A build from migration 205 to 223 wrote a session erasure's audit rows best
+    effort, so one it ran may have neither once the ledger drops the saga, whatever the
+    audit log keeps. The record holds session erasures from that build's last beat,
     and the time it may have run on after it; a point before then is refused."""
     from server.core import instances
-    from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
-    from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     out = tmp_path / "carry.jsonl"
     store = _store(older_build=timedelta(days=2))  # the audit log kept for good
@@ -1827,11 +1825,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
     cutover = exported - timedelta(days=2) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
-    (read,) = store.statements("WHERE schema_version <")
-    assert read.params["receipts"] == SESSION_RECEIPTS_MIGRATION
-    # A build before the session scope, 1.4's among them, erased no session.
-    assert read.params["scope"] == SESSION_ERASURE_MIGRATION
-    assert read.params["scope_file"] == f"{SESSION_ERASURE_MIGRATION:03d}_"
+    assert len(store.statements("WHERE schema_version <")) == 1
     # A store no older build ever ran on holds them all.
     fresh = tmp_path / "fresh.jsonl"
     assert asyncio.run(restore_carry.export(_store(), fresh)) == 0
@@ -2626,10 +2620,13 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
 )
 def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_scope() -> None:
     """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the
-    engine has no Keeper) and the migrations ledger. 1.4's beat, before the session scope's
-    migration was applied, sets no bound; a build from the scope to the receipts' does,
-    and so does an older one that beat after the scope (a rollback, whose leader before
-    migration 176 pruned the newer beats); this build's does not."""
+    engine has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat,
+    before the session scope's migration was applied, sets no bound. A build from 205 to
+    223 does, whenever it beat: a server that does not migrate at boot serves before the
+    ledger records 205. So does an older one that beat after 205 was applied: one before
+    176 pruned the newer beats an hour old after a rollback. This build's does not, and a
+    ledger with no 205 row counts every older beat."""
+    from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
     from tests.unit import clickhouse_local
@@ -2637,40 +2634,37 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
     keeper = "ENGINE = KeeperMap('/loom/instances')\nPRIMARY KEY instance_id"
     table = clickhouse_local.ddl("instances")
     assert keeper in table
+    ledger = [
+        table.replace(keeper, "ENGINE = MergeTree ORDER BY instance_id"),
+        *clickhouse_local.migration("000_migrations.sql"),
+    ]
     applied = _insert(
         "_migrations",
         json.dumps({"filename": "205_session_erasure.sql", "applied_at": "2026-01-02 00:00:00"}),
     )
-    setup = [
-        table.replace(keeper, "ENGINE = MergeTree ORDER BY instance_id"),
-        *clickhouse_local.migration("000_migrations.sql"),
-        applied,
-    ]
+    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
 
     def beat(instance: str, schema: int, at: str) -> str:
         row = {"instance_id": instance, "schema_version": schema, "heartbeat_at": at}
         return _insert("instances", json.dumps(row))
 
-    params = {
-        "receipts": SESSION_RECEIPTS_MIGRATION,
-        "scope": SESSION_ERASURE_MIGRATION,
-        "scope_file": f"{SESSION_ERASURE_MIGRATION:03d}_",
-    }
-
-    def last(*beats: str) -> datetime:
-        (row,) = clickhouse_local.run([*setup, *beats], restore_carry._BEST_EFFORT_BEAT, params)
-        return datetime.now(UTC) - timedelta(milliseconds=int(row["newest_age_ms"]))
+    def bound(*setup: str) -> datetime:
+        now = datetime.now(UTC)
+        ch = clickhouse_local.LocalCH(*ledger, *setup)
+        return asyncio.run(restore_carry._receipts_from(ch, now)) - after
 
     def near(at: datetime, want: str) -> bool:
         return abs(at - datetime.fromisoformat(want).replace(tzinfo=UTC)) < timedelta(minutes=1)
 
     old = beat("i-14", 119, "2026-01-01 00:00:00.000")
     this = beat("i-n", SESSION_RECEIPTS_MIGRATION, "2026-01-09 00:00:00.000")
-    assert near(last(old, this), "1970-01-01 00:00:00")
-    scoped = beat("i-210", SESSION_ERASURE_MIGRATION + 5, "2026-01-03 00:00:00.000")
-    assert near(last(old, this, scoped), "2026-01-03 00:00:00")
+    assert near(bound(applied, old, this), "1970-01-01 00:00:00")
+    session_build = SESSION_ERASURE_MIGRATION + 5
+    unmigrated = beat("i-210", session_build, "2026-01-01 12:00:00.000")
+    assert near(bound(applied, old, this, unmigrated), "2026-01-01 12:00:00")
     back = beat("i-150", 150, "2026-01-04 00:00:00.000")
-    assert near(last(old, this, back), "2026-01-04 00:00:00")
+    assert near(bound(applied, old, this, back), "2026-01-04 00:00:00")
+    assert near(bound(old, this), "2026-01-01 00:00:00")
 
 
 @pytest.mark.skipif(
