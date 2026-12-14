@@ -515,8 +515,9 @@ export const PRIMER_BUNDLE_MAX = 2_500;
 
 /** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, or, unset or
  *  not a number, the plugin's `code_primer_bundle` (`defaults`, the Codex
- *  plugin's plugin-defaults.json); 0 or neither turns the bundle off, and any
- *  other value is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
+ *  plugin's plugin-defaults.json); a value that rounds to 0 or less, or
+ *  neither, turns the bundle off, and any other value is held to
+ *  PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
 export function primerBundleBudget(env = process.env, defaults = pluginDefaults()) {
   const n = Math.round(envNumber("LOOM_CODE_PRIMER_BUNDLE", Number(defaults.code_primer_bundle) || 0, { env }));
   return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
