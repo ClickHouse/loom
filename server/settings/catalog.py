@@ -8142,7 +8142,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
-    "memory.for_file": {"own_namespaces": 550},
+    # "documents": the covering sections were read beside the memory reads, within their
+    # own 120 ms bound (`include_documents`); "own_namespaces" wins when both ran.
+    "memory.for_file": {"own_namespaces": 550, "documents": 200},
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
     "memory.bulk_set": {"webhook": 350},

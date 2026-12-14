@@ -52104,6 +52104,192 @@ pub struct MemoryForFilePrintedRow {
     pub binding: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum HookDocumentRowRankClass {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum HookDocumentRowNotInHook {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "not_taken_up")]
+    NotTakenUp,
+    #[serde(rename = "host_loaded")]
+    HostLoaded,
+    #[serde(rename = "glob_without_prefix")]
+    GlobWithoutPrefix,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum HookDocumentRowAuthorKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "agent")]
+    Agent,
+    #[serde(rename = "worker")]
+    Worker,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckoutLinesOut {
+    pub marking_commit: String,
+    #[serde(default = "default_checkout_lines_out_gone_names")]
+    pub gone_names: Vec<String>,
+    pub changes: String,
+    #[serde(default = "default_checkout_lines_out_still_names")]
+    pub still_names: std::collections::HashMap<String, String>,
+    pub predates: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HookDocumentRow {
+    pub namespace: String,
+    pub source_uri: String,
+    pub title: String,
+    pub text_owner: TextOwner,
+    pub location: String,
+    pub section: String,
+    #[serde(default = "default_hook_document_row_section_path")]
+    pub section_path: Vec<String>,
+    #[serde(default = "default_hook_document_row_section_ordinal")]
+    pub section_ordinal: Integer,
+    pub section_sha256: String,
+    pub anchor: CoveringAnchor,
+    pub rank_class: HookDocumentRowRankClass,
+    #[serde(default = "default_hook_document_row_mark")]
+    pub mark: Option<MarkOut>,
+    pub use_guidance: UseGuidance,
+    pub in_hook: bool,
+    #[serde(default = "default_hook_document_row_not_in_hook")]
+    pub not_in_hook: HookDocumentRowNotInHook,
+    pub line: String,
+    pub short_line: String,
+    #[serde(default = "default_hook_document_row_text")]
+    pub text: String,
+    #[serde(default = "default_hook_document_row_substituted")]
+    pub substituted: String,
+    #[serde(default = "default_hook_document_row_author_kind")]
+    pub author_kind: HookDocumentRowAuthorKind,
+    #[serde(default = "default_hook_document_row_source_class")]
+    pub source_class: String,
+    pub pointer: String,
+    #[serde(default = "default_hook_document_row_note")]
+    pub note: String,
+    #[serde(default = "default_hook_document_row_checkout")]
+    pub checkout: Option<CheckoutLinesOut>,
+    #[serde(default = "default_hook_document_row_local_path")]
+    pub local_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct HookMarkRow {
+    pub location: String,
+    pub section: String,
+    #[serde(default = "default_hook_mark_row_section_path")]
+    pub section_path: Vec<String>,
+    #[serde(default = "default_hook_mark_row_section_ordinal")]
+    pub section_ordinal: Integer,
+    pub section_sha256: String,
+    pub line: String,
+    pub short_line: String,
+    pub mark: MarkOut,
+    pub checkout: CheckoutLinesOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnchoredSectionWriteMode {
+    #[serde(rename = "publish")]
+    Publish,
+    #[serde(rename = "draft")]
+    Draft,
+    #[serde(rename = "protected")]
+    Protected,
+    #[serde(rename = "repository")]
+    Repository,
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "source_draft")]
+    SourceDraft,
+    #[serde(rename = "source_protected")]
+    SourceProtected,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "file_protected")]
+    FileProtected,
+    #[serde(rename = "file_refused")]
+    FileRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchoredSection {
+    pub namespace: String,
+    pub source_uri: String,
+    pub section: String,
+    pub location: String,
+    #[serde(default = "default_anchored_section_section_path")]
+    pub section_path: Vec<String>,
+    #[serde(default = "default_anchored_section_ordinal")]
+    pub ordinal: Integer,
+    pub text_owner: TextOwner,
+    #[serde(default = "default_anchored_section_mark")]
+    pub mark: Option<MarkOut>,
+    pub write_mode: AnchoredSectionWriteMode,
+    pub edit_line: String,
+    pub edit_line_short: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchoredSymbol {
+    pub symbol: String,
+    pub qualified_name: String,
+    pub name: String,
+    pub start_line: Integer,
+    pub end_line: Integer,
+    pub blob_sha: String,
+    pub indexed_commit: String,
+    pub sections: Vec<AnchoredSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnchoredMoreOut {
+    pub one: String,
+    pub many: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RepositoryDocumentsOutState {
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepositoryDocumentsOut {
+    pub repo: String,
+    pub repo_id: String,
+    pub state: RepositoryDocumentsOutState,
+    pub can_enable: bool,
+    pub notice: String,
+    pub agent_note: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryForFileOutput {
@@ -52124,6 +52310,28 @@ pub struct MemoryForFileOutput {
     pub in_instruction_file_dropped: Integer,
     #[serde(default = "default_memory_for_file_output_namespaces_skipped")]
     pub namespaces_skipped: Vec<String>,
+    #[serde(default = "default_memory_for_file_output_documents")]
+    pub documents: Vec<HookDocumentRow>,
+    #[serde(default = "default_memory_for_file_output_documents_header")]
+    pub documents_header: String,
+    #[serde(default = "default_memory_for_file_output_documents_rendered")]
+    pub documents_rendered: String,
+    #[serde(default = "default_memory_for_file_output_documents_more")]
+    pub documents_more: String,
+    #[serde(default = "default_memory_for_file_output_documents_tokens_estimate")]
+    pub documents_tokens_estimate: Integer,
+    #[serde(default = "default_memory_for_file_output_document_marks")]
+    pub document_marks: Vec<HookMarkRow>,
+    #[serde(default = "default_memory_for_file_output_document_marks_header")]
+    pub document_marks_header: String,
+    #[serde(default = "default_memory_for_file_output_document_marks_more")]
+    pub document_marks_more: String,
+    #[serde(default = "default_memory_for_file_output_anchored_symbols")]
+    pub anchored_symbols: Vec<AnchoredSymbol>,
+    #[serde(default = "default_memory_for_file_output_anchored_more")]
+    pub anchored_more: Option<AnchoredMoreOut>,
+    #[serde(default = "default_memory_for_file_output_repository_documents")]
+    pub repository_documents: Option<RepositoryDocumentsOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52178,6 +52386,24 @@ pub struct MemoryForFileInput {
         deserialize_with = "present_value"
     )]
     pub include_taken_up: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_documents: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub document_token_budget: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub session_document_tokens: Option<Integer>,
 }
 impl MemoryForFileInput {
     pub fn new(path: impl Into<String>) -> Self {
@@ -52191,6 +52417,9 @@ impl MemoryForFileInput {
             include_conflicted: None,
             extra_namespaces: None,
             include_taken_up: None,
+            include_documents: None,
+            document_token_budget: None,
+            session_document_tokens: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52226,6 +52455,18 @@ impl MemoryForFileInput {
     }
     pub fn include_taken_up(mut self, include_taken_up: bool) -> Self {
         self.include_taken_up = Some(include_taken_up);
+        self
+    }
+    pub fn include_documents(mut self, include_documents: bool) -> Self {
+        self.include_documents = Some(include_documents);
+        self
+    }
+    pub fn document_token_budget(mut self, document_token_budget: impl Into<Integer>) -> Self {
+        self.document_token_budget = Some(document_token_budget.into());
+        self
+    }
+    pub fn session_document_tokens(mut self, session_document_tokens: impl Into<Integer>) -> Self {
+        self.session_document_tokens = Some(session_document_tokens.into());
         self
     }
     pub async fn send(
@@ -93695,6 +93936,93 @@ fn default_memory_for_file_output_in_instruction_file_dropped() -> Integer {
 }
 fn default_memory_for_file_output_namespaces_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_hook_document_row_section_path() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hook_document_row_section_ordinal() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_hook_document_row_mark() -> Option<MarkOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hook_document_row_not_in_hook() -> HookDocumentRowNotInHook {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_hook_document_row_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_hook_document_row_substituted() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_hook_document_row_author_kind() -> HookDocumentRowAuthorKind {
+    serde_json::from_str("\"person\"").expect("schema default")
+}
+fn default_hook_document_row_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_hook_document_row_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_checkout_lines_out_gone_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_checkout_lines_out_still_names() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_hook_document_row_checkout() -> Option<CheckoutLinesOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_hook_document_row_local_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_output_documents() -> Vec<HookDocumentRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_for_file_output_documents_header() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_output_documents_rendered() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_output_documents_more() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_output_documents_tokens_estimate() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_hook_mark_row_section_path() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_hook_mark_row_section_ordinal() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_memory_for_file_output_document_marks() -> Vec<HookMarkRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_for_file_output_document_marks_header() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_for_file_output_document_marks_more() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_anchored_section_section_path() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_anchored_section_ordinal() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_anchored_section_mark() -> Option<MarkOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_output_anchored_symbols() -> Vec<AnchoredSymbol> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_for_file_output_anchored_more() -> Option<AnchoredMoreOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_for_file_output_repository_documents() -> Option<RepositoryDocumentsOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_get_by_id_output_verdict() -> Option<MemoryGetByIdOutputVerdict> {
     serde_json::from_str("null").expect("schema default")

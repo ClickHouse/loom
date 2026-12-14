@@ -259,6 +259,53 @@ async def test_declarations_resolve_on_the_index_at_its_head(world: _World) -> N
     assert plan.parse["explicit_anchors"] == 3
 
 
+# `memory_links.candidates` itself: the fixture replaces it
+_index_candidates = memory_links.candidates
+
+
+class _Overloads:
+    """The code index: `charge` overloaded in src/billing.py (lines 12-20, then 3-9) and
+    defined once in src/b.py."""
+
+    async def parser_definitions(self, org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        spans = (("src/billing.py", 12, 20), ("src/billing.py", 3, 9), ("src/b.py", 1, 2))
+        return [
+            {
+                "path": path,
+                "qualified_name": "charge",
+                "name": "charge",
+                "symbol_id": f"{path}:{start}",
+                "start_line": start,
+                "end_line": end,
+            }
+            for path, start, end in spans
+        ]
+
+
+async def test_the_overloads_of_a_name_in_a_file_are_one_candidate_spanning_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a name's overloads in one file answer one of them, not the first start
+    to the last end, or when a definition in another file joins them."""
+    monkeypatch.setattr(memory_links, "CodeRepo", _Overloads)
+    found = await _index_candidates(ORG, BILLING.code_namespace, names=["charge"])
+    assert sorted((d.path, d.start_line, d.end_line) for d in found) == [
+        ("src/b.py", 1, 2),
+        ("src/billing.py", 3, 20),
+    ]
+
+
+async def test_an_anchor_on_an_overloaded_name_spans_its_overloads(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a symbol anchor on an overloaded name stores the lines of one overload:
+    a change to any of them is a change to the code the section describes."""
+    monkeypatch.setattr(memory_links, "candidates", _index_candidates)
+    monkeypatch.setattr(memory_links, "CodeRepo", _Overloads)
+    symbol = _by_declared(await _plan(_doc(GUIDE)))["src/billing.py#charge"]
+    assert (symbol["path"], symbol["start_line"], symbol["end_line"]) == ("src/billing.py", 3, 20)
+
+
 async def test_a_file_anchor_tracks_the_cited_names_no_anchor_of_its_section_takes(
     world: _World,
 ) -> None:

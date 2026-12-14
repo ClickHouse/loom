@@ -249,6 +249,61 @@ repository it runs in that its client reads at startup (`host_loaded`: `CLAUDE.m
 `AGENTS.override.md` for Codex; either when the client is unknown), and a section anchored
 only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefix`).
 
+## The file hook's documents
+
+`memory.for_file` with `include_documents: true` also answers the sections that cover the
+file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
+the first `repo:` tag), and `rendered` ends with them after a blank line:
+
+```text
+Docs covering src/auth/token.ts (Loom):
+  - docs/specs/auth.md › Token validation (describes validateToken)
+    Read it in your checkout: docs/specs/auth.md › Token validation
+    (code_state=changed) (the code this section describes changed: …; fix docs/specs/auth.md in widgets and commit)
+  - [specs/billing.md] Billing spec › Rounding (covers src/**)
+    (nearer sections are possibly stale; showing [specs/billing.md] Billing spec › Rounding)
+    Amounts are rounded half to even, to the cent, before tax is added.
+  2 more covering sections: loom_op knowledge.covering {path: "src/auth/token.ts", repo: "widgets"}
+A mark your branch already fixes clears at the merge: don't confirm it.
+```
+
+- At most three rows print, nearest first, each with its mark's note. Only the rows the
+  hook offers count (`in_hook`), and the client the request names in `X-Loom-Client`
+  decides which files it loads by itself.
+- The text of one section prints: the nearest whose text holds no possibly stale
+  section and fits the budget, whole or not at all. Text that holds a section with a
+  demoting mark never prints (for a heading with no text of its own, its subsections are
+  its text); the nearest row then prints where to read it, and the text shown in its
+  place says so. A section written by an agent names it on its line
+  (`, by ci-bot (agent)`).
+- `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
+  sections left out, the pointer and the branch sentence print outside it. The marks and
+  the sections each print, with their line naming the ones left out, only when the budget
+  keeps at least one of them. 0 prints no section and still answers `anchored_symbols`.
+- A read of a repository's Markdown file prints its open marks first, under
+  `Marked sections in <path> (Loom):`, then any sections that cover the file.
+- Characters that render as nothing (tag characters, bidirectional controls, zero-width
+  characters, variation selectors, Hangul fillers) print as `⟨U+XXXX⟩`, and inside a
+  ready-to-run call as a JSON `\uXXXX` escape, so the call still runs.
+- The part is read beside the memory rows within 120 ms; past that the answer carries no
+  documents field and `degraded` names `memory.for_file: documents_dropped`. An unknown
+  repository, one you cannot read, and a request that names none answer no documents
+  field.
+
+| Field                                                            | What it holds                                                                                                                                   |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `documents`                                                      | The rows printed: a `knowledge.covering` row with its `line`, `short_line`, `pointer`, `note`, `text`, `substituted`, writer and checkout lines |
+| `documents_header`, `documents_more`, `documents_rendered`       | The part's header, the line naming the rows left out, and the part as `rendered` ends with it                                                   |
+| `documents_tokens_estimate`                                      | The part's size at four characters a token                                                                                                      |
+| `document_marks`, `document_marks_header`, `document_marks_more` | The open marks of a repository document read                                                                                                    |
+| `anchored_symbols`, `anchored_more`                              | The symbols of the file sections describe, with their indexed lines and blob and the line to print before an edit of each                       |
+| `repository_documents`                                           | The repository's Markdown files are not documents: who may turn them on, the notice for the person and, apart, the agent's instruction          |
+
+Every documents field is absent when empty, so a request without `include_documents` gets
+the answer it got before. The MCP result leaves out the fields `rendered` already prints
+and the material only the plugins print (`anchored_symbols`, `anchored_more`,
+`repository_documents`).
+
 ## Related
 
 - [Code anchors](./knowledge.md#code-anchors): declaring anchors and what a write answers.

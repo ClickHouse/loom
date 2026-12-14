@@ -30,4 +30,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
+    # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
+    "memory.for_file": {"include_documents": ""},
 }

@@ -8,6 +8,7 @@ or dropped without the catalogue."""
 
 from __future__ import annotations
 
+import re
 import string
 from datetime import datetime
 from typing import Any
@@ -478,6 +479,23 @@ _CATALOGUE = frozenset(
         "edit.frontmatter_path",
         "edit.frontmatter_symbol",
         "edit.inline",
+        "edit.renamed",
+        "edit.head",
+        "edit.short",
+        *(f"edit.{m}" for m in _FIXES),
+        "checkout.changes",
+        "checkout.still_names",
+        "checkout.predates",
+        "documents_off_notice",
+        "documents_off.can_enable",
+        "documents_off.ask_admin",
+        "documents_off.agent",
+        "overflow.one",
+        "overflow.many",
+        "overflow.edit_one",
+        "overflow.edit_many",
+        "overflow.marks_one",
+        "overflow.marks_many",
         *(f"fix.{m}" for m in _FIXES),
         *(f"get.{m}" for m in _GETS),
         "get.unnumbered",
@@ -494,6 +512,18 @@ _CATALOGUE = frozenset(
         "hit.unresolved",
         "hook.location",
         "hook.location_repository",
+        "hook.anchor_symbol",
+        "hook.anchor_file",
+        "hook.anchor_glob",
+        "hook.line",
+        "hook.short_line",
+        "hook.pointer_repository",
+        "hook.pointer",
+        "hook.note",
+        "hook.substituted",
+        "hook.documents_header",
+        "hook.marks_header",
+        "hook.mark_line",
         "once.indexed",
         "reason.backfilling",
         "reason.behind",
@@ -529,6 +559,9 @@ _CATALOGUE = frozenset(
 )
 
 
+_CALL = re.compile(r"loom_op [\w.]+ \{[^{}]*\}")
+
+
 def _filled(template: str) -> str:
     names = {f for _, f, _, _ in string.Formatter().parse(template) if f}
     values: dict[str, Any] = {n: "x" for n in names}
@@ -541,7 +574,8 @@ def test_catalogue_keys() -> None:
     assert set(mark_notes.TEMPLATES) | set(mark_notes.REFUSALS) == _CATALOGUE
     assert not set(mark_notes.TEMPLATES) & set(mark_notes.REFUSALS)
     for template in [*mark_notes.TEMPLATES.values(), *mark_notes.REFUSALS.values()]:
-        assert "{" not in _filled(template)
+        # a ready-to-run call writes its arguments in braces
+        assert "{" not in _CALL.sub("", _filled(template))
 
 
 def test_location_names_a_section_by_its_file_or_its_address() -> None:

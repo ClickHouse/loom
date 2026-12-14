@@ -1055,6 +1055,92 @@ file either client loads), or its only anchor is a glob with no literal director
 (`glob_without_prefix`). `tests/fixtures/host_loaded_paths.json` holds the paths each
 client loads.
 
+## The file hook's documents
+
+`memory.for_file` with `include_documents` ends its answer with the document sections
+that cover the file read (`covering.hook_documents`), for the coding plugins' file hook.
+
+**One read, beside the memory reads.** The handler names the repository the request is
+about by the rule its code links use (`for_file._request_trunks`: the trunk of an
+`extra_namespaces` entry, else that of the first `repo:` tag); a request that names none
+reads no documents. The documents leg runs in the `asyncio.gather` of the memory reads,
+under a 120 ms deadline (`asyncio.timeout`, `statement_timeout` and `stops_when_cut`, so
+ClickHouse stops its statements when the task is cut). Past the deadline, or on any
+failure, the answer carries no documents field and `degraded` names
+`memory.for_file: documents_dropped`; the memory block stands. The request is priced at
+the `documents` shape (200 ms); a request that also read the caller's other namespaces is
+priced at `own_namespaces`, which covers the concurrent leg.
+
+**Rows.** `covering_rows(for_hook=True)` answers every row the hook offers, ordered as
+`knowledge.covering` orders them, in the hook scope and the client the request names
+(`X-Loom-Client`). An unknown or unreadable repository answers nothing, with nothing
+else read. The first three rows are printed: each row's line (`hook.line`, naming the
+writer when an agent wrote the section), the nearest row's pointer when it shows no text
+(the checkout's file for a repository document, else a ready-to-run `knowledge.outline`
+call with the section's path), and the note of the marks that apply to the section. The
+text shown is the first of those rows whose text holds no section with a demoting mark
+(for a heading whose own body is empty, none of the subsections its text holds either,
+and the heading's note words their code marks) and whose parse offsets say it can
+fit the budget (`covering_rank.fits_before_read`), so stale text is never pushed and a
+section that cannot fit is never read. When a row before it is passed over for a demoting
+mark, its text is labelled as shown in their place (`hook.substituted`). A repository
+document of the requested repository whose note words a code mark carries that mark's
+checkout lines (the section's own mark first, else the first demoting one of an
+empty-bodied ancestor, the document or a subsection, else the first of those), and the
+branch sentence follows the same marks.
+
+**One section, not the document.** `documents.section_slice` reads
+`substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
+code points, as `substringUTF8` does), and under the Postgres authority slices the
+head's text. For a heading whose own body is empty the slice runs to the end of its
+subtree, the subsections that are its text. The slice must hash to the row's
+`section_sha256`; otherwise the document changed between the reads and the pointer prints
+instead. Marker lines are blanked, blank runs collapsed and each line indented
+(`covering_rank.hook_text`).
+
+**Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
+then the rows, each kind under its header, while the headers and the kept pieces fit
+`document_token_budget`; the first piece that does not fit and every piece after it are
+left out, and the nearest text is kept whole or not at all. The overflow lines (a
+ready-to-run `knowledge.covering` or `knowledge.outline` call), the pointer and the branch
+sentence print outside the budget; a kind prints, with its overflow line, only when the
+budget keeps at least one of its pieces. `rendered` ends with the part after a blank line
+and its token estimate is taken over the whole.
+
+**Marks of the document read.** A read of a repository's Markdown file reads that
+document's open marks with a page read of its own (`_document_marks`), run beside the
+section text and the anchored symbols, and prints each under
+`Marked sections in <path> (Loom):`, with the lines the plugin chooses among once it
+compares the checkout's copy (`mark_notes.checkout_lines`).
+
+**Anchored symbols.** The symbol anchors and the cited names of the file anchors on the
+path resolve on the code index from the file's own definitions
+(`memory_links.file_candidates`, which keeps the line span of every overload): their keys
+are found through the path skip index and then read under `FINAL`, so a bare name the
+whole repository defines, such as `get`, costs only its rows in that file. Each symbol
+carries its lines and blob at the indexed head (`memory_links.indexed_files`) and its
+sections with the edit line per write mode (`mark_notes.edit_line`), at most 64 pairs and
+eight sections a symbol. Only a reader of the repository gets them.
+
+**Escaping.** Every line the leg hands to the agent passes `escape_invisible` once it is
+built and before the budget counts it, so a heading, a title, a note quoting a code name
+or the agent writer a row's line names reaches the agent with each character that renders
+as nothing written as `⟨U+XXXX⟩` (`server/core/invisible_chars.py`, the rule
+`skill_format` checks skill packages by, exported to `tests/fixtures/invisible_chars.json`).
+A value quoted into a ready-to-run call (`json_literal`) carries those characters, and the
+line and paragraph separators, as JSON `\uXXXX` escapes instead, so the call stays valid
+and the line escape finds nothing in it.
+
+**Off repositories.** While a repository's Markdown files are not documents, the answer
+carries `repository_documents`: the person's notice (`mark_notes.documents_off_notice`,
+worded by whether the caller administers the trunk code namespace, the gate
+`code.repo.set_documents` takes) and, apart, the agent's instruction not to turn them on.
+
+**Ledger.** The row records `out_documents_shown`, `out_document_tokens`,
+`out_document_marks`, `out_document_sections` (a JSON array of
+`namespace|source_uri#section_key`, the URI cut at 160 characters) and the argument
+`session_document_tokens`, the plugin's printed total for the session.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -1080,6 +1166,10 @@ client loads.
 - A coverage lookup reads nothing past an unknown or unreadable repository, bounds its
   anchor read by `namespace IN scope` in the statement, and counts a section once, after
   every gate.
+- The file hook never shows text that holds a section with a demoting mark, reads one
+  section's slice and only when its offsets fit the budget, and escapes every line it
+  hands to the agent; a request without `include_documents` gets the answer it got
+  before.
 
 ## Source entry points
 
@@ -1143,6 +1233,12 @@ client loads.
   `covering_candidates`; `server/identity/app/namespace_membership.py`: `taken_up`,
   `taken_up_document_namespaces`; `server/identity/store/namespace_visits.py`: `visited`;
   `server/memory/domain/instruction_lines.py`: `HOST_LOADED`, `host_loads`.
+- `server/knowledge/app/covering.py`: `hook_documents`; `server/knowledge/domain/covering_rank.py`:
+  `fit_documents`, `fits_before_read`, `hook_text`; `server/knowledge/domain/mark_notes.py`:
+  `hook_row_lines`, `edit_line`, `checkout_lines`, `overflow_line`,
+  `documents_off_notice`; `server/knowledge/store/documents.py`: `section_slice`;
+  `server/memory/app/for_file.py`: `_documents`, `_request_trunks`;
+  `server/core/invisible_chars.py`: `escape_invisible`, `json_literal`.
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
   Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory

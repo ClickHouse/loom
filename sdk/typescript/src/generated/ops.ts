@@ -10318,6 +10318,9 @@ export interface MemoryForFileInput {
   include_conflicted?: boolean;
   extra_namespaces?: string[];
   include_taken_up?: boolean;
+  include_documents?: boolean;
+  document_token_budget?: number;
+  session_document_tokens?: number;
 }
 
 export interface MemoryForFileHit {
@@ -10354,6 +10357,93 @@ export interface MemoryForFilePrintedRow {
   binding?: boolean;
 }
 
+export interface HookDocumentRow {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  text_owner: TextOwner;
+  location: string;
+  section: string;
+  section_path?: string[];
+  section_ordinal?: number;
+  section_sha256: string;
+  anchor: CoveringAnchor;
+  rank_class: "symbol" | "file" | "glob";
+  mark?: MarkOut | null;
+  use_guidance: UseGuidance;
+  in_hook: boolean;
+  not_in_hook?: "" | "not_taken_up" | "host_loaded" | "glob_without_prefix";
+  line: string;
+  short_line: string;
+  text?: string;
+  substituted?: string;
+  author_kind?: "person" | "agent" | "worker";
+  source_class?: string;
+  pointer: string;
+  note?: string;
+  checkout?: CheckoutLinesOut | null;
+  local_path?: string;
+}
+
+export interface CheckoutLinesOut {
+  marking_commit: string;
+  gone_names?: string[];
+  changes: string;
+  still_names?: Record<string, string>;
+  predates: string;
+}
+
+export interface HookMarkRow {
+  location: string;
+  section: string;
+  section_path?: string[];
+  section_ordinal?: number;
+  section_sha256: string;
+  line: string;
+  short_line: string;
+  mark: MarkOut;
+  checkout: CheckoutLinesOut;
+}
+
+export interface AnchoredSymbol {
+  symbol: string;
+  qualified_name: string;
+  name: string;
+  start_line: number;
+  end_line: number;
+  blob_sha: string;
+  indexed_commit: string;
+  sections: AnchoredSection[];
+}
+
+export interface AnchoredSection {
+  namespace: string;
+  source_uri: string;
+  section: string;
+  location: string;
+  section_path?: string[];
+  ordinal?: number;
+  text_owner: TextOwner;
+  mark?: MarkOut | null;
+  write_mode: "publish" | "draft" | "protected" | "repository" | "source" | "source_draft" | "source_protected" | "file" | "file_protected" | "file_refused";
+  edit_line: string;
+  edit_line_short: string;
+}
+
+export interface AnchoredMoreOut {
+  one: string;
+  many: string;
+}
+
+export interface RepositoryDocumentsOut {
+  repo: string;
+  repo_id: string;
+  state: "off";
+  can_enable: boolean;
+  notice: string;
+  agent_note: string;
+}
+
 export interface MemoryForFileOutput {
   path: string;
   total: number;
@@ -10365,6 +10455,17 @@ export interface MemoryForFileOutput {
   stale_dropped?: number;
   in_instruction_file_dropped?: number;
   namespaces_skipped?: string[];
+  documents?: HookDocumentRow[];
+  documents_header?: string;
+  documents_rendered?: string;
+  documents_more?: string;
+  documents_tokens_estimate?: number;
+  document_marks?: HookMarkRow[];
+  document_marks_header?: string;
+  document_marks_more?: string;
+  anchored_symbols?: AnchoredSymbol[];
+  anchored_more?: AnchoredMoreOut | null;
+  repository_documents?: RepositoryDocumentsOut | null;
 }
 
 export interface MemoryGetInput {
@@ -18119,7 +18220,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.extraction_retry_mine", group: "memory", method: "extractionRetryMine", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "memory.extraction_status", group: "memory", method: "extractionStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.extraction_status_mine", group: "memory", method: "extractionStatusMine", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
-  { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
+  { name: "memory.for_file", group: "memory", method: "forFile", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"include_documents": ""} },
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

@@ -134,6 +134,39 @@ type AnchorWarningOut struct {
 	Text     *string         `json:"text,omitempty"`
 }
 
+// AnchoredMoreOut is a model used by Loom operations.
+type AnchoredMoreOut struct {
+	One  string `json:"one"`
+	Many string `json:"many"`
+}
+
+// AnchoredSection is a model used by Loom operations.
+type AnchoredSection struct {
+	Namespace     string            `json:"namespace"`
+	SourceURI     string            `json:"source_uri"`
+	Section       string            `json:"section"`
+	Location      string            `json:"location"`
+	SectionPath   *[]string         `json:"section_path,omitempty"`
+	Ordinal       *int64            `json:"ordinal,omitempty"`
+	TextOwner     TextOwner         `json:"text_owner"`
+	Mark          Optional[MarkOut] `json:"mark,omitempty"`
+	WriteMode     string            `json:"write_mode"`
+	EditLine      string            `json:"edit_line"`
+	EditLineShort string            `json:"edit_line_short"`
+}
+
+// AnchoredSymbol is a model used by Loom operations.
+type AnchoredSymbol struct {
+	Symbol        string            `json:"symbol"`
+	QualifiedName string            `json:"qualified_name"`
+	Name          string            `json:"name"`
+	StartLine     int64             `json:"start_line"`
+	EndLine       int64             `json:"end_line"`
+	BlobSHA       string            `json:"blob_sha"`
+	IndexedCommit string            `json:"indexed_commit"`
+	Sections      []AnchoredSection `json:"sections"`
+}
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry struct {
 	MemoryKey   string           `json:"memory_key"`
@@ -735,6 +768,15 @@ type CheckStateOut struct {
 	Error         *string `json:"error,omitempty"`
 	DocumentsOff  *bool   `json:"documents_off,omitempty"`
 	Note          *string `json:"note,omitempty"`
+}
+
+// CheckoutLinesOut is a model used by Loom operations.
+type CheckoutLinesOut struct {
+	MarkingCommit string             `json:"marking_commit"`
+	GoneNames     *[]string          `json:"gone_names,omitempty"`
+	Changes       string             `json:"changes"`
+	StillNames    *map[string]string `json:"still_names,omitempty"`
+	Predates      string             `json:"predates"`
 }
 
 // ChecksHeld is a model used by Loom operations.
@@ -6486,6 +6528,48 @@ type HelpSearchOutput struct {
 	Hits        []HelpHit          `json:"hits"`
 }
 
+// HookDocumentRow is a model used by Loom operations.
+type HookDocumentRow struct {
+	Namespace      string                     `json:"namespace"`
+	SourceURI      string                     `json:"source_uri"`
+	Title          string                     `json:"title"`
+	TextOwner      TextOwner                  `json:"text_owner"`
+	Location       string                     `json:"location"`
+	Section        string                     `json:"section"`
+	SectionPath    *[]string                  `json:"section_path,omitempty"`
+	SectionOrdinal *int64                     `json:"section_ordinal,omitempty"`
+	SectionSHA256  string                     `json:"section_sha256"`
+	Anchor         CoveringAnchor             `json:"anchor"`
+	RankClass      string                     `json:"rank_class"`
+	Mark           Optional[MarkOut]          `json:"mark,omitempty"`
+	UseGuidance    UseGuidance                `json:"use_guidance"`
+	InHook         bool                       `json:"in_hook"`
+	NotInHook      *string                    `json:"not_in_hook,omitempty"`
+	Line           string                     `json:"line"`
+	ShortLine      string                     `json:"short_line"`
+	Text           *string                    `json:"text,omitempty"`
+	Substituted    *string                    `json:"substituted,omitempty"`
+	AuthorKind     *string                    `json:"author_kind,omitempty"`
+	SourceClass    *string                    `json:"source_class,omitempty"`
+	Pointer        string                     `json:"pointer"`
+	Note           *string                    `json:"note,omitempty"`
+	Checkout       Optional[CheckoutLinesOut] `json:"checkout,omitempty"`
+	LocalPath      *string                    `json:"local_path,omitempty"`
+}
+
+// HookMarkRow is a model used by Loom operations.
+type HookMarkRow struct {
+	Location       string           `json:"location"`
+	Section        string           `json:"section"`
+	SectionPath    *[]string        `json:"section_path,omitempty"`
+	SectionOrdinal *int64           `json:"section_ordinal,omitempty"`
+	SectionSHA256  string           `json:"section_sha256"`
+	Line           string           `json:"line"`
+	ShortLine      string           `json:"short_line"`
+	Mark           MarkOut          `json:"mark"`
+	Checkout       CheckoutLinesOut `json:"checkout"`
+}
+
 // InboxCount is a model used by Loom operations.
 type InboxCount struct {
 	Inbox     string           `json:"inbox"`
@@ -10707,33 +10791,47 @@ type MemoryForFileHit struct {
 
 // MemoryForFileInput is the request to memory.for_file.
 type MemoryForFileInput struct {
-	Org               string    `json:"org"`
-	Namespace         string    `json:"namespace"`
-	Path              string    `json:"path"`
-	Tags              *[]string `json:"tags,omitempty"`
-	TopK              *int64    `json:"top_k,omitempty"`
-	TokenBudget       *int64    `json:"token_budget,omitempty"`
-	IncludeConflicted *bool     `json:"include_conflicted,omitempty"`
-	ExtraNamespaces   *[]string `json:"extra_namespaces,omitempty"`
-	IncludeTakenUp    *bool     `json:"include_taken_up,omitempty"`
+	Org                   string    `json:"org"`
+	Namespace             string    `json:"namespace"`
+	Path                  string    `json:"path"`
+	Tags                  *[]string `json:"tags,omitempty"`
+	TopK                  *int64    `json:"top_k,omitempty"`
+	TokenBudget           *int64    `json:"token_budget,omitempty"`
+	IncludeConflicted     *bool     `json:"include_conflicted,omitempty"`
+	ExtraNamespaces       *[]string `json:"extra_namespaces,omitempty"`
+	IncludeTakenUp        *bool     `json:"include_taken_up,omitempty"`
+	IncludeDocuments      *bool     `json:"include_documents,omitempty"`
+	DocumentTokenBudget   *int64    `json:"document_token_budget,omitempty"`
+	SessionDocumentTokens *int64    `json:"session_document_tokens,omitempty"`
 }
 
 // MemoryForFileOutput is the response from memory.for_file.
 type MemoryForFileOutput struct {
-	IgnoredArgs              *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean               *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored                 *bool                      `json:"mirrored,omitempty"`
-	Degraded                 *[]string                  `json:"degraded,omitempty"`
-	Path                     string                     `json:"path"`
-	Total                    int64                      `json:"total"`
-	Hits                     []MemoryForFileHit         `json:"hits"`
-	Rendered                 *string                    `json:"rendered,omitempty"`
-	TokensEstimate           *int64                     `json:"tokens_estimate,omitempty"`
-	Truncated                *bool                      `json:"truncated,omitempty"`
-	Printed                  *[]MemoryForFilePrintedRow `json:"printed,omitempty"`
-	StaleDropped             *int64                     `json:"stale_dropped,omitempty"`
-	InInstructionFileDropped *int64                     `json:"in_instruction_file_dropped,omitempty"`
-	NamespacesSkipped        *[]string                  `json:"namespaces_skipped,omitempty"`
+	IgnoredArgs              *[]string                        `json:"ignored_args,omitempty"`
+	DidYouMean               *map[string]string               `json:"did_you_mean,omitempty"`
+	Mirrored                 *bool                            `json:"mirrored,omitempty"`
+	Degraded                 *[]string                        `json:"degraded,omitempty"`
+	Path                     string                           `json:"path"`
+	Total                    int64                            `json:"total"`
+	Hits                     []MemoryForFileHit               `json:"hits"`
+	Rendered                 *string                          `json:"rendered,omitempty"`
+	TokensEstimate           *int64                           `json:"tokens_estimate,omitempty"`
+	Truncated                *bool                            `json:"truncated,omitempty"`
+	Printed                  *[]MemoryForFilePrintedRow       `json:"printed,omitempty"`
+	StaleDropped             *int64                           `json:"stale_dropped,omitempty"`
+	InInstructionFileDropped *int64                           `json:"in_instruction_file_dropped,omitempty"`
+	NamespacesSkipped        *[]string                        `json:"namespaces_skipped,omitempty"`
+	Documents                *[]HookDocumentRow               `json:"documents,omitempty"`
+	DocumentsHeader          *string                          `json:"documents_header,omitempty"`
+	DocumentsRendered        *string                          `json:"documents_rendered,omitempty"`
+	DocumentsMore            *string                          `json:"documents_more,omitempty"`
+	DocumentsTokensEstimate  *int64                           `json:"documents_tokens_estimate,omitempty"`
+	DocumentMarks            *[]HookMarkRow                   `json:"document_marks,omitempty"`
+	DocumentMarksHeader      *string                          `json:"document_marks_header,omitempty"`
+	DocumentMarksMore        *string                          `json:"document_marks_more,omitempty"`
+	AnchoredSymbols          *[]AnchoredSymbol                `json:"anchored_symbols,omitempty"`
+	AnchoredMore             Optional[AnchoredMoreOut]        `json:"anchored_more,omitempty"`
+	RepositoryDocuments      Optional[RepositoryDocumentsOut] `json:"repository_documents,omitempty"`
 }
 
 // MemoryForFilePrintedRow is a model used by Loom operations.
@@ -15801,6 +15899,16 @@ type ReportCoverage struct {
 	RulesRun     *[]string `json:"rules_run,omitempty"`
 	RulesSkipped *[]string `json:"rules_skipped,omitempty"`
 	Complete     bool      `json:"complete"`
+}
+
+// RepositoryDocumentsOut is a model used by Loom operations.
+type RepositoryDocumentsOut struct {
+	Repo      string `json:"repo"`
+	RepoID    string `json:"repo_id"`
+	State     string `json:"state"`
+	CanEnable bool   `json:"can_enable"`
+	Notice    string `json:"notice"`
+	AgentNote string `json:"agent_note"`
 }
 
 // ResourceIdentity is a model used by Loom operations.

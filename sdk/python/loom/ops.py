@@ -7207,6 +7207,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.list": {"delimiter": "", "property_equals": ""},
     "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
+    "memory.for_file": {"include_documents": ""},
 }
 
 
@@ -21382,6 +21383,9 @@ class MemoryForFileInput(TypedDict, total=False):
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
     include_taken_up: NotRequired[bool]
+    include_documents: NotRequired[bool]
+    document_token_budget: NotRequired[int]
+    session_document_tokens: NotRequired[int]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -21394,6 +21398,9 @@ class MemoryForFileBody(TypedDict, total=False):
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
     include_taken_up: NotRequired[bool]
+    include_documents: NotRequired[bool]
+    document_token_budget: NotRequired[int]
+    session_document_tokens: NotRequired[int]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -21407,6 +21414,17 @@ class MemoryForFileOutput(TypedDict, total=False):
     stale_dropped: NotRequired[int]
     in_instruction_file_dropped: NotRequired[int]
     namespaces_skipped: NotRequired[list[str]]
+    documents: NotRequired[list["HookDocumentRow"]]
+    documents_header: NotRequired[str]
+    documents_rendered: NotRequired[str]
+    documents_more: NotRequired[str]
+    documents_tokens_estimate: NotRequired[int]
+    document_marks: NotRequired[list["HookMarkRow"]]
+    document_marks_header: NotRequired[str]
+    document_marks_more: NotRequired[str]
+    anchored_symbols: NotRequired[list["AnchoredSymbol"]]
+    anchored_more: NotRequired[Optional["AnchoredMoreOut"]]
+    repository_documents: NotRequired[Optional["RepositoryDocumentsOut"]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -21443,6 +21461,120 @@ class MemoryForFilePrintedRow(TypedDict, total=False):
     memory_key: Required[str]
     line: Required[str]
     binding: NotRequired[bool]
+
+
+class HookDocumentRow(TypedDict, total=False):
+    "A covering row as the file hook prints it."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    title: Required[str]
+    text_owner: Required["TextOwner"]
+    location: Required[str]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    section_ordinal: NotRequired[int]
+    section_sha256: Required[str]
+    anchor: Required["CoveringAnchor"]
+    rank_class: Required[Literal["symbol", "file", "glob"]]
+    mark: NotRequired[Optional["MarkOut"]]
+    use_guidance: Required["UseGuidance"]
+    in_hook: Required[bool]
+    not_in_hook: NotRequired[Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"]]
+    line: Required[str]
+    short_line: Required[str]
+    text: NotRequired[str]
+    substituted: NotRequired[str]
+    author_kind: NotRequired[Literal["person", "agent", "worker"]]
+    source_class: NotRequired[str]
+    pointer: Required[str]
+    note: NotRequired[str]
+    checkout: NotRequired[Optional["CheckoutLinesOut"]]
+    local_path: NotRequired[str]
+
+
+class CheckoutLinesOut(TypedDict, total=False):
+    "What the hook may say of a marked repository section once it compares the"
+
+    marking_commit: Required[str]
+    gone_names: NotRequired[list[str]]
+    changes: Required[str]
+    still_names: NotRequired[dict[str, str]]
+    predates: Required[str]
+
+
+class HookMarkRow(TypedDict, total=False):
+    "An open mark of the repository document read."
+
+    location: Required[str]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    section_ordinal: NotRequired[int]
+    section_sha256: Required[str]
+    line: Required[str]
+    short_line: Required[str]
+    mark: Required["MarkOut"]
+    checkout: Required["CheckoutLinesOut"]
+
+
+class AnchoredSymbol(TypedDict, total=False):
+    "A symbol of the file read that sections describe."
+
+    symbol: Required[str]
+    qualified_name: Required[str]
+    name: Required[str]
+    start_line: Required[int]
+    end_line: Required[int]
+    blob_sha: Required[str]
+    indexed_commit: Required[str]
+    sections: Required[list["AnchoredSection"]]
+
+
+class AnchoredSection(TypedDict, total=False):
+    "A section that describes a symbol of the file read."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    section: Required[str]
+    location: Required[str]
+    section_path: NotRequired[list[str]]
+    ordinal: NotRequired[int]
+    text_owner: Required["TextOwner"]
+    mark: NotRequired[Optional["MarkOut"]]
+    write_mode: Required[
+        Literal[
+            "publish",
+            "draft",
+            "protected",
+            "repository",
+            "source",
+            "source_draft",
+            "source_protected",
+            "file",
+            "file_protected",
+            "file_refused",
+        ]
+    ]
+    edit_line: Required[str]
+    edit_line_short: Required[str]
+
+
+class AnchoredMoreOut(TypedDict, total=False):
+    "The edit line's overflow: the call that lists every section."
+
+    one: Required[str]
+    many: Required[str]
+
+
+class RepositoryDocumentsOut(TypedDict, total=False):
+    "A repository whose own Markdown files are not documents."
+
+    repo: Required[str]
+    repo_id: Required[str]
+    state: Required[Literal["off"]]
+    can_enable: Required[bool]
+    notice: Required[str]
+    agent_note: Required[str]
 
 
 class MemoryGetInput(TypedDict, total=False):

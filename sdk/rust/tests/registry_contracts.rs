@@ -619,6 +619,61 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:namespaces_skipped"
     );
+    assert_eq!(
+        encoded["documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:documents"
+    );
+    assert_eq!(
+        encoded["documents_header"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_header"
+    );
+    assert_eq!(
+        encoded["documents_rendered"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_rendered"
+    );
+    assert_eq!(
+        encoded["documents_more"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_more"
+    );
+    assert_eq!(
+        encoded["documents_tokens_estimate"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:documents_tokens_estimate"
+    );
+    assert_eq!(
+        encoded["document_marks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:document_marks"
+    );
+    assert_eq!(
+        encoded["document_marks_header"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:document_marks_header"
+    );
+    assert_eq!(
+        encoded["document_marks_more"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:document_marks_more"
+    );
+    assert_eq!(
+        encoded["anchored_symbols"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:anchored_symbols"
+    );
+    assert_eq!(
+        encoded["anchored_more"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.for_file:anchored_more"
+    );
+    assert_eq!(
+        encoded["repository_documents"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.for_file:repository_documents"
+    );
 }
 #[test]
 fn memory_instructions_sync() {

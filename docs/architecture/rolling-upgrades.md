@@ -5050,6 +5050,17 @@ full stop covers it.
      takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
      not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
 
+259. **Documents in the file hook** (no migration): nothing is gated and nothing stored
+     changes. N's `memory.for_file` takes `include_documents`, `document_token_budget`
+     and `session_document_tokens` and answers the documents fields; N-1 ignores the
+     three, names them in `ignored_args` and answers none of the fields, which a plugin
+     reads as no documents (the SDKs raise `NotAppliedError` for `include_documents`).
+     A hook's two reads can land on different builds, so one file read may show
+     documents and the next none until the rollout ends. N's `loom.agent_events` rows
+     for `memory.for_file` may carry `out_documents_shown`, `out_document_tokens`,
+     `out_document_marks`, `out_document_sections` and the argument
+     `session_document_tokens`; N-1's never do. A rollback leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

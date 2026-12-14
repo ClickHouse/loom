@@ -41,6 +41,15 @@ type AnchorOut = wire.AnchorOut
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut = wire.AnchorWarningOut
 
+// AnchoredMoreOut is a model used by Loom operations.
+type AnchoredMoreOut = wire.AnchoredMoreOut
+
+// AnchoredSection is a model used by Loom operations.
+type AnchoredSection = wire.AnchoredSection
+
+// AnchoredSymbol is a model used by Loom operations.
+type AnchoredSymbol = wire.AnchoredSymbol
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
@@ -220,6 +229,9 @@ type ChangedFile = wire.ChangedFile
 
 // CheckStateOut is a model used by Loom operations.
 type CheckStateOut = wire.CheckStateOut
+
+// CheckoutLinesOut is a model used by Loom operations.
+type CheckoutLinesOut = wire.CheckoutLinesOut
 
 // ChecksHeld is a model used by Loom operations.
 type ChecksHeld = wire.ChecksHeld
@@ -1558,6 +1570,12 @@ type HelpSearchInput = wire.HelpSearchInput
 
 // HelpSearchOutput is the response from help.search.
 type HelpSearchOutput = wire.HelpSearchOutput
+
+// HookDocumentRow is a model used by Loom operations.
+type HookDocumentRow = wire.HookDocumentRow
+
+// HookMarkRow is a model used by Loom operations.
+type HookMarkRow = wire.HookMarkRow
 
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
@@ -3940,6 +3958,9 @@ type RepoGroup = wire.RepoGroup
 
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
+
+// RepositoryDocumentsOut is a model used by Loom operations.
+type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
