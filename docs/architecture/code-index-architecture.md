@@ -65,8 +65,9 @@ Repository entries come from two sources, merged:
 
 A `loom.code_repos` row's `row_kind` says what it is:
 
-- `page`: a branch added from the page. It keeps an operator entry off its namespace,
-  removed or not.
+- `page`: a branch added from the page, or a retired operator entry: `code.repo.remove`
+  and `code.repo.remove_all` write a removed `page` row for the entry's namespace. Either
+  keeps an operator entry off its namespace, removed or not.
 - `access`: an operator entry's classification and join policy.
 - `''`: a row written before the column, read as the access row of an operator entry's
   namespace and as a branch added from the page elsewhere.
@@ -78,10 +79,13 @@ modules that decide access read `config_entries()`, which lists the entries befo
 read with none org-readable (`tests/unit/test_repo_snapshot_contract.py`). An op that
 needs the full list answers 503 in that window; memory reads, search and
 `memory.for_file` answer without code links. A code call naming no namespace defaults to
-`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page. Retiring
-an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga over
-every `code_*` table for the namespace, and removes the mirror when no other entry uses
-it on the host that served the call; every other host's sweep removes its own copy.
+`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page or retired
+it. Retiring an entry (`code/app/index/retire.py`) deactivates its rows, registers an
+erasure saga over everything stored in the namespace (its `code_*` rows and any memories
+and documents), and then removes the mirror when no other entry uses it on the host that
+served the call; every other host's sweep removes its own copy. An operator entry is
+retired only when its namespace's directory row has `kind = code`: the configuration may
+name a namespace that held memories before the index.
 
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
@@ -827,8 +831,8 @@ copied to the branch, a cleared one included. An operator source is its own root
 rows are written with the source's rows read first and `qa_branch_of` last, so a failure
 leaves the branch following nothing.
 
-`code.repo.remove` empties whichever of the two rows holds a value before the namespace's
-detached purge. Registering a namespace empties any row a removed one of the same name
+`code.repo.remove` and `code.repo.remove_all` empty whichever of the two rows holds a
+value before the namespace's detached purge. Registering a namespace empties any row a removed one of the same name
 left and drops the name from its own process's snapshot, so the new namespace follows
 neither. An emptied `qa_binding` reads as cleared until an admin of the tracker links it.
 A namespace that had no `qa_binding` row gets none, so the operator's map still reaches an

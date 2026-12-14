@@ -543,11 +543,12 @@ that clones, stores and embeds a repository and can run its build code. A sign-i
 `LOOM_OIDC_PLATFORM_ADMIN_GROUP`, so any signed-in member adds a repository. A token
 whose own role is `viewer` does not, and neither does a token scoped to namespaces
 (step 2). The ops on an existing index (`code.repo.add_branch`,
-`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`) ask for `admin` of
-its namespace. The server cannot tell a coding agent that runs on a member's token from
-the member, so the role keeps an agent from adding a repository only where the agent
-holds a read-only token; `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to
-platform admins
+`code.repo.set_access`, `code.repo.set_source`, `code.repo.remove`,
+`code.repo.remove_all`) ask for `admin` of its namespace, and `code.repo.remove_all`
+checks `admin` again on each branch it retires. The server cannot tell a coding agent
+that runs on a member's token from the member, so the role keeps an agent from adding a
+repository only where the agent holds a read-only token;
+`LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to platform admins
 ([repositories](../features/code-index/repositories.md#self-service-repositories)).
 
 The tracker source writes name no namespace either (`tracker.source.add`,

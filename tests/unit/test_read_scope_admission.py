@@ -202,6 +202,8 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "code.agent_sessions",
         "code.session_timeline",
         "code.hook_events",  # writes the hook events those three show
+        "code.repo.remove",  # a retirement erases every user's rows in the namespace
+        "code.repo.remove_all",
     ],
 )
 def test_ops_that_cannot_bound_their_answer_are_refused(name: str) -> None:

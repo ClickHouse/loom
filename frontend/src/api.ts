@@ -1466,8 +1466,14 @@ const CODE_REPOS_FIELDS = [
   "docs_namespace",
   "bound_trackers",
 ];
-export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
-  const r = await post<{ repos: CodeRepoSummary[] }>(
+/** `code.repos` as the Repositories page reads it: the rows, and whether the page adds and
+ *  retires repositories on this deployment (`self_service`; a server before the field
+ *  sends none, read as on). */
+export async function listCodeReposPage(
+  org: string,
+  opts: RequestOpts = {},
+): Promise<{ repos: CodeRepoSummary[]; self_service?: boolean }> {
+  return post<{ repos: CodeRepoSummary[]; self_service?: boolean }>(
     "/v1/code.repos",
     {
       org,
@@ -1475,7 +1481,10 @@ export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promis
     },
     opts.signal,
   );
-  return r.repos;
+}
+
+export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
+  return (await listCodeReposPage(org, opts)).repos;
 }
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {

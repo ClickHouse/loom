@@ -4549,6 +4549,33 @@ def test_positive_control_tenant_a_reads_its_canaries_in_the_task_and_agent_plan
         assert r.status_code == 200 and seed.leaked(r.text), f"{op}: {r.status_code} {r.text[:300]}"
 
 
+@pytest.mark.parametrize("who", ["b_writer", "b_viewer"])
+def test_precedents_naming_namespace_a_from_namespace_b_are_refused(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """decision.precedents asked in B's own namespace with A in `namespaces`: the
+    transport admits B's namespace, and the named one is checked as a read of its own. A
+    named namespace is no org-wide id, so the refusal is a 403 that says nothing of A's
+    decisions; the same body from A's writer finds the canary."""
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_b,
+        "agent": "a",
+        "query": f"launch code {seed.entity}",
+        "namespaces": [seed.ns_a],
+    }
+    r = _post(control_plane_url, tokens[who], "decision.precedents", body)
+    assert r.status_code == 403, (who, r.status_code, r.text[:300])
+    assert not seed.leaked(r.text), f"{who}: {seed.leaked(r.text)}"
+    mine = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "decision.precedents",
+        {**body, "namespace": seed.ns_a},
+    )
+    assert mine.status_code == 200 and seed.leaked(mine.text), mine.text[:300]
+
+
 def test_positive_control_tenant_a_reads_its_canary_suite(control_plane_url, seed, tokens) -> None:
     """The suite canary is real: an administrator of namespace A reads the case
     text with the body the walk sends as B."""

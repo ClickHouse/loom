@@ -2080,6 +2080,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("code.repo.remove", true, false, &["namespace", "org"], &[]),
     (
+        "code.repo.remove_all",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "code.repo.set_access",
         true,
         false,
@@ -18177,6 +18184,103 @@ impl CodeRepoRemoveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CodeRepoRemoveAllOutputCodeRepoRemoveOutput {
+    pub org: String,
+    pub namespace: String,
+    pub repo: String,
+    pub branch: String,
+    pub registry_deactivated: bool,
+    pub directory_deactivated: bool,
+    pub purged_tables: Integer,
+    #[serde(default = "default_code_repo_remove_all_output_code_repo_remove_output_erasure_id")]
+    pub erasure_id: String,
+    #[serde(
+        default = "default_code_repo_remove_all_output_code_repo_remove_output_mirror_removed"
+    )]
+    pub mirror_removed: bool,
+    #[serde(
+        default = "default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated"
+    )]
+    pub sources_deactivated: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveRefused {
+    pub namespace: String,
+    pub branch: String,
+    pub code: String,
+    pub message: String,
+    #[serde(default = "default_code_repo_remove_refused_retired")]
+    pub retired: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveAllOutput {
+    pub org: String,
+    pub repo: String,
+    #[serde(default = "default_code_repo_remove_all_output_removed")]
+    pub removed: Vec<CodeRepoRemoveAllOutputCodeRepoRemoveOutput>,
+    #[serde(default = "default_code_repo_remove_all_output_refused")]
+    pub refused: Vec<CodeRepoRemoveRefused>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRepoRemoveAllInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub confirm: Option<String>,
+    pub namespaces: Vec<String>,
+}
+impl CodeRepoRemoveAllInput {
+    pub fn new(namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            confirm: None,
+            namespaces: namespaces.into_iter().map(Into::into).collect(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn confirm(mut self, confirm: impl Into<String>) -> Self {
+        self.confirm = Some(confirm.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRepoRemoveAllOutput>, crate::CallFailure> {
+        client.call("code.repo.remove_all", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CodeRepoSetAccessOutput {
     pub org: String,
     pub namespace: String,
@@ -18949,6 +19053,8 @@ pub struct CodeRepoSummary {
 #[non_exhaustive]
 pub struct CodeReposOutput {
     pub repos: Vec<CodeRepoSummary>,
+    #[serde(default = "default_code_repos_output_self_service")]
+    pub self_service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27352,6 +27458,8 @@ pub enum DecisionRowStage {
 #[non_exhaustive]
 pub struct DecisionRow {
     pub memory_key: String,
+    #[serde(default = "default_decision_row_namespace")]
+    pub namespace: String,
     #[serde(default = "default_decision_row_category")]
     pub category: String,
     #[serde(default = "default_decision_row_scenario")]
@@ -27378,6 +27486,14 @@ pub struct DecisionRow {
     pub stage: DecisionRowStage,
     #[serde(default = "default_decision_row_similarity")]
     pub similarity: f64,
+    #[serde(default = "default_decision_row_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_decision_row_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_decision_row_question_id")]
+    pub question_id: String,
+    #[serde(default = "default_decision_row_record_id")]
+    pub record_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27603,6 +27719,12 @@ pub struct DecisionPrecedentsInput {
         deserialize_with = "present_value"
     )]
     pub with_outcome_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
 }
 impl DecisionPrecedentsInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -27614,6 +27736,7 @@ impl DecisionPrecedentsInput {
             category: None,
             top_k: None,
             with_outcome_only: None,
+            namespaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -27638,6 +27761,10 @@ impl DecisionPrecedentsInput {
     }
     pub fn with_outcome_only(mut self, with_outcome_only: bool) -> Self {
         self.with_outcome_only = Some(with_outcome_only);
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -27717,6 +27844,12 @@ pub struct DecisionRecordOutput {
     pub watches_upstream: bool,
     #[serde(default = "default_decision_record_output_notes_settled")]
     pub notes_settled: Vec<SettledNote>,
+    #[serde(default = "default_decision_record_output_answered_via")]
+    pub answered_via: String,
+    #[serde(default = "default_decision_record_output_addressed_to")]
+    pub addressed_to: String,
+    #[serde(default = "default_decision_record_output_ignored_args")]
+    pub ignored_args: Vec<String>,
     #[serde(default = "default_decision_record_output_next")]
     pub next: String,
 }
@@ -27856,6 +27989,12 @@ pub struct DecisionRecordInput {
         deserialize_with = "present_value"
     )]
     pub source_resource_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub answered_via: Option<String>,
 }
 impl DecisionRecordInput {
     pub fn new(
@@ -27887,6 +28026,7 @@ impl DecisionRecordInput {
             files: None,
             source_class: None,
             source_resource_id: None,
+            answered_via: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -27977,6 +28117,10 @@ impl DecisionRecordInput {
     }
     pub fn source_resource_id(mut self, source_resource_id: impl Into<String>) -> Self {
         self.source_resource_id = Some(source_resource_id.into());
+        self
+    }
+    pub fn answered_via(mut self, answered_via: impl Into<String>) -> Self {
+        self.answered_via = Some(answered_via.into());
         self
     }
     pub async fn send(
@@ -91786,6 +91930,26 @@ fn default_code_repo_remove_output_mirror_removed() -> bool {
 fn default_code_repo_remove_output_sources_deactivated() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_repo_remove_all_output_code_repo_remove_output_erasure_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_mirror_removed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_remove_all_output_code_repo_remove_output_sources_deactivated() -> Vec<String>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_all_output_removed() -> Vec<CodeRepoRemoveAllOutputCodeRepoRemoveOutput>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_remove_refused_retired() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_remove_all_output_refused() -> Vec<CodeRepoRemoveRefused> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_code_repo_set_documents_output_paths() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91900,6 +92064,9 @@ fn default_code_repo_documents_notice() -> String {
 }
 fn default_code_repo_documents_enable_effects() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repos_output_self_service() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")
@@ -93101,6 +93268,9 @@ fn default_curator_drafts_rewritten_30d() -> Integer {
 fn default_curator_status_output_drafts() -> Option<CuratorDrafts> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_row_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_row_category() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -93140,6 +93310,18 @@ fn default_decision_row_stage() -> DecisionRowStage {
 fn default_decision_row_similarity() -> f64 {
     serde_json::from_str("0.0").expect("schema default")
 }
+fn default_decision_row_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_question_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_row_record_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_decision_chain_output_seed_decision() -> Option<DecisionRow> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -93174,6 +93356,15 @@ fn default_decision_record_output_watches_upstream() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_decision_record_output_notes_settled() -> Vec<SettledNote> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_decision_record_output_answered_via() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_record_output_addressed_to() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_decision_record_output_ignored_args() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_decision_record_output_next() -> String {

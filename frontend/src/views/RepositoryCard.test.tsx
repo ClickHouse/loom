@@ -629,7 +629,7 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(b257);
   });
 
-  it("a branch read through an inheriting account's creator: Open, Refresh and Re-index for a maintainer's role; no Join, no Leave", async () => {
+  it("a branch read through an inheriting account's creator: Open, Refresh, Re-index and Remove for a maintainer's role; no Join, no Leave", async () => {
     const user = userEvent.setup();
     const a = actions();
     const onReindex = vi.fn();
@@ -643,7 +643,7 @@ describe("RepositoryCard: the branch table", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Open", "Refresh", "Re-index after a commit…"]);
+    ).toEqual(["Open", "Refresh", "Re-index after a commit…", "Remove branch"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Re-index after a commit…" }));
     expect(onReindex).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
     const all = await openActionMenu(user);
@@ -894,12 +894,69 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onAddBranch).toHaveBeenCalledWith(card.code);
   });
 
-  it("no Remove branch for a configured branch, no Add branch for a reader or where the page cannot add", async () => {
+  it("a maintainer removes a configured branch too; a reader has no Remove branch", async () => {
     const user = userEvent.setup();
-    mount([branch({ my_status: "member", my_role: "admin" })], []);
+    const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    let menu = await openBranchMenu(user, "master");
+    await user.click(within(menu).getByRole("menuitem", { name: "Remove branch" }));
+    expect(code.onRemove).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
+    cleanup();
+    mount([branch({ my_status: "member", my_role: "viewer", source: "config" })], []);
+    menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+  });
+
+  it("offers no Remove branch on a branch this token does not name, which the server refuses", async () => {
+    const user = userEvent.setup();
+    mount([branch({ my_status: "member", my_role: "admin", unreadable_reason: "token_scope" })], []);
     const menu = await openBranchMenu(user, "master");
     expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+  });
+
+  it("a maintainer of any branch removes the whole repository from the card's menu", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onRemoveAll = vi.fn();
+    const [card] = buildCards(
+      [
+        branch({ my_status: "member", my_role: "admin", source: "config" }),
+        branch({ namespace: "code-clickhouse-25-8", branch: "25.8", my_status: "member" }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Remove repository…" }));
+    expect(onRemoveAll).toHaveBeenCalledWith(card.code);
     cleanup();
+    const [read] = buildCards([branch({ my_status: "member", my_role: "viewer" })], []);
+    render(<RepositoryCard card={read} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
+    const menu = await openActionMenu(user);
+    expect(within(menu).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
+  });
+
+  it("offers no retirement of a configured branch where the page manages no repository", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onRemoveAll = vi.fn();
+    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    render(
+      <RepositoryCard
+        card={card}
+        busy={null}
+        code={{ ...a.code, onRemoveAll, selfService: false }}
+        record={a.record}
+        defaultOpen
+      />,
+    );
+    const menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+    await user.keyboard("{Escape}");
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
+  });
+
+  it("no Add branch for a reader or where the page cannot add", async () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], []);
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();
     cleanup();

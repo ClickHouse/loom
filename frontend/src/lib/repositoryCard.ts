@@ -374,8 +374,72 @@ export function primaryAction(card: Pick<RepositoryCard, "code" | "record">): Pr
  *  say so (`unreadable_reason`). The UI never offers to adopt a repository: whoever adds
  * one is its maintainer, and an indexer-registered one
  *  gets its first maintainer from an operator. */
-export function maintainsOutOfScope(b: Pick<CodeRepoSummary, "unreadable_reason" | "my_role">): boolean {
+export function maintainsOutOfScope(b: { unreadable_reason?: string | null; my_role?: string }): boolean {
   return b.unreadable_reason === "token_scope" && b.my_role === "admin";
 }
 
 export const OUT_OF_SCOPE_MAINTAINER = "Sign in again — a fresh login names the repositories you maintain.";
+
+/** What a retirement of an index the deployment's configuration lists adds: it stays
+ *  retired, and the entry is the operator's to remove. */
+export const CONFIGURED_NOTE =
+  "The deployment config still lists this index: it stays retired, its mirror stays the operator's, and an operator should remove its entry there.";
+
+/** The confirmation of a retirement; `again` names what adding back re-indexes. */
+export function retireMessage(
+  r: Pick<CodeRepoSummary, "namespace" | "source">,
+  again: "branch" | "repository",
+): string {
+  const base = `The index ${r.namespace} is retired now: its readers are refused from this moment, everything stored in it (the index, and the memories and documents in its namespace) is erased in the background (Audit log → Erasures)${r.source === "registry" ? ", and the mirror goes if no other branch uses it" : ""}. This cannot be undone; adding the ${again} again re-indexes from scratch.`;
+  return r.source === "registry" ? base : `${base} ${CONFIGURED_NOTE}`;
+}
+
+type RetiredBranch = Pick<CodeRepoSummary, "namespace" | "branch" | "source">;
+
+/** The confirmation of a repository's retirement: it names every branch's namespace. */
+export function retireAllMessage(repo: string, branches: readonly RetiredBranch[]): string {
+  const names = branches.map((b) => `${b.namespace} (${b.branch})`).join(", ");
+  const base = `Every branch of ${repo} you maintain is retired now: ${names}. Their readers are refused from this moment, everything stored in them (the index, and the memories and documents in their namespaces) is erased in the background (Audit log → Erasures), and a mirror Loom made goes once no branch uses it. This cannot be undone; adding the repository again re-indexes from scratch.`;
+  const configured = branches.some((b) => b.source !== "registry");
+  return configured
+    ? `${base} The deployment config lists some of them: the server may refuse one whose namespace is not the index's own, the rest stay retired, and an operator should remove their entries there.`
+    : base;
+}
+
+/** The branches **Remove repository…** retires: those the caller administers through this
+ *  token and the page can retire, under the name the first of them is written with, which
+ *  is the call's anchor. The server matches the repository's name exactly; a card groups
+ *  names case-blind. */
+export function retireAllTargets<
+  T extends { repo: string; my_role?: string; unreadable_reason?: string | null },
+>(branches: readonly T[], selfService = true): T[] {
+  // With `self_service` off `code.repos` lists only configured branches, which the server
+  // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too.
+  const mine = selfService
+    ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b))
+    : [];
+  const anchor = mine[0];
+  return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
+}
+
+/** The namespaces a repository's retirement took off the list: those it erases, and those
+ *  it retired and could not erase. */
+export function retiredBy(out: {
+  removed: readonly { namespace: string }[];
+  refused: readonly { namespace: string; retired?: boolean }[];
+}): string[] {
+  return [...out.removed, ...out.refused.filter((r) => r.retired)].map((r) => r.namespace);
+}
+
+/** The toast after a repository's retirement: what was retired, then each branch that was not wholly. */
+export function retireAllSummary(out: {
+  repo: string;
+  removed: readonly { namespace: string }[];
+  refused: readonly { namespace: string; message: string; retired?: boolean }[];
+}): string {
+  const n = retiredBy(out).length;
+  const done = `Retired ${n} ${n === 1 ? "branch" : "branches"} of ${out.repo}`;
+  if (out.refused.length === 0) return `${done} · ${n === 1 ? "its" : "their"} rows are purging in the background`;
+  // The server's message says whether a branch was left listed or retired and not erased.
+  return `${done} · ${out.refused.map((r) => `${r.namespace}: ${r.message}`).join("; ")}`;
+}

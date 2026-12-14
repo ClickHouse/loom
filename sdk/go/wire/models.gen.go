@@ -2717,6 +2717,26 @@ type CodeRepoRemoteBranchesOutput struct {
 	Query         *string              `json:"query,omitempty"`
 }
 
+// CodeRepoRemoveAllInput is the request to code.repo.remove_all.
+type CodeRepoRemoveAllInput struct {
+	Org        string   `json:"org"`
+	Namespace  string   `json:"namespace"`
+	Confirm    *string  `json:"confirm,omitempty"`
+	Namespaces []string `json:"namespaces"`
+}
+
+// CodeRepoRemoveAllOutput is the response from code.repo.remove_all.
+type CodeRepoRemoveAllOutput struct {
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Org         string                       `json:"org"`
+	Repo        string                       `json:"repo"`
+	Removed     *[]ModelCodeRepoRemoveOutput `json:"removed,omitempty"`
+	Refused     *[]CodeRepoRemoveRefused     `json:"refused,omitempty"`
+}
+
 // CodeRepoRemoveInput is the request to code.repo.remove.
 type CodeRepoRemoveInput struct {
 	Org       string  `json:"org"`
@@ -2740,6 +2760,15 @@ type CodeRepoRemoveOutput struct {
 	ErasureID            *string            `json:"erasure_id,omitempty"`
 	MirrorRemoved        *bool              `json:"mirror_removed,omitempty"`
 	SourcesDeactivated   *[]string          `json:"sources_deactivated,omitempty"`
+}
+
+// CodeRepoRemoveRefused is a model used by Loom operations.
+type CodeRepoRemoveRefused struct {
+	Namespace string `json:"namespace"`
+	Branch    string `json:"branch"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retired   *bool  `json:"retired,omitempty"`
 }
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
@@ -2887,6 +2916,7 @@ type CodeReposOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Repos       []CodeRepoSummary  `json:"repos"`
+	SelfService *bool              `json:"self_service,omitempty"`
 }
 
 // CodeReviewBriefInput is the request to code.review_brief.
@@ -5502,13 +5532,14 @@ type DecisionOutcomeOutput struct {
 
 // DecisionPrecedentsInput is the request to decision.precedents.
 type DecisionPrecedentsInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           *string `json:"agent,omitempty"`
-	Query           string  `json:"query"`
-	Category        *string `json:"category,omitempty"`
-	TopK            *int64  `json:"top_k,omitempty"`
-	WithOutcomeOnly *bool   `json:"with_outcome_only,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Agent           *string   `json:"agent,omitempty"`
+	Query           string    `json:"query"`
+	Category        *string   `json:"category,omitempty"`
+	TopK            *int64    `json:"top_k,omitempty"`
+	WithOutcomeOnly *bool     `json:"with_outcome_only,omitempty"`
+	Namespaces      *[]string `json:"namespaces,omitempty"`
 }
 
 // DecisionPrecedentsOutput is the response from decision.precedents.
@@ -5545,6 +5576,7 @@ type DecisionRecordInput struct {
 	Files            Optional[[]string] `json:"files,omitempty"`
 	SourceClass      Optional[string]   `json:"source_class,omitempty"`
 	SourceResourceID *string            `json:"source_resource_id,omitempty"`
+	AnsweredVia      *string            `json:"answered_via,omitempty"`
 }
 
 // DecisionRecordOutput is the response from decision.record.
@@ -5562,12 +5594,15 @@ type DecisionRecordOutput struct {
 	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
 	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
 	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	AnsweredVia      *string            `json:"answered_via,omitempty"`
+	AddressedTo      *string            `json:"addressed_to,omitempty"`
 	Next             *string            `json:"next,omitempty"`
 }
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
 	MemoryKey       string            `json:"memory_key"`
+	Namespace       *string           `json:"namespace,omitempty"`
 	Category        *string           `json:"category,omitempty"`
 	Scenario        *string           `json:"scenario,omitempty"`
 	Reasoning       *string           `json:"reasoning,omitempty"`
@@ -5581,6 +5616,10 @@ type DecisionRow struct {
 	MadeAt          *string           `json:"made_at,omitempty"`
 	Stage           *string           `json:"stage,omitempty"`
 	Similarity      *float64          `json:"similarity,omitempty"`
+	AnsweredVia     *string           `json:"answered_via,omitempty"`
+	AddressedTo     *string           `json:"addressed_to,omitempty"`
+	QuestionID      *string           `json:"question_id,omitempty"`
+	RecordID        *string           `json:"record_id,omitempty"`
 }
 
 // DecisionStage is a model used by Loom operations.
@@ -13611,6 +13650,20 @@ type MineEntry struct {
 	IsNew         *bool            `json:"is_new,omitempty"`
 	Inherited     *bool            `json:"inherited,omitempty"`
 	InSessions    Optional[bool]   `json:"in_sessions,omitempty"`
+}
+
+// ModelCodeRepoRemoveOutput is a model used by Loom operations.
+type ModelCodeRepoRemoveOutput struct {
+	Org                  string    `json:"org"`
+	Namespace            string    `json:"namespace"`
+	Repo                 string    `json:"repo"`
+	Branch               string    `json:"branch"`
+	RegistryDeactivated  bool      `json:"registry_deactivated"`
+	DirectoryDeactivated bool      `json:"directory_deactivated"`
+	PurgedTables         int64     `json:"purged_tables"`
+	ErasureID            *string   `json:"erasure_id,omitempty"`
+	MirrorRemoved        *bool     `json:"mirror_removed,omitempty"`
+	SourcesDeactivated   *[]string `json:"sources_deactivated,omitempty"`
 }
 
 // ModelMemoryGetOutput is a model used by Loom operations.
