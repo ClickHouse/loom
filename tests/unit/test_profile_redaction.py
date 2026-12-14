@@ -440,7 +440,7 @@ async def test_a_redaction_carried_across_a_restore_announces_nothing(monkeypatc
     try:
         target = await memory_repo.find_history_target("o", _SECRET, 1)
         assert target is not None
-        out = await curation.redact_version(
+        out, _ = await curation.redact_version_with_copies(
             "o",
             target,
             1,

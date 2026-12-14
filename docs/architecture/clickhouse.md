@@ -616,9 +616,11 @@ holds each table's recorded default, run times and fold. Before an ALTER that ch
 `retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
 fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a
 `landed` row, and a `seen` row for a TTL no row explains or when no row is left. The rows
-leave with the log's TTL too, so a pass writes a `landed` row again once half the
-retention has passed since the last one. A record with no `landed` or `seen` row proves
-nothing, and the first proof after it knows nothing before its own rows. The store keeps no other
+leave with the log's TTL too, and parts merge away in no fixed order, so the record is
+whole only while its newest `landed` or `seen` row is younger than a day, the least time
+a row is kept. A pass writes a `landed` row again every 12 hours; with no proof younger
+than a day the record proves nothing, and the next proof knows nothing before its own
+rows. The store keeps no other
 history of a TTL, and a part keeps the expiry recorded when it was written until a TTL
 merge, or the `MATERIALIZE TTL` of a lowered default, recomputes it: after a longer retention lands, a part written under the shorter
 one may still drop whole at its own expiry (`server/storage/audit_retention.py`).

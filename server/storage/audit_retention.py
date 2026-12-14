@@ -14,8 +14,8 @@ rows at the server's time, org and namespace `-`:
   its TTL carried and the days it gets. It is not fail-open: the ALTER waits for the next
   pass when the row cannot be written, or when the TTL cannot be read.
 - `landed`, once a pass sees the TTL carry the days of an `issued` row since the last
-  `landed` or `seen` row, or the days that row proved again; and again once half the
-  retention has passed since the last proof with no change since.
+  `landed` or `seen` row, or the days that row proved again; and again `PROVE_EVERY`
+  after the last proof with no change since.
 - `seen`, once a pass sees the TTL carry days no row since then explains: a change made
   by hand, an ALTER of other days that landed after its row's, or any days when no row
   is left.
@@ -25,11 +25,13 @@ carried any retention a row in between names, or the one the earlier proved; the
 row carries the shortest of those (`held_days`, unknown for a `seen` row), since a row
 written under a short retention leaves before the rows written under a longer one.
 `kept_from` reads from them from when the log holds every row. The record's rows leave
-with the log's TTL too, so a record with no proof proves nothing: an `issued` row's
-pass may have stopped before its `landed` row and the row since left with its part.
-Proving the TTL again within half its retention keeps a proof while passes run. An
-older build changes the TTL with no row, while it runs: its ALTERs land before
-`receipts_from`.
+with the log's TTL too, and its parts merge away in no fixed order, so the record is
+whole only while its newest proof is younger than `FRESH`, the least time a row is kept
+(`held_from`): a proof older than that may outlive the rows after it, such as the
+`issued` row of a pass that stopped before its `landed` row. A pass proves the TTL again
+every `PROVE_EVERY`, and one that finds no proof younger than `FRESH` writes a proof that
+knows nothing before its rows. An older build changes the TTL with no row, while it
+runs: its ALTERs land before `receipts_from`.
 """
 
 from __future__ import annotations
@@ -51,6 +53,11 @@ ACTOR = "retention-reconcile"
 ISSUED = "issued"
 LANDED = "landed"
 SEEN = "seen"
+# The shortest retention a TTL the pass composes carries (`delete_days`): a row leaves no
+# earlier than this after it was written, so the record is whole after a proof younger.
+FRESH = timedelta(days=1)  # not a setting: the TTL's own unit
+# How long after the last proof a pass proves the TTL again, well within `FRESH`.
+PROVE_EVERY = timedelta(hours=12)  # not a setting: half of `FRESH`
 
 # The record's rows, oldest first: one or two a change. A row leaves with the part it was
 # written in: a proof row carries what an `issued` row before it named.
@@ -154,20 +161,20 @@ async def note_issued(ch: Any, days: int) -> None:
 
 async def note_seen(ch: Any) -> None:
     """After a pass's ALTERs: a `landed` row when the TTL carries the days of an `issued`
-    row since the last proof, or those the last proof named again, or with no proof left
-    the days an `issued` row read, and a `seen` row when nothing since explains them, or
-    no row is left. While nothing changed since the last proof, none until half the
-    retention has passed since it, then a `landed` row: the proof the export reads leaves
-    with the log's TTL too."""
+    row since the last proof, or those the last proof named again, or with no proof the
+    days an `issued` row read, and a `seen` row when nothing since explains them, or no
+    row is left. A proof `FRESH` old or more is none: a row written after it may have
+    left. While nothing changed since the last proof, none until `PROVE_EVERY` has passed
+    since it, then a `landed` row, so a running pass keeps a proof the export trusts."""
     days = await installed_days(ch)
     if days is None:
         return
     rows = await notes(ch)
-    proved, held = _since_proof(rows)
-    if proved is not None and not held and days == proved:
-        due = timedelta(days=days) / 2
-        if not days or await server_now(ch) - rows[-1].at < due:
-            return
+    proof, held = _since_proof(rows)
+    now = await server_now(ch)
+    proved = proof.after if proof is not None and now - proof.at < FRESH else None
+    if proof is not None and not held and days == proved and now - proof.at < PROVE_EVERY:
+        return
     named = _named(proved, held)
     # With no proof left, the days the rows since read are all the record knows.
     proofs = [proved] if proved is not None else _known(proved, held)
@@ -176,6 +183,17 @@ async def note_seen(ch: Any) -> None:
     else:
         subject = {"step": SEEN, "after_days": days, "held_days": None}
     await _write(ch, subject)
+
+
+def held_from(rows: list[Note], installed: int, at: datetime) -> datetime:
+    """`kept_from` when the record is whole at `at`, else `at` itself: whole while its
+    newest proof is younger than `FRESH`, since a row leaves no earlier than a day after
+    it was written and none written after that proof can have left. An older one may
+    outlive rows written after it, whose parts merged away first."""
+    proof, _ = _since_proof(rows)
+    if proof is None or at - proof.at >= FRESH:
+        return at
+    return kept_from(rows, installed, at)
 
 
 def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
@@ -206,12 +224,11 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
     return kept
 
 
-def _since_proof(rows: list[Note]) -> tuple[int | None, list[Note]]:
-    """The days the last `landed` or `seen` row proves (None when none does) and the rows
-    after it."""
+def _since_proof(rows: list[Note]) -> tuple[Note | None, list[Note]]:
+    """The last `landed` or `seen` row (None when there is none) and the rows after it."""
     for i in range(len(rows) - 1, -1, -1):
         if rows[i].step != ISSUED:
-            return rows[i].after, rows[i + 1 :]
+            return rows[i], rows[i + 1 :]
     return None, rows
 
 
@@ -272,12 +289,15 @@ async def _write(ch: Any, subject: dict[str, Any]) -> None:
 __all__ = [
     "ACTOR",
     "EVENT",
+    "FRESH",
     "ISSUED",
     "LANDED",
+    "PROVE_EVERY",
     "SEEN",
     "TABLE",
     "Note",
     "delete_days",
+    "held_from",
     "installed_days",
     "kept_from",
     "note_issued",

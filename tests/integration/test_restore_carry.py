@@ -112,30 +112,35 @@ class _Org:
 
 
 async def _proved(store: Any, at: datetime) -> None:
-    """The audit log's record as a deployment's first reconcile pass at `at` left it: a
-    `seen` row of the TTL it found, and nothing before. Another test's pass on the shared
-    store wrote its own first row later, which knows nothing before it: it goes, and a
-    pass after this one finds the TTL proved and writes none."""
+    """The audit log's record as a deployment's reconcile passes left it: the first one's
+    `seen` row at `at`, of the TTL it found, and a `landed` row again now. Another test's
+    pass on the shared store wrote its own first row later, which knows nothing before
+    it: it goes, and a pass after this finds the TTL proved and writes none."""
     from server.observability import audit
     from server.storage import audit_retention
 
     days = await audit_retention.installed_days(store)
     assert days is not None
-    subject = {"table": audit_retention.TABLE, "step": audit_retention.SEEN, "after_days": days}
-    await audit.emit_strict(
-        audit_retention.EVENT,
-        org="-",
-        namespace="-",
-        actor=audit_retention.ACTOR,
-        subject={**subject, "held_days": None},
-        ts=at,
-        ch=store,
-    )
+
+    async def proof(step: str, held: int | None, ts: datetime) -> None:
+        subject = {"table": audit_retention.TABLE, "step": step, "after_days": days}
+        await audit.emit_strict(
+            audit_retention.EVENT,
+            org="-",
+            namespace="-",
+            actor=audit_retention.ACTOR,
+            subject={**subject, "held_days": held},
+            ts=ts,
+            ch=store,
+        )
+
+    await proof(audit_retention.SEEN, None, at)
     await store.execute(
         "ALTER TABLE loom.audit_log DELETE WHERE org = '-' AND namespace = '-' "
         "AND event_type = {e:String} AND ts > {at:DateTime64(3)} SETTINGS mutations_sync = 2",
         params={"e": audit_retention.EVENT, "at": at.replace(tzinfo=None)},
     )
+    await proof(audit_retention.LANDED, days, await audit_retention.server_now(store))
 
 
 def _rows(ch_sync: Any, org: str, table: str) -> Any:

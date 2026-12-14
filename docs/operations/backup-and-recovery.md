@@ -681,13 +681,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   and from the landing once 7 days have passed. A change with no
   `landed` row yet counts as landing at the export, and one the rows do not explain,
   such as a TTL set by hand, from the time a pass or the export found it. The rows leave
-  with the log's TTL too: a pass writes a `landed` row again once half the retention has
-  passed since the last one, and with no `landed` or `seen` row left, as after a pass that
-  stopped between its ALTER and its `landed` row and no pass for longer than the shorter
-  retention, the bound is the export. The next pass proves the TTL again knowing nothing
-  before its rows, a `seen` row, or a `landed` row after an `issued` row of its own, and
-  the bound is that row. A deployment's first pass writes one too, so for 7 days after it
-  the apply refuses every point unless `--past-erasure-window` is passed.
+  with the log's TTL too, and its parts merge away in no fixed order, so the export
+  trusts the record only while its newest `landed` or `seen` row is younger than a day,
+  the least time a row is kept: none written after it can have left. A pass writes a
+  `landed` row again every 12 hours, so export within 12 hours of stopping the
+  deployment. With no such row, as after a pass that stopped between its ALTER and its
+  `landed` row, or after a day with no pass, the bound is the export. The next pass
+  proves the TTL again knowing nothing before its rows, a `seen` row, or a `landed` row
+  after an `issued` row of its own, and the bound is that row. A deployment's first pass
+  writes one too, so for 7 days after it, and after a day with no pass, the apply
+  refuses every point unless `--past-erasure-window` is passed.
   The export refuses an audit log TTL Loom does not compose. At a retention of 7 days or
   less, and for 7 days after one of 7 days or less was lengthened, `sessions_from` is at
   or after the export: the apply refuses every point unless

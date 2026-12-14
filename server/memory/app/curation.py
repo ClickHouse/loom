@@ -821,9 +821,32 @@ async def redact_version(
     reason: str,
     redacted_by: str,
     gated: bool = True,
+) -> MemoryRedactOutput:
+    """`redact_version_with_copies`, its answer alone."""
+    out, _ = await redact_version_with_copies(
+        org,
+        target,
+        version,
+        memory_id=memory_id,
+        reason=reason,
+        redacted_by=redacted_by,
+        gated=gated,
+    )
+    return out
+
+
+async def redact_version_with_copies(
+    org: str,
+    target: HistoryTarget,
+    version: int,
+    *,
+    memory_id: str,
+    reason: str,
+    redacted_by: str,
+    gated: bool = True,
     scrub_head: bool = False,
     announce: bool = True,
-) -> MemoryRedactOutput:
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, and the caches and precedents quoting them. With `gated` False (`loom reconcile`
@@ -832,7 +855,9 @@ async def redact_version(
     in a restored copy whose head is the redacted version again, the write that replaced
     it lost with the restore, scrubs it in place with its derived rows. With `announce`
     False (`loom restore-carry` for every redaction it carries) receivers hear of nothing:
-    they heard of the redaction when it was made."""
+    they heard of the redaction when it was made. Returns the answer and the later
+    versions of the key scrubbed with the named one, which `loom restore-carry` ends
+    with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -856,7 +881,7 @@ async def redact_version(
         scope=WHOLE_NAMESPACE,
     )
     if head is not None and head.version == version and not scrub_head:
-        return MemoryRedactOutput(redacted=False, refused_head=True)
+        return MemoryRedactOutput(redacted=False, refused_head=True), ()
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its
         # evidence: both lock modes refuse it.
@@ -959,8 +984,7 @@ async def redact_version(
         precedent_rows_deleted=precedent_rows,
         records_deleted=records,
     )
-    out._copies = tuple(copies)
-    return out
+    return out, tuple(copies)
 
 
 async def _purge_decision_records(

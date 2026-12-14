@@ -458,8 +458,9 @@ class MemorySetInput(_Identity):
     confidence: float = 1.0
     # Provenance tag of the write (`conversation:<id>`, `curated_doc://…`); a known
     # prefix decides `source_class` (`conversation:` → extracted), and one starting with
-    # a marker only the server writes is refused (`delete_marks.caller_trace`). Not in
-    # the MCP listing.
+    # `memory.delete_version:`, `copy_rule:`, `correction:`, `amend:` or `restore-carry:`,
+    # markers only the server writes, or holding a line `moved:`, is refused. Not in the
+    # MCP listing.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -1626,9 +1627,6 @@ class MemoryRedactOutput(BaseModel):
     # The typed records of a decision deleted with the redacted versions they were
     # written with: records, not rows. 0 for any other memory and on a repeat.
     records_deleted: int = 0
-    # Not on the wire: the later versions of the key the call scrubbed with the named one,
-    # which `loom restore-carry` ends with it. A private attribute is no field.
-    _copies: tuple[int, ...] = PrivateAttr(default=())
 
 
 class MemorySweepExpiredInput(BaseModel):

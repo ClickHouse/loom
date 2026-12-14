@@ -437,29 +437,53 @@ async def test_days_two_rows_read_where_nothing_named_them_get_a_seen_row(
     ]
 
 
+def test_a_record_whose_newest_proof_is_a_day_old_is_not_whole() -> None:
+    """A row leaves no earlier than a day after it was written, so the record is whole
+    after a proof younger than that. An older proof may outlive the rows written after
+    it, whose parts merged away first: 90 days proved, lowered to 30 by rows that left,
+    and 90 set again by hand while no pass ran. The bound is then the export itself."""
+    at = NOW
+    proved = [_landed(at - 50 * DAY, 90, 90)]
+    assert audit_retention.kept_from(proved, 90, at) == at - 90 * DAY
+    assert audit_retention.held_from(proved, 90, at) == at
+    assert audit_retention.held_from([], 90, at) == at
+    fresh = [*proved, _landed(at - DAY + timedelta(seconds=1), 90, 90)]
+    assert audit_retention.held_from(fresh, 90, at) == at - 90 * DAY
+    assert audit_retention.held_from(fresh, 90, at + timedelta(seconds=1)) == at + timedelta(
+        seconds=1
+    )
+    # `issued` rows after a fresh proof are whole too.
+    raised = [_landed(at - DAY / 2 - timedelta(hours=1), 7, 7), _issued(at - DAY / 2, 7, 30)]
+    assert audit_retention.held_from(raised, 30, at) == at - 7 * DAY
+
+
 @needs_clickhouse
 @pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
 @pytest.mark.asyncio
 async def test_a_pass_proves_the_ttl_again_and_after_its_rows_left(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On clickhouse-local, through the reconcile pass: a log no change reached gets a
-    first `seen` row, which knows nothing before it, and a `landed` row again once half
-    its retention has passed since the last proof, kept for good never. Raised from 7
-    days to 30 by a pass that stopped before its `landed` row, whose rows then left with
-    their parts: the export proves nothing, and the next pass proves the 30 days from its
-    own time."""
+    """On clickhouse-local, through the reconcile pass, on a server clock that moves on:
+    a log no change reached gets a first `seen` row, which knows nothing before it, and a
+    `landed` row again 12 hours after the last proof, kept for good or not. A pass that
+    finds its newest proof a day old writes a proof that knows nothing before its rows,
+    since rows written after the old one may have left. Raised from 7 days to 30 by a
+    pass that stopped before its `landed` row, whose rows then left with their parts: the
+    export proves nothing, and the next pass proves the 30 days from its own time."""
     from server.observability import audit
 
     _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
     clock = audit_retention.server_now
+    ahead = [timedelta(0)]
+
+    async def now(c: Any) -> datetime:
+        return await clock(c) + ahead[0]
+
+    monkeypatch.setattr(audit_retention, "server_now", now)
 
     async def run(days: int, later: timedelta = timedelta(0)) -> list[Note]:
-        async def now(c: Any) -> datetime:
-            return await clock(c) + later
-
-        monkeypatch.setattr(audit_retention, "server_now", now)
+        ahead[0] += later
         settings_obj = _Settings(retention_audit_log_days=days)
         await retention_overrides.apply(settings_obj, ch, namespace_overrides=[], leader=True)
         return await audit_retention.notes(ch)
@@ -467,12 +491,19 @@ async def test_a_pass_proves_the_ttl_again_and_after_its_rows_left(
     rows = await run(0)
     assert [(n.step, n.after, n.held) for n in rows] == [(SEEN, 0, None)]
     assert audit_retention.kept_from(rows, 0, rows[0].at + DAY) == rows[0].at
-    assert len(await run(0, 400 * DAY)) == 1  # kept for good: no row leaves
+    every = audit_retention.PROVE_EVERY
+    assert len(await run(0, every - timedelta(minutes=1))) == 1
+    rows = await run(0, timedelta(minutes=1))
+    assert [(n.step, n.after, n.held) for n in rows[1:]] == [(LANDED, 0, 0)]
     rows = await run(8)
-    assert [(n.step, n.after, n.held) for n in rows[1:]] == [(ISSUED, 8, None), (LANDED, 8, 8)]
-    assert len(await run(8, 4 * DAY - timedelta(minutes=1))) == 3
-    rows = await run(8, 4 * DAY)
-    assert [(n.step, n.after, n.held) for n in rows[3:]] == [(LANDED, 8, 8)]
+    assert [(n.step, n.after, n.held) for n in rows[2:]] == [(ISSUED, 8, None), (LANDED, 8, 8)]
+    assert len(await run(8, every - timedelta(minutes=1))) == 4
+    rows = await run(8, timedelta(minutes=1))
+    assert [(n.step, n.after, n.held) for n in rows[4:]] == [(LANDED, 8, 8)]
+    # No pass for a day: the next one's proof knows nothing before it.
+    rows = await run(8, DAY)
+    assert [(n.step, n.after, n.held) for n in rows[5:]] == [(SEEN, 8, None)]
+    assert audit_retention.held_from(rows, 8, rows[-1].at + DAY / 2) == rows[-1].at
 
     # Another store raised from 7 days to 30, its pass stopped before the `landed` row,
     # and every row of the record left with its part: the export proves nothing.
@@ -495,8 +526,8 @@ async def test_a_pass_proves_the_ttl_again_and_after_its_rows_left(
         params={"e": audit_retention.EVENT},
     )
     assert await audit_retention.notes(ch) == []
-    at = datetime.now(UTC) + 15 * DAY
-    assert audit_retention.kept_from([], 30, at) == at
+    at = datetime.now(UTC) + ahead[0] + 15 * DAY
+    assert audit_retention.held_from([], 30, at) == at
     rows = await run(30)
     assert [(n.step, n.after, n.held) for n in rows] == [(SEEN, 30, None)]
     assert audit_retention.kept_from(rows, 30, at) == rows[0].at

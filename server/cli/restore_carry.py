@@ -280,7 +280,7 @@ _SESSION_OF = (
 # once the started saga deletes no more: one before then may be followed by its resumed
 # deletes. A session is its parsed namespace and id, however its scope was spelled; one
 # with no completion row reads as completed at 1970 (`join_use_nulls = 0`). Starts from
-# `since`, from where the audit log holds every row (`audit_retention.kept_from`), on:
+# `since`, from where the audit log holds every row (`audit_retention.held_from`), on:
 # expired rows go at each part's own TTL merge, so a start past it may have left while
 # its saga still deleted (`sessions_from`).
 _SESSION_RECEIPTS = (
@@ -794,7 +794,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             return 2
         audited, changes = record
         # From where the audit log holds every row: an older one may be dropped at any merge.
-        since = audit_retention.kept_from(changes, audited, await audit_retention.server_now(ch))
+        since = audit_retention.held_from(changes, audited, await audit_retention.server_now(ch))
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
@@ -812,7 +812,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
         read = await audit_retention.server_now(ch)
-        bound = audit_retention.kept_from(changes, audited, read)
+        bound = audit_retention.held_from(changes, audited, read)
         # A saga whose start row the retention may have dropped, and whose receipt never
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
         run_on = timedelta(days=SESSION_RUN_DAYS)
@@ -901,7 +901,8 @@ def _checked(path: Path) -> dict[str, Any]:
 
 def _sessions_from(header: dict[str, Any], where: str) -> datetime | None:
     """From when the record holds the session erasures the ledger no longer does, or None
-    when the store's audit log keeps their rows for good."""
+    when the audit log's record proves it held every row from the epoch on: its oldest
+    proof says the TTL kept the stretch before it for good."""
     return None if header["sessions_from"] is None else _instant(header, "sessions_from", where)
 
 
@@ -959,8 +960,9 @@ async def _apply_refusal(
             f"the point {point.isoformat()} is older than the session erasures the record "
             f"holds (from {sessions_from.isoformat()}): the audit log holds their rows from "
             "its retention's bound, a shorter retention's before it was lengthened, or the "
-            "first `retention.audit_log_ttl` row that proves its retention (none left: the "
-            "export), and a session saga deletes for up to 7 days after its request. Pass "
+            "first `retention.audit_log_ttl` row that proves its retention (with none younger "
+            "than a day, the export), and a session saga deletes for up to 7 days after its "
+            "request. Pass "
             "--past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
@@ -1602,7 +1604,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     with its derived rows, unless the store's head still serves its text: a redaction
     leaves the live head."""
     import server.memory.store as memory_repo
-    from server.memory.app.curation import redact_version
+    from server.memory.app.curation import redact_version_with_copies
 
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     if held is None:
@@ -1632,7 +1634,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if target.redacted_at is not None and not again:  # since the batch's read
         return await _scrubbed_with_earlier(e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
-    out = await redact_version(
+    out, copies = await redact_version_with_copies(
         org,
         target,
         version,
@@ -1648,7 +1650,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     built = await memory_repo.profile_versions_built_from(
         org, target.namespace, target.user_id, memory_id, ch=run.ch
     )
-    versions = [(memory_id, v) for v in (version, *out._copies)] + built
+    versions = [(memory_id, v) for v in (version, *copies)] + built
     run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
     await _redacted(e)
     return ISSUED

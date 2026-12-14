@@ -88,15 +88,12 @@ def _instances(
     by default none ever (the epoch), the server's clock, `clock[0]` when it is read
     (`NOW` by default), the audit log's installed TTL, `audit_days` (0 for none) or the
     clause `audit_ttl`, and the record of its retention changes, `changes`: by default
-    the first pass's proof at `PROVED` of a log kept for good, or a pass's proof of the
-    installed days again a day ago."""
+    a pass's proof of the installed days again an hour ago, after the first pass's at
+    `PROVED` for a log kept for good."""
     beat = NOW - older_build if older_build is not None else EPOCH
-    if changes is None:  # proved: kept for good since the first pass, else again a day ago
-        changes = (
-            [_change(NOW - timedelta(days=1), LANDED, audit_days, held=audit_days)]
-            if audit_days
-            else [_change(PROVED, SEEN, 0)]
-        )
+    if changes is None:  # the first pass's proof, and one again an hour ago
+        again = _change(NOW - timedelta(hours=1), LANDED, audit_days, held=audit_days)
+        changes = [again] if audit_days else [_change(PROVED, SEEN, 0), again]
     server = clock or [NOW]
     ch.on("toUnixTimestamp64Milli(now64(3)) AS ms", lambda *_: [{"ms": _ms(server[0])}])
     ttl = f" TTL ts + toIntervalDay({audit_days})" if audit_days else ""
@@ -528,8 +525,9 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
-        scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
-        monkeypatch.setattr(curation, "redact_version", issuer("redaction", scrubbed))
+        scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
+        redact = issuer("redaction", (scrubbed, ()))
+        monkeypatch.setattr(curation, "redact_version_with_copies", redact)
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
         ch.on("status != 'completed'", unfinished)
@@ -1553,10 +1551,10 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None), ()
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
-    monkeypatch.setattr(curation, "redact_version", redact)
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
     entry = _redaction(AFTER) | {"head_keeps": keeps}
     path = _record(tmp_path, entry)
     assert _run(path, apply=False, ch=copy.ch) == 0
@@ -1930,15 +1928,17 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     shorter one keeps its expiry, so the record holds session erasures from the longer
     one's landing, or the export less the shorter one when that is earlier, and a saga's 7
     days, not from the longer one's bound. Landed 20 days ago, a 15-day-old point is
-    refused; 2 days ago, every point is, as before its `landed` row, and once no row
-    proves the change."""
+    refused; 2 days ago, every point is, as before its `landed` row, and once no row, or
+    no row younger than a day, proves the TTL."""
     from server.storage.audit_retention import ISSUED
 
     landed = NOW - timedelta(days=20)  # 30 days, in place of 7
 
-    def raised(at: datetime) -> list[dict[str, Any]]:  # the 7 days proved again before
+    def raised(at: datetime) -> list[dict[str, Any]]:
+        """The 7 days proved before the raise, and the 30 proved again an hour ago."""
         proved = _change(at - timedelta(days=3), LANDED, 7, held=7)
-        return [proved, _change(at, ISSUED, 30, 7), _change(at, LANDED, 30, held=7)]
+        again = _change(NOW - timedelta(hours=1), LANDED, 30, held=30)
+        return [proved, _change(at, ISSUED, 30, 7), _change(at, LANDED, 30, held=7), again]
 
     out = tmp_path / "carry.jsonl"
     store = _store(audit_days=30, changes=raised(landed))
@@ -1960,7 +1960,13 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     capsys.readouterr()
     for name, changes in (
         ("recent.jsonl", raised(NOW - timedelta(days=2))),
-        ("pending.jsonl", raised(landed)[:2]),
+        (
+            "pending.jsonl",
+            [
+                _change(NOW - timedelta(hours=2), LANDED, 7, held=7),
+                _change(NOW - timedelta(hours=1), ISSUED, 30, 7),
+            ],
+        ),
     ):
         path = tmp_path / name
         assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=changes), path)) == 0
@@ -1968,18 +1974,22 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
         assert datetime.fromisoformat(header["sessions_from"]) == NOW, name
     # The pass stopped before its `landed` row and its `issued` row left with its part:
     # nothing proves the 30 days, so every point is refused until a pass proves them.
-    gone = tmp_path / "gone.jsonl"
-    assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=[]), gone)) == 0
-    header = json.loads(gone.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == NOW + timedelta(days=7)
-    assert _run(gone, apply=False, ch=copy.ch, point=old) == 2
-    assert "older than the session erasures the record holds" in capsys.readouterr().err
+    # A proof a day old may outlive rows written after it, merged away first: the same.
+    for name, changes in (("gone.jsonl", []), ("stale.jsonl", raised(landed)[:3])):
+        gone = tmp_path / name
+        store = _store(audit_days=30, changes=changes)
+        assert asyncio.run(restore_carry.export(store, gone)) == 0
+        header = json.loads(gone.read_text().splitlines()[0])
+        assert datetime.fromisoformat(header["sessions_from"]) == NOW + timedelta(days=7)
+        assert _run(gone, apply=False, ch=copy.ch, point=old) == 2
+        assert "older than the session erasures the record holds" in capsys.readouterr().err
     # Kept for good after 14 days: from the landing.
     forever = tmp_path / "forever.jsonl"
     removed = [
         _change(landed - timedelta(days=3), LANDED, 14, held=14),
         _change(landed, ISSUED, 0, 14),
         _change(landed, LANDED, 0, held=14),
+        _change(NOW - timedelta(hours=1), LANDED, 0, held=0),
     ]
     assert asyncio.run(restore_carry.export(_store(changes=removed), forever)) == 0
     header = json.loads(forever.read_text().splitlines()[0])
@@ -2153,9 +2163,9 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append(kwargs)
-        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None), ()
 
-    monkeypatch.setattr(curation, "redact_version", redact)
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
     entry = _redaction(AFTER) | {"sha": "0"} | exported
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
@@ -2417,9 +2427,7 @@ class _Marks:
                 raise RuntimeError("the shared copies were not scrubbed")
             mark = self.now.replace(tzinfo=None)
             copies = tuple(v for m, v in self.scrubs.get(named, []) if m == named[0])
-            return SimpleNamespace(
-                redacted=True, refused_head=False, redacted_at=mark, _copies=copies
-            )
+            return SimpleNamespace(redacted=True, refused_head=False, redacted_at=mark), copies
 
         async def emit(op: str, **kwargs: Any) -> str:
             subject = kwargs["subject"]
@@ -2428,7 +2436,7 @@ class _Marks:
             return ""
 
         monkeypatch.setattr(memory_repo, "find_history_target", find)
-        monkeypatch.setattr(curation, "redact_version", redact)
+        monkeypatch.setattr(curation, "redact_version_with_copies", redact)
         monkeypatch.setattr(audit, "emit_strict", emit)
         return ch
 
@@ -2748,9 +2756,9 @@ def test_a_version_that_became_the_copys_head_since_it_was_read_fails(
 
     async def refused(*args: Any, **kwargs: Any) -> Any:
         assert kwargs["scrub_head"] is False
-        return SimpleNamespace(redacted=False, refused_head=True)
+        return SimpleNamespace(redacted=False, refused_head=True), ()
 
-    monkeypatch.setattr(curation, "redact_version", refused)
+    monkeypatch.setattr(curation, "redact_version_with_copies", refused)
     assert _run(_record(tmp_path, _redaction(AFTER)), apply=True, ch=copy.ch) == 1
     assert "failed: the version is the copy's head since it was read" in capsys.readouterr().out
 

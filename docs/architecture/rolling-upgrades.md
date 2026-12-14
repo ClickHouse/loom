@@ -5497,12 +5497,12 @@ full stop covers it.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains, or when no
-     row is left, and again within half the retention. N's export
+     row is left, and again every 12 hours. N's export
      takes the retention from the audit log's TTL and holds no session erasure before the
-     export while no such proof is left. N's first pass writes one, and so does the next
-     pass once none is left, a `seen` row or a `landed` row after its own `issued` row,
-     which proves nothing before its rows, so for 7 days after N's first pass every point
-     needs `--past-erasure-window`, as `receipts_from` asks after N-1. A part keeps the expiry it recorded,
+     export while no such proof younger than a day is left. N's first pass writes one, and
+     so does the next pass once none is, a `seen` row or a `landed` row after its own
+     `issued` row, which proves nothing before its rows, so for 7 days after N's first
+     pass every point needs `--past-erasure-window`, as `receipts_from` asks after N-1. A part keeps the expiry it recorded,
      so after a longer retention lands the export holds session erasures from no
      earlier than the landing, or the export less the shortest retention before it when
      that is earlier, plus the 7 days. N-1 alters the TTL with no row: the ALTERs it sends land
