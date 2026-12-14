@@ -441,19 +441,12 @@ def mint_token(
     return jwt.encode(payload, key.secret, algorithm=key.algorithm, headers={"kid": key.kid})
 
 
-def verify_token(
-    token: str,
-    *,
-    secret: str | None = None,
-    org_issuer: tuple[str, OrgIssuer, Any] | None = None,
-) -> AuthInfo:
+def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
     """Verify a JWT and return AuthInfo. Raises TokenError on failure.
 
     The header `kid` and `alg` pick the key (`server.auth.keyring`): a keyring
     key, the root secret (kid `default`, HS256), or a gateway's RS256 public
-    key. A token whose kid has no key under its algorithm is refused. A token of an
-    org's own end-user issuer verifies only with the issuer, row and key `org_issuer`
-    names (`authenticate_token` reads them first).
+    key. A token whose kid has no key under its algorithm is refused.
     """
     if secret is None:
         from server.auth import keyring
@@ -464,9 +457,6 @@ def verify_token(
         # nothing.
         if reason := cell.gate_reason():
             raise CellUnavailable(reason)
-        if org_issuer is not None:
-            issuer, row, key = org_issuer
-            return _verify_end_user(token, issuer, row, key, audience=row.audience())
         end_user = _end_user_key(token)
         if end_user is not None:
             return _verify_end_user(token, *end_user)
@@ -594,19 +584,25 @@ def _end_user_issuer(token: str) -> tuple[str, EndUserIssuer, str] | None:
     return iss, issuers[iss], kid if isinstance(kid, str) else ""
 
 
-async def _fetch_end_user_key(token: str) -> None:
-    """Fetch the key a token of an end-user issuer names from the issuer's `jwks_url` when
-    its `keys` lack it (`issuer_keys`), so `verify_token` finds it in memory."""
+def _unverified(token: str) -> tuple[dict[str, Any], str] | None:
+    """The claims and header `kid` of `token`, read before its signature is checked; None
+    for a token that is no JWT, which `verify_token` refuses."""
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+        kid = jwt.get_unverified_header(token).get("kid")
+    except jwt.PyJWTError:
+        return None
+    return claims, kid if isinstance(kid, str) else ""
+
+
+async def _fetch_end_user_key(iss: object, kid: str) -> None:
+    """Fetch key `kid` of the platform end-user issuer `iss` from its `jwks_url` when its
+    `keys` lack it (`issuer_keys`), so `verify_token` finds it in memory. Any other `iss`
+    fetches nothing."""
     from server.auth import issuer_keys
 
-    try:
-        named = _end_user_issuer(token)
-    except TokenError:
-        return  # verify_token refuses it
-    if named is None:
-        return
-    iss, spec, kid = named
-    if not spec.jwks_url or kid in spec.keys:
+    spec = settings.end_user_issuers().get(iss) if isinstance(iss, str) else None
+    if spec is None or not spec.jwks_url or kid in spec.keys:
         return
     try:
         await issuer_keys.key_for(spec.jwks_url, kid, sign_in=False)
@@ -638,28 +634,23 @@ def _end_user_key(token: str) -> tuple[str, EndUserIssuer, Any] | None:
     return iss, spec, found
 
 
-async def _org_issuer_key(token: str) -> tuple[str, OrgIssuer, Any] | None:
-    """(issuer, its row, public key) when `token` is a token of an org's own end-user
-    issuer (`server.auth.org_issuers`) for the org it names; None for any other token,
-    which `verify_token` judges as before. Under the Postgres authority, a token naming
-    one org whose `iss` is neither Loom's own, a federated nor a platform end-user issuer
-    is refused here when that org has no such enabled issuer: from memory for an org with
-    none, before any signature check."""
+async def _org_issuer_key(claims: dict[str, Any], kid: str) -> tuple[OrgIssuer, Any] | None:
+    """(the row, its public key) when the unverified `claims` are a token of an org's own
+    end-user issuer (`server.auth.org_issuers`) for the org they name; None for any other
+    token, which `verify_token` judges as before. Under the Postgres authority, a token
+    naming one org whose `iss` the deployment does not accept itself is refused here when
+    that org has no such enabled issuer: from memory for an org with none, before any
+    signature check."""
     from server.auth import issuer_keys, org_issuers
     from server.core import cell, pg
     from server.core.errors import LoomServerError
 
     if not pg.enabled() or cell.gate_reason():
         return None  # nothing to read here; a gated process is refused by verify_token
-    try:
-        claims = jwt.decode(token, options={"verify_signature": False})
-        kid = jwt.get_unverified_header(token).get("kid")
-    except jwt.PyJWTError:
-        return None  # verify_token refuses it
     iss, org = claims.get("iss"), claims.get("org")
     if not isinstance(iss, str) or not isinstance(org, str) or org in ("", "*"):
         return None
-    if iss in settings.trusted_issuers() or iss in settings.end_user_issuers():
+    if org_issuers.deployment_accepts(iss):
         return None
     try:
         found = await org_issuers.for_token(org, iss)
@@ -669,14 +660,30 @@ async def _org_issuer_key(token: str) -> tuple[str, OrgIssuer, Any] | None:
         ) from e
     if found is None:
         raise TokenError(f"untrusted issuer {iss!r}")
-    kid = kid if isinstance(kid, str) else ""
     try:
         held = await issuer_keys.key_for(found.jwks_url, kid, sign_in=False, tenant=True)
     except issuer_keys.KeysUnavailable as e:
         raise EndUserKeysUnavailable(f"the keys of {iss!r} cannot be fetched; retry shortly") from e
     if held is None or held.federated:
         raise TokenError(f"token kid {kid!r} is not a key of {iss!r}")
-    return iss, found, held.key
+    return found, held.key
+
+
+async def _read_ahead(token: str) -> tuple[OrgIssuer, Any] | None:
+    """What an end-user token's check reads before its signature, from one unverified
+    decode: a platform issuer's key, fetched into memory, and an org's own issuer's row and
+    key (`_org_issuer_key`), returned. With ClickHouse alone and no platform issuer it
+    decodes nothing."""
+    from server.core import pg
+
+    if not pg.enabled() and not settings.end_user_issuers():
+        return None
+    unverified = _unverified(token)
+    if unverified is None:
+        return None
+    claims, kid = unverified
+    await _fetch_end_user_key(claims.get("iss"), kid)
+    return await _org_issuer_key(claims, kid)
 
 
 # Claims an end-user token may not carry: its identity is the user, nothing more.
@@ -705,12 +712,18 @@ async def authenticate_token(
     the returned token identity remains unchanged.
     """
     from server.auth import login, scim
+    from server.core import cell
 
-    org_issuer = None
-    if secret is None:
-        await _fetch_end_user_key(token)
-        org_issuer = await _org_issuer_key(token)
-    auth = verify_token(token, secret=secret, org_issuer=org_issuer)
+    org_issuer = None if secret is not None else await _read_ahead(token)
+    if org_issuer is None:
+        auth = verify_token(token, secret=secret)
+    else:
+        # An org's own issuer: verified with the row and key just read, as verify_token
+        # verifies a platform end-user issuer's token, gate first.
+        if reason := cell.gate_reason():
+            raise CellUnavailable(reason)
+        row, key = org_issuer
+        auth = _verify_end_user(token, row.issuer, row, key, audience=row.audience())
     host = org_host.current()
     if host and auth.org not in (host, "*"):
         # The host only narrows: a token of another org is not one this host accepts.

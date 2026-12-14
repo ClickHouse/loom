@@ -26540,11 +26540,15 @@ class OrgGetBody(TypedDict, total=False):
 
 
 class OrgIssuersDeleteInput(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
     org: Required[str]
     issuer: Required[str]
 
 
 class OrgIssuersDeleteBody(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
     org: NotRequired[str]
     issuer: Required[str]
 
@@ -26555,10 +26559,14 @@ class OrgIssuersDeleteOutput(TypedDict, total=False):
 
 
 class OrgIssuersGetInput(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
     org: Required[str]
 
 
 class OrgIssuersGetBody(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
     org: NotRequired[str]
 
 
@@ -26577,7 +26585,7 @@ class OrgIssuer(TypedDict, total=False):
 
 
 class OrgIssuersSetInput(TypedDict, total=False):
-    "A field left out keeps its stored value on a change, or takes its default on a create."
+    "Register or change one of the org's own end-user token issuers."
 
     org: Required[str]
     issuer: Required[str]
@@ -26587,7 +26595,7 @@ class OrgIssuersSetInput(TypedDict, total=False):
 
 
 class OrgIssuersSetBody(TypedDict, total=False):
-    "A field left out keeps its stored value on a change, or takes its default on a create."
+    "Register or change one of the org's own end-user token issuers."
 
     org: NotRequired[str]
     issuer: Required[str]

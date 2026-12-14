@@ -3213,19 +3213,21 @@ module ClickHouse
         end
 
         # `org.issuers.delete` (org_admin, writes, Idempotency-Key, experimental).
+        # Remove one of the org's own end-user token issuers.
         # Required: org, issuer.
         def issuers_delete(body = nil, request_options: nil, **fields)
           call_op("org.issuers.delete", body, fields, request_options)
         end
 
         # `org.issuers.get` (org_admin, writes, Idempotency-Key, experimental).
+        # List the org's own end-user token issuers, enabled or not.
         # Required: org.
         def issuers_get(body = nil, request_options: nil, **fields)
           call_op("org.issuers.get", body, fields, request_options)
         end
 
         # `org.issuers.set` (org_admin, writes, Idempotency-Key, experimental).
-        # A field left out keeps its stored value on a change, or takes its default on a create.
+        # Register or change one of the org's own end-user token issuers.
         # Required: org, issuer.
         def issuers_set(body = nil, request_options: nil, **fields)
           call_op("org.issuers.set", body, fields, request_options)

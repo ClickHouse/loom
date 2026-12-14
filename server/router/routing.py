@@ -62,6 +62,8 @@ class Table:
     # deployment may serve such a host itself. A cell's or the shared host's first label
     # is not one of them: neither host sits under the suffix, so that org host is the org's.
     org_host_reserved: frozenset[str] = frozenset()
+    # Issuers more than one cell lists: refused, whatever org a token names.
+    refused_issuers: frozenset[str] = frozenset()
 
     @property
     def first_serving(self) -> bool:
@@ -123,7 +125,7 @@ def build(
     shared.discard("")
     for issuer in shared_issuers:
         # Attach refuses an issuer two cells list; a directory that has one anyway
-        # routes it nowhere rather than to whichever row it read first.
+        # routes it nowhere rather than to whichever row it read first, nor by its org.
         log.warning("routing: issuer %s is listed by more than one cell; refused", issuer)
         del by_issuer[issuer]
     return Table(
@@ -136,6 +138,7 @@ def build(
         org_host_suffix=suffix,
         org_host_cells=org_host_cells,
         org_host_reserved=org_names.reserved() if suffix else frozenset(),
+        refused_issuers=frozenset(shared_issuers),
     )
 
 
@@ -217,23 +220,19 @@ def usable_host(host: str) -> bool:
     return ipaddress.ip_address(bare).compressed == bare
 
 
-def _claim(token: str, name: str) -> str:
-    """A string claim of a JWT, read unverified; '' for anything that is not one."""
+def claims(token: str) -> dict[str, str]:
+    """The string claims of a JWT, read unverified; empty for anything that is not one."""
     parts = token.split(".")
     if len(parts) != 3:
-        return ""
+        return {}
     payload = parts[1] + "=" * (-len(parts[1]) % 4)
     try:
-        claims = json.loads(base64.urlsafe_b64decode(payload))
+        found = json.loads(base64.urlsafe_b64decode(payload))
     except (binascii.Error, ValueError, RecursionError):  # a payload nested past the parser
-        return ""
-    value = claims.get(name) if isinstance(claims, dict) else None
-    return value if isinstance(value, str) else ""
-
-
-def issuer(token: str) -> str:
-    """The `iss` claim of a JWT, read unverified; '' for anything that is not one."""
-    return _claim(token, "iss")
+        return {}
+    if not isinstance(found, dict):
+        return {}
+    return {k: v for k, v in found.items() if isinstance(v, str)}
 
 
 def bearer(authorization: str) -> str:
@@ -242,8 +241,8 @@ def bearer(authorization: str) -> str:
 
 
 def reads_revoked(table: Table, host: str, path: str) -> bool:
-    """Whether the request is a revocation that goes by the revoked token's issuer, so
-    its body is read: only on the shared host once the first cell serves."""
+    """Whether the request is a revocation that goes by the revoked token, so its body is
+    read: only on the shared host once the first cell serves."""
     return (
         path.rstrip("/") == "/oauth/revoke"
         and normalise_host(host) in table.shared
@@ -278,8 +277,8 @@ def decide(
     # The shared host. Until the first cell serves, rule 4's cell verifies everything.
     if not table.first_serving:
         return _to(table.rule4(), _rule4_missing(table))
-    token = revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization)
-    iss = issuer(token)
+    token = claims(revoked if path.rstrip("/") == "/oauth/revoke" else bearer(authorization))
+    iss = token.get("iss", "")
     scim = path == "/scim/v2" or path.startswith("/scim/v2/")
     if scim and not (path.startswith("/scim/v2/Groups") and iss):
         iss = ""  # SCIM on the shared host is the first cell's
@@ -289,8 +288,8 @@ def decide(
     if route is None:
         # An end-user token names its one org: it goes to that org's cell, and an org
         # placed nowhere yet to the first cell, whose gate places or refuses it.
-        org = _claim(token, "org")
-        if not org:
+        org = token.get("org", "")
+        if not org or iss in table.refused_issuers:
             return Decision(status=401, reason="no cell accepts this token's issuer")
         route = table.by_cell.get(org_cells.get(org, ""))
         if route is None:

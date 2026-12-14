@@ -843,7 +843,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
    with the cell's settings and a file of `version: 1` alone
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
-   the cell's processes stay unready, their reason naming that command. If the first boot
+   the cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
    fails or stalls, never start the old build to take the new one out, as step 3 of the
    upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the

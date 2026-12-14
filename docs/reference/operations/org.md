@@ -97,12 +97,14 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 
 ## `org.issuers.delete`
 
+Remove one of the org's own end-user token issuers.
+
 `POST /v1/org.issuers.delete` · MCP `loom_org_issuers_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org whose issuers these are: the caller's own. |
-| `issuer` | `str` | required | The `iss` its tokens carry, compared exactly. |
+| `issuer` | `str` | required | The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -110,6 +112,8 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `takes_effect_within_s` | `float` | Seconds within which every process stops accepting its tokens. |
 
 ## `org.issuers.get`
+
+List the org's own end-user token issuers, enabled or not.
 
 `POST /v1/org.issuers.get` · MCP `loom_org_issuers_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
 
@@ -125,14 +129,14 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 
 ## `org.issuers.set`
 
-A field left out keeps its stored value on a change, or takes its default on a create.
+Register or change one of the org's own end-user token issuers.
 
 `POST /v1/org.issuers.set` · MCP `loom_org_issuers_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org whose issuers these are: the caller's own. |
-| `issuer` | `str` | required | The `iss` its tokens carry, compared exactly. |
+| `issuer` | `str` | required | The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. |
 | `jwks_url` | `str \| None` | `None` | Where its signing keys are published (an https JWKS URL at a public host); required to create. |
 | `audiences` | `list[str] \| None` | `None` | The `aud` values its tokens may carry; empty takes the deployment's audience, the default. |
 | `enabled` | `bool \| None` | `None` | Whether its tokens are accepted; default true. |

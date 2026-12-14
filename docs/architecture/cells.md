@@ -244,13 +244,16 @@ included, to `attaching` and `serving` cells alike, in order:
    accepts, as an end user's is (a platform end-user issuer's or an org's own), goes by its
    `org` claim, read unverified, to the cell the org is placed in ([Org hosts](#org-hosts)),
    and for an org placed nowhere to rule 4's cell, which places it at its first sign-in; one
-   that names no org answers 401. Until the first cell is `serving`, rules 2 to 4 send every
-   request on the shared host to rule 4's cell, which verifies it, so the deployment behind
-   the router serves the orgs it holds as before through prepare, the `LOOM_CELL` rollout
-   and attach; from the rollout until `serving`, a new org also needs the directory at every
-   process with `LOOM_CELL` set (it answers 503 there while the directory is unreadable).
-   This covers MCP and every op, whatever org a body names, and the federated and end-user
-   issuers' tokens of integrations.
+   that names no org answers 401. So a platform end-user issuer
+   (`LOOM_JWT_END_USER_ISSUERS_JSON`) has the same value on every cell, the first included:
+   the first cell verifies the first token of each new org it admits and places the org on
+   itself. Until the first cell is `serving`, rules 2 to 4 send every request on the shared
+   host to rule 4's cell, which verifies it, so the deployment behind the router serves the
+   orgs it holds as before through prepare, the `LOOM_CELL` rollout and attach; from the
+   rollout until `serving`, a new org also needs the directory at every process with
+   `LOOM_CELL` set (it answers 503 there while the directory is unreadable). This covers MCP
+   and every op, whatever org a body names, and the federated and end-user issuers' tokens
+   of integrations.
 4. **Everything else on the shared host goes to the first cell**: its OAuth and device
    flows, refreshes, callbacks, password and self-signup requests, health probes, and the
    sign-in page; a token revocation (`/oauth/revoke`) of a JWT goes by that token, as rule 3

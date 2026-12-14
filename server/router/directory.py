@@ -1656,14 +1656,6 @@ def _reserved(pair: list[dict[str, Any]]) -> set[str]:
     return {org for value in pair for org in value["fields"].get("configured_orgs", [])}
 
 
-def _configured_names(
-    accepted: list[dict[str, Any]], expected: Control
-) -> tuple[set[str], set[str]]:
-    """The configured orgs of the `accepted` pair, and those of the pair `expected` holds."""
-    held = (expected.values["current_fp"], expected.values["next_fp"])
-    return _reserved(accepted), _reserved([value for value in held if value is not None])
-
-
 def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
     """Refuse a configuration that names an org placed in another cell."""
     elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
@@ -1707,7 +1699,9 @@ async def update_configuration(
         held=[expected.values.get("current_fp"), expected.values.get("next_fp")],
     ):
         raise OperatorRefused(reason)
-    desired_orgs, prior_orgs = _configured_names(accepted, expected)
+    desired_orgs = _reserved(accepted)
+    held_pair = (expected.values["current_fp"], expected.values["next_fp"])
+    prior_orgs = _reserved([value for value in held_pair if value is not None])
     named = sorted({*desired_orgs, *prior_orgs})
     _refuse_long(named)
 

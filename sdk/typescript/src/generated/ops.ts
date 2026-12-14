@@ -13885,7 +13885,7 @@ export interface OrgGetInput {
 export interface OrgIssuersDeleteInput {
   /** The org whose issuers these are: the caller's own. */
   org: string;
-  /** The `iss` its tokens carry, compared exactly. */
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
   issuer: string;
 }
 
@@ -13926,7 +13926,7 @@ export interface OrgIssuersOutput {
 export interface OrgIssuersSetInput {
   /** The org whose issuers these are: the caller's own. */
   org: string;
-  /** The `iss` its tokens carry, compared exactly. */
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
   issuer: string;
   /** Where its signing keys are published (an https JWKS URL at a public host); required to create. */
   jwks_url?: string | null;

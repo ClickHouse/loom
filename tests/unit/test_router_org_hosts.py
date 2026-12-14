@@ -446,6 +446,122 @@ def test_end_user_tokens_go_to_their_orgs_cells_reading_no_directory(routed, fee
     assert (state["reads"], feed.reads) == (reads, feed_reads)
 
 
+class _Json(httpx.AsyncByteStream):
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = json.dumps(body).encode()
+
+    async def __aiter__(self):  # type: ignore[override]
+        yield self.body
+
+
+def _answer(status: int, **body: Any) -> httpx.Response:
+    """A cell's answer, streamed as a real connection's is."""
+    return httpx.Response(status, headers={"content-type": "application/json"}, stream=_Json(body))
+
+
+class _Cells(httpx.AsyncBaseTransport):
+    """Two cells behind the router, each running its own token check and tenancy check
+    (`authenticate_token`, `tenancy.ensure_held`) over stores that place acme on eu-1 and
+    beta on eu-2."""
+
+    PLACED = {"acme": "eu-1", "beta": "eu-2"}
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
+
+    def _become(self, name: str) -> None:
+        """This process is now cell `name`, its rows read and none of its orgs held yet."""
+        import time
+
+        from server.auth import tenancy
+        from server.core import cell
+
+        m = self.monkeypatch
+        m.setattr(settings, "cell", name)
+        view = cell._View(
+            read_at=time.monotonic(),
+            first=(name == "eu-1", name),
+            mode="enforced",
+            current=cell.as_value(cell.mine()),
+        )
+        m.setattr(cell, "_view", view)
+        m.setattr(tenancy, "_held", set())
+        tenancy._elsewhere.clear()
+        tenancy._not_held.clear()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        from server.auth import tenancy
+        from server.auth.jwt import TokenError, authenticate_token
+        from server.core.errors import LoomServerError
+
+        name = request.url.host.split(".")[0]
+        self._become(name)
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        try:
+            auth = await authenticate_token(token)
+            await tenancy.ensure_held(auth.org, auth)
+        except TokenError:
+            return _answer(401, cell=name)
+        except LoomServerError as e:
+            return _answer(e.status_code, cell=name, code=e.code)
+        return _answer(200, cell=name, org=auth.org)
+
+
+def test_two_cells_serve_their_own_orgs_end_user_tokens(
+    routed, feed: _Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two cells behind one router, neither listing the platform end-user issuer: a token
+    for beta on the shared host is verified and served by eu-2, one for acme by eu-1, and
+    acme's token at eu-2's own host is verified there and answered 409 WRONG_CELL. A
+    forged org claim reaches the claimed org's cell and fails its signature check there."""
+    from server.auth import tenancy
+    from server.core import cell, org_registry, pg
+    from tests import end_user_issuer
+
+    client, _, state = routed
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(
+        settings,
+        "jwt_end_user_issuers_json",
+        end_user_issuer.issuers_setting(public, orgs=["acme", "beta"]),
+    )
+    monkeypatch.setattr(settings, "storage_authority", "postgres")  # a cell needs it
+    monkeypatch.setattr(pg, "enabled", lambda: False)  # no org issuer rows here
+
+    async def holds(sql: str, org: str) -> Any:
+        assert sql == tenancy._HOLDS
+        return 1 if _Cells.PLACED.get(org) == settings.cell else None
+
+    async def placed(org: str) -> tuple[str, str]:  # the router's placement answer
+        return _Cells.PLACED[org], cell.deployment_id()
+
+    async def active(org: str) -> org_registry.RegistryAnswer:
+        return org_registry.RegistryAnswer("active", required=False)
+
+    monkeypatch.setattr(pg, "fetchval", holds)
+    monkeypatch.setattr(tenancy, "_place_once", placed)
+    monkeypatch.setattr(org_registry, "lookup", active)
+    for org, c in _Cells.PLACED.items():
+        feed.put(org, c)
+    state["router"]._http = router_app.proxy_client(_Cells(monkeypatch))
+
+    def send(host: str, org: str) -> tuple[int, dict[str, Any]]:
+        token = end_user_issuer.mint(org, "u-1", private_pem=private)
+        r = client.get("/v1/health", headers={"host": host, "authorization": f"Bearer {token}"})
+        return r.status_code, r.json()
+
+    assert send(SHARED, "beta") == (200, {"cell": "eu-2", "org": "beta"})
+    assert send(SHARED, "acme") == (200, {"cell": "eu-1", "org": "acme"})
+    assert send("eu-2.example", "acme") == (409, {"cell": "eu-2", "code": "WRONG_CELL"})
+    acme = end_user_issuer.mint("acme", "u-1", private_pem=private)
+    head, payload, signature = acme.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    forged_payload = base64.urlsafe_b64encode(json.dumps(claims | {"org": "beta"}).encode())
+    forged = f"{head}.{forged_payload.decode().rstrip('=')}.{signature}"
+    r = client.get("/v1/health", headers={"host": SHARED, "authorization": f"Bearer {forged}"})
+    assert (r.status_code, r.json()) == (401, {"cell": "eu-2"})
+
+
 # Boot and registration refuse a cell host under the suffix.
 
 

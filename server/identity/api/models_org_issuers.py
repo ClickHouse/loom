@@ -11,14 +11,30 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 _ORG = "The org whose issuers these are: the caller's own."
-_ISSUER = "The `iss` its tokens carry, compared exactly."
+# Printable ASCII, so its 1024 characters fit the primary key's index row.
+_Issuer = Annotated[
+    str,
+    Field(
+        min_length=1,
+        max_length=1024,
+        pattern=r"^[!-~]+$",
+        description="The `iss` its tokens carry (printable ASCII, no spaces), compared exactly.",
+    ),
+]
 
 
 class OrgIssuersSetInput(BaseModel):
-    """A field left out keeps its stored value on a change, or takes its default on a create."""
+    """Register or change one of the org's own end-user token issuers.
+
+    Its signed tokens then act for the org's users. It needs the Postgres memory authority,
+    and an org has at most 20 issuers. It refuses an issuer the deployment already accepts
+    (Loom's own, a trusted or a platform end-user issuer) and a `jwks_url` that is not https
+    at a public host. It cannot see another cell's issuers: behind a router a token of an
+    issuer another cell accepts goes to that cell, so a row naming one verifies nothing. A
+    field left out keeps its stored value on a change, or takes its default on a create."""
 
     org: str = Field(description=_ORG)
-    issuer: str = Field(min_length=1, max_length=2048, description=_ISSUER)
+    issuer: _Issuer
     jwks_url: str | None = Field(
         default=None,
         min_length=1,
@@ -43,7 +59,7 @@ class OrgIssuersSetInput(BaseModel):
 
 
 class OrgIssuer(BaseModel):
-    issuer: str = Field(description=_ISSUER)
+    issuer: str = Field(description="The `iss` its tokens carry, compared exactly.")
     jwks_url: str = Field(description="Where its signing keys are published.")
     audiences: list[str] = Field(
         description="The `aud` values its tokens may carry; empty takes the deployment's."
@@ -61,12 +77,21 @@ class OrgIssuersOutput(BaseModel):
 
 
 class OrgIssuersGetInput(BaseModel):
+    """List the org's own end-user token issuers, enabled or not.
+
+    It needs the Postgres memory authority."""
+
     org: str = Field(description=_ORG)
 
 
 class OrgIssuersDeleteInput(BaseModel):
+    """Remove one of the org's own end-user token issuers.
+
+    Every process stops accepting its tokens within `takes_effect_within_s`. It needs the
+    Postgres memory authority."""
+
     org: str = Field(description=_ORG)
-    issuer: str = Field(min_length=1, max_length=2048, description=_ISSUER)
+    issuer: _Issuer
 
 
 class OrgIssuersDeleteOutput(BaseModel):

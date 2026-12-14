@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import random
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import jwt as pyjwt
@@ -14,8 +16,14 @@ from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
 from server.auth import issuer_keys, org_host, org_issuers
 from server.auth.authz import Role, check_authorized
-from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
-from server.core import pg, webhooks
+from server.auth.jwt import (
+    AuthInfo,
+    AuthUnavailable,
+    TokenError,
+    _read_ahead,
+    authenticate_token,
+)
+from server.core import hosts, pg, webhooks
 from server.core.errors import NotFoundError, PreconditionFailedError
 from server.identity.api.models_org_issuers import (
     OrgIssuersDeleteInput,
@@ -41,6 +49,7 @@ def _jwk(public_pem: str) -> dict[str, Any]:
 
 # The key set at each jwks_url; both publish their key under the same kid.
 _SETS = {JWKS: _jwk(_PUBLIC), GLOBEX_JWKS: _jwk(_GLOBEX_PUBLIC)}
+_PINNED_TARGET = webhooks.pinned_target
 
 
 class _Table:
@@ -65,6 +74,10 @@ class _Table:
         assert sql == org_issuers._ROWS
         return [dict(r) for k, r in sorted(self.rows.items()) if k[0] == args[0]]
 
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Table]:
+        yield self
+
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
         self._sent(sql)
         if sql == org_issuers._UPDATE:
@@ -75,8 +88,12 @@ class _Table:
             jwks_url = held["jwks_url"]
         else:
             assert sql == org_issuers._UPSERT
-            org, issuer, jwks_url, audiences, enabled = args
+            assert self.statements[-2] == org_issuers._LOCK  # counted under the org's lock
+            org, issuer, jwks_url, audiences, enabled, most = args
             held = self.rows.get((org, issuer))
+            others = [k for k in self.rows if k[0] == org and k[1] != issuer]
+            if len(others) >= most:
+                return None
         row = {
             "org": org,
             "issuer": issuer,
@@ -90,13 +107,15 @@ class _Table:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self._sent(sql)
+        if sql == org_issuers._LOCK:
+            return "SELECT 1"
         assert sql == org_issuers._DELETE
         return f"DELETE {1 if self.rows.pop(tuple(args), None) else 0}"
 
 
 def _reset() -> None:
-    org_issuers._ROWS_CACHE.clear()
-    org_issuers._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    org_issuers._STORE.cache.clear()
+    org_issuers._STORE.index._reset_for_tests(None, read_age_s=None, due_in_s=0)
     issuer_keys.clear()
 
 
@@ -107,6 +126,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(pg, "fetch", t.fetch)
     monkeypatch.setattr(pg, "fetchrow", t.fetchrow)
     monkeypatch.setattr(pg, "execute", t.execute)
+    monkeypatch.setattr(pg, "transaction", t.transaction)
     monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
 
     async def public(url: str, **_: Any) -> tuple[str, str, str, str]:
@@ -147,9 +167,9 @@ def _changed_elsewhere(t: _Table, org: str, **fields: Any) -> None:
 
 def _bound_passed() -> None:
     ttl = settings.org_identity_cache_s
-    org_issuers._ROWS_CACHE.clear()
-    org_issuers._INDEX._reset_for_tests(
-        org_issuers._INDEX.in_hand(), read_age_s=ttl + 1, due_in_s=0
+    org_issuers._STORE.cache.clear()
+    org_issuers._STORE.index._reset_for_tests(
+        org_issuers._STORE.index.in_hand(), read_age_s=ttl + 1, due_in_s=0
     )
 
 
@@ -202,18 +222,42 @@ async def test_an_issuer_the_deployment_already_accepts_is_refused(
 async def test_a_jwks_url_at_a_private_address_is_refused_without_naming_it(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    vetted: list[tuple[str, Any]] = []
+    resolved: list[str] = []
 
-    async def private(url: str, **kw: Any) -> tuple[str, str, str, str]:
-        vetted.append((url, kw.get("schemes")))
-        return "the host resolves to a private address", "", "", ""
+    async def metadata_address(host: str) -> list[str]:
+        resolved.append(host)
+        return ["169.254.169.254"]
 
-    monkeypatch.setattr(webhooks, "pinned_target", private)
-    with pytest.raises(PreconditionFailedError, match="private address") as refused:
-        await handlers.handle_set(_set(jwks_url="https://metadata.internal/jwks"))
+    monkeypatch.setattr(webhooks, "pinned_target", _PINNED_TARGET)
+    monkeypatch.setattr(hosts, "_resolve_in_loop", metadata_address)
+    with pytest.raises(PreconditionFailedError, match="private or local address") as refused:
+        await handlers.handle_set(_set(jwks_url="https://metadata.example/jwks"))
     assert "169.254" not in str(refused.value)
-    assert vetted == [("https://metadata.internal/jwks", ("https",))]
+    assert resolved == ["metadata.example"]
+    with pytest.raises(PreconditionFailedError, match="must be https"):
+        await handlers.handle_set(_set(jwks_url="http://keys.example/jwks"))
     assert not table.rows
+
+
+async def test_an_org_registers_at_most_twenty_issuers(table: _Table) -> None:
+    assert str(org_issuers.MAX_PER_ORG) in str(OrgIssuersSetInput.__doc__)
+    for n in range(org_issuers.MAX_PER_ORG):
+        await handlers.handle_set(_set(issuer=f"https://chat-{n}.acme.example"))
+    with pytest.raises(PreconditionFailedError, match="the most it may have"):
+        await handlers.handle_set(_set())
+    assert ("acme", ISSUER) not in table.rows
+    # A change of one it has is no new issuer, and another org has its own count.
+    out = await handlers.handle_set(_set(issuer="https://chat-0.acme.example", enabled=False))
+    assert len(out.issuers) == org_issuers.MAX_PER_ORG
+    assert (await handlers.handle_set(_set(org="globex"))).issuers[0].issuer == ISSUER
+
+
+@pytest.mark.parametrize("issuer", ["\u804a" * 1024, "https://chat .example", "x" * 1025])
+def test_an_issuer_is_printable_ascii_that_fits_the_key(issuer: str) -> None:
+    with pytest.raises(ValueError):
+        _set(issuer=issuer)
+    with pytest.raises(ValueError):
+        OrgIssuersDeleteInput(org="acme", issuer=issuer)
 
 
 async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
@@ -225,6 +269,7 @@ async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg, "fetch", no_store)
     monkeypatch.setattr(pg, "fetchrow", no_store)
+    monkeypatch.setattr(settings, "jwt_end_user_issuers_json", "")
     for call in (
         handlers.handle_set(_set()),
         handlers.handle_get(OrgIssuersGetInput(org="acme")),
@@ -233,10 +278,11 @@ async def test_clickhouse_alone_has_no_issuer_rows_and_reads_no_store(
         with pytest.raises(PreconditionFailedError, match="Postgres"):
             await call
     assert await org_issuers.for_token("acme", ISSUER) is None
-    # A token of an issuer the deployment does not list takes main's path, unread here.
-    from server.auth.jwt import _org_issuer_key
-
-    assert await _org_issuer_key(_token()) is None
+    # A token of an issuer the deployment does not list takes main's path, undecoded here.
+    decoded: list[str] = []
+    monkeypatch.setattr(pyjwt, "decode", lambda token, **_: decoded.append(token))
+    assert await _read_ahead(_token()) is None
+    assert decoded == []
 
 
 def _who(org: str, role: Role, *namespaces: str) -> AuthInfo:
@@ -335,7 +381,7 @@ async def test_with_postgres_unreadable_past_the_bound_the_token_answers_503(
     with pytest.raises(AuthUnavailable):
         await authenticate_token(_token())
     # The index fresh, but the org's rows unread: refused too, never served stale.
-    org_issuers._INDEX._reset_for_tests(frozenset({"acme"}), read_age_s=0, due_in_s=60)
+    org_issuers._STORE.index._reset_for_tests(frozenset({"acme"}), read_age_s=0, due_in_s=60)
     with pytest.raises(AuthUnavailable):
         await authenticate_token(_token())
 
@@ -343,8 +389,6 @@ async def test_with_postgres_unreadable_past_the_bound_the_token_answers_503(
 async def test_unknown_issuers_naming_random_orgs_read_no_row_and_evict_nothing(
     table: _Table, keys: list[tuple[str, bool]]
 ) -> None:
-    from server.auth.jwt import _org_issuer_key
-
     await handlers.handle_set(_set())
     assert (await authenticate_token(_token())).org == "acme"
     sent = len(table.statements)
@@ -356,9 +400,9 @@ async def test_unknown_issuers_naming_random_orgs_read_no_row_and_evict_nothing(
             algorithm="HS256",
         )
         with pytest.raises(TokenError, match="untrusted issuer"):
-            await _org_issuer_key(token)
+            await _read_ahead(token)
     assert org_issuers._ROWS not in table.statements[sent:]
-    assert org_issuers._ROWS_CACHE.get("acme") is not None
+    assert org_issuers._STORE.cache.get("acme") is not None
 
 
 async def test_a_platform_issuers_token_reads_no_row(

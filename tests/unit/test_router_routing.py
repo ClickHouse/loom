@@ -134,10 +134,11 @@ def test_a_token_that_is_no_jwt_goes_to_the_first_cell(token: str) -> None:
 
 
 def test_a_bearer_that_is_no_jwt_names_no_issuer() -> None:
-    assert routing.issuer("opaque-key") == "" and routing.issuer("a.!!!.c") == ""
+    assert routing.claims("opaque-key") == {} and routing.claims("a.!!!.c") == {}
     nested = base64.urlsafe_b64encode(b"[" * 5000).decode().rstrip("=")
-    assert routing.issuer(f"x.{nested}.y") == ""  # past the parser's depth, not a 500
-    assert routing.issuer(_jwt("https://eu-2.example")) == "https://eu-2.example"
+    assert routing.claims(f"x.{nested}.y") == {}  # past the parser's depth, not a 500
+    found = routing.claims(_jwt("https://eu-2.example", org="acme", exp=1))
+    assert found == {"iss": "https://eu-2.example", "sub": "u", "org": "acme"}
 
 
 def test_scim_on_the_shared_host_is_the_first_cells_but_groups_with_a_jwt_go_by_issuer() -> None:
@@ -171,10 +172,13 @@ def test_before_the_first_cell_serves_the_shared_host_goes_to_rule_4s_cell() -> 
 
 
 def test_an_issuer_two_cells_list_goes_to_neither() -> None:
+    """Nor by the org its token names: such a directory is one attach refuses."""
     cells = _cells()
     cells[0]["issuers"] = ["https://idp.example/eu-2"]
-    auth = f"Bearer {_jwt('https://idp.example/eu-2')}"
-    assert _to(_table(cells=cells), host=SHARED, authorization=auth) == 401
+    table = _table(cells=cells)
+    for claims in ({}, {"org": "beta"}):
+        auth = f"Bearer {_jwt('https://idp.example/eu-2', **claims)}"
+        assert _to(table, host=SHARED, authorization=auth, org_cells={"beta": "eu-2"}) == 401
 
 
 def test_a_registered_first_cell_with_no_upstream_answers_503_not_the_pass_through() -> None:

@@ -4964,11 +4964,14 @@ full stop covers it.
      value's `end_user_orgs`, as any field it does not know. The router runs N first, which
      sends an end-user token by its `org` claim ([the router](cells.md#the-router), rule 3),
      so no end-user token loses its cell when a cell's value drops its issuer, and two cells
-     may share an end-user issuer once both have finished. N's `loom.org_token_issuers`
-     (Postgres migration `039_org_token_issuers.sql`) gates nothing: N-1 neither reads nor
-     writes it, and an org's own issuer verifies on N alone. Under
-     [the full stop](../operations/upgrades.md#the-full-stop-from-14) the staging runs after
-     the router starts and before the cells' processes, and a rollback restores the
+     may share an end-user issuer once both have finished. A token for an org placed nowhere
+     goes to the first cell, which places the org on itself, where N-1 sent it to the later
+     cell that alone listed its issuer: every platform end-user issuer is set on the first
+     cell too, and an org placed at its first sign-in lands there. N's
+     `loom.org_token_issuers` (Postgres migration `040_org_token_issuers.sql`) gates
+     nothing: N-1 neither reads nor writes it, and an org's own issuer verifies on N alone.
+     Under [the full stop](../operations/upgrades.md#the-full-stop-from-14) the staging runs
+     after the router starts and before the cells' processes, and a rollback restores the
      directory and the cells' stores from that stop's backups, which hold N-1's values.
      `tests/unit/test_cell.py` checks the gate reason and
      `tests/unit/test_cell_fingerprint_reservations.py` the fields; the mixed-version gate

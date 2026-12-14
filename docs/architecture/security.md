@@ -1523,10 +1523,13 @@ Several orgs may register one issuer; its token verifies only with the keys at t
 `jwks_url` of the org it names.
 
 A write refuses an issuer the deployment already accepts, so a row never widens Loom's own,
-a trusted or a platform issuer, and a `jwks_url` that is not https at a public address. Each
-key fetch is vetted again and bounded as a sign-in connection's calls are
+a trusted or a platform issuer, a `jwks_url` that is not https at a public address, and a
+new issuer of an org that has 20, so one org's rows and key sets stay few in every process.
+Each key fetch is vetted again and bounded as a sign-in connection's calls are
 (`server/auth/issuer_keys.py`), and a federated key (`LOOM_JWT_PUBLIC_KEYS_JSON`) served
-there verifies nothing.
+there verifies nothing. A cell cannot see another cell's issuers: behind a router a token of
+an issuer another cell accepts goes to that cell, which refuses it, so a row naming such an
+issuer verifies nothing.
 
 Each process keeps an org's rows and the set of orgs with an enabled issuer for at most
 `LOOM_ORG_IDENTITY_CACHE_S`. A token naming an org outside the set is refused before any row

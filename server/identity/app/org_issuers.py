@@ -4,8 +4,8 @@ the org's own end-user token issuers (`server.auth.org_issuers`).
 The ops answer 409 on a ClickHouse-only deployment, which has no table: its end-user
 issuers are the deployment's (`LOOM_JWT_END_USER_ISSUERS_JSON`). The set refuses an issuer
 the deployment already accepts tokens of (Loom's own, a federated or a platform end-user
-issuer), so one `iss` never names two key sets, and a `jwks_url` that is not https at a
-public host. A change keeps every field it leaves out.
+issuer), so one `iss` never names two key sets, a `jwks_url` that is not https at a public
+host, and a new issuer past `MAX_PER_ORG`. A change keeps every field it leaves out.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ async def _output(org: str) -> OrgIssuersOutput:
 
 
 async def _refuse(issuer: str, jwks_url: str | None) -> None:
-    if issuer in settings.trusted_issuers() or issuer in settings.end_user_issuers():
+    if org_issuers.deployment_accepts(issuer):
         raise PreconditionFailedError(
             "the deployment already accepts tokens of this issuer; an org registers its own"
         )
@@ -66,13 +66,19 @@ async def handle_set(input: OrgIssuersSetInput) -> OrgIssuersOutput:
     _require_postgres()
     await _refuse(input.issuer, input.jwks_url)
     audiences = None if input.audiences is None else sorted(set(input.audiences))
-    written = await org_issuers.write(
-        input.org,
-        input.issuer,
-        jwks_url=input.jwks_url,
-        audiences=audiences,
-        enabled=input.enabled,
-    )
+    try:
+        written = await org_issuers.write(
+            input.org,
+            input.issuer,
+            jwks_url=input.jwks_url,
+            audiences=audiences,
+            enabled=input.enabled,
+        )
+    except org_issuers.TooMany:
+        raise PreconditionFailedError(
+            f"the org has {org_issuers.MAX_PER_ORG} token issuers, the most it may have; "
+            "delete one first"
+        ) from None
     if written is None:
         raise NotFoundError(
             f"the org has no issuer {input.issuer!r}; jwks_url is required to create one"

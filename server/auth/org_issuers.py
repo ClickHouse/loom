@@ -6,34 +6,34 @@ platform end-user issuer (`jwt_end_user_issuers_json`) does. The rows exist unde
 Postgres authority only: with ClickHouse alone nothing here reads a store, and end-user
 issuers are the deployment's alone, as before.
 
-Each process keeps an org's rows for `org_identity_cache_s` (an org with none too), at most
-`org_identity_cache_orgs` orgs, and the set of orgs with an enabled issuer (the org
-identity index), read again every half `org_identity_cache_s` with one statement, so a
-token naming an org outside the set is refused with no read. Neither is used past
-`org_identity_cache_s`: a read that fails then answers 503. A change made by any process is
-a row write at version + 1, seen everywhere within that bound.
+Each process keeps the rows and the set of orgs with an enabled issuer as `org_rows` says,
+so a token naming an org outside the set is refused with no read.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import logging
 from typing import Any
 
+from server.auth import org_rows
 from server.core import pg
-from server.core.errors import BackendUnavailableError
-from server.core.polled_copy import PolledCopy
-from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
-log = logging.getLogger(__name__)
-
 NEEDS_POSTGRES = "an org's own token issuers need the Postgres memory authority"
+# Not a setting: every process that sees an org's tokens reads its rows and fetches each
+# row's key set, so one org's rows stay few.
+MAX_PER_ORG = 20
 
 _COLUMNS = "org, issuer, jwks_url, audiences, enabled, version"
 _ROWS = f"SELECT {_COLUMNS} FROM loom.org_token_issuers WHERE org = $1 ORDER BY issuer"
 # `enabled` is outside the key: this reads every row, one per issuer configured.
 _ENABLED_ORGS = "SELECT DISTINCT org FROM loom.org_token_issuers WHERE enabled"
+
+
+def deployment_accepts(issuer: str) -> bool:
+    """Whether the deployment accepts tokens of `issuer` itself: Loom's own, a trusted or a
+    platform end-user issuer. An org's row never names one."""
+    return issuer in settings.trusted_issuers() or issuer in settings.end_user_issuers()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -65,44 +65,23 @@ def _issuer(row: Any) -> OrgIssuer:
     )
 
 
-_ROWS_CACHE: TtlCache[str, tuple[OrgIssuer, ...]] = TtlCache(
-    lambda: settings.org_identity_cache_s,
-    name="auth.org_issuers",
-    maxsize=lambda: settings.org_identity_cache_orgs,
-)
-
-
-async def rows(org: str) -> tuple[OrgIssuer, ...]:
-    """Every issuer of `org`, enabled or not, at most `org_identity_cache_s` old."""
-    cached = _ROWS_CACHE.get(org)
-    if cached is not None:
-        return cached
-    found = tuple(_issuer(r) for r in await pg.fetch(_ROWS, org))
-    _ROWS_CACHE.put(org, found)
-    return found
-
-
-async def _read_enabled_orgs() -> frozenset[str]:
-    orgs = frozenset(str(r["org"]) for r in await pg.fetch(_ENABLED_ORGS))
+def _count_orgs(n: int) -> None:
     from server.observability import metrics
 
-    metrics.record_org_issuer_orgs(len(orgs))
-    return orgs
+    metrics.record_org_issuer_orgs(n)
 
 
-_INDEX: PolledCopy[frozenset[str]] = PolledCopy("org issuer index", _read_enabled_orgs, log)
-
-
-async def _enabled_orgs() -> frozenset[str]:
-    """The orgs with an enabled issuer. Raises 503 when the set is older than
-    `org_identity_cache_s`: a stale set never honours an issuer past that bound."""
-    ttl = settings.org_identity_cache_s
-    orgs = await _INDEX.get(refresh_s=ttl / 2, max_stale_s=ttl)
-    if orgs is None:
-        raise BackendUnavailableError(
-            "the orgs' token issuers could not be read; retry shortly", retry_after_s=5
-        )
-    return orgs
+_STORE = org_rows.OrgRows(
+    "token issuers",
+    rows_sql=_ROWS,
+    enabled_orgs_sql=_ENABLED_ORGS,
+    make=_issuer,
+    cache_name="auth.org_issuers",
+    gauge=_count_orgs,
+)
+rows = _STORE.rows
+_enabled_orgs = _STORE.enabled_orgs
+note_change = _STORE.note_change
 
 
 async def for_token(org: str, issuer: str) -> OrgIssuer | None:
@@ -114,21 +93,24 @@ async def for_token(org: str, issuer: str) -> OrgIssuer | None:
     return next((i for i in await rows(org) if i.enabled and i.issuer == issuer), None)
 
 
-def note_change(org: str) -> None:
-    """A change of `org`'s rows made here: this process reads them again at once."""
-    _ROWS_CACHE.pop(org)
-    _INDEX.note_change()
+class TooMany(Exception):
+    """The org has `MAX_PER_ORG` issuers already; a new one is refused."""
 
 
+# Two creates of one org wait for each other, so the count below sees the other's row.
+_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.org_token_issuers/' || $1::text, 0))"
 # A field sent as NULL keeps the stored value on a change and takes its default on a
-# create. A change that names no jwks_url is an UPDATE: a create needs one.
+# create. A create past MAX_PER_ORG inserts nothing and returns no row.
 _UPSERT = (
     "INSERT INTO loom.org_token_issuers AS t (org, issuer, jwks_url, audiences, enabled) "
-    "VALUES ($1, $2, $3, coalesce($4, '{}'::text[]), coalesce($5, true)) "
+    "SELECT $1::text, $2::text, $3::text, coalesce($4::text[], '{}'), coalesce($5::bool, true) "
+    "WHERE (SELECT count(*) FROM loom.org_token_issuers "
+    "WHERE org = $1 AND issuer <> $2) < $6 "
     "ON CONFLICT (org, issuer) DO UPDATE SET jwks_url = $3, "
     "audiences = coalesce($4, t.audiences), enabled = coalesce($5, t.enabled), "
     f"version = t.version + 1 RETURNING {_COLUMNS}"
 )
+# A change that names no jwks_url: a create needs one.
 _UPDATE = (
     "UPDATE loom.org_token_issuers SET audiences = coalesce($3, audiences), "
     "enabled = coalesce($4, enabled), version = version + 1 "
@@ -147,12 +129,18 @@ async def write(
 ) -> OrgIssuer | None:
     """Create `org`'s issuer `issuer` or change it; a field given as None keeps its value,
     or takes its default on a create. None when no `jwks_url` is given and the org has no
-    such issuer to change."""
+    such issuer to change. Raises TooMany for a create past `MAX_PER_ORG`."""
     try:
         if jwks_url is None:
             row = await pg.fetchrow(_UPDATE, org, issuer, audiences, enabled)
         else:
-            row = await pg.fetchrow(_UPSERT, org, issuer, jwks_url, audiences, enabled)
+            async with pg.transaction() as conn:
+                await conn.execute(_LOCK, org)
+                row = await conn.fetchrow(
+                    _UPSERT, org, issuer, jwks_url, audiences, enabled, MAX_PER_ORG
+                )
+            if row is None:
+                raise TooMany
     finally:
         note_change(org)
     return None if row is None else _issuer(row)
