@@ -2787,11 +2787,14 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   git call. The row that decides is the last prompt, tool result or reply
   row of the main thread. Passed over are rows of other types, sidechain
   rows, user rows the client injected (`isMeta`), a compaction's summary, a
-  user row whose text opens with `<` (a client tag: a local command with or
-  without arguments, its output, a shell line typed at the prompt; a prompt
-  that begins with markup is passed over with them) and the
-  client's report of a failed request (`isApiErrorMessage`), after which no
-  Stop runs. The turn is open when that row is a tool call, the text before
+  user row with nothing past the client blocks that open a prompt (a local
+  command's output, a shell line typed at the prompt) or whose text after
+  them opens with `<` (a local command's echo, with or without arguments; a
+  prompt that begins with markup is passed over with it), and the client's
+  report of a failed request (`isApiErrorMessage`), after which no Stop
+  runs. A prompt typed after an IDE's open-file or selection block counts:
+  the block is left out, as conversation capture, session memory and the
+  session brief leave it out of the prompt they keep. The turn is open when that row is a tool call, the text before
   one, a tool result, a prompt, or a reply with no text; it is finished
   when the row's message stopped with `end_turn`, or the row has text and
   no tool call and its message did not stop for one. The row must also be

@@ -22,7 +22,7 @@
 // retrieval memory.
 
 import { isAbsolute } from "node:path";
-import { REDACT_MARGIN, contentText, pathUnder, redactHead, redactTail, resolveToken } from "./loom-client.mjs";
+import { REDACT_MARGIN, pathUnder, redactHead, redactTail, resolveToken, userRowText } from "./loom-client.mjs";
 
 export const BLOCK_CHAR_LIMIT = 3000;
 const GOAL_MAX = 300;
@@ -51,14 +51,15 @@ function isLocalCommandEcho(text) {
   return !args || !args[1].trim();
 }
 
-/** First user prompt in transcript JSONL objects (sidechains, rows the client
- *  injected and local-command echoes skipped); "". */
+/** First user prompt in transcript JSONL objects, without the client blocks
+ *  that open it (`userRowText`), sidechains, rows the client injected and
+ *  local-command echoes skipped; "". */
 export function firstUserPrompt(objs) {
   for (const o of objs || []) {
     // isMeta rows are text the client injected (the local-command caveat).
     if (!o || o.type !== "user" || o.isSidechain || o.isMeta) continue;
     const content = o.message && o.message.content;
-    const text = contentText(content).trim();
+    const text = userRowText(o);
     // Tool results also arrive as `user` rows; skip those and empty rows.
     if (!text || (Array.isArray(content) && content.some((b) => b && b.type === "tool_result"))) continue;
     if (isLocalCommandEcho(text)) continue;
@@ -70,19 +71,21 @@ export function firstUserPrompt(objs) {
 /** Whether a main-thread row is a prompt, a tool result or a reply: what a
  *  turn is made of. Rows of every other type are the client's bookkeeping. A
  *  user row is the client's own when it is flagged as injected or as a
- *  compaction's summary, or when its text opens with a tag: a local command
- *  with or without arguments, its output, a shell line typed at the prompt
- *  (lib/session-brief.mjs passes these over too). An assistant row flagged
- *  `isApiErrorMessage` is the client's report of a request that failed, not
- *  a reply: no Stop follows it, and the row before it says where the turn
- *  stood. */
+ *  compaction's summary, when it holds nothing past the client blocks that
+ *  open a prompt (`userRowText`: a local command's output, a shell line typed
+ *  at the prompt), or when what is left opens with a tag (a local command's
+ *  echo, with or without arguments); lib/session-brief.mjs passes these over
+ *  too. A prompt typed after an IDE's open-file block is a prompt. An
+ *  assistant row flagged `isApiErrorMessage` is the client's report of a
+ *  request that failed, not a reply: no Stop follows it, and the row before
+ *  it says where the turn stood. */
 function isTurnRow(o) {
   if (!o || o.isSidechain || !o.message) return false;
   if (o.type === "assistant") return !o.isApiErrorMessage;
   if (o.type !== "user" || o.isMeta || o.isCompactSummary) return false;
   const content = o.message.content;
   if (Array.isArray(content) && content.some((b) => b && b.type === "tool_result")) return true;
-  const text = contentText(content).trim();
+  const text = userRowText(o);
   return !!text && !text.startsWith("<");
 }
 

@@ -106,6 +106,19 @@ test("firstUserPrompt keeps a slash command run with arguments as the goal", () 
   assert.equal(firstUserPrompt([{ type: "user", message: { role: "user", content: skill } }]), skill);
 });
 
+test("a prompt typed after an IDE's open-file block is the goal and an open turn, without the block", () => {
+  const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
+  const at = new Date(Date.now() - 1000).toISOString();
+  const row = (content) => ({ type: "user", timestamp: at, message: { role: "user", content } });
+  for (const prompt of [row([{ type: "text", text: ide }, { type: "text", text: "fix the bug" }]), row(`${ide}\nfix the bug`)]) {
+    assert.equal(firstUserPrompt([prompt]), "fix the bug");
+    assert.equal(endedInsideTurn([prompt]), true);
+  }
+  // The block alone is no request: no goal, and no turn.
+  assert.equal(firstUserPrompt([row(ide)]), "");
+  assert.equal(endedInsideTurn([row(ide)]), false);
+});
+
 test("editedFiles lists edit tools only, first-touch order, deduped, sidechains skipped", () => {
   assert.deepEqual(editedFiles(transcript), [
     "/repo/server/workers/usage_fold.py",

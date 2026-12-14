@@ -72,6 +72,7 @@ import {
   redactSecrets,
   resolveToken,
   toolImageTurn,
+  userRowText,
 } from "./loom-client.mjs";
 import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -294,7 +295,7 @@ export function transcriptTurns(objs) {
         if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
-      const content = contentText(msg.content).trim();
+      const content = userRowText(o);
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
       out.push({ role: "user", content, timestamp: ts, ...id });

@@ -28,6 +28,7 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
+  userRowText,
   runHookMain,
   scheduleExit,
   toolImageTurn,
@@ -67,6 +68,8 @@ function cursorPath(sessionId) {
 /** Extract a loggable {role, content} from one transcript entry, or null.
  *  Real user prompts have a STRING content, or an array when the user pasted
  *  an image beside the text (the image becomes a "[image: …]" placeholder).
+ *  A prompt is read without the client blocks that open it, such as an IDE's
+ *  open-file block (`userRowText`).
  *  tool_result user turns are skipped unless a tool returned an image, which
  *  leaves one `tool` placeholder turn. Assistant text is the joined `text`
  *  blocks (tool_use/thinking blocks are skipped — we log what was said, not
@@ -85,8 +88,9 @@ function turnFrom(obj) {
     // stays as typed, so it matches the key the prompt hook stored.
     const typed = promptText(msg.content);
     if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
-    const content = contentText(msg.content).trim();
-    // Skip empties and system-injected/meta turns (<command…>, <system…>).
+    const content = userRowText(obj);
+    // Skip empties and rows that still open with a tag: a command's echo, a
+    // client row (<command…>, <local-command-caveat>).
     if (!content || content.startsWith("<")) return null;
     return { role: "user", content, ...at };
   }
