@@ -138,10 +138,10 @@ async def add_partition(hour: datetime) -> bool:
 
 
 async def drop_empty(names: Sequence[str]) -> tuple[int, str]:
-    """Detach and drop, in order, each table of `names` that holds no row, after the one a
-    detach left pending: how many it dropped, and the one whose lock was not taken within
-    LOCK_TIMEOUT ("" for none), which ends the step. A table holding a row is kept,
-    attached if it was not. Nothing is done while another session holds the drops."""
+    """Detach and drop, in order, each table of `names` that holds no row, starting with the
+    partition a detach left pending: how many it dropped, and the one whose lock was not
+    taken within LOCK_TIMEOUT ("" for none), which ends the step. A table holding a row is
+    kept, attached if it was not. Nothing is done while another session holds the drops."""
     import asyncpg
 
     dropped = 0
@@ -151,9 +151,9 @@ async def drop_empty(names: Sequence[str]) -> tuple[int, str]:
         await conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
         if not await conn.fetchval(_DROP_LOCK):
             return 0, ""
-        # The pending detach goes first, or every other one fails. Only this step
-        # detaches, and only a partition behind, so it goes even when `names`, read on
-        # an earlier clock than another pass's, leaves it out.
+        # Postgres refuses a new detach while one is pending, so finish that one first. It
+        # is behind even if `names` (read on an earlier clock) leaves it out: only this step
+        # detaches, and only partitions behind.
         pending = await conn.fetchval(_PENDING)
         if pending:
             names = [pending, *(name for name in names if name != pending)]
