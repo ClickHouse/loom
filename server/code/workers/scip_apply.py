@@ -178,7 +178,9 @@ async def _publish(
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
     A native pass that read the watermark before the batch moved it, to build or to
     restamp it, writes one version past what it read (`read_watermark`,
-    `restamp_current`), so the batch's move stands. Its reads take the rows from
+    `restamp_current`), and the move, through `set_state` with no `past`, lands one past
+    the key's next version, so at least two past that row: the batch's move stands. Its
+    reads take the rows from
     `held_to`, the stamp the batch read before its apply, when a restamp moved the stamp
     past it since (`mark_uncovered`). False, the batch left pending, when it
     cannot take the fence or its work in the fence runs past the fence's deadline, before

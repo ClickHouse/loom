@@ -82,14 +82,22 @@ def _ahead_of_the_clock(ch_client: Any, org: str, ns: str, key: str) -> None:
     """The `key` row again at a version an hour past ClickHouse's clock, as a write on a
     replica whose clock runs ahead leaves it: the key's next write at its next version
     takes the floor, one past the row (`next_version`)."""
+    where = (
+        " FROM loom.code_index_state FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND state_key = {key:String}"
+    )
+    params = {"org": org, "ns": ns, "key": key}
     ch_client.command(
         "INSERT INTO loom.code_index_state (org, namespace, state_key, state_value, detail,"
         " updated_at, version) SELECT org, namespace, state_key, state_value, detail,"
-        " updated_at, toUInt64(toUnixTimestamp64Nano(now64(9))) + 3600000000000"
-        " FROM loom.code_index_state FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND state_key = {key:String}",
-        parameters={"org": org, "ns": ns, "key": key},
+        " updated_at, toUInt64(toUnixTimestamp64Nano(now64(9))) + 3600000000000" + where,
+        parameters=params,
     )
+    ahead = ch_client.query(
+        "SELECT version > toUInt64(toUnixTimestamp64Nano(now64(9))) + 3000000000000" + where,
+        parameters=params,
+    ).result_rows
+    assert ahead == [(1,)], ahead
 
 
 async def _repo() -> CodeRepo:
