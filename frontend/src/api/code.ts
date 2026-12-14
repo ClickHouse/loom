@@ -102,7 +102,10 @@ export interface CodeRepoDocuments {
   auto_anchor_exclude?: string[];
   /** How a body-only change of the code marks a section. */
   body_marks?: "demote" | "label";
-  /** What turning the documents on does, worded by the server; absent while they are on. */
+  /** The id in the documents' addresses; "" when the remote names no host, owner and name,
+   *  and then the documents cannot be turned on. */
+  repo_id?: string;
+  /** What turning the documents on does, worded by the server. */
   enable_effects?: string;
 }
 

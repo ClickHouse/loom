@@ -564,7 +564,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
   documents** for a maintainer of a repository whose documents are off (after a
-  confirmation that the next ingest pass brings its Markdown files over), and **Confirm
+  confirmation that shows the repository's `enable_effects` as served), and **Confirm
   all back to anchored text (n)** per commit for the sections whose code came back and
   whose change the caller reads, where n counts the sections the caller may write. An
   empty **Mine to act on** says nothing listed is yours and opens the namespace's
@@ -643,9 +643,13 @@ another, naming no revision.
 **Markdown files as documents** takes the repository's **Automatic anchors**, its
 **Excluded paths** and how **Body-only code changes** mark a section
 ([automatic anchors, exclusions and body-only changes](./code-index/repositories.md#automatic-anchors-exclusions-and-body-only-changes)).
-With the documents off, a maintainer turns them on with its switch. A namespace's
-settings hold **Automatic anchors** and **Documents here describe repository** for its
-own documents, with the chosen repository's exclusions shown read-only.
+With the documents off, it shows what turning them on does, the repository's
+`enable_effects` as served. A maintainer turns them on with **Turn on repository
+documents**, which asks with that sentence and keeps the stored paths and link template,
+and anyone else is told to ask an admin. A repository whose remote names no host, owner
+and name cannot have them on and shows neither. A namespace's settings hold **Automatic
+anchors** and **Documents here describe repository** for its own documents, with the
+chosen repository's exclusions shown read-only.
 
 ## Related
 

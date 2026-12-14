@@ -1400,9 +1400,9 @@ describe("RepositoryCard — Markdown files as documents", () => {
   // button for a maintainer, and anyone else is told who can.
   it("turns repository documents on after saying what that does", async () => {
     const user = userEvent.setup();
-    const effects = "The next ingest pass brings 12 Markdown files over as documents.";
+    const effects = "Turning it on puts clickhouse's Markdown in loom_search for everyone who reads it.";
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
-    const { section } = mountWith({ ...OFF, enable_effects: effects });
+    const { section } = mountWith({ ...OFF, repo_id: "r-1", enable_effects: effects });
     expect(within(section()).getByText(effects)).toBeInTheDocument();
     await user.click(within(section()).getByRole("button", { name: "Turn on repository documents" }));
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ message: effects }));
@@ -1412,11 +1412,19 @@ describe("RepositoryCard — Markdown files as documents", () => {
       link_template: OFF.link_template,
     });
     cleanup();
-    const viewer = mountWith({ ...OFF, enable_effects: effects }, "viewer");
+    const viewer = mountWith({ ...OFF, repo_id: "r-1", enable_effects: effects }, "viewer");
     expect(within(viewer.section()).queryByRole("button", { name: "Turn on repository documents" })).toBeNull();
     expect(
       within(viewer.section()).getByText(/^Ask an admin of .+ to turn on repository documents\.$/),
     ).toBeInTheDocument();
+  });
+
+  // `code.repo.set_documents` refuses a repository whose remote names no host, owner and name.
+  it("offers no turn-on for a repository whose files would have no address", () => {
+    const effects = "Turning it on puts clickhouse's Markdown in loom_search for everyone who reads it.";
+    const { section } = mountWith({ ...OFF, repo_id: "", enable_effects: effects });
+    expect(within(section()).queryByText(effects)).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "Turn on repository documents" })).toBeNull();
   });
 
   it("more than twenty paths are refused before a call", async () => {

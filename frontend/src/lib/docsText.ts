@@ -90,8 +90,6 @@ export const DOCS_TEXT = {
   // The Repositories card.
   "ui.repo.confirm_commit": "Still accurate for every moved section of this commit",
   "ui.repo.enable": "Turn on repository documents",
-  // The turn-on's confirmation from a server that does not word what it does.
-  "ui.repo.enable_confirm": "The next ingest pass of {repo} brings its Markdown files over as documents.",
   "ui.repo.ask_admin": "Ask an admin of {repo} to turn on repository documents.",
   "ui.repo.documents": "Documents",
   "ui.repo.anchor_warnings": "Anchor warnings: {n}",

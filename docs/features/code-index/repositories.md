@@ -365,6 +365,10 @@ its attached documents, as **Markdown files as documents**:
 - While the option is on, the section says how many files are documents and at which
   commit, and how many the bound left out. Before the first pass that brings the files
   over it says the next pass does.
+- While the option is off, the section shows `enable_effects` as served. A maintainer
+  turns the documents on with **Turn on repository documents**, which asks with that
+  sentence and keeps the stored paths and link template, and a reader is told to ask an
+  admin. A repository with no `repo_id` shows neither.
 - Where the server serves them, the maintainer also sets **Automatic anchors**, the
   **Excluded paths** (one glob to a line, at most 20) and how **Body-only code changes**
   mark a section, saved with the rest; a server that ignores one says it was not saved.

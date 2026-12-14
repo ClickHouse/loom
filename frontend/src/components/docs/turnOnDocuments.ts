@@ -5,20 +5,25 @@ import { sharedCodeRepos } from "../../lib/sharedReads";
 import { confirmAction } from "../ConfirmDialog";
 import { toastError } from "../Toast";
 
-/** Turn on Markdown files as documents for repository `repo` (its display name), whose
- *  documents are off, once the person has read what that does: the server's
- *  `enable_effects`, or from a server that words none, what the next ingest pass does. The
- *  stored paths and link template are kept. Answers the stored option, or null when the
- *  person cancelled. */
+/** What turning the repository's documents on does, as the server words it: "" from a server
+ *  that words none, and for a repository whose files would have no address (`repo_id` ""),
+ *  which `code.repo.set_documents` refuses to turn on. */
+export function enableEffects(entry: Pick<CodeRepoDocuments, "repo_id" | "enable_effects">): string {
+  return entry.repo_id ? (entry.enable_effects ?? "") : "";
+}
+
+/** Turn on Markdown files as documents for a repository whose documents are off, once the
+ *  person has read `effects`, what that does. The stored paths and link template are kept.
+ *  Answers the stored option, or null when the person cancelled. */
 export async function turnOnDocuments(
   org: string,
   namespace: string,
-  repo: string,
-  entry: Pick<CodeRepoDocuments, "paths" | "link_template" | "enable_effects">,
+  entry: Pick<CodeRepoDocuments, "paths" | "link_template">,
+  effects: string,
 ) {
   const ok = await confirmAction({
     title: docsText("ui.repo.enable"),
-    message: entry.enable_effects || docsText("ui.repo.enable_confirm", { repo }),
+    message: effects,
     confirmLabel: docsText("ui.repo.enable"),
   });
   if (!ok) return null;
@@ -30,8 +35,8 @@ export async function turnOnDocuments(
 }
 
 /** Turn on repository documents from a check whose repository has them off: offered to a
- *  maintainer of its code namespace (`code.repos`' `my_role`), read only while such a check
- *  is shown; null for anyone else. */
+ *  maintainer of its code namespace (`code.repos`' `my_role`) where `enableEffects` words
+ *  what that does, read only while such a check is shown; null otherwise. */
 export function useEnableDocuments(
   org: string,
   checks: readonly CheckStateOut[],
@@ -52,9 +57,10 @@ export function useEnableDocuments(
   return (check) => {
     const row = rows.find((r) => r.namespace === check.code_namespace && r.my_role === "admin");
     const entry = row?.documents;
-    if (!row || !entry) return null;
+    const effects = entry ? enableEffects(entry) : "";
+    if (!row || !entry || !effects) return null;
     return () =>
-      void turnOnDocuments(org, row.namespace, row.repo, entry).then(
+      void turnOnDocuments(org, row.namespace, entry, effects).then(
         (out) => out && onDone(),
         (e) => toastError(docsText("ui.repo.enable"), e),
       );

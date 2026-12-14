@@ -24,7 +24,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { setCodeRepoDocuments, type CodeRepoAnchorOptions, type CodeRepoDocuments } from "../api";
 import { confirmAction } from "../components/ConfirmDialog";
-import { turnOnDocuments } from "../components/docs/turnOnDocuments";
+import { enableEffects, turnOnDocuments } from "../components/docs/turnOnDocuments";
 import { toast } from "../components/Toast";
 import { Alert, fieldError } from "../components/ui";
 import { needsMaintainer } from "../lib/callReason";
@@ -172,7 +172,7 @@ export function RepoMarkdownDocuments({
     draft.body_marks !== saved.body_marks;
   const off = busy || saving;
   // With the documents off, the server says what turning them on does.
-  const effects = !saved.enabled ? entry.enable_effects : undefined;
+  const effects = saved.enabled ? "" : enableEffects(entry);
 
   // An untouched form follows the row: the listing serves the option from a cached status,
   // and the page reads the repositories again on a timer and after each write of the card.
@@ -361,7 +361,7 @@ export function RepoMarkdownDocuments({
               htmlType="button"
               loading={saving}
               disabled={off}
-              onClick={() => void store(() => turnOnDocuments(org, namespace, repo, entry))}
+              onClick={() => void store(() => turnOnDocuments(org, namespace, entry, effects))}
             >
               {docsText("ui.repo.enable")}
             </Button>
