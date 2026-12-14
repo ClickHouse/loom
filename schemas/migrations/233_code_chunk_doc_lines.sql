@@ -8,8 +8,8 @@
 -- The column starts empty and the extractor fills it: a chunk row is content-addressed,
 -- and the chunk reconcile re-versions a live row whose reported doc rows differ from
 -- the stored ones, so the first re-ingest of a file after this build writes them, its
--- vector carried over. This build's chunk stage stamp differs from the recorded one, so
--- `code_ingest` heals every indexed namespace at a paced batch of paths per pass; a
+-- vector carried over. This build's parser change moves every extractor stage's stamp,
+-- so `code_ingest` heals every indexed namespace at a paced batch of paths per pass; a
 -- namespace whose recorded stamp is empty, or an index nothing re-ingests, takes the
 -- repair step in docs/operations/code-index-operations.md#repairs.
 --

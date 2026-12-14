@@ -1554,9 +1554,11 @@ chunk's `content` that hold the unit's doc comment: the copy the chunker writes 
 the declaration, and the copy the source keeps inside the chunk, whose rows the parser
 puts on the symbol, and for a lane chunk (Ruby and the other languages the lane
 chunker cuts) the comment run it attached above the unit. `code.calibrate` samples the opening chunk and removes its doc by
-those rows. When the chunk stage stamp changes, the worker fills the rows by re-ingesting
-`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` live paths of the affected language families per
-pass, including paths whose content is unchanged. A chunk row is
+those rows. The change to the parser that reports the rows (`treesitter.py`) moves every
+extractor stage's stamp, so the worker re-derives symbols, edges, caller guards and chunks,
+and fills the rows, by re-ingesting `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` live paths per
+pass, including paths whose content is unchanged; on a large C++ index the edges take
+longest. A chunk row is
 content-addressed and converges onto the same `chunk_id` as a new version. Nothing is
 re-embedded for a chunk whose text did not move. `code.index_status` shows the pass in its
 `extractor_stamp*` state keys; a large index takes hours.
