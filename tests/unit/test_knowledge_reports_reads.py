@@ -85,10 +85,13 @@ def _no_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_list_is_reachable_by_a_viewer_and_never_replayed() -> None:
+    """Fails when the queue is declared a write (a `readonly` MCP connection then refuses
+    it and no SDK sends it again after a failure), and when it may be replayed."""
     op = OPERATIONS_BY_NAME["knowledge.reports.list"]
     assert op.required_role is Role.VIEWER
+    assert op.idempotent and op.read_only
     # A replayed page would serve mirrored addresses without their proofs.
-    assert op.idempotent is False
+    assert op.replays is False
 
 
 def test_a_caller_below_administrator_lists_only_their_own_reports(

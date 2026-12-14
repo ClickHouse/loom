@@ -8,8 +8,8 @@ import { Alert, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { useIdentity } from "../../lib/state";
 import { caseErrors, documentProblem, sameCase, SUITE_NAME } from "../../lib/suiteChanges";
+import { useSuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { CaseFields, described, discardTyped, finished, NEW_CASE } from "./SuiteCaseForm";
 import { SELECTION, SelectionField } from "./SuiteSelection";
@@ -29,7 +29,7 @@ export function NewSuiteDialog({
    *  named a document list the dialog sent as ignored. */
   onCreated: (suite: string, revision: number, documentsIgnored: boolean) => void;
 }) {
-  const identity = useIdentity();
+  const scope = useSuitesScope();
   const id = useId();
   const [name, setName] = useState("");
   const [keys, setKeys] = useState<string[]>([]);
@@ -78,7 +78,7 @@ export function NewSuiteDialog({
     setBusy(true);
     setRefusal(null);
     try {
-      const answer = await publishSuite(identity, suite, 0, suiteDocument);
+      const answer = await publishSuite(scope, suite, 0, suiteDocument);
       // A suite of this name with another document: nothing was written.
       if (answer.conflict) setRefusal(`A suite named ${suite} already exists in this namespace. Choose another name.`);
       else {

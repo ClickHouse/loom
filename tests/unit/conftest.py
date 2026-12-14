@@ -267,6 +267,50 @@ def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
         setattr(operator_edges, name, read)
 
 
+@pytest.fixture(autouse=True)
+def _no_review_rules(request: pytest.FixtureRequest) -> Iterator[None]:
+    """An agent's document act reads its namespace's review rules, its `replaces` the
+    protection of the documents it names, and a setting change the protected documents
+    of its scope (`document_rules`). The unit fakes hold none of them, so every namespace
+    reads as holding no rules and no protected document, unless a test is marked
+    `review_rules`. No `monkeypatch`, as `_no_page_documents`."""
+    from server.knowledge.app import document_rules
+    from server.knowledge.domain.document_review import NO_RULES
+    from server.knowledge.store import documents
+
+    before = (
+        document_rules.rules_for_many,
+        documents.protected_in,
+        documents.holds_protected,
+        documents.protections,
+    )
+    if not request.node.get_closest_marker("review_rules"):
+
+        async def _no_rules(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+            return dict.fromkeys(namespaces, NO_RULES)
+
+        async def _none(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _held(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
+        async def _unprotected(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            return {}
+
+        document_rules.rules_for_many = _no_rules  # type: ignore[assignment]
+        documents.protected_in = _none  # type: ignore[assignment]
+        documents.holds_protected = _held  # type: ignore[assignment]
+        documents.protections = _unprotected  # type: ignore[assignment]
+    yield
+    (
+        document_rules.rules_for_many,
+        documents.protected_in,
+        documents.holds_protected,
+        documents.protections,
+    ) = before
+
+
 class RequestMarkers:
     """The request markers of document sources, in memory: the latest value per (org,
     namespace, source name), with every read and write in order."""
@@ -2016,6 +2060,15 @@ def isolated_retirement_gate(monkeypatch):
     from server.core import retirement
 
     monkeypatch.setattr(retirement, "_gate", retirement.RetirementGate())
+
+
+@pytest.fixture(autouse=True)
+def lease_row_table(monkeypatch):
+    """Under Postgres a lease is a row of `loom.leases`: a test that switches to Postgres
+    mode takes its leases in this table, as `memory_insert_keeper` plays the KeeperMap."""
+    from tests.unit.claims_fake import install_lease_rows
+
+    return install_lease_rows(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

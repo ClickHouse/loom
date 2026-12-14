@@ -102,7 +102,10 @@ server/code/app/outcome.py::handle_code_outcome::1                              
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
+server/code/app/repo_admin.py::_erase_retired::1                                       answer  # an erasure that could not start moves every branch retired so far to `refused`, as retired and not erased
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
+server/code/app/repo_admin.py::handle_code_repo_remove_all::1                          answer  # a branch that could not be retired is answered in `refused` with its code and why, beside the others
+server/code/app/repo_admin.py::handle_code_repo_remove_all::2                          answer  # a retired branch whose directory delete failed is answered in `refused`, as retired and not erased
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
 server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
@@ -405,6 +408,7 @@ server/memory/app/high_fence.py::_settled_fence::1                              
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
 server/memory/app/identity.py::_in_window::1                                           full_answer_fallback  # an unread identity key reads the decisions with sequential consistency, as inside the window
+server/memory/app/identity.py::memo_versions::1                                        cache_fallback  # no key: the taxonomy is computed and not kept
 server/memory/app/inline_records.py::_write_inline_record_projection::1                write
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write

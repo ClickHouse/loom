@@ -230,6 +230,18 @@ const KINDS: Record<string, KindSpec> = {
     name: (e) => e.ref,
     stateWords: () => WAITING_FOR_REVIEW,
   },
+  upstream_changed: {
+    label: "Upstream changes",
+    // The Upstream changes tab, showing the changed upstream alone, where a person settles.
+    link: (e) =>
+      e.upstream
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "upstream", upstream: e.upstream.key },
+            name: `Open the changes to ${e.upstream.key} in the Review queue`,
+          }
+        : null,
+  },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
 };

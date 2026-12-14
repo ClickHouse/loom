@@ -431,8 +431,9 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
     """memory.set reads the head, the policy generations and the namespace's watermark,
     then commits: a savepoint, a judgement and one write statement, which also applies the
     org's usage count when the write creates the key and marks the Idempotency-Key
-    committed. A revision that projects entities adds the head read of each of its two
-    graph fences, its probe for rows that restated the replaced value reads the new head
+    committed. A first write that projects entities marks the projection in flight before
+    it answers (`graph_write_marks.track`); a revision that projects entities adds the head
+    read of each of its two graph fences, its probe for rows that restated the replaced value reads the new head
     (`restates.flag_restaters`), and an Idempotency-Key adds its claim. Each counted write
     waits for the last one's publication, so its commit finds no gap to read. A
     connection's first run of a statement can add the driver's type lookups, and the
@@ -454,7 +455,7 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         counts[keyed].append(_pg_statements(r))
     # Write 0 creates the key and every later one revises it.
     created, *revised = counts[False]
-    assert created == 16, counts
+    assert created == 17, counts
     assert min(revised) == 19, counts
     assert min(counts[True]) == 24, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
@@ -506,25 +507,15 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         if keeper == "undelivered":
             # A's head now holds `value`, its delivery owed for an hour: ClickHouse still
             # shows the other fact.
-            sha = sha256_value(value)
-            seq = await _unpublished(
+            await _unpublished(
                 pg_conn,
                 org,
                 ns,
                 "a",
-                {"value": json.dumps(value), "content_sha256": sha},
+                {"value": json.dumps(value), "content_sha256": sha256_value(value)},
                 pg_memory.MEMORY_ROW,
                 timedelta(hours=1),
             )
-            for table in ("memory_revisions", "memory_current"):
-                await pg_conn.execute(
-                    f"UPDATE loom.{table} SET content_sha256 = $3 "
-                    "WHERE org = $1 AND namespace = $2 AND seq = $4",
-                    org,
-                    ns,
-                    sha,
-                    seq,
-                )
         elif keeper == "deleted":
             gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "a"})
             assert gone.status_code == 200, gone.text
@@ -5760,7 +5751,8 @@ async def _unpublished(
 ) -> int:
     """A later revision of `key` with `change`, now its head, committed by a writer that
     stopped before publishing it: its delivery owes `targets`, its lease ending `lease`
-    from now (run out by default). Its seq."""
+    from now (run out by default). A `content_sha256` in `change` is also the typed column
+    of both rows, which head readers lay over `row`. Its seq."""
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
             "UPDATE loom.scope_generations SET generation = generation + 1 "
@@ -5771,8 +5763,9 @@ async def _unpublished(
         await pg_conn.execute(
             "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
             "version, content_sha256, actor, source_class, row, audit) "
-            "SELECT org, namespace, $3, user_id, memory_id, version + 1, content_sha256, actor, "
-            "source_class, row || $5::jsonb || jsonb_build_object('version', version + 1), "
+            "SELECT org, namespace, $3, user_id, memory_id, version + 1, "
+            "coalesce($5::jsonb->>'content_sha256', content_sha256), actor, source_class, "
+            "row || $5::jsonb || jsonb_build_object('version', version + 1), "
             "audit FROM loom.memory_revisions "
             "WHERE org = $1 AND namespace = $2 AND row->>'memory_key' = $4 "
             "ORDER BY seq DESC LIMIT 1",
@@ -5783,7 +5776,8 @@ async def _unpublished(
             change,
         )
         await pg_conn.execute(
-            "UPDATE loom.memory_current c SET version = r.version, seq = r.seq, row = r.row "
+            "UPDATE loom.memory_current c SET version = r.version, seq = r.seq, "
+            "content_sha256 = r.content_sha256, row = r.row "
             "FROM loom.memory_revisions r WHERE (r.org, r.namespace, r.seq) = ($1, $2, $3) "
             "AND (c.org, c.namespace) = ($1, $2) AND c.memory_key = r.row->>'memory_key'",
             org,
@@ -9246,7 +9240,9 @@ async def test_exact_head_locks_bound_a_large_absent_batch(pg_conn: Any, org: st
             identity = pg_memory.identity_key(row)
             expected[identity] = {**dict(zip(IDENTITY_COLUMNS, identity, strict=True)), "row": row}
         matched = await pg_conn.fetch(query, *pg_memory._key_arrays(list(expected)))
-        assert [dict(row) for row in matched] == [expected[key] for key in sorted(expected)]
+        # Each locked head carries its typed columns and seq beside its identity and row.
+        locked = [{c: row[c] for c in (*IDENTITY_COLUMNS, "row")} for row in matched]
+        assert locked == [expected[key] for key in sorted(expected)]
         identity = next(iter(expected))
         changed = [
             tuple(

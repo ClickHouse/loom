@@ -137,7 +137,7 @@ _TYPE_MAKERS = frozenset(
     "namedtuple NamedTuple NewType TypedDict Enum IntEnum StrEnum Flag IntFlag TypeVar"
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
-_STAR = re.compile(rb"\bimport\s*\*")
+_STAR = re.compile(rb"\bimport(?:\s|\\)*\*")  # a backslash may continue it onto the star's line
 # What may bind a name by a computed one anywhere in a file (`_dynamic`): a call of `exec`
 # or `eval` (a walrus binds), of `setattr`, or of what returns a namespace's dict, bare or
 # through `builtins`; a use of an object's `__dict__` or a frame's `f_globals` or

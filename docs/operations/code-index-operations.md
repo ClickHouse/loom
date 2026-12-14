@@ -743,8 +743,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
-  in `loom._migration_lock`), so
+  side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
+  of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
   running on the host's file alone. A holder counts its key lost after 60 s without a
@@ -1529,8 +1529,10 @@ index's version stamp. The stamp hashes code tokens only; comment and docstring 
 not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
 every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. `code.index_status` shows progress in its
-`extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
+over the same files for the edge and guard stages, which re-resolves their calls without
+writing chunks or embedding, before the stamp completes. `code.index_status` shows progress
+in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -1679,20 +1681,26 @@ has a gold question set; it is never run in CI, whose embedder is fake
   toolset. The `coding` toolset lists them regardless, and HTTP and the SDKs can always
   call them, so you can evaluate an index before exposing it to chat clients.
 - `LOOM_CODE_INTEL_ENABLED=false` makes every `code.*` operation but `code.repo.remove`
-  return a precondition error. It also stops the coverage import and notify workers and
-  the mirror host loop; every other code worker keeps its own switch
-  ([workers](../reference/workers.md)).
+  and `code.repo.remove_all` return a precondition error. It also stops the coverage
+  import and notify workers and the mirror host loop; every other code worker keeps its
+  own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
-  entries go inactive, and a resumable namespace erasure saga purges selected index
-  tables plus search traces and outcomes. The inactive registry row remains. The index
-  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
-  and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is refused with
-  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  entries go inactive, and a resumable namespace erasure saga purges everything in the
+  namespace: the index tables, search traces and outcomes, and any memories and
+  documents stored there. The inactive registry row remains. The index purge excludes
+  `code_answers`; a separate step deletes the namespace's cached answers and any answer
+  in another code namespace that quoted its memories. The bare mirror is deleted when no
+  other branch uses it. An operator-configured entry is retired the same way and stays
+  retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove the entry
+  there. With self-service off it is refused with `REPO_FROM_CONFIG`, and the page does
+  not offer it. **Retire every branch…** (`code.repo.remove_all`) retires each branch its
+  confirmation names that the maintainer administers, and lists any it could not, or
+  retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
-  sweep their copy of the mirror only once code intelligence is on again.
+  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
+  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
   entry can bootstrap again; an operator-configured entry needs a full

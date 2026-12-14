@@ -144,8 +144,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the correction open on Corrections, the report the Corrections tab's list is filtered
   // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
   // differing names are filtered to (`term`) and the states the Schema checks tab is
-  // filtered to (`check_state`). That item's agent is `target_agent`: Runs owns `agent`,
-  // and a navigation keeps the keys its destination owns.
+  // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
+  // (`upstream`). That item's agent is `target_agent`: Runs owns `agent`, and a navigation
+  // keeps the keys its destination owns.
   "admin:review_queue": [
     "tab",
     "key",
@@ -155,6 +156,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     ...STEWARDSHIP_ITEM_KEYS,
     "term",
     "check_state",
+    "upstream",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -197,9 +199,10 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
-  // The regression suite whose page is open, and the past revision of it on screen
-  // (`?revision=`; without it the page shows the current one).
-  "admin:suites": ["suite", "revision"],
+  // The regression suite whose page is open, the past revision of it on screen
+  // (`?revision=`; without it the page shows the current one), and the shared collection
+  // whose suites the page reads in place of the namespace's (`?suites_of=`).
+  "admin:suites": ["suite", "revision", "suites_of"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a
@@ -393,8 +396,9 @@ export const SWITCH_CLEARS = [
   ...HANDOFF_QUERY_KEYS,
 ];
 // A collection is the org's, not a namespace's: an entry made in another namespace keeps it,
-// and only the person's own switch of namespace leaves it.
-const PICK_CLEARS = [...SWITCH_CLEARS, "collection"];
+// and only the person's own switch of namespace leaves it, in the Library (`collection`)
+// and on the Regression suites page (`suites_of`).
+const PICK_CLEARS = [...SWITCH_CLEARS, "collection", "suites_of"];
 
 /** The namespace the current history entry was made in: the app's stamp, else the one its
  *  address names (the entry a link opened, which boot rewrites and never stamps). */
@@ -513,6 +517,8 @@ export interface AdminBadges {
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
+  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
+  upstreamFlagged?: boolean;
 }
 
 export interface AppState {
@@ -569,10 +575,12 @@ export interface AppState {
   /** The two versions (decimal strings) a memory opens with ticked for a comparison in
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
-  /** The section a memory opens with unfolded, set by the page that opens it beside its
-   *  `inspect`; the drawer takes it whenever it is set and clears it. Optional, with no initial
-   *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
-  inspectedSection?: "served";
+  /** The section a memory opens with unfolded (`served`), or its editor open from the
+   *  Upstream changes tab's group for an upstream (`editFrom`, that upstream's key), set by
+   *  the page that opens it beside its `inspect`; the drawer takes it whenever it is set and
+   *  clears it. Optional, with no initial value and no line in `inspect`: the hand-off adds
+   *  nothing to the index chunk. */
+  inspectedSection?: "served" | { editFrom: string };
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.
@@ -737,7 +745,7 @@ export const useStore = create<AppState>((set, get) => ({
     ),
   // A memory belongs to its namespace: a switch, from any picker, closes the open one. The
   // address names the new namespace and drops the keys that name an object of the one left
-  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`), and the entry is stamped with the new
+  // (`?memory=`, `?thread=`, `?doc=`, `?task=`, `?run=`, `?suite=`, `?collection=`, `?suites_of=`), and the entry is stamped with the new
   // namespace and forgets the memory it remembered, so neither a reload nor Back reopens
   // the old namespace's object here. Any pick leaves a link's unreadable namespace, the
   // namespace the page already shows included.

@@ -285,7 +285,7 @@ These tables stay committed:
 | `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
 | `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
 | `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` keys)                                                                                 | Linearizable compare-and-swap across processes.                                       |
+| `KeeperMap`                                        | `task_leases`, `agent_run_claims`, `oauth_signin_state` and the migration lock `loom._migration_lock` (also the `workers_supervisor` lease, and, outside the Postgres authority, the claims and the compiler-tier `scip_entry:*` keys)                                            | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
 migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
@@ -2465,7 +2465,8 @@ bundle and older versions.
   `stale_after_s` and no query tagged with its id in `system.processes`).
   `loom provider-lock clear` deletes the key the same way. Both are Keeper
   operations, not MergeTree content mutations; an elapsed TTL alone never permits
-  provider-lock takeover.
+  provider-lock takeover. Under the Postgres authority the lock is a `loom.leases` row,
+  taken over and deleted under the same conditions.
 - **Run id claims** (`loom.agent_run_claims`, KeeperMap) live only inside one
   `run.begin`: claim, read the run row, write it, drop the claim. A later begin that
   takes the free claim reads the row and goes to a fresh id. `run.complete` and the
@@ -2479,16 +2480,17 @@ bundle and older versions.
   to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
   are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
-  `loom._migration_lock`. A grant change holds the grant's claim from its read to its
-  write, so a concurrent change of the same grant waits for it. Its reads are sequentially
-  consistent, and it is cut off after 20 s (each statement after 10 s), well before its
-  60 s claim may be taken over. A repository maintainer's change across branches (a
-  revoke's fan-out, a sync's mirrors) first holds one claim per (repository, subject),
-  `repo:<owner/name>`, then its branches' claims in namespace order, and writes the
-  branches in one insert inside that bound. A change that may remove an admin first holds
-  the namespace's admins claim (the key with no subject) and counts the admins under it.
-  A change that rewrites an account's directory row (`loom.namespaces`), from any plane,
-  holds that account's claim the same way, before any admins claim.
+  `loom._migration_lock`, or `loom.leases` rows under the Postgres authority. A grant
+  change holds the grant's claim from its read to its write, so a concurrent change of
+  the same grant waits for it. Its reads are sequentially consistent, and it is cut off
+  after 20 s (each statement after 10 s), well before its 60 s claim may be taken over.
+  A repository maintainer's change across branches (a revoke's fan-out, a sync's
+  mirrors) first holds one claim per (repository, subject), `repo:<owner/name>`, then
+  its branches' claims in namespace order, and writes the branches in one insert inside
+  that bound. A change that may remove an admin first holds the namespace's admins claim
+  (the key with no subject) and counts the admins under it. A change that rewrites an
+  account's directory row (`loom.namespaces`), from any plane, holds that account's
+  claim the same way, before any admins claim.
 - **Graph projections and graph writes** (`loom.graph_projections`, KeeperMap where the
   server has a Keeper): a projection holds one of 32 slot keys of its namespace and its
   end drops it (a begin whose insert failed uncertainly leaves its slot to go stale); a

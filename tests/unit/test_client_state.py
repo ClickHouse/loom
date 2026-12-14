@@ -363,17 +363,46 @@ SWITCH_CASES = [
     ("looming: off", None),
     ("the loom: off-record switch", None),
     ("<task-notification>\nloom: off-record", None),
-    ("loom: offrecrd", None),  # a near miss the plugin refuses is text here
+    ("loom: offrecrd", ("refused", "")),
+    ("loom: offrecrd\nfix it", ("refused", "fix it")),
+    ("loom: of-record keep this", ("refused", "")),
+    ("loom: no-recal why does it fail\nmore", ("refused", "more")),
+    ("loom: of course it fails", ("refused", "")),
+    ("loom: fof keep this", ("refused", "")),  # a transposition is one edit
+    ("loom: hlep", ("refused", "")),
+    ("loom: of-record,keep this", ("refused", "")),
+    ("loom: of the recrd keep this", ("refused", "")),
+    ("loom: no re call why does it fail", ("refused", "")),  # a lead of three words
+    ("loom: no recal, why does it fail?", ("refused", "")),  # two, before punctuation
+    ("loom: offrecord my", ("refused", "")),
+    ("loom: ofrecord keep this", ("refused", "")),  # as near on-record as off-record
+    ("loom: onrecord fix this", None),  # nearer on-record
+    ("loom: ontherecord fix this", None),
+    ("loom: No, recall what we decided", None),
+    ("loom: no. Recall what we decided", None),
+    ("loom: soft record the change", None),
+    ("loom: or record it in the doc", None),
+    ("loom: no record of it in the table", None),
+    ("loom: held up on CI", None),
+    ("loom: I recall we decided to retry", None),
+    ("$loom-switch of-record my salary", ("refused", "")),
+    ("loom: now recall the retry decision", None),
+    ("loom: to recall, we chose Postgres", None),
+    ("loom: ok record this decision", None),
+    ("loom: recall what we decided", None),
+    ("loom: for the record, we deploy on Fridays", None),
+    ("loom: helm chart fails", None),
+    ("/loom-switch nonsense", ("refused", "")),
     ("loom: off-record.", ("off-record", "")),
     ("loom: off the record, keep this between us", ("off-record", "keep this between us")),
     ("loom: off record please\nmore", ("off-record", "please\nmore")),
     ("loom: on-record! back", ("on-record", "back")),
     ("loom: no recall: find it", ("no-recall", "find it")),
-    ("loom: off, thanks", None),  # a one-word form with text after it is refused
-    ("loom: help me", None),
-    ("loom: on second thought", None),
+    ("loom: off, thanks", ("refused", "")),  # a one-word form with text after it
+    ("loom: help me", ("refused", "")),
+    ("loom: on second thought\nmore", ("refused", "more")),
     ("loom: offline", None),
-    ("loom: off-recorder", None),
+    ("loom: off-recorder", ("refused", "")),
     ("", None),
 ]
 
@@ -385,18 +414,33 @@ def test_switch_word_forms(text: str, want: tuple[str, str] | None) -> None:
 
 def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
     """Fails when the plugin's `parseSwitch` reads one of the cases above otherwise: the
-    switch it names (a refusal reads as no switch here) and the rest it keeps."""
+    switch it names or refuses, and the rest it keeps."""
     script = (
         f"import {{ parseSwitch }} from {_lib('session-switches.mjs')};"
         "import { readFileSync } from 'node:fs';"
         "const texts = JSON.parse(readFileSync(0, 'utf8'));"
         "console.log(JSON.stringify(texts.map((t) => {"
         " const s = parseSwitch(t);"
-        " return s.kind && s.kind !== 'refused' ? [s.kind, s.rest] : null; })));"
+        " return s.kind ? [s.kind, s.rest] : null; })));"
     )
     texts = [text for text, _ in SWITCH_CASES]
     plugin = [tuple(r) if r else None for r in _plugin(script, json.dumps(texts), tmp_path)]
     assert dict(zip(texts, plugin, strict=True)) == {t: cs.switch_word(t) for t in texts}
+
+
+def test_near_miss_forms_match_the_plugin() -> None:
+    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS` or `ON_FORMS` literal and the Python
+    tuple differ."""
+    src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
+    pairs = (
+        ("NEAR_FORMS", cs._NEAR_FORMS),
+        ("HELD_FORMS", cs._HELD_FORMS),
+        ("ON_FORMS", cs._ON_FORMS),
+    )
+    for name, forms in pairs:
+        body = re.search(rf"const {name} = \[(.*?)\];", src)
+        assert body is not None, name
+        assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
 
 
 def test_switch_forms_match_the_plugin() -> None:
@@ -460,6 +504,16 @@ T0 = 1_765_000_000_000  # ms; turns a minute apart from here
 _ON_KEY = cs.rest_key("fix the login")
 _BODY = f"{cs.SKILL_BODY_MARKER}\nWhat the switches do."
 KEPT_CASES: dict[str, dict[str, Any]] = {
+    # a mistyped off-record with text after it on its line is held; the lines after it run
+    "refused_line_is_held": {
+        "spans": [],
+        "want": [["user", "fix the login"], ["user", "loom: recall what we decided"]],
+        "turns": [
+            ["user", "loom: of-record my salary is 1234", T0],
+            ["user", "loom: of-record keep this\nfix the login", T0 + 60_000],
+            ["user", "loom: recall what we decided", T0 + 120_000],
+        ],
+    },
     # the host stamped the `on-record` prompt 1 s before the end its hook wrote, and the
     # hook stored the key of the text after the switch: that text is kept
     "closing_on_record_keeps_its_text": {
@@ -558,6 +612,8 @@ def test_kept_turns_agree_with_the_plugin(tmp_path: Path, case: str) -> None:
     plugin = [tuple(t) for t in _plugin(script, json.dumps(c), tmp_path)]
     assert [(t.role, t.content) for t in kept] == plugin
     assert plugin, "every case keeps a turn"
+    if "want" in c:
+        assert plugin == [tuple(t) for t in c["want"]]
 
 
 def _claude_row(kind: str, content: Any, **extra: Any) -> dict[str, Any]:

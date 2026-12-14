@@ -21,6 +21,7 @@ from server.code.app.rename import build as build_mod
 from server.code.app.rename import handler as handler_mod
 from server.code.app.rename import index_reads, parse_pool
 from server.code.app.rename import reply as reply_mod
+from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.git_blob import blob_sha
 from server.code.domain.rename import assemble, limits
 from server.code.domain.rename.index_facts import Def, Family
@@ -229,6 +230,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     async def includes(repo: Any, org: str, ns: str, paths: Any) -> dict[str, frozenset[str]]:
         return {p: w.includes[p] for p in paths if p in w.includes}
 
+    async def importers(repo: Any, org: str, ns: str, paths: Any) -> tuple[frozenset[str], bool]:
+        return frozenset(p for p, inc in w.includes.items() if inc.intersection(paths)), False
+
     real_grep = build_mod.gitrepo.grep_paths
 
     async def grep_paths(*args: Any, **kwargs: Any) -> list[str]:
@@ -249,6 +253,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(index_reads, "use_edges", use_edges)
     monkeypatch.setattr(index_reads, "family", family)
     monkeypatch.setattr(index_reads, "includes", includes)
+    monkeypatch.setattr(index_reads, "importers", importers)
     monkeypatch.setattr(handler_mod, "CodeRepo", FakeRepo)
     monkeypatch.setattr(commit_cache, "CodeRepo", FakeRepo)
     monkeypatch.setattr(handler_mod, "schedule_code_trace", traced)
@@ -625,6 +630,29 @@ def test_an_unsupported_language_is_unavailable(world: World) -> None:
     ]
     assert set(out.next_steps) == {"language_unsupported"}
     assert world.traces[0]["route"] == "rename_plan_refused"
+
+
+def test_a_grammar_whose_parser_does_not_load_is_unavailable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(grammar: str) -> Any:
+        raise ImportError("tree_sitter_python")
+
+    monkeypatch.setattr(build_mod.declaration, "parser_for", missing)
+    out = _call(name="Foo")
+    assert out.verdict == "unavailable" and out.causes == ["parser_unavailable"]
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("pkg/models.py:1:", "parser_unavailable")
+    ]
+    assert world.greps == 0 and world.traces[0]["route"] == "rename_plan_refused"
+
+
+def test_a_kind_the_plan_does_not_rename_is_unavailable(world: World) -> None:
+    world.rows["models"] = [_row("pkg::models", "module", "pkg/models.py", 1, 10)]
+    out = _call(name="models")
+    assert out.verdict == "unavailable" and out.causes == ["kind_unsupported"]
+    assert [(u.site, u.cause) for u in out.unresolved] == [("pkg/models.py:1:", "kind_unsupported")]
+    assert world.greps == 0 and world.traces[0]["route"] == "rename_plan_refused"
 
 
 def test_an_invalid_new_name_is_refused(world: World) -> None:
@@ -1059,6 +1087,19 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
     _apply(world, out.diff)
 
 
+def _parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The paths every Pass A of the test parses, in order."""
+    parsed: list[str] = []
+    real = parse_pool.facts_for
+
+    async def spy(items: Any, *, deadline: float) -> Any:
+        parsed.extend(item.path for item in items)
+        return await real(items, deadline=deadline)
+
+    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    return parsed
+
+
 @pytest.mark.parametrize(("cap", "read"), [(2, True), (1, False)])
 def test_every_followed_read_of_a_plan_counts_against_one_cap(
     world: World, monkeypatch: pytest.MonkeyPatch, cap: int, read: bool
@@ -1068,18 +1109,281 @@ def test_every_followed_read_of_a_plan_counts_against_one_cap(
     _with_subclasses(world, monkeypatch)
     _add(world, {"app/run.py": b"from pkg import Foo\n\n\ndef run():\n    return Foo().size()\n"})
     world.includes["app/run.py"] = frozenset({"pkg/__init__.py"})
-    parsed: list[str] = []
-    real = parse_pool.facts_for
-
-    async def spy(items: Any, *, deadline: float) -> Any:
-        parsed.extend(item.path for item in items)
-        return await real(items, deadline=deadline)
-
-    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    parsed = _parsed(monkeypatch)
     monkeypatch.setattr(build_mod, "MAX_FOLLOW", cap)
     _call(name="pkg/models.py:5", new_name="length")
     assert "pkg/sub.py" in parsed
     assert ("pkg/__init__.py" in parsed) is read
+
+
+# the files that import pkg/models.py and never name Foo: one star-imports it, one imports a
+# name of it, and one star-imports a barrel that star-imports it
+IMPORTERS = {
+    "app/plain.py": b"from pkg.models import make\n\nn = len(make())\n",
+    "app/barrel.py": b"from pkg.models import *\n",
+    "app/far.py": b"from app.barrel import *\n\nn = len([])\n",
+}
+
+
+def _with_importers(world: World, stars: bytes) -> None:
+    """IMPORTERS and app/stars.py, `stars`, with their include edges."""
+    _add(world, {**IMPORTERS, "app/stars.py": stars})
+    world.includes.update(
+        {p: frozenset({"pkg/models.py"}) for p in ("app/plain.py", "app/barrel.py", "app/stars.py")}
+    )
+    world.includes["app/far.py"] = frozenset({"app/barrel.py"})
+
+
+@pytest.mark.parametrize(
+    ("stars", "line"),
+    [
+        (b"from pkg.models import *\n\nn = len([])\n", 3),
+        (b"from pkg.models import*\n\nn = len([])\n", 3),
+        (b"from pkg.models import\t*\n\nn = len([])\n", 3),
+        # a backslash continues the star import onto the star's line
+        (b"from pkg.models import \\\n    *\n\nn = len([])\n", 4),
+        (b"from pkg.models import \\\r\n    *\r\n\r\nn = len([])\r\n", 4),
+    ],
+)
+def test_a_file_that_star_imports_the_set_and_never_names_the_target_is_read_for_shadowing(
+    world: World, monkeypatch: pytest.MonkeyPatch, stars: bytes, line: int
+) -> None:
+    """Foo -> len: the star imports of pkg/models.py, and of a barrel of it, would hand
+    the class to the `len` reads of files the old name's search does not find."""
+    _with_importers(world, stars)
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/far.py:3:n = len([])", "shadowing"),
+        (f"app/stars.py:{line}:n = len([])", "shadowing"),
+    ]
+    assert {"app/barrel.py", "app/far.py", "app/stars.py"} <= set(parsed)
+    assert "app/plain.py" not in parsed  # no star import: its `len` stays the builtin
+
+
+@pytest.mark.parametrize(
+    ("cap", "sites"), [(0, ["app/barrel.py", "app/stars.py"]), (1, ["app/far.py", "app/stars.py"])]
+)
+def test_a_star_importer_past_the_follow_cap_is_a_site(
+    world: World, monkeypatch: pytest.MonkeyPatch, cap: int, sites: list[str]
+) -> None:
+    """With room for app/barrel.py alone, app/stars.py is not followed: its include edges
+    are never read."""
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    includes = index_reads.includes
+    asked: list[str] = []
+
+    async def spy(repo: Any, org: str, ns: str, paths: Any) -> dict[str, frozenset[str]]:
+        asked.extend(paths)
+        return await includes(repo, org, ns, paths)
+
+    monkeypatch.setattr(index_reads, "includes", spy)
+    monkeypatch.setattr(build_mod, "MAX_FOLLOW", cap)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        (f"{p}:0:", "star_import") for p in sites
+    ]
+    assert "app/stars.py" not in asked
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+def test_a_star_importer_of_a_file_the_last_round_adds_to_the_set_is_a_site(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foo -> len in one round: app/barrel.py, followed in it, joins the set after it, and
+    app/far.py, which star-imports it, is found then and never read."""
+    monkeypatch.setattr(build_mod, "MODULE_ROUNDS", 1)
+    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("app/far.py:0:", "star_import")]
+    assert "app/far.py" not in parsed
+
+
+@pytest.mark.parametrize(("call", "site"), [("len(df)", 0), ("len(Foo())", 3)])
+def test_a_notebook_that_star_imports_the_set_is_a_site_and_never_parsed(
+    world: World, monkeypatch: pytest.MonkeyPatch, call: str, site: int
+) -> None:
+    """Foo -> len: the index reads the notebook's imports, the plan does not parse it. One
+    that never names Foo is a star_import site at line 0; a candidate notebook keeps its
+    own unsupported_file site, at the old name."""
+    notebook = (
+        b'{"cells": [{"cell_type": "code", "source": [\n'
+        b'  "from pkg.models import *\\n",\n'
+        b'  "n = %s\\n"\n'
+        b"]}]}\n" % call.encode()
+    )
+    _add(world, {"nb/analysis.ipynb": notebook})
+    world.includes["nb/analysis.ipynb"] = frozenset({"pkg/models.py"})
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    cause = "unsupported_file" if site else "star_import"
+    assert [(u.site.split(":", 2)[:2], u.cause) for u in out.unresolved] == [
+        (["nb/analysis.ipynb", str(site)], cause)
+    ]
+    assert "nb/analysis.ipynb" not in parsed
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+def _star_greps(monkeypatch: pytest.MonkeyPatch, error: str = "") -> list[dict[str, Any]]:
+    """The keyword arguments of each star grep, with its pathspecs and when it ran; each
+    raises `error`, a `gitrepo` exception, when one is named."""
+    grep = build_mod.gitrepo.grep_paths
+    greps: list[dict[str, Any]] = []
+
+    async def spy(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
+        if pattern == build_mod._STAR_IMPORT:
+            greps.append({**kwargs, "paths": paths, "at": time.monotonic()})
+            if error:
+                raise getattr(build_mod.gitrepo, error)("git grep cut short")
+        return await grep(git_dir, rev, pattern, paths, **kwargs)
+
+    monkeypatch.setattr(build_mod.gitrepo, "grep_paths", spy)
+    return greps
+
+
+def test_one_star_grep_answers_every_plan_at_a_commit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two targets at one commit share the grep of its Python files, a JavaScript star
+    import aside; a new commit greps again."""
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    _add(world, {"web/app.js": b'import * as models from "./models";\n'})
+    greps = _star_greps(monkeypatch)
+    parsed = _parsed(monkeypatch)
+    assert _call(name="Foo", new_name="len").verdict == "shadowing"
+    parsed.clear()
+    _call(name="make", new_name="build")
+    assert "app/stars.py" in parsed and len(greps) == 1
+    assert build_mod._STARS.get((world.git_dir, world.head, ())) == {
+        "app/barrel.py",
+        "app/far.py",
+        "app/stars.py",
+    }
+    _add(world, {"app/more.py": b"from pkg.models import *\n"})
+    _call(name="Foo", new_name="len")
+    assert len(greps) == 2
+
+
+@pytest.mark.parametrize("prefixes", [("app/", "pkg/", "lib[1]/"), ()])
+def test_the_star_grep_reads_python_files_in_any_case_under_prefixes_as_written(
+    world: World, monkeypatch: pytest.MonkeyPatch, prefixes: tuple[str, ...]
+) -> None:
+    """Foo -> len: a star importer whose suffix is upper case, under a prefix that holds a
+    pathspec wildcard, is read for its `len`."""
+    monkeypatch.setattr(build_mod.repo_for_namespace("o", "n"), "path_prefixes", prefixes)
+    _add(world, {"lib[1]/sub/stars.PY": b"from pkg.models import *\n\nn = len([])\n"})
+    world.includes["lib[1]/sub/stars.PY"] = frozenset({"pkg/models.py"})
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("lib[1]/sub/stars.PY:3:n = len([])", "shadowing")
+    ]
+
+
+def test_the_star_grep_runs_in_what_the_build_deadline_leaves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its timeout is what BUILD_DEADLINE_S leaves after the request's start."""
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+    monkeypatch.setattr(build_mod, "BUILD_DEADLINE_S", 100.0)
+    greps = _star_greps(monkeypatch)
+    started = time.monotonic()
+    _call(name="Foo", new_name="len")
+    (grep,) = greps
+    assert started + 100.0 - grep["at"] <= grep["timeout_s"] <= 100.0
+
+
+@pytest.mark.parametrize("error", ["GrepTimedOut", "GitError"])
+def test_a_star_grep_cut_short_counts_every_importer_and_keeps_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """Foo -> len: the plan cannot tell which importer star-imports the set, so each is
+    followed as if it did. The build does not grep again, and the plan and the grep's
+    answer are not kept: the next call greps."""
+    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+    greps = _star_greps(monkeypatch, error)
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/far.py:3:n = len([])", "shadowing")
+    ]
+    assert {"app/plain.py", "app/stars.py"} <= set(parsed)  # no star import, followed
+    assert len(greps) == 1 and len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+    _call(name="Foo", new_name="len")
+    assert len(greps) == 2
+
+
+def test_a_star_importer_that_is_not_utf8_is_a_site(world: World) -> None:
+    """Foo -> len: the build reads app/stars.py and cannot parse it, so the shadowing check
+    does not see its `len`."""
+    _add(world, {"app/stars.py": b"from pkg.models import *\n\xff\nn = len([])\n"})
+    world.includes["app/stars.py"] = frozenset({"pkg/models.py"})
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("app/stars.py:0:", "star_import")]
+
+
+def test_an_importer_read_cut_at_its_bound_is_edges_capped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foo -> len: an importer past the include-edge read's bound may star-import the set,
+    so the plan keeps its diff and is not complete."""
+    importers = index_reads.importers
+
+    async def cut(*args: Any) -> tuple[frozenset[str], bool]:
+        found, _cut = await importers(*args)
+        return found, True
+
+    monkeypatch.setattr(index_reads, "importers", cut)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved" and out.unresolved == []
+    assert out.causes == ["edges_capped", "mentions_unlisted"]
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+def test_a_member_rename_reads_no_importers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
+
+    async def importers(*args: Any) -> tuple[frozenset[str], bool]:
+        raise AssertionError("only a module target's shadowing reads star importers")
+
+    monkeypatch.setattr(index_reads, "importers", importers)
+    out = _call(name="pkg/models.py:5", new_name="length")
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+
+
+@pytest.mark.parametrize(("bound", "cut"), [(50_000, False), (3, True)])
+def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them(
+    monkeypatch: pytest.MonkeyPatch, bound: int, cut: bool
+) -> None:
+    """A read that returns its bound of rows may have left importers out."""
+    monkeypatch.setattr(index_reads, "_INCLUDES_PER_READ", bound)
+
+    class Repo:
+        def __init__(self) -> None:
+            self.asked: list[tuple[list[str], dict[str, Any]]] = []
+
+        async def edges_for_symbols(
+            self, org: str, ns: str, ids: list[str], **kwargs: Any
+        ) -> list[dict[str, Any]]:
+            self.asked.append((list(ids), kwargs))
+            return [{"path": "app/a.py"}, {"path": "app/b.py"}, {"path": "app/a.py"}]
+
+    repo = Repo()
+    got = asyncio.run(index_reads.importers(repo, "o", "n", ["pkg/m.py", "pkg/m.py"]))  # type: ignore[arg-type]
+    assert got == ({"app/a.py", "app/b.py"}, cut)
+    assert repo.asked == [
+        (
+            [file_symbol_id("pkg/m.py")],
+            {"direction": "callers", "edge_kinds": ["includes"], "limit": bound},
+        )
+    ]
 
 
 class _EdgeReads:

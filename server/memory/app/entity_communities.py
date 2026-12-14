@@ -4,10 +4,13 @@ The graph in `loom.entity_edges` says which entities are mentioned together
 and how often. This module finds its clusters — deterministic weighted
 label propagation, pure Python, no networkx — and writes one row per
 entity to `loom.entity_communities` with a community id, its size and a
-human-readable label (the highest-degree member). Readers use the latest
+human-readable label (the highest-degree member). An entity is a cluster of the
+namespace's identity, under its display name, and a name a person hides is in no
+community (`clustered_edges`). Readers use the latest
 pass per namespace. Once the relink pass has gone past a namespace, a pass
 whose read held every pair of the namespace and found none a live row names
-removes the namespace's rows.
+removes the namespace's rows. So does a pass whose read held every pair and found
+none between two clusters.
 
 Why label propagation and not Girvan–Newman or Leiden: Girvan–Newman is
 O(m²·n) and only works on toy graphs; Leiden needs a native dependency for one algorithm. Weighted
@@ -30,7 +33,7 @@ from typing import Any, Protocol
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
-from server.memory.app import graph_support
+from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
@@ -322,6 +325,39 @@ async def _remove_unnamed(
     log.info("entity_communities: %s names no pair; its passes removed", key)
 
 
+async def _remove_unclustered(
+    ch: _CHClient, org: str, ns: str, result: EntityCommunitiesResult
+) -> None:
+    """Remove the earlier passes of a namespace whose read held every pair and left none
+    between two clusters: each pair names a hidden name or lies inside one cluster. Those
+    passes predate the decision or the join that did that, and would still list the
+    hidden name or the cluster's names apart."""
+    if not await has_pass(ch, org, ns):
+        return
+    key = f"{org}/{ns}"
+    await retire_passes(ch, org, ns)
+    result.retired.append(key)
+    log.info("entity_communities: %s names no pair between two clusters; its passes removed", key)
+
+
+def clustered_edges(
+    entities: identity.EntityIdentity, raw: list[dict[str, Any]]
+) -> list[tuple[str, str, float]]:
+    """The pairs `raw` holds, between the clusters of the namespace's identity: each name
+    read as its cluster's display name, a pair inside one cluster or naming a hidden name
+    left out, and the weights of the pairs that join the same two clusters summed, so a
+    cluster is one node of the partition."""
+    weights: dict[tuple[str, str], float] = {}
+    for r in raw:
+        a, b = str(r["entity_a"]), str(r["entity_b"])
+        if entities.hidden(a) or entities.hidden(b):
+            continue
+        a, b = sorted((entities.display(a), entities.display(b)))
+        if a != b:
+            weights[a, b] = weights.get((a, b), 0.0) + float(r["w"] or 0)
+    return [(a, b, w) for (a, b), w in weights.items()]
+
+
 def drop_hubs(
     edges: list[tuple[str, str, float]], fraction: float
 ) -> tuple[list[tuple[str, str, float]], list[str]]:
@@ -468,7 +504,9 @@ async def _compute_namespace(
                 len(raw),
                 raw[-1]["w"] if raw else None,
             )
-        edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
+        edges = (
+            clustered_edges(await identity.namespace_mapping(org, ns, ch=ch), raw) if raw else []
+        )
         # Hub drop + propagation (escalated up to ~5 partitions) is seconds
         # of CPU on a max_edges graph: run it in a thread so the loop keeps
         # serving requests and other workers. Only this coroutine touches
@@ -479,6 +517,8 @@ async def _compute_namespace(
             # A pass with no row cannot replace the one before it.
             if not raw:
                 await _remove_unnamed(ch, org, ns, cfg, result)
+            elif not edges and key not in result.truncated:
+                await _remove_unclustered(ch, org, ns, result)
             return
         await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
     # PassStopped and a cancel are BaseExceptions: they still end the pass.

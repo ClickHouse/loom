@@ -1,16 +1,19 @@
 """`context.pack` serves a knowledge passage as a search would: its use guidance follows
 the code its section describes (never `not_applicable` for a tracked section, `unknown`
-when the marks could not be read), and a section an open mark ranks lower is led by its
-stale note and moved below its fresh peers, in the rendered pack too."""
+when the marks could not be read), a section an open mark ranks lower is led by its
+stale note and moved below its fresh peers, in the rendered pack too, and that note is
+worded for the caller's review verdict from rules read beside the passages' documents."""
 
 from __future__ import annotations
 
+import asyncio
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import hit_marks
+from server.knowledge.app import document_rules, hit_marks
 from server.knowledge.app.marks_read import ServedDocumentMarks
 from server.knowledge.store.documents import PageDocument
 from server.memory.api.models_context import ContextPackInput
@@ -54,6 +57,7 @@ def _row(uri: str) -> PageDocument:
         tags=[],
         format="",
         source_class="asserted",
+        protected_by="",
     )
 
 
@@ -113,6 +117,31 @@ async def test_a_stale_passage_prints_after_its_fresh_peers_and_is_cut_first(mar
     assert text.index("fresh-a") < text.index("fresh-b") < text.index("stale x")
     tight = _pack(served, knowledge_tokens=80)  # room for two passages
     assert "fresh-a" in tight and "fresh-b" in tight and "stale x" not in tight
+
+
+@pytest.mark.review_rules
+async def test_an_agents_passages_are_judged_by_rules_read_beside_their_documents(
+    marked: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rules read starts with the documents and marks reads, not after them: the
+    documents read here answers only once the rules read has started. A namespace whose
+    every document is protected words an agent's note for a protected document."""
+    started = asyncio.Event()
+
+    async def rules(_org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        started.set()
+        every = {"prefix": "", "set_by": "human:ada", "set_at": datetime(2026, 1, 2)}
+        return {ns: {"protected_prefixes": [every]} for ns in namespaces}
+
+    async def rows(_org: str, keys: list[tuple[str, str]]) -> list[PageDocument]:
+        await asyncio.wait_for(started.wait(), 1)
+        return [_row(uri) for _ns, uri in keys]
+
+    monkeypatch.setattr(document_rules.document_rules, "read", rules)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    monkeypatch.setattr(hit_marks, "page_rows", rows)
+    [stale] = await _served(_passage("doc://stale"))
+    assert "protected: tell the user what should change" in stale.stale_note
 
 
 async def test_a_failed_marks_read_serves_the_pack_unknown(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -55,7 +55,10 @@ class ModuleSet:
     # the definition files the set traces (`_traced`): a dotted string names the target
     # only through one of them
     defs: frozenset[str]
-    star_paths: frozenset[str]  # the files with a star import of a file of `paths`
+    # the files with a star import of a file of `paths`; all of them only when `facts`
+    # holds every file that star-imports a file of the set, those without the name
+    # included: the handler adds them from the index's include edges into the set's files
+    star_paths: frozenset[str]
     import_vars: frozenset[tuple[str, int]]  # (path, variable id): imports of the target
     # (path, variable id): `from m import X as Y` of the target, which binds another name
     aliases: frozenset[tuple[str, int]]

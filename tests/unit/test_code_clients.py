@@ -45,7 +45,7 @@ def test_only_the_verified_clients_claim_a_refusal_reaches_the_model():
     verified = {c.id for c in clients.HOOK_CLIENTS.values() if c.refusal_verified}
     assert verified == {"claude-code", "codex", "gemini", "opencode"}
     followed = {c.id for c in clients.HOOK_CLIENTS.values() if c.tool_follow_verified}
-    assert followed == {"claude-code", "gemini", "opencode"}
+    assert followed == {"claude-code", "codex", "gemini", "opencode"}
 
 
 def test_the_checked_versions():

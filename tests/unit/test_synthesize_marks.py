@@ -32,6 +32,7 @@ def _row(uri: str, namespace: str = NS) -> PageDocument:
         tags=[],
         format="",
         source_class="asserted",
+        protected_by="",
     )
 
 

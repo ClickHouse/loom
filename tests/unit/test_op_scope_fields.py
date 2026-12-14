@@ -76,6 +76,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("decision.precedents", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
@@ -106,6 +107,10 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     # names the namespaces the source creates; a taken one is refused
     ("tracker.source.add", "namespaces"): "server.tracker.app.sources._namespace_taken",
     ("code.repo.set_source", "tracker_namespaces"): "server.code.app.repo_admin._tracker_or_refuse",
+    # each listed branch passes row_reach at ADMIN or is answered NOT_A_REPO, unretired
+    ("code.repo.remove_all", "namespaces"): (
+        "server.code.app.repo_admin.handle_code_repo_remove_all"
+    ),
     (
         "namespace.restore",
         "target_namespace",
