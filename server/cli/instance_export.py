@@ -274,7 +274,7 @@ async def _identity_sections(
     content: dict[str, list[str]],
 ) -> set[tuple[str, str]]:
     """The deployment's identity and settings rows of the orgs; returns each (org, subject)
-    that wrote a policy or guide revision the bundle carries."""
+    that wrote a policy, a guide revision or an identity decision the bundle carries."""
     p: dict[str, Any] = {"orgs": orgs}
     in_orgs = "org IN {orgs:Array(String)}"
     # The namespaces of the orgs, kept here: a list of them could pass what one parameter
@@ -293,10 +293,12 @@ async def _identity_sections(
 
     writers: set[tuple[str, str]] = set()
 
-    def written(by: str) -> Callable[[Mapping[str, Any]], bool]:
+    def written(*by: str) -> Callable[[Mapping[str, Any]], bool]:
         def keep(r: Mapping[str, Any]) -> bool:
-            if with_content(r) and (who := subject_of(str(r.get(by) or ""))):
-                writers.add((str(r["org"]), who))
+            if with_content(r):
+                for col in by:
+                    if who := subject_of(str(r.get(col) or "")):
+                        writers.add((str(r["org"]), who))
             return with_content(r)
 
         return keep
@@ -325,6 +327,18 @@ async def _identity_sections(
         f"SELECT * FROM loom.namespace_guides WHERE {in_orgs}",
         p,
         written("updated_by"),
+    )
+    # The identity decisions people made about the namespace's names, a revoked one too:
+    # nothing rebuilds them. The one-time pass's rows stay, and the import's resolver
+    # builds a created namespace's alias map again.
+    await _table(
+        w,
+        ch,
+        "entity_decisions",
+        f"SELECT * FROM loom.entity_decisions FINAL WHERE {in_orgs} "
+        "AND kind IN ('same', 'different', 'not_entity')",
+        p,
+        written("actor", "revoked_by"),
     )
     await _table(
         w,

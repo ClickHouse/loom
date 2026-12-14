@@ -5145,6 +5145,23 @@ full stop covers it.
      `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
      on an answer that did not apply them. A rollback leaves nothing behind.
 
+265. **Identity decisions and the alias map's projection** (migration
+     `227_entity_decisions.sql`): nothing is gated. N-1 ignores `loom.entity_decisions`,
+     and its inserts into `loom.entity_canonical_map` fill the `by_canonical` projection
+     as N's do, since ClickHouse keeps a projection on every insert. In this release only
+     `loom instance import` writes decisions. An erasure N-1 runs knows neither the
+     decisions nor the `entity_names.prune` step: a namespace erasure leaves the
+     namespace's decisions, and a user erasure leaves the user's principal and words on
+     the decisions they made or revoked, and in the alias map the names only their rows
+     held, as an erasure did before this release. A completed saga is not run again by
+     `loom erasure-re-verify`, so where an import landed decisions while N-1 served, file
+     those erasures again once every process runs N: that reaches the decisions, not the
+     names of rows already gone. An instance bundle is version 2, with an
+     `entity_decisions` section: each build refuses the other's bundle, naming its
+     version, and the operator exports again from a source on N
+     ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
+     the projection, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

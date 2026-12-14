@@ -774,7 +774,9 @@ async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) ->
     # the user saga's graph rows and communities go in graph_links.delete, which reads
     # ownership from the links first
     assert "entity_graph.delete" not in calls and "entity_communities.delete" not in calls
-    assert calls.index("entity_vectors.delete") == calls.index("graph_links.delete") - 1
+    # the prune between them reads the names the links below still hold
+    assert calls.index("entity_vectors.delete") == calls.index("entity_names.prune") - 1
+    assert calls.index("entity_names.prune") == calls.index("graph_links.delete") - 1
     assert calls[-1] == "verify.residue"
 
 

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 242 tables + 6 views + 25 materialized views.
+-- Counts: 243 tables + 6 views + 25 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (242)
+-- Tables (243)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2276,12 +2276,27 @@ CREATE TABLE IF NOT EXISTS loom.entity_canonical_map
     `updated_at` DateTime DEFAULT now(),
     `tombstoned_at` Nullable(DateTime),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    INDEX idx_canonical_text canonical_text TYPE bloom_filter GRANULARITY 4
+    INDEX idx_canonical_text canonical_text TYPE bloom_filter GRANULARITY 4,
+    PROJECTION by_canonical
+    (
+        SELECT
+            org,
+            namespace,
+            canonical_text,
+            mention_text,
+            tombstoned_at,
+            version
+        ORDER BY
+            org,
+            namespace,
+            canonical_text,
+            mention_text
+    )
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
 ORDER BY (org, namespace, mention_text)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_communities
 CREATE TABLE IF NOT EXISTS loom.entity_communities
@@ -2299,6 +2314,34 @@ CREATE TABLE IF NOT EXISTS loom.entity_communities
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, level, entity)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.entity_decisions
+CREATE TABLE IF NOT EXISTS loom.entity_decisions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `name` String,
+    `decision_id` UUID,
+    `kind` Enum8('same' = 1, 'different' = 2, 'not_entity' = 3, 'upgrade_separated' = 4, 'pass_summary' = 5),
+    `entity` String,
+    `other` String DEFAULT '',
+    `keep` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `gate_reason` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `decided_at` DateTime64(3),
+    `revoked_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `revoked_by` String DEFAULT '',
+    `revoke_reason` String DEFAULT '',
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, name, decision_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.entity_degree
