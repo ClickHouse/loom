@@ -9,10 +9,11 @@ retired ingestions, the postings' chunk rows and the state rows the postings wor
 a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
 document section, namespace.audit's findings on memory rows shaped like documents,
 called in process and cited by code and count, the anchors and open marks of living
-documents (`inspect_living`), and the document check's findings on anchors, links and
-built-from sources, each naming its documents and sections (`document_checks`; `finding`
-pages one of them). Nothing parses a document, nothing calls an extractor, and nothing is
-written but what `knowledge.get`'s read repairs under the Postgres authority (below).
+documents (`inspect_living`), and the document check's findings on anchors, links,
+built-from sources, near-duplicate sections and size budgets, each naming its documents
+and sections (`document_checks`; `finding` pages one of them). Nothing parses a
+document, nothing calls an extractor, and nothing is written but what `knowledge.get`'s
+read repairs under the Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -884,11 +885,16 @@ class _Inspect:
         )
 
     async def document_checks(
-        self, *, codes: Collection[str] = check_rules.CODES, after: Key | None = None
+        self,
+        *,
+        codes: Collection[str] = check_rules.CODES,
+        after: Key | None = None,
+        full: bool = False,
     ) -> list[DocumentFinding]:
         """The document check's findings on `codes`, over the namespace or the one document
-        `source_uri` names, the places of a single code resumed after `after`. A failed
-        read skips every code."""
+        `source_uri` names, the places of a single code resumed after `after`; `full` (the
+        report of one finding) widens the near-duplicate rule's bound. A failed read skips
+        every code."""
         i = self.inp
         result = await self.guarded(
             "document_checks",
@@ -901,6 +907,8 @@ class _Inspect:
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
+                budgets=check_rules.Budgets(i.document_budget_bytes, i.section_budget_bytes),
+                full=full,
             ),
             None,
         )
@@ -1445,7 +1453,7 @@ async def _finding_inspect(
     if plan is not None and plan.marked:
         findings = run.copies([input.finding])
     else:
-        findings = await run.document_checks(codes=[input.finding], after=after)
+        findings = await run.document_checks(codes=[input.finding], after=after, full=True)
     for name in ("listed", *_NAMESPACE_SECTIONS):
         if name != "findings":  # it holds the one finding
             run.skipped.append(f"{name}: not read for one finding")

@@ -1593,6 +1593,7 @@ jobs:
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_update_metadata_check.py
           tests/integration/test_knowledge_guarded_writes.py::test_fifty_guarded_upserts_store_one_under_postgres
           tests/integration/test_knowledge_pg_datasets.py
           tests/integration/test_knowledge_pg_jobs.py

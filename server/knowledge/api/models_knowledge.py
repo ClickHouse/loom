@@ -1499,12 +1499,12 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags, automatic anchors, the documents
-    it replaces), or confirm that a stale section still holds after its code changed
-    (`confirm`). Leaves chunk embeddings and stored context alone unless reindex=True. To
-    change content, use knowledge.upsert; to rename the URI, write the document at the new
-    address with `replaces` naming the old one, then delete the old one: source_uri is the
-    stable identifier the agent cites and isn't editable.
+    """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
+    the documents it replaces), or confirm that a stale section still holds after its code
+    changed (`confirm`). Leaves chunk embeddings and stored context alone unless
+    reindex=True. To change content, use knowledge.upsert; to rename the URI, write the
+    document at the new address with `replaces` naming the old one, then delete the old
+    one: source_uri is the stable identifier the agent cites and isn't editable.
     """
 
     org: str
@@ -1525,6 +1525,9 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # Set the documents this one replaces without changing its text (the forms and limit
     # of knowledge.upsert's `replaces`); None leaves them unchanged.
     replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # False keeps this document out of the content checks (near-duplicate sections, size
+    # budgets) across writes, mirror passes and syncs; true puts it back; None leaves it.
+    check: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1560,9 +1563,9 @@ class KnowledgeUpdateMetadataInput(BaseModel):
 
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description, tags, automatic-anchor switch, the documents it
-    # replaces or the hidden passages served changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+    # True when the title, description, tags, automatic-anchor switch, content-check
+    # switch, the documents it replaces or the hidden passages served changed; a reindex's
+    # rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1572,6 +1575,9 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     tags: list[str] = Field(default_factory=list)
     # The document's automatic-anchor switch after the call.
     auto_anchors: bool = True
+    # The document's content-check switch after the call: false keeps it out of the
+    # content checks.
+    check: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
     # One result per `confirm` entry, in the order sent. A confirm that closes a mark

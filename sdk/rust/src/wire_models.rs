@@ -35665,6 +35665,10 @@ pub struct FindingSection {
     pub detail: String,
     #[serde(default = "default_finding_section_line")]
     pub line: Integer,
+    #[serde(default = "default_finding_section_group")]
+    pub group: Integer,
+    #[serde(default = "default_finding_section_boilerplate")]
+    pub boilerplate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36052,6 +36056,18 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_nullable"
     )]
     pub sample_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub document_budget_bytes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub section_budget_bytes: Option<Integer>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -36067,6 +36083,8 @@ impl KnowledgeInspectInput {
             source_uri: None,
             finding: None,
             sample_cursor: None,
+            document_budget_bytes: None,
+            section_budget_bytes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36095,6 +36113,14 @@ impl KnowledgeInspectInput {
     }
     pub fn sample_cursor_null(mut self) -> Self {
         self.sample_cursor = Some(None);
+        self
+    }
+    pub fn document_budget_bytes(mut self, document_budget_bytes: impl Into<Integer>) -> Self {
+        self.document_budget_bytes = Some(document_budget_bytes.into());
+        self
+    }
+    pub fn section_budget_bytes(mut self, section_budget_bytes: impl Into<Integer>) -> Self {
+        self.section_budget_bytes = Some(section_budget_bytes.into());
         self
     }
     pub async fn send(
@@ -44757,6 +44783,8 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub tags: Vec<String>,
     #[serde(default = "default_knowledge_update_metadata_output_auto_anchors")]
     pub auto_anchors: bool,
+    #[serde(default = "default_knowledge_update_metadata_output_check")]
+    pub check: bool,
     #[serde(default = "default_knowledge_update_metadata_output_chunks_reindexed")]
     pub chunks_reindexed: Integer,
     #[serde(default = "default_knowledge_update_metadata_output_confirm_results")]
@@ -44950,6 +44978,12 @@ pub struct KnowledgeUpdateMetadataInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reindex: Option<bool>,
@@ -44995,6 +45029,7 @@ impl KnowledgeUpdateMetadataInput {
             tags: None,
             auto_anchors: None,
             replaces: None,
+            check: None,
             reindex: None,
             expected_revision: None,
             confirm: None,
@@ -45049,6 +45084,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn check(mut self, check: bool) -> Self {
+        self.check = Some(Some(check));
+        self
+    }
+    pub fn check_null(mut self) -> Self {
+        self.check = Some(None);
         self
     }
     pub fn reindex(mut self, reindex: bool) -> Self {
@@ -93665,6 +93708,12 @@ fn default_finding_section_detail() -> String {
 fn default_finding_section_line() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_finding_section_group() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_finding_section_boilerplate() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_document_finding_sections() -> Vec<FindingSection> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -95054,6 +95103,9 @@ fn default_knowledge_update_metadata_output_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_check() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
