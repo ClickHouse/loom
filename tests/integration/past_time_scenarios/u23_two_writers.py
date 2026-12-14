@@ -30,7 +30,7 @@ async def _restore(
     """The answer of `loom history restore` of `version`, whose text is `text`, over the
     text whose hash is `current`. The dry run prints both texts, that hash and the
     command that writes; the write under `stale`, the hash of an earlier text, is
-    refused; the printed command is then run as printed."""
+    refused; the printed command's arguments are then run with `--json`."""
     row = [KEY, "--user-id", place.user_id, "--version", str(version)]
     shown = await store.cli("restore", *row, namespace=place.namespace, as_json=False)
     assert f"\ntext to restore:\n{text}\n\ncurrent text:\n{RETRIED}\n" in shown, shown

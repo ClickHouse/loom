@@ -70,7 +70,7 @@ class Scenario:
     write: Callable[[Store, Place, Sequence[int]], Awaitable[dict[str, Any]]]
     checks: Mapping[str, Callable[[Store, Place, dict[str, Any]], Awaitable[World]]]
     orders: tuple[tuple[int, ...], ...] = ((),)
-    # The `loom history` commands its checks run.
+    # The `loom history` commands it runs.
     commands: frozenset[str] = field(default_factory=frozenset)
 
 
