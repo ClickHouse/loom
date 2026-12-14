@@ -881,12 +881,16 @@ async def _second_edge_pass(
     index as it now stands (`forget_index_reads`), not what the index phase cached
     of it. Across `workers` its batches run in any order: names resolve against the
     finished symbols, but a Python class's inherited members are read from the edges
-    the pass has rewritten so far, which one process reads in tree order. `size` is
-    the run's files per cursor batch, the one its workers were counted by."""
+    the pass has rewritten so far, in tree order or in no order, so the files below a
+    class whose bases the pass wrote are resolved again once it ends
+    (`_rebind_subclasses`). `size` is the run's files per cursor batch, the one its
+    workers were counted by."""
     from server.code.app.index.ingest_resolve import forget_index_reads
+    from server.code.store.index import version_now
 
     forget_index_reads()
     started = time.monotonic()
+    since = version_now()
     counters = run.edges
     batches = _cursor_batches(paths, size=size)
     print(f"second edge pass: {len(paths)} files against the finished name table")
@@ -897,6 +901,8 @@ async def _second_edge_pass(
     else:
         for part in await workers.edge_batches(batches):
             add_counters(counters, part)
+    if not write_failed(counters):
+        await _rebind_subclasses(run, set(paths), since, size=size)
     why = write_failed(counters)
     ended = f"stopped: {why}" if why else "complete"
     print(
@@ -904,6 +910,56 @@ async def _second_edge_pass(
         f"errors={counters['errors']} in {time.monotonic() - started:.0f}s"
     )
     return counters
+
+
+async def _rebind_subclasses(run: _Run, covered: set[str], since: int, *, size: int) -> None:
+    """Resolve again the files of the pass (`covered`) below a class whose `inherits` rows
+    were written from `since` on. A subclass resolved before its base's edge landed left
+    the calls it makes through that base (`super().m()`, an inherited `self.m()`) unbound.
+    An `inherits` edge binds against the finished name table alone, so after the pass the
+    hierarchy is final and one round binds them; the next finds nothing to redo. A file
+    outside the pass stays as the revision that indexed it left it."""
+    from server.code.store.index import version_now
+
+    for _ in range(3):  # a store another writer keeps changing ends here
+        below = await _below_rewritten_classes(run.repo, run.org, run.ns, since)
+        paths = [p for p in below if p in covered]
+        if not paths:
+            return
+        since = version_now()
+        print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
+        for _b, chunk in _cursor_batches(paths, size=size):
+            if await run.edge_batch(chunk):
+                return
+
+
+async def _below_rewritten_classes(repo: Any, org: str, ns: str, since: int) -> list[str]:
+    """The Python files holding a class up to `_PY_BASES_DEPTH` levels below a class whose
+    `inherits` rows were written from `since` on: the levels a file's hierarchy read
+    climbs."""
+    from server.code.app.index.ingest_edges import _PY_BASES_DEPTH
+    from server.code.domain.extract.treesitter import lang_for_path
+
+    ids = await repo.inherits_written_since(org, ns, since)
+    seen, paths = set(ids), set()
+    for _ in range(_PY_BASES_DEPTH):
+        below = []
+        for i in range(0, len(ids), 500):  # the ids one edges_for_symbols read binds
+            rows = await repo.edges_for_symbols(
+                org,
+                ns,
+                ids[i : i + 500],
+                direction="callers",
+                edge_kinds=["inherits"],
+                limit=100_000,
+            )
+            for r in rows:
+                paths.add(str(r["path"]))
+                if (frm := str(r["from_symbol_id"])) not in seen:
+                    seen.add(frm)
+                    below.append(frm)
+        ids = below
+    return sorted(p for p in paths if lang_for_path(p) == "python")
 
 
 async def _dialect_folder_pass(repo: Any, org: str, ns: str, head: str) -> dict[str, int]:

@@ -22,6 +22,9 @@ REGISTRAR_NAME_RE = r"^(REGISTER_[A-Z0-9_]+|register[A-Z]\w*)$"
 # not a setting: the ids one caller_counts statement binds; callers batch past it
 CALLER_COUNT_IDS_MAX = 800
 
+# not a setting: the classes one `inherits_written_since` read returns
+INHERITS_WRITTEN_MAX = 100_000
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
@@ -730,6 +733,22 @@ class EdgesMixin(CodeRepoBase):
             },
         )
         return rows
+
+    async def inherits_written_since(self, org: str, ns: str, since: int) -> list[str]:
+        """The classes whose parser-tier `inherits` rows, written or tombstoned, carry a
+        version of `since` (`version_now`) or later. The backfill's edge pass reads which
+        hierarchies it rewrote, once per pass, over the namespace's parser-tier edges."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT from_symbol_id
+            FROM loom.code_edges
+            WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+              AND edge_kind = 'inherits' AND version >= {since:UInt64}
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "since": since, "limit": INHERITS_WRITTEN_MAX},
+        )
+        return [str(r["from_symbol_id"]) for r in rows]
 
     async def include_edges(self, org: str, ns: str) -> list[tuple[str, str]]:
         """(from_path, include_target) pairs, live, both tiers."""

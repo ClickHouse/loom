@@ -314,6 +314,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _file_identities(self: object, org: str, ns: str) -> list[tuple[str, str, str]]:
         return []  # the namespace holds no file the commit lacks
 
+    async def _no_classes(self: object, org: str, ns: str, since: int) -> list[str]:
+        return []  # the edge pass wrote no `inherits` row
+
     async def _resolve(run: Any, path: str) -> int:
         # the import resolver's own oracle, as a file's ingest reads it
         from server.code.app.index.ingest_resolve import _live_paths
@@ -349,6 +352,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.set_state = _set_state
     CodeRepo.live_path_set = _live_path_set
     CodeRepo.file_identities = _file_identities
+    CodeRepo.inherits_written_since = _no_classes
     provider_command.register_process = _enroll
     provider_command.load_active_configuration = _load
     provider_command.drain_task_sets = _true

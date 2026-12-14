@@ -411,6 +411,10 @@ docker exec loom-workers loom code backfill-prs --namespace code-myrepo --org ac
   name table is complete, so cross-file references bind (`--no-edges-second-pass` skips
   it, unless batches were written side by side by this run or by an earlier run that
   left the pass owed).
+  A Python file's `super()` and inherited `self.m()` calls bind through its bases'
+  `inherits` edges, which the pass itself rewrites. So once the pass ends, it resolves
+  again its Python files up to three levels below a class whose bases it wrote. A
+  subclass's calls then bind whatever order the pass ran its files in.
   The run records that it owes the pass before its first batch and clears the record
   once the pass has run to its end with every write landed, so a resumed run, or a rerun
   after an interrupted pass, still runs it. A file that fails in the pass is named on
