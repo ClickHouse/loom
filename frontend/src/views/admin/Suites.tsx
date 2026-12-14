@@ -1196,7 +1196,9 @@ function SuiteBody({
           origin={editing.origin}
           published={edited !== null && published(edited.case_id)}
           drafted={edited !== null && drafted(edited.case_id)}
-          others={next.cases.map((c) => c.case_id).filter((caseId) => caseId !== edited?.case_id)}
+          // Every listed id is taken, a removed published case's too: a case saved under
+          // it would be an edit of that case, which keeps the origin it was stored with.
+          others={rows.map((c) => c.case_id).filter((caseId) => caseId !== edited?.case_id)}
           onSave={(saved: SuiteCase) => {
             onChange(saveCase(detail, changes, saved, edited?.case_id ?? null));
             setEditing(null);

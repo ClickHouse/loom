@@ -1649,6 +1649,37 @@ describe("Suites", () => {
     );
   });
 
+  // Fails if the form takes the id of a published case removed on the page: the case is
+  // saved as an edit of the published one, which keeps its stored origin, and the entry
+  // typed in the form is dropped without a word.
+  it("the id of a case removed on the page is refused, and a typed entry is not dropped", async () => {
+    const user = userEvent.setup();
+    await openSuite(user);
+    await chooseRemove(user, "refund-window");
+    expect(caseRow("refund-window")).toHaveTextContent("Removed");
+    expect(screen.getByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Add case" }));
+    const form = await screen.findByRole("dialog", { name: "Add case" });
+    await fill(user, within(form).getByLabelText("Case id"), "refund-window");
+    await fill(user, within(form).getByLabelText("Prompt"), "How long is the refund window?");
+    await fill(user, within(form).getByLabelText("Expected behaviour or rubric"), "Thirty days.");
+    await fill(user, within(entry(form, 1)).getByLabelText("Run id"), "run-9");
+    await user.click(within(form).getByRole("button", { name: "Add case" }));
+    // The form stays open with the entry in it, and the id says why.
+    expect(screen.getByRole("dialog", { name: "Add case" })).toBeInTheDocument();
+    const id = within(form).getByLabelText("Case id");
+    expect(id).toHaveAttribute("aria-invalid", "true");
+    expect(id).toHaveAccessibleDescription(/Another case of this suite has this id\.$/);
+    expect(within(entry(form, 1)).getByLabelText("Run id")).toHaveValue("run-9");
+
+    // The removal is still the page's one change.
+    await user.click(within(form).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Publish (1)" })).toBeInTheDocument();
+    expect(caseRow("refund-window")).toHaveTextContent("Removed");
+  });
+
   // Fails if an added case opened again before Publish has lost its entries, lists them as
   // links it can no longer change, or sends an entry whose row was removed.
   it(
