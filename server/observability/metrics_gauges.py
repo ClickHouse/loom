@@ -505,6 +505,7 @@ def _register_process_gauges(meter: Any) -> None:
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:
         _register_pg_pool_gauges(meter)
+        _register_scan_pool_gauges(meter)
 
 
 def _register_pg_pool_gauges(meter: Any) -> None:
@@ -583,6 +584,37 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         description="Waits for a pooled Postgres connection or a dedicated session that ran "
         "out, by kind (cumulative): a request's wait answers 503 OVERLOADED; proof counts "
         "retirement proofs that waited past their deadline",
+        unit="1",
+    )
+
+
+def _register_scan_pool_gauges(meter: Any) -> None:
+    """The cell's pool of search scan slots (server/core/scan_slots.py): each process
+    exports the pool rows it holds, so their sum over the processes is the cell's."""
+
+    def _pool_held_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.scan_slots import pool_held
+
+        return [Observation(pool_held())]
+
+    def _pool_size_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(int(_settings.memory_search_cell_pool_slots))]
+
+    meter.create_observable_gauge(
+        name="loom.search.pool_slots_held",
+        callbacks=[_pool_held_cb],
+        description="Rows of the cell's pool of search scan slots this process holds",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.search.pool_slots",
+        callbacks=[_pool_size_cb],
+        description="Rows in the cell's pool of search scan slots "
+        "(LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS)",
         unit="1",
     )
 

@@ -572,7 +572,7 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
         return MemoryContext()
     shown = 3  # memory lines, one per key
     try:
-        from server.core import tenant_slots
+        from server.core import scan_slots, tenant_slots
         from server.memory.api.models_search import MemorySearchInput
         from server.memory.app.search import handle_memory_search
         from server.memory.app.search.scoring import one_per_key, per_key_fetch
@@ -580,7 +580,9 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
 
         # The scan takes the asking org's slot, not the bound org's: other orgs' asks must
         # not fill the bound org's share. The slot is held for the whole search, its model
-        # calls included, as the search's own scans of the bound org run uncounted.
+        # calls included, as the search's own scans of the bound org run uncounted. Under
+        # the Postgres authority the search's statements count on the asking org's scan
+        # slots instead, and hold one only while they run.
         # The bound namespace only, whatever the deployment's default scope: an excerpt
         # of the caller's other namespaces would reach every reader of the code cache.
         # Nothing an instruction file carries is left out: Loom's model reads these
@@ -588,6 +590,7 @@ async def _inject_memory_context(question: str, asking_org: str) -> MemoryContex
         with (
             tenant_slots.vector_scan(asking_org),
             tenant_slots.uncounted(),
+            scan_slots.counting(asking_org),
             without_request_repo(),
         ):
             out = await handle_memory_search(

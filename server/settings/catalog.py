@@ -4492,8 +4492,19 @@ class MemorySearchSettings(BaseModel):
     # priority order instead.
     memory_search_private_first_stop_similarity: Annotated[float, LIVE] = 0.30
     # An org's requests scanning memory vectors past which a new one answers 429, across the
-    # deployment (each process takes its share). 0 = no cap.
+    # deployment (each process takes its share). Under the Postgres authority, the org's own
+    # scan slots, counted across the cell, which every statement of its searches holds
+    # (server/core/scan_slots.py). 0 = no cap.
     memory_search_org_vector_slots: Annotated[int, LIVE] = Field(default=128, ge=0)
+    # Under the Postgres authority, the cell's pool of scan slots that an org claims once
+    # its own are all held. 0 = no pool.
+    memory_search_cell_pool_slots: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Under the Postgres authority, milliseconds a request keeps its scan slot after its
+    # last statement ends, so a statement that starts meanwhile sends no claim. 0 = none.
+    memory_search_slot_linger_ms: Annotated[int, LIVE] = Field(default=25, ge=0)
+    # Under the Postgres authority, statements of one request that run at once under its
+    # scan slot. 0 = no limit.
+    memory_search_slot_statements: Annotated[int, LIVE] = Field(default=0, ge=0)
 
     # Tier waterfall stop: a per-tier best similarity at or above this stops
     # the search before lower-priority tiers. A control cutoff, not a return
@@ -4606,10 +4617,10 @@ class MemorySearchSettings(BaseModel):
     # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the
     # top-10 on a quarter of queries).
     memory_search_fact_codes_fetch_multiplier: Annotated[float, LIVE] = 3.0
-    # `max_threads` pin on the main fact statement; 0 = no pin (threads follow
-    # the marks); 4 bounds each statement to four threads. Unpinned costs more
-    # CPU and peak memory per statement.
-    memory_search_fact_leg_max_threads: Annotated[int, LIVE] = 0
+    # `max_threads` of the main fact statement and, under the Postgres authority, of every
+    # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
+    # more CPU and peak memory per statement.
+    memory_search_scan_max_threads: Annotated[int, LIVE] = Field(default=0, ge=0)
 
     # ---- timeouts, budgets and caches ----
     # Seconds the query-spelling lookup may take; it overlaps the embed on a cache miss.
