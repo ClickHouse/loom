@@ -116,17 +116,19 @@ org run serially within the process so a namespace and user warning do not compe
 with each other. There is no discovery worker. The event ID includes org, namespace, inbox, selected user, cap, warning share
 and UTC day. With ClickHouse alone, the org's warning-writer lease and a strongly
 consistent event read serialize the check and insert. Under the Postgres authority a
-claim row decides the sender instead of the event read: of the processes that reach the
-send, the one whose `INSERT … ON CONFLICT DO NOTHING RETURNING` into
-`loom.budget_warning_claims` returns a row inserts the event. The key is the org, the
-UTC day and the event ID. The lease alone could not decide it: a holder whose lease
-expired before its insert landed, and the process that took the lease over, can both
-read no event. A send that fails or that an erasure withdraws deletes its claim, so a
-later check sends the warning; a process that stops between its claim and its send
-leaves that day's warning unsent. Each claim deletes its org's claims from before the
-previous day. In both modes a deduplication token plus readback handles an uncertain
-retry. A process keeps, for a day, the event IDs it found stored or wrote, and schedules
-no delivery for them again. Notification failures cannot change a cap verdict.
+claim row decides the sender first: of the processes that reach the send, only the one
+whose `INSERT … ON CONFLICT DO NOTHING RETURNING` into `loom.budget_warning_claims`
+returns a row goes on to the event read and the insert. The key is the org, the UTC day
+and the event ID. The lease alone could not decide it: a holder whose lease expired
+before its insert landed, and the process that took the lease over, can both read no
+event. A send that fails or that an erasure withdraws deletes its claim, so a later
+check sends the warning, and that sender's event read finds a first insert that landed
+with its reply lost. A process that stops between its claim and its send leaves that
+day's warning unsent. Each claim deletes its org's claims from before the previous day.
+In both modes a deduplication token plus readback handles an uncertain retry. A process
+keeps, for a day, the event IDs it found stored or wrote and, under the Postgres
+authority, those another process claimed, and schedules no delivery for them again.
+Notification failures cannot change a cap verdict.
 
 User warning payloads carry the selected user, cap and warning share, with
 `spent_24h_usd: null`. This applies to the inbox, polling, streams and webhook, even

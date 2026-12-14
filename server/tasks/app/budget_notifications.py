@@ -30,14 +30,16 @@ log = logging.getLogger(__name__)
 _pending: dict[str, str] = {}
 _serial: dict[str, asyncio.Lock] = {}
 _tasks = TaskSet()
-# The event ids whose warning is stored (written here, or found stored), so a check that
-# crosses the share again starts no delivery. The id names its UTC day.
+# The event ids whose warning is stored (written here, or found stored) or, under
+# Postgres, claimed by another process, so a check that crosses the share again starts
+# no delivery. A claimer whose send fails gives the claim back, and a process that has
+# not settled the id sends it. The id names its UTC day.
 # not a setting: a memory bound
 _settled: TtlCache[str, bool] = TtlCache(86_400.0, name="budget.warning.done", maxsize=100_000)
 
 
 def _day(warning: BudgetWarning) -> date:
-    """The UTC day of the observation: one warning an event a day."""
+    """The observation's UTC day; an event id and its claim name one day."""
     return datetime.fromtimestamp(warning.observed_at, UTC).date()
 
 
@@ -138,18 +140,16 @@ async def _deliver_claimed(
         return False
     if await invalidated(warning):
         return False
-    claimed = pg.enabled()
-    if claimed:
-        # One claim row per warning: of the processes that reach this send, one sends it.
-        if not await store.claim(warning.org, key, _day(warning)):
-            _settled.put(key, True)
-            return False
-    elif await store.event_seqs(warning.org, warning.inbox, key):
+    # Under Postgres one claim row per warning: of the processes that reach this send,
+    # only the one whose claim lands goes on.
+    if pg.enabled() and not await store.claim(warning.org, key, _day(warning)):
         _settled.put(key, True)
         return False
-    stale = False
-    kept = False
     try:
+        if await store.event_seqs(warning.org, warning.inbox, key):
+            # Stored before the claim, or by a send whose reply was lost: the claim stays.
+            _settled.put(key, True)
+            return False
         row = _event_row(warning, key, await repo.server_version())
         try:
             mark_uncertain(True)
@@ -159,17 +159,23 @@ async def _deliver_claimed(
             stale = await invalidated(warning)
             if stale:
                 await store.remove_event(row)
-        kept = not stale
-    finally:
-        if claimed and not kept:
-            # The send failed or an erasure withdrew it: a later check sends it again.
-            await store.release(warning.org, key, _day(warning))
+    except BaseException:
+        await _give_back(warning, key)
+        raise
     if stale:
+        await _give_back(warning, key)
         return False
     if emitted:
         _settled.put(key, True)
         wakeups.notify(wakeups.inbox_key(warning.org, warning.inbox))
     return emitted
+
+
+async def _give_back(warning: BudgetWarning, key: str) -> None:
+    """The send failed or an erasure withdrew it: under Postgres, delete the claim so a
+    later check sends the warning."""
+    if pg.enabled():
+        await store.release(warning.org, key, _day(warning))
 
 
 def _event_row(warning: BudgetWarning, key: str, seq: int) -> dict[str, Any]:

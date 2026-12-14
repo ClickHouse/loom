@@ -394,9 +394,13 @@ class _Claims:
 
     def __init__(self) -> None:
         self.rows: set[tuple[Any, ...]] = set()
+        self.log: list[str] = []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         assert "INSERT INTO loom.budget_warning_claims" in sql
+        self.log.append("claim")
+        # Every sender in flight reaches its claim before any claim lands.
+        await asyncio.sleep(0)
         if args in self.rows:
             return None
         self.rows.add(args)
@@ -421,12 +425,19 @@ async def test_two_senders_past_an_expired_writer_lease_send_one_warning(
     warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
 ) -> None:
     """Under Postgres, two processes that both hold the writer lease (one took it over
-    once the other's expired) and both find no stored event send one warning: one claim
-    row admits one sender."""
+    once the other's expired) and both pass the inbox and erasure checks before either
+    claims send one warning: one claim row admits one sender, and only it reads the
+    event."""
+
+    async def insert(row: dict[str, Any]) -> bool:
+        claims.log.append("insert")
+        return True
+
+    delivery["insert"].side_effect = insert
     sent = await asyncio.gather(alerts.deliver(warning), alerts.deliver(warning))
     assert sorted(sent) == [False, True]
-    delivery["insert"].assert_awaited_once()
-    delivery["exists"].assert_not_awaited()
+    assert claims.log == ["claim", "claim", "insert"]
+    delivery["exists"].assert_awaited_once()
     assert len(claims.rows) == 1
     # The next day is another window.
     assert await alerts.deliver(replace(warning, observed_at=warning.observed_at + 86400))
@@ -475,17 +486,38 @@ async def test_a_failed_send_gives_the_claim_back(
     assert not claims.rows
 
 
+@pytest.mark.parametrize("found_by", ["read", "insert"])
 async def test_an_event_stored_before_the_claim_keeps_it(
-    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims, found_by: str
 ) -> None:
-    """The insert found another row of the event (an earlier send that landed late):
-    the warning is stored, so the claim stays and no later check sends it."""
-    delivery["insert"].return_value = False
+    """The event read after the claim, or the insert's readback, found another row of
+    the event (an earlier send that landed late): the warning is stored, so the claim
+    stays and no later check sends it."""
+    if found_by == "read":
+        delivery["exists"].return_value = {1}
+    else:
+        delivery["insert"].return_value = False
     assert not await alerts.deliver(warning)
     assert len(claims.rows) == 1
+    delivery["exists"].return_value = set()
     delivery["insert"].return_value = True
     assert not await alerts.deliver(warning)
+    assert delivery["insert"].await_count == (1 if found_by == "insert" else 0)
+
+
+async def test_a_send_whose_reply_was_lost_is_not_sent_again(
+    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+) -> None:
+    """The insert landed but its reply was lost, so the claim was given back: the next
+    sender to claim the warning reads the stored event and sends nothing."""
+    delivery["insert"].side_effect = RuntimeError("reply lost")
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await alerts.deliver(warning)
+    assert not claims.rows
+    delivery["exists"].return_value = {1700000000000000}
+    assert not await alerts.deliver(warning)
     delivery["insert"].assert_awaited_once()
+    assert len(claims.rows) == 1
 
 
 async def test_clickhouse_only_reads_the_stored_event_and_never_postgres(
@@ -498,4 +530,13 @@ async def test_clickhouse_only_reads_the_stored_event_and_never_postgres(
     delivery["exists"].assert_awaited_once()
     delivery["exists"].return_value = {1}
     assert not await alerts.deliver(warning)
+    # A failed send and one an erasure withdrew have no claim to give back.
+    delivery["exists"].return_value = set()
+    delivery["insert"].side_effect = RuntimeError("reply lost")
+    with pytest.raises(RuntimeError, match="reply lost"):
+        await alerts.deliver(warning)
+    delivery["insert"].side_effect = None
+    delivery["erasures"].side_effect = [[], [{"scope_type": "user_id", "scope_value": "x"}]]
+    assert not await alerts.deliver(warning)
+    delivery["remove"].assert_awaited_once()
     refuse.assert_not_awaited()
