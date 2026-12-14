@@ -83,7 +83,7 @@ def read() -> dict[str, Any] | None:
 def save(data: dict[str, Any]) -> None:
     read()  # Refuse an existing file that the generator does not own.
     path = t.ROOT / PATH
-    if any(parent.is_symlink() for parent in path.parents):
+    if t.symlinked(path.parent):
         raise ValueError("refusing symlink refresh destination")
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as stream:
