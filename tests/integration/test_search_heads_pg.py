@@ -4,7 +4,9 @@ beside `payload._usage_rows_sql`), the set-chunk values (`pg_memory.heads_by_key
 `pool._row_values`' statement) and the chunk leg's parents (`pg_memory.parent_heads`
 beside the leg's `NOT IN loom.memory FINAL` and its parent dates). The rows are written to
 the test ClickHouse and to a Postgres database of the test's own: a key's session copies,
-another user's copy and a deleted head, read by a whole-namespace and a scoped reader."""
+another user's copy and a deleted head, read by a whole-namespace and a scoped reader; a
+memory.set chunk and a chunk of a key held in other sessions. Each head is stored as a
+commit stores it, without the fields at their default (`pg_memory.sparse_row`)."""
 
 from __future__ import annotations
 
@@ -20,7 +22,7 @@ from server.core import pg
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
-from tests.unit.test_chunk_leg_pg_heads import _CHUNKS, _PARENTS, _user
+from tests.unit.test_chunk_leg_pg_heads import _CHUNKS, _PARENTS, _SERVED, _user
 from tests.unit.test_memory_search_service import _q
 
 pytestmark = pytest.mark.asyncio
@@ -93,6 +95,7 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
     for version, r in enumerate(full, start=1):
         stored = {c: r[c] for c in _COLUMNS[6:]} | {"memory_id": str(r["memory_id"])}
         stored |= {c: r[c].isoformat() for c in _DATES if r[c] is not None}
+        stored = pg_memory.sparse_row(stored)
         await conn.execute(
             "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
             "memory_key, memory_id, version, seq, content_sha256, row) "
@@ -106,7 +109,8 @@ async def _write(ch_client: Any, conn: Any, org: str, rows: list[dict[str, Any]]
 _DELETED = datetime(2026, 1, 1)
 _COPIES = [
     {"user_id": "u1", "session_id": "s1", "memory_key": "k1", "evidence_count": 2},
-    {"user_id": "u1", "session_id": "s2", "memory_key": "k1", "pinned": 1, "evidence_count": 5},
+    # a writer may store `pinned` as a bool
+    {"user_id": "u1", "session_id": "s2", "memory_key": "k1", "pinned": True, "evidence_count": 5},
     {"user_id": "u2", "session_id": "s1", "memory_key": "k1", "reinforcement_count": 7},
     {"user_id": "u1", "session_id": "s3", "memory_key": "k1", "tombstoned_at": _DELETED},
     {"user_id": "u1", "session_id": "s1", "memory_key": "k2", "reinforcement_count": 3},
@@ -289,7 +293,7 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
         query_vec=query,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=1,
+        top_k=2,
     )
 
     async def served() -> list[tuple[str, str, str]]:
@@ -299,12 +303,4 @@ async def test_chunk_parents_are_judged_and_dated_as_the_clickhouse_statements(
     monkeypatch.setattr(pg, "enabled", lambda: False)
     on_clickhouse = await served()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert (
-        await served()
-        == on_clickhouse
-        == [
-            ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
-            ("chunk:s3:0", "", ""),
-            ("chunk:s5:0", "2024-06-01 00:00:00", "2024-06-01 00:00:00"),
-        ]
-    )
+    assert await served() == on_clickhouse == _SERVED

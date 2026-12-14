@@ -9,9 +9,10 @@ from the same rows (the head reads themselves are checked against a real Postgre
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
@@ -27,16 +28,37 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
 
-class _Heads:
-    """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read."""
+class _Stored(NamedTuple):
+    status: str
+    deleted: bool
+    anchor: datetime | None
+    valid: datetime | None
 
-    def __init__(self, heads: dict[tuple[str, str, str, str], pg_memory.ParentHead]) -> None:
+
+class _Heads:
+    """`pg_memory.parent_heads` over a fixed set of heads, recording the keys read: each
+    exact key's head, and each key's newest dates over its live heads."""
+
+    def __init__(self, heads: dict[tuple[str, str, str, str], _Stored]) -> None:
         self.heads = heads
         self.reads: list[list[tuple[str, str, str, str]]] = []
+        self.dated: list[list[str]] = []
 
-    async def __call__(self, org: str, namespace: str, keys: Any) -> Any:
+    async def __call__(self, org: str, namespace: str, keys: Any, memory_keys: Any) -> Any:
         self.reads.append(sorted(keys))
-        return {k: self.heads[k] for k in keys if k in self.heads}
+        self.dated.append(sorted(memory_keys))
+        found = {
+            k: pg_memory.ParentHead(h.status, h.deleted) for k, h in self.heads.items() if k in keys
+        }
+        dates = {}
+        for key in memory_keys:
+            live = [h for k, h in self.heads.items() if k[3] == key and not h.deleted]
+            if live:
+                dates[key] = pg_memory.KeyDates(
+                    max((h.anchor for h in live if h.anchor), default=None),
+                    max((h.valid for h in live if h.valid), default=None),
+                )
+        return pg_memory.ParentHeads(found, dates)
 
 
 def _head(
@@ -45,8 +67,8 @@ def _head(
     deleted: bool = False,
     anchor: datetime | None = None,
     valid: datetime | None = None,
-) -> pg_memory.ParentHead:
-    return pg_memory.ParentHead(status, deleted, anchor, valid)
+) -> _Stored:
+    return _Stored(status, deleted, anchor, valid)
 
 
 def _cand(session: str, index: int, parent: str, distance: float, user: str = "u") -> Any:
@@ -193,8 +215,25 @@ async def test_stage_one_runs_again_at_double_its_limit_reading_new_parents_only
     (_s1, first), (_s2, second), (_s3, stage2) = ch.query_all_calls
     assert (first["chunk_limit"], second["chunk_limit"]) == (6, 12)
     assert [p for _a, _u, _s, p in heads.reads[1]] == ["live2", "live3", "live4", "live5"]
+    assert heads.dated[1] == ["live2", "live3", "live4", "live5"]
     # the rerun's first six served candidates, as ClickHouse's own filter keeps them
     assert stage2["cand_sess"] == [f"l{i}" for i in range(6)]
+
+
+@pytest.mark.asyncio
+async def test_stage_one_stops_running_again_at_eight_times_its_limit(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # every chunk of the scope is under a retired parent; top_k 1: stage 1's LIMIT is 6
+    gone = [_cand(f"g{i}", 0, f"gone{i}", 0.001 * i) for i in range(100)]
+    heads = _Heads({("bot", "u", f"g{i}", f"gone{i}"): _head("superseded") for i in range(100)})
+    monkeypatch.setattr(pg_memory, "parent_heads", heads)
+    ch = StubCH()
+    ch.query_all_returns += [gone[:6], gone[:12], gone[:24], gone[:48], gone[:96]]
+    assert await _leg(ch, top_k=1) == []
+
+    assert [p["chunk_limit"] for _sql, p in ch.query_all_calls] == [6, 12, 24, 48]
+    assert sum(len(read) for read in heads.reads) == 48  # each parent read once
 
 
 @pytest.mark.asyncio
@@ -243,29 +282,45 @@ async def test_window_rows_are_judged_in_one_read_after_the_windows(
 
 
 @pytest.mark.asyncio
-async def test_a_chunk_is_dated_by_its_session_digest_else_its_parent_head(
+async def test_a_chunk_is_dated_by_its_session_digest_else_its_parent_key(
     postgres: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    dated = _head(anchor=datetime(2025, 1, 2, 3, 4, 5), valid=datetime(2025, 1, 3))
-    heads = _Heads({("bot", "u", "s1", "p"): dated, ("bot", "u", "s2", "p"): dated})
+    heads = _Heads(
+        {
+            ("bot", "u", "s1", "p"): _head(anchor=datetime(2025, 1, 2, 3, 4, 5)),
+            # another session's copy of the key is newer, a deleted one newer still
+            ("bot", "u", "s3", "p"): _head(
+                "superseded", anchor=datetime(2025, 2, 1), valid=datetime(2025, 2, 2)
+            ),
+            ("bot", "u", "s4", "p"): _head(deleted=True, anchor=datetime(2026, 1, 1)),
+            # the memory.set row whose value was cut into the chunks of memory.set:k
+            ("bot", "u", "s1", "k"): _head(anchor=datetime(2025, 3, 1), valid=datetime(2025, 3, 2)),
+        }
+    )
     monkeypatch.setattr(pg_memory, "parent_heads", heads)
     ch = StubCH()
     ch.query_all_returns += [
-        [_cand("s1", 0, "p", 0.1), _cand("s2", 0, "p", 0.2)],
-        [_row("s1", 0, "p", 0.1), _row("s2", 0, "p", 0.2, session_date="2024-06-01 00:00:00")],
+        [_cand("s1", 0, "p", 0.1), _cand("s2", 0, "p", 0.2), _cand("memory.set:k", 0, "k", 0.3)],
+        [
+            _row("s1", 0, "p", 0.1),
+            _row("s2", 0, "p", 0.2, session_date="2024-06-01 00:00:00"),
+            _row("memory.set:k", 0, "k", 0.3),
+        ],
     ]
     hits = await _leg(ch, top_k=5)
 
     dates = {h.memory_key: (h.temporal_anchor, h.valid_at) for h in hits}
     assert dates == {
-        "chunk:s1:0": ("2025-01-02 03:04:05", "2025-01-03 00:00:00"),
+        "chunk:s1:0": ("2025-02-01 00:00:00", "2025-02-02 00:00:00"),
         "chunk:s2:0": ("2024-06-01 00:00:00", "2024-06-01 00:00:00"),
+        "chunk:memory.set:k:0": ("2025-03-01 00:00:00", "2025-03-02 00:00:00"),
     }
+    assert heads.dated == [["k", "p"]]  # each key's dates are read once
 
 
 @pytest.mark.asyncio
 async def test_a_failed_head_read_drops_the_leg(
-    postgres: None, monkeypatch: pytest.MonkeyPatch
+    postgres: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     from server.observability import degradations
 
@@ -277,8 +332,13 @@ async def test_a_failed_head_read_drops_the_leg(
     monkeypatch.setattr(degradations, "partial", lambda op, reason, err=None: noted.append(reason))
     ch = StubCH()
     ch.query_all_returns += [[_cand("s1", 0, "p", 0.1)]]
-    assert await _leg(ch, top_k=5) == []
+    with caplog.at_level(logging.WARNING, logger="server.memory.app.retrieval"):
+        assert await _leg(ch, top_k=5) == []
     assert noted == ["chunk_leg_dropped"] and len(ch.query_all_calls) == 1
+    # named as the Postgres read it was, not as a failed chunk statement
+    assert [r.getMessage() for r in caplog.records] == [
+        "chunk leg: parent heads read failed, chunk_leg_dropped: down"
+    ]
 
 
 # ---------------------------------------------------------------- both modes alike
@@ -304,6 +364,12 @@ _PARENTS = [
     ("s6", "blank", "rejected", False, None, None),
     ("s7", "dup", "duplicate", False, None, None),
     ("s8", "near", "active", False, None, None),
+    # the memory.set row whose value was cut into the chunks of session memory.set:setkey
+    ("s11", "setkey", "active", False, "2025-03-01 00:00:00", "2025-03-02 00:00:00"),
+    # a key held in three sessions: the chunk of s10 takes the newest live copy's dates
+    ("s10", "shared", "active", False, "2025-04-01 00:00:00", None),
+    ("s12", "shared", "superseded", False, "2025-05-01 00:00:00", "2025-05-02 00:00:00"),
+    ("s13", "shared", "active", True, "2025-06-01 00:00:00", "2025-06-02 00:00:00"),
 ]
 # (session, index, parent, cosine, user)
 _CHUNKS = [
@@ -314,10 +380,24 @@ _CHUNKS = [
     ("s1", 0, "live", 0.97, "u"),
     # far enough that only the window read meets its retired parent
     ("s1", 1, "gone1", 0.1, "u"),
+    ("memory.set:setkey", 0, "setkey", 0.965, "u"),
     ("s3", 0, "orphan", 0.96, "u"),
+    ("s10", 0, "shared", 0.955, "u"),
     ("s5", 0, "live2", 0.95, "u"),
     ("s8", 0, "near", 0.94, "u"),
-    *[("s9", i, "orphan", 0.3 - 0.01 * i, "u") for i in range(10)],
+    *[("s9", i, "orphan", 0.3 - 0.01 * i, "u") for i in range(20)],
+]
+
+
+# What the leg serves of them at top_k 2, in both modes: the set chunk and s10's chunk
+# take their keys' newest live dates.
+_SERVED = [
+    ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
+    ("chunk:memory.set:setkey:0", "2025-03-01 00:00:00", "2025-03-02 00:00:00"),
+    ("chunk:s3:0", "", ""),
+    ("chunk:s10:0", "2025-05-01 00:00:00", "2025-05-02 00:00:00"),
+    ("chunk:s5:0", "2024-06-01 00:00:00", "2024-06-01 00:00:00"),
+    ("chunk:s8:0", "", ""),
 ]
 
 
@@ -394,7 +474,7 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
         query_vec=_QUERY,
         entity_filter=[],
         query_text="harbor binoculars",
-        top_k=1,
+        top_k=2,
     )
 
     async def served() -> list[tuple[str, str, str, float]]:
@@ -408,15 +488,12 @@ async def test_both_modes_serve_the_same_chunks(monkeypatch: pytest.MonkeyPatch)
     on_postgres = await served()
 
     assert on_postgres == on_clickhouse
-    assert [(key, anchor, valid) for key, anchor, valid, _ in on_clickhouse] == [
-        ("chunk:s1:0", "2025-01-02 03:04:05", "2025-01-03 00:00:00"),
-        ("chunk:s3:0", "", ""),
-        ("chunk:s5:0", "2024-06-01 00:00:00", "2024-06-01 00:00:00"),
-    ]
-    # Stage 1's first six held four unserved parents, so it ran again at twelve; the
-    # window row s1:1, whose parent is retired, was judged in one read after the windows.
-    assert len(heads.reads) == 3
-    assert heads.reads[2] == [("bot", "u", "s1", "gone1")]
+    assert [(key, anchor, valid) for key, anchor, valid, _ in on_clickhouse] == _SERVED
+    # Stage 1's first twelve held four unserved parents, so it ran again at twenty-four,
+    # which met no new parent; the window row s1:1, whose parent is retired, was judged
+    # in one read after the windows.
+    assert len(heads.reads) == 2
+    assert heads.reads[1] == [("bot", "u", "s1", "gone1")]
 
 
 # ---------------------------------------------------------------- include_usage

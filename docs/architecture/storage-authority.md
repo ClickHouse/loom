@@ -1132,13 +1132,13 @@ ClickHouse retrieves and ranks; Postgres says what is current
 - **Chunk parents, usage counters and set-chunk values** are read from the heads, not from
   `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
   key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
-  read would not serve, keeps one whose parent has none, and dates a chunk whose session has
-  no digest by its parent head ([`memory.search`](memory-architecture.md#memorysearch)).
-  `include_usage` reads the served keys' live heads through `memory_current_by_key`, inside
-  the reader's user and session, the evidence count the greater of the head's and its
-  `loom.memory_usage_counters` row's. A set chunk is matched against its row's head. A
-  failed head read leaves out the chunk rows, the counters or the set chunks it was for,
-  noted in `degraded`, as a failed ClickHouse read of them does.
+  read would not serve, and keeps one whose parent has none. A chunk whose session has no
+  digest takes the newest dates over the live heads of its parent's key under any identity
+  ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
+  keys' live heads by namespace and key, inside the reader's user and session, the evidence
+  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
+  matched against its row's head. A failed head read leaves out the chunk rows, the counters
+  or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the

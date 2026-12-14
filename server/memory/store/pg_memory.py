@@ -3133,45 +3133,63 @@ async def chunk_heads(
 
 @dataclass(frozen=True)
 class ParentHead:
-    """What the chunk leg reads of a chunk's parent head (`parent_heads`)."""
+    """What the chunk leg judges a chunk's parent by (`parent_heads`)."""
 
     status: str
     deleted: bool
+
+
+class KeyDates(NamedTuple):
+    """The newest `temporal_anchor` and `valid_at` over a key's live heads."""
+
     temporal_anchor: datetime | None
     valid_at: datetime | None
 
 
+class ParentHeads(NamedTuple):
+    """A `parent_heads` read: the exact keys' heads, and the parent keys' dates."""
+
+    heads: dict[KeyInNamespace, ParentHead]
+    dates: dict[str, KeyDates]
+
+
+# The heads of exact keys ($1..$6, `_EXACT_KEYS`), then, as rows with no agent, the newest
+# dates over the live heads of keys $9 under any identity of org $7's namespace $8.
 _PARENT_HEADS = f"""
 SELECT c.agent, c.user_id, c.session_id, c.memory_key,
        coalesce(c.row->>'status', 'active') AS status,
        c.row->>'tombstoned_at' IS NOT NULL AS deleted,
-       c.row->>'temporal_anchor' AS temporal_anchor, c.row->>'valid_at' AS valid_at
-{_EXACT_KEYS}"""
-
-
-def _stored_datetime(text: str | None) -> datetime | None:
-    return datetime.fromisoformat(text) if text else None
+       NULL::timestamp AS temporal_anchor, NULL::timestamp AS valid_at
+{_EXACT_KEYS}
+UNION ALL
+SELECT NULL, NULL, NULL, c.memory_key, NULL, NULL,
+       max((c.row->>'temporal_anchor')::timestamp), max((c.row->>'valid_at')::timestamp)
+FROM loom.memory_current c
+WHERE c.org = $7 AND c.namespace = $8 AND c.memory_key = ANY($9::text[])
+  AND c.row->>'tombstoned_at' IS NULL
+GROUP BY c.memory_key"""
 
 
 async def parent_heads(
-    org: str, namespace: str, keys: Sequence[KeyInNamespace]
-) -> dict[KeyInNamespace, ParentHead]:
-    """The head of each (agent, user_id, session_id, memory_key) of a namespace, a
-    deleted one too: what the chunk leg judges a chunk's parent by, and dates the chunk
-    with. A key with no head is absent."""
+    org: str, namespace: str, keys: Sequence[KeyInNamespace], memory_keys: Sequence[str]
+) -> ParentHeads:
+    """What the chunk leg reads of its chunks' parents, in one statement: the head of each
+    (agent, user_id, session_id, memory_key) of `keys`, a deleted one too, which it judges
+    a chunk by (a key with no head is absent), and for each of `memory_keys` with a live
+    head, the newest dates over its live heads under any identity, which it dates a chunk
+    by, as ClickHouse's parent-date join dates it."""
     exact = [(org, namespace, *k) for k in keys if not pg.unstorable((org, namespace, *k))]
-    if not exact:
-        return {}
-    rows = await pg.fetch(_PARENT_HEADS, *_key_arrays(exact))
-    return {
-        key_in_namespace(r): ParentHead(
-            status=str(r["status"]),
-            deleted=bool(r["deleted"]),
-            temporal_anchor=_stored_datetime(r["temporal_anchor"]),
-            valid_at=_stored_datetime(r["valid_at"]),
-        )
-        for r in rows
-    }
+    memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
+    out = ParentHeads({}, {})
+    if (not exact and not memory_keys) or pg.unstorable([org, namespace]):
+        return out
+    rows = await pg.fetch(_PARENT_HEADS, *_key_arrays(exact), org, namespace, memory_keys)
+    for r in rows:
+        if r["agent"] is None:
+            out.dates[r["memory_key"]] = KeyDates(r["temporal_anchor"], r["valid_at"])
+        else:
+            out.heads[key_in_namespace(r)] = ParentHead(str(r["status"]), bool(r["deleted"]))
+    return out
 
 
 async def usage_rows(
@@ -3182,48 +3200,37 @@ async def usage_rows(
     user_id: str | None = None,
     session_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """`memory.search`'s `include_usage` rows from the heads, through
-    `memory_current_by_key`: for each (namespace, memory_key) with a live head, every live
-    head's memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter
-    row's when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only
-    the heads of `user_id` and `session_id` count when given: the copies the reader may
-    see."""
+    """`memory.search`'s `include_usage` rows from the heads, by (org, namespace,
+    memory_key): for each (namespace, memory_key) with a live head, every live head's
+    memory_id (`mids`) and the greatest `pinned`, `evidence_count` (a head's counter row's
+    when greater) and `reinforcement_count` (`reinforcement_base`) over them. Only the
+    heads of `user_id` and `session_id` count when given: the copies the reader may see.
+    None of those fields is sealed, so the rows are not opened."""
     namespaces = [ns for ns in namespaces if not pg.unstorable(ns)]
     memory_keys = [k for k in memory_keys if not pg.unstorable(k)]
     if not namespaces or not memory_keys or pg.unstorable([org, user_id, session_id]):
         return []
     args: list[Any] = [org, namespaces, memory_keys]
     where = (
-        "org = $1 AND namespace = ANY($2::text[]) AND memory_key = ANY($3::text[])"
-        " AND row->>'tombstoned_at' IS NULL"
+        "c.org = $1 AND c.namespace = ANY($2::text[]) AND c.memory_key = ANY($3::text[])"
+        " AND c.row->>'tombstoned_at' IS NULL"
     )
     for column, value in (("user_id", user_id), ("session_id", session_id)):
         if value is not None:
             args.append(value)
-            where += f" AND {column} = ${len(args)}"
-    rows = await pg.fetch(_counted_pick(f"SELECT * FROM loom.memory_current WHERE {where}"), *args)
-    out: dict[tuple[str, str], dict[str, Any]] = {}
-    for r in rows:
-        head = _counted(r)
-        key = (head["namespace"], head["memory_key"])
-        acc = out.setdefault(
-            key,
-            {
-                "namespace": key[0],
-                "memory_key": key[1],
-                "mids": [],
-                "pinned": 0,
-                "evidence_count": 0,
-                "reinforcement_base": 0,
-            },
-        )
-        acc["mids"].append(str(head["memory_id"]))
-        acc["pinned"] = max(acc["pinned"], int(head["pinned"] or 0))
-        acc["evidence_count"] = max(acc["evidence_count"], int(head["evidence_count"] or 0))
-        acc["reinforcement_base"] = max(
-            acc["reinforcement_base"], int(head["reinforcement_count"] or 0)
-        )
-    return [out[k] for k in sorted(out)]
+            where += f" AND c.{column} = ${len(args)}"
+    # A field a row leaves out is at its default (`SPARSE_DEFAULTS`). `pinned` is read as a
+    # boolean, which takes 1 and true alike: a version row keeps an override as given.
+    sql = f"""
+SELECT c.namespace, c.memory_key, array_agg(c.memory_id::text) AS mids,
+       coalesce(bool_or((c.row->>'pinned')::boolean), false)::int AS pinned,
+       max(greatest(coalesce((c.row->>'evidence_count')::bigint, 1), uc.folded_evidence))
+         AS evidence_count,
+       max(coalesce((c.row->>'reinforcement_count')::bigint, 1)) AS reinforcement_base
+FROM loom.memory_current c {_COUNTERS}
+WHERE {where}
+GROUP BY c.namespace, c.memory_key"""
+    return [dict(r) for r in await pg.fetch(sql, *args)]
 
 
 async def live_versions(

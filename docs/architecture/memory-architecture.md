@@ -1612,11 +1612,11 @@ and shared duplicate selection by phrase completion.
    candidates' parent heads after stage 1, by the same identity and in both anonymous
    spellings, and drops the chunks of a parent the read would not serve. While fewer than
    stage 1's LIMIT remain, stage 1 runs again at double its last LIMIT, reading only the new
-   parents' heads, until a run comes back short or `memory_search_fallback_max_wall_ms` has
-   passed. The window rows' new parents are read once, after the last window read. The same
-   heads date a chunk whose session has no digest, so stage 2 joins no parent dates: a chunk
-   takes its own parent head's `temporal_anchor` and `valid_at`, where the ClickHouse
-   statement takes the newest over every row of the parent's key.
+   parents' heads, until a run comes back short or LIMIT reaches 8 times the first. The
+   window rows' new parents are read once, after the last window read. The same read dates
+   a chunk whose session has no digest, so stage 2 joins no parent dates: a chunk takes the
+   newest `temporal_anchor` and `valid_at` over the live heads of its parent's key under
+   any identity, as the ClickHouse statement takes them over the key's rows.
 
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with

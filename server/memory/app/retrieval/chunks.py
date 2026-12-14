@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import re
-import time
 from collections.abc import Sequence
 from typing import Any
 
@@ -39,7 +38,7 @@ log = logging.getLogger("server.memory.app.retrieval")
 _ENTITY_RANK_BOOSTS = [0.40, 0.25, 0.15, 0.08, 0.04]
 
 
-def _chunk_candidates_sql(limit: int, agent_pred: str, *, writers: bool = False) -> str:
+def _chunk_candidates_sql(limit: int, agent_pred: str, *, with_writer: bool = False) -> str:
     """Stage 1 of the chunk leg: the one query shape the codes-first read
     serves — a bare `ORDER BY cosineDistance LIMIT` over the table with no
     FINAL and no JOIN — returning only the chunk identity, its parent key and
@@ -51,11 +50,11 @@ def _chunk_candidates_sql(limit: int, agent_pred: str, *, writers: bool = False)
     `max_threads` pin: on a no-FINAL scan the threads follow the marks
     and a pin of 4 cost 40% (106 -> 150-183 ms). The parent
     key rides along (lazily materialised for the LIMIT rows only) so stage 2
-    can key its parent-date read instead of merging the namespace. With `writers`
+    can key its parent-date read instead of merging the namespace. With `with_writer`
     (under Postgres) the chunk's agent and user ride along too: the parent's head is
     read by the whole identity (`_ParentHeads`).
     """
-    writer = "c.agent AS agent,\n            c.user_id AS user_id,\n            " if writers else ""
+    writer = "c.agent AS agent, c.user_id AS user_id, " if with_writer else ""
     return f"""
         SELECT
             {writer}c.session_id AS session_id,
@@ -268,8 +267,8 @@ def _chunk_date_sql(
     ''. The clauses use the `org` / `ns` query parameters every chunk query
     already binds.
 
-    Under Postgres the parent's dates come from its head (`_ParentHeads.date`), so the
-    statement joins no parent dates and selects the session digest's date alone, as
+    Under Postgres the parent's dates come from its key's heads (`_ParentHeads.date`), so
+    the statement joins no parent dates and selects the session digest's date alone, as
     `session_date` (empty under `parent`).
     """
     if source is None:
@@ -535,16 +534,27 @@ def _spellings(value: str) -> tuple[str, ...]:
     return ("", "-") if value == "-" else (value,)
 
 
+def _stored(parent: _Parent) -> list[tuple[str, str, str, str]]:
+    """The keys a head of `parent` may be stored under."""
+    agent, user, session, key = parent
+    return [(agent, u, s, key) for u in _spellings(user) for s in _spellings(session)]
+
+
 def _ch_text(value: Any) -> str:
     """A head's date as ClickHouse prints a DateTime; '' for none."""
     return to_naive_utc_second(value).strftime("%Y-%m-%d %H:%M:%S") if value else ""
 
 
+_UNDATED = pg_memory.KeyDates(None, None)
+
+
 class _ParentHeads:
-    """Under Postgres, the heads of the chunks' parents, each read once a search. They
-    decide what `NOT IN loom.memory FINAL` decides on ClickHouse: a chunk whose parent
-    has a head the read would not serve is dropped, and one whose parent has none
-    (session-only evidence) stays. They also date a chunk whose session has no digest."""
+    """Under Postgres, what the heads say of the chunks' parents, each read once a search.
+    They decide what `NOT IN loom.memory FINAL` decides on ClickHouse, by the parent's
+    whole identity: a chunk whose parent has a head the read would not serve is dropped,
+    and one whose parent has none (session-only evidence, a memory.set chunk) stays. A
+    chunk whose session has no digest takes the newest dates over its parent key's live
+    heads under any identity, as ClickHouse's parent-date join gives them."""
 
     def __init__(self, q: SearchQuery) -> None:
         self._q = q
@@ -553,42 +563,43 @@ class _ParentHeads:
             include_superseded=q.include_superseded,
             include_proposed=q.include_proposed,
         )
-        # parent -> (served, temporal_anchor, valid_at)
-        self._read: dict[_Parent, tuple[bool, str, str]] = {}
+        self._served: dict[_Parent, bool] = {}
+        self._dates: dict[str, pg_memory.KeyDates] = {}
 
     async def keep(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`rows` less those of an unserved parent, reading only the parents not read yet."""
-        new = sorted({_parent_of(r) for r in rows} - self._read.keys())
+        new = sorted({_parent_of(r) for r in rows} - self._served.keys())
         if new:
             await self._read_heads(new)
-        return [r for r in rows if self._read[_parent_of(r)][0]]
+        return [r for r in rows if self._served[_parent_of(r)]]
 
     async def _read_heads(self, parents: Sequence[_Parent]) -> None:
-        def stored(parent: _Parent) -> list[tuple[str, str, str, str]]:
-            agent, user, session, key = parent
-            return [(agent, u, s, key) for u in _spellings(user) for s in _spellings(session)]
-
-        keys = [k for p in parents if p[3] for k in stored(p)]
-        heads = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys)
+        keys = [k for p in parents if p[3] for k in _stored(p)]
+        new_keys = sorted({p[3] for p in parents if p[3]} - self._dates.keys())
+        read = await pg_memory.parent_heads(self._q.org, self._q.namespace, keys, new_keys)
         for parent in parents:
-            found = [heads[k] for k in stored(parent) if k in heads]
-            live = [h for h in found if not h.deleted]
-            self._read[parent] = (
-                len(live) == len(found) and all(h.status in self._statuses for h in live),
-                max((_ch_text(h.temporal_anchor) for h in live), default=""),
-                max((_ch_text(h.valid_at) for h in live), default=""),
-            )
+            found = [read.heads[k] for k in _stored(parent) if k in read.heads]
+            self._served[parent] = all(not h.deleted and h.status in self._statuses for h in found)
+        for key in new_keys:
+            self._dates[key] = read.dates.get(key, _UNDATED)
 
     def date(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """`rows` (already kept) with their `temporal_anchor` and `valid_at`: the session
-        digest's date, else the parent head's, as ClickHouse's date joins give them."""
+        digest's date, else their parent key's, as ClickHouse's date joins give them."""
         for r in rows:
             session = _iso_date(str(r.get("session_date") or ""))
             if session:
                 r["temporal_anchor"] = r["valid_at"] = session
-            else:
-                _served, r["temporal_anchor"], r["valid_at"] = self._read[_parent_of(r)]
+                continue
+            dates = self._dates.get(str(r.get("parent_memory_key") or ""), _UNDATED)
+            r["temporal_anchor"] = _ch_text(dates.temporal_anchor)
+            r["valid_at"] = _ch_text(dates.valid_at)
         return rows
+
+
+def _heads_read_failed(dropped: str, e: Exception) -> None:
+    degradations.partial("memory.search", dropped, e)
+    log.warning("chunk leg: parent heads read failed, %s: %s", dropped, e)
 
 
 async def _stage_one(
@@ -599,18 +610,24 @@ async def _stage_one(
     Under Postgres (`heads`) the statement does not drop unserved parents' chunks, so the
     leg drops them after it. While fewer than LIMIT remain, stage 1 runs again at double
     its last LIMIT, reading only the new parents' heads, until a run comes back short
-    (the scope has no more chunks) or the search's wall,
-    `memory_search_fallback_max_wall_ms`, has passed since the first run."""
+    (the scope has no more chunks) or LIMIT reaches 8 times the first: each run scans the
+    scope's chunks, and a scope whose best chunks are mostly under retired parents would
+    otherwise be read whole. A failed head read drops the leg (`chunk_leg_dropped`)."""
     want = limit = int(params["chunk_limit"])
     if heads is None:
         return await _chunk_query(ch, _chunk_candidates_sql(limit, pred), params)
-    deadline = time.monotonic() + settings.memory_search_fallback_max_wall_ms / 1000
     while True:
         rows = await _chunk_query(
-            ch, _chunk_candidates_sql(limit, pred, writers=True), {**params, "chunk_limit": limit}
+            ch,
+            _chunk_candidates_sql(limit, pred, with_writer=True),
+            {**params, "chunk_limit": limit},
         )
-        kept = await heads.keep(rows)
-        if len(kept) >= want or len(rows) < limit or time.monotonic() >= deadline:
+        try:
+            kept = await heads.keep(rows)
+        except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
+            _heads_read_failed("chunk_leg_dropped", e)
+            return []
+        if len(kept) >= want or len(rows) < limit or limit >= 8 * want:
             return kept[:want]
         limit *= 2
 
@@ -626,8 +643,7 @@ async def _kept_by_heads(
     try:
         return heads.date(await heads.keep(rows))
     except Exception as e:  # noqa: BLE001 — the fact leg answers without the chunk rows
-        degradations.partial("memory.search", dropped, e)
-        log.warning("chunk leg: parent heads read failed, %s: %s", dropped, e)
+        _heads_read_failed(dropped, e)
         return []
 
 
@@ -938,7 +954,8 @@ async def _search_memory_chunks(
         windows = _chunk_window_idents(prefetched)
         chunk_params["nb_sess"] = [sess for sess, _i in windows]
         chunk_params["nb_idx"] = [i for _sess, i in windows]
-    chunk_params["pd_keys"] = sorted({str(r.get("parent_memory_key") or "") for r in candidates})
+    if heads is None:  # under Postgres the parents' dates come from their heads
+        chunk_params["pd_keys"] = sorted({r.get("parent_memory_key") or "" for r in candidates})
     chunk_params["all_sess"] = sorted(
         set(chunk_params["cand_sess"]) | {sess for sess, _i in windows}
     )
@@ -972,7 +989,8 @@ async def _search_memory_chunks(
         (r for r in rows if int(r.get("is_neighbor") or 0)), key=_chunk_stage2_order
     )
     rows = sorted((r for r in rows if not int(r.get("is_neighbor") or 0)), key=_chunk_stage2_order)
-    # Under Postgres their parents were read after stage 1; the windows' wait for the anchors.
+    # Under Postgres the candidates' parents were read after stage 1; the window rows are
+    # judged after the windows are read.
     rows = await _kept_by_heads(heads, rows, "chunk_leg_dropped")
     if not rows:
         return []
