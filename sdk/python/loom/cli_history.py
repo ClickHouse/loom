@@ -1678,7 +1678,10 @@ def run_run(args: argparse.Namespace, base_url: str | None) -> int:
     elif args.served_key:
         print(render_served_runs(answer))
     else:
-        print(render_run(answer, content=args.content, namespace=args.namespace).rstrip("\n"))
+        # The run's namespace as the server resolved it: `--namespace @me` is an alias,
+        # and an item carries the name it stands for.
+        held = (coverage or {}).get("namespace") or args.namespace
+        print(render_run(answer, content=args.content, namespace=held).rstrip("\n"))
     if not args.json:
         _print_notes(answer)
     if coverage is None:

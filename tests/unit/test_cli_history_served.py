@@ -164,13 +164,15 @@ class _Server:
     Each body is read through the operation's input model and kept, and each answer is
     its output model's. `listing` and `comparison` lay fields over the answers of the
     first two, which name the item the call named; `items` is what `run.reliance`
-    lists; `extra` holds the keys the transport adds to an answer (`ignored_args`,
+    lists and `run_namespace` the namespace its coverage names, the run's as the server
+    resolved it; `extra` holds the keys the transport adds to an answer (`ignored_args`,
     `degraded`); `refusal` refuses every call."""
 
     def __init__(self) -> None:
         self.listing: dict[str, Any] = {}
         self.comparison: dict[str, Any] = {}
         self.items: list[RunRelianceItem] = []
+        self.run_namespace = "team"
         self.extra: dict[str, Any] = {}
         self.refusal: tuple[int, Any] | None = None
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -216,7 +218,8 @@ class _Server:
             return httpx.Response(self.refusal[0], json={"detail": self.refusal[1]})
         answer = self._answer(op, body).model_dump(mode="json")
         if op == RELIANCE:
-            answer["coverage"] = {**COVERAGE, "summary": RUN_SUMMARY}
+            covered = {"namespace": self.run_namespace, "summary": RUN_SUMMARY}
+            answer["coverage"] = {**COVERAGE, **covered}
         self.answers.append({**answer, **self.extra})
         return httpx.Response(200, json=self.answers[-1])
 
@@ -607,6 +610,26 @@ def test_history_run_also_namespace_sends_the_names_and_says_where_an_item_is_he
     assert text.startswith(
         f"memory  deploy_window  reported  in bob\\x1bhome  reported version {V1}  versions "
     )
+
+
+def test_a_run_of_the_personal_collection_marks_only_what_another_namespace_holds(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run read under `--namespace @me`, which the server resolves to the
+    collection's own name, prints its own items as held by another namespace."""
+    server.run_namespace = "alice-home"
+    server.items = [_item("alice-home"), _item("team")]
+    argv = ["history", "run", "r1", "--namespace", "@me", "--org", "acme"]
+    code = cli.main([*argv, "--also-namespace", "team"])
+    printed = capsys.readouterr()
+    assert (code, printed.err) == (0, "")
+    sent = {"org": "acme", "namespace": "@me", "run_id": "r1", "namespaces": ["team"]}
+    assert server.calls == [(RELIANCE, sent)]
+    assert printed.out.splitlines() == [
+        ITEM_LINE.format(""),
+        ITEM_LINE.format("  in team"),
+        RUN_SUMMARY,
+    ]
 
 
 def test_also_namespace_goes_with_a_run_id_alone(
