@@ -5619,8 +5619,33 @@ full stop covers it.
      serve. The mixed-version gate checks that a schema the base build registered gains
      the fields and that the base build still records into it.
 
-288. **Names stored as written and the blocking index** (migration
-     `239_entity_name_keys.sql`): nothing is gated. N stores every name as written in
+288. **A tracker source's feed report** (the `feed` row of `loom.code_index_state` under
+     `tracker-source:<name>`, no migration): build N's `loom tracker-feed sync` writes
+     the row after each run and N's `tracker.source.list` answers it as `feed` on the
+     source's row. N-1 writes none and ignores it (its listing takes its own key of the
+     namespace by name), so its rows carry no `feed`, which the dashboard reads as not
+     known and marks nothing on. A feed host still on N-1 leaves `feed` `null` on N for
+     that source until the host is upgraded. A `tracker.source.remove` that N-1 serves
+     leaves the row, so a source registered again under that name answers the earlier
+     report until its next reported run. A rollback leaves the rows; nothing reads
+     them, and N reads them again with their own time.
+
+289. **Checks are recorded by N only** (`loom.run_checks`, migration
+     `239_run_checks.sql`): N-1 answers 404 to `run.progress`, or, when it serves live
+     state, stores the report's other fields and names `checks` in `ignored_args`; it
+     drops `checks` on `run.complete` and names the field there too, so the close is
+     stored without its checks. The checks a client reports to N-1 are lost unless it
+     reads `ignored_args` and sends them again once N answers, which stores each check id
+     once. N-1's `run.get` answers no `checks` or
+     `check_runs`, every requirement uncovered and no `repeated_failure` state; a client
+     reads a missing field as none. N-1's erasure has no step for `loom.run_checks`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+     rows in its scope. A rollback leaves the rows, which N-1 neither reads nor writes
+     and which stay until an erasure deletes them. The mixed-version gate does not check
+     this rule.
+
+290. **Names stored as written and the blocking index** (migration
+     `240_entity_name_keys.sql`): nothing is gated. N stores every name as written in
      `memory.entities`, edges, triples, types, vectors and derived facts; N-1 stores a
      bulk write's names, and the names its projections write, as the map resolves them.
      Both builds resolve names through the identity on read, so a name N-1 stored

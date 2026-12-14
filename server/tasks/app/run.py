@@ -860,7 +860,14 @@ async def handle_run_complete(input: RunCompleteInput) -> RunCompleteOutput:
             f"{len(input.memories_used)} memories_used: send one version for each key, "
             "0 for unknown"
         )
-    return await _complete(ch, input, existing)
+    from server.tasks.app import run_progress  # run_progress imports this module
+
+    # Before the close and its credit: a close the run's limit of checks refuses, or whose
+    # checks fail to land, closes nothing, so a retry never counts the run's usage twice.
+    recorded = await run_progress.record_close_checks(ch, existing, input.checks)
+    out = await _complete(ch, input, existing)
+    out.checks_recorded = recorded
+    return out
 
 
 async def _complete(

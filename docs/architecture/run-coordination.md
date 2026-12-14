@@ -3,18 +3,22 @@
 A run's live state is what its client reports while the run works: the repository,
 branch and head it works on, whether a turn is open, a prompt waiting on the person,
 what it is doing and when it last did anything. `loom.run_state` holds it, one row a run
-begun with `run.begin`. Readers of the run's namespace read it with `run.get`, which
-computes a state label from it, and nothing outside the namespace reads it. This page
-describes the table, the version rule every write follows, how a call names its run,
-how the state is computed, how a decision records the way its answer came and whom it
-was for, the erasure of the rows and how two builds serve the table side by side. What a caller sends and reads is in
-[live state](../features/runs.md#live-state).
+begun with `run.begin`. A run's checks are the test and lint commands it reported with
+their results, one row a check id in `loom.run_checks`, kept as evidence. Readers of the
+run's namespace read both with `run.get`, which computes a state label from them, and
+nothing outside the namespace reads them. This page describes the tables, the version
+rule every live-state write follows, how a call names its run, how the state is
+computed, how checks are summed up and cover requirements, how a decision records the way
+its answer came and whom it was for, the erasure of the rows and how two builds serve the
+tables side by side. What a caller sends and reads is in
+[live state](../features/runs.md#live-state) and [checks](../features/runs.md#checks).
 
 ## Tables
 
-| Table            | Holds                                                                                               | Key                        | Why this key                                                                                                              |
-| ---------------- | --------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run_state` | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing | `(org, namespace, run_id)` | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix |
+| Table             | Holds                                                                                                         | Key                                  | Why this key                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run_state`  | one row a run begun with `run.begin`: its repository, branch, task, turn, wait and what it is doing           | `(org, namespace, run_id)`           | `run.progress` and `run.get` read one run by the whole key; a read of the active runs of a few namespaces is a key prefix |
+| `loom.run_checks` | one row a check a run reported: its name, command, result, summary, the requirement it covers and when it ran | `(org, namespace, run_id, check_id)` | every read is of one run's checks, a key prefix; the check id last, so a resent check replaces its own row                |
 
 The table is a `ReplacingMergeTree(version)` (`schemas/migrations/233_run_state.sql`).
 It has no partition: a partition on a time column would split the versions of one run,
@@ -28,6 +32,25 @@ run's status from its run row, and leaves to `state_of` how recent its reports a
 index on `repo_id` lets a read across namespaces find the runs of one repository under
 `FINAL`. Engine, TTL and erasure are listed with the other run tables in
 [storage layout](storage-layout.md#runs-tasks-and-leases).
+
+`loom.run_checks` is a `ReplacingMergeTree(version)` too
+(`schemas/migrations/239_run_checks.sql`), partitioned by the month a check ran, with no
+TTL: checks are evidence, kept until erasure. The server clamps `ran_at` to the 30 days
+before it receives the check and the 5 minutes after (`check_ran_at`), so a client's
+clock never creates a partition of its own and one call of 50 checks writes to at most
+three, the window's months. The versions of a derived id carry one `ran_at` and share a
+partition; a client's id resent with another `ran_at`, or one the clamp replaced, can
+span two, which `FINAL` still collapses, since it merges across partitions.
+
+Its granules hold 1,024 rows. A read of one run's checks (the limit's count on every
+report, `run.get`'s rows) reads about one granule in each part that holds the run's key
+range, and partitions never merge with each other, so what it reads grows with the
+months the table keeps: about the parts times the granularity. Over 2,000,000 checks in
+14 monthly partitions (`bench/run_coordination_seed.py --table run_checks --days 395`),
+the count read 352,075 rows and 5.36 MB at 8,192 (36 parts), 60,039 rows and 867 KB at
+1,024 (48 parts) and 12,348 rows and 93 KB at 256 (49 parts), each in 11 to 12 ms. The
+summaries of 5,000 runs took 137 ms a slice at 8,192, 177 ms at 1,024 and 537 ms at
+256, which is why the table stops at 1,024.
 
 `repo_id` is the 10-hex id a remote names (`repo_id_of` and `repo_tag` in
 `server/code/domain/index/remote.py`), the id the coding plugins compute from the
@@ -71,7 +94,10 @@ Three writers write the row, each a whole row with every column:
 - `run.progress` (`handle_run_progress`): the reported fields over the stored row
   (`merge_progress` in `server/tasks/domain/run_states.py`), accepted on an active run
   from the run's own person in any of their spellings, or from any writer for a service
-  run (`state_writer_ok`).
+  run (`state_writer_ok`). A report that carries checks and no state field, from the
+  run's own person on an active run, writes the stored row with only `last_activity_at`
+  moved, one version up (`touched`): a check is activity, not a live signal. From any
+  other writer, a CI job's token among them, it writes no state row.
 - The close (`write_close_state`), called by `run.complete` and by the idle close of
   `server/tasks/app/run.py` (`_complete`): the closed status, no open turn and no wait.
   The idle close leaves a row written inside the idle window it judged the run in: a
@@ -217,16 +243,90 @@ since when, at read time; it is never stored. The first rule that holds wins:
 | the run's task is blocked on a person                                              | `waiting_on_person`, `task_blocked` | when it was blocked                      |
 | `waiting` is `permission` or `asked_in_session`                                    | `waiting_on_person`, that wait      | when the wait started                    |
 | the run never reported (`live_signal_at` null)                                     | `unknown`, `no_live_signal`         | the run's start                          |
-| one check's latest `settings.run_stuck_fail_streak` results failed                 | `stuck`, `repeated_failure`         | that streak's first failure              |
+| one check name's latest `settings.run_stuck_fail_streak` results failed or errored | `stuck`, `repeated_failure`         | that streak's first failure              |
 | `turn_open` is false                                                               | `waiting_on_person`, `turn_ended`   | the turn's end                           |
 | `turn_open` is true and nothing was reported for `settings.run_stuck_idle_seconds` | `stuck`, `idle`                     | when that window passed                  |
 | otherwise                                                                          | `working`, `''`                     | the last turn change or the first report |
 
-`run.get` (`state_view`) passes no check summaries and no waits, so the question, blocked
-task and failing-check rules never match there. A null `turn_open` (a client that cannot
+`run.get` (`state_view`) passes the run's check summaries and no waits, so the question
+and blocked task rules never match there. A null `turn_open` (a client that cannot
 tell when a turn ends) never reads `turn_ended` or `idle`, and a run that never reported
 reads `unknown` however old it is, never `stuck`. Either setting at 0 turns its rule off.
 The flag is advisory: Loom never stops, reassigns or messages a run.
+
+## Checks and coverage
+
+A call's checks go through three steps in `server/tasks/app/run_progress.py`.
+`check_drafts` keeps one check an id, the last copy a call sends, with its texts through
+`clean` and `ran_at` clamped. A check sent without an id gets `derived_check_id`: the
+first 32 hex digits of the SHA-256 of its run id, cleaned name, cleaned command and
+`ran_at`. The cleaned command, so the id never hashes a credential span, and not the
+blacklist's verdict, which a pattern added before a resend would change.
+`admit_checks` judges the limit on those ids alone. `check_rows` then builds the rows of
+an admitted call: the run's identity tuple from its `agent_runs` row, the writer's
+`label_actor()` as `actor`, a `source_class` from `source_class_for` with the default
+its `source` names (`observed` for `hook`, `asserted` for `agent`, `external` for
+`ci`), and `command` and `summary` stored empty when a blacklist pattern of the
+namespace matches them (`run_text.blacklisted`), each so emptied named in `run.progress`'s
+`skipped` as `checks[<i>].<field>: blacklisted`. `run.complete` has no `skipped` and
+names none, as for its summary's texts. Every row of a call takes one nanosecond
+version.
+
+`source` picks the class as a memory write's `source_trace` does: the request names the
+path a check came through, and the server maps the path to a class, so `hook` stores
+`observed`, a class no request may declare by name. That lifts no check above what its
+writer could store already. `observe.record`, the hook endpoint, stores `observed` rows
+for any writer of the namespace. `observed` and `asserted` stand alike
+(`CLASS_STANDING` in `server/memory/domain/standing.py`), so `hook` gains nothing over
+`agent`, and `external` is a downgrade any request may declare. No reader ranks or
+admits a check by its class, and `source`, which `run.get` answers, stays the client's
+claim.
+
+The limit is read before any write, under `own_write_reads()`, so a check stored a
+moment ago on another replica counts. `counts` in `server/tasks/store/run_checks.py`
+reads the run's distinct ids and how many of the call's it holds in one statement over
+the run's key prefix, `uniqExact(check_id)` and
+`uniqExactIf(check_id, check_id IN {ids})`. It needs no `FINAL`: the count of distinct
+key values is exact over unmerged versions. `run.progress` reads it beside the run row
+and the state row; `run.complete` after the run row, only when the close carries
+checks. When the ids the run lacks would take it past 2,000, the call refuses with 409
+`RUN_CHECKS_LIMIT` (`RunChecksLimitError` in `server/core/errors.py`, which carries
+`held`) and writes nothing; a call refused so checks no text against the blacklist.
+Nothing orders two calls on one run, so calls that land together are each judged
+without the other's ids and can pass 2,000 by their own checks, at most 50 a call: the
+limit bounds how far one run grows, which needs no lock held from the read to the
+insert across server processes. `run.progress` then inserts the checks and its
+state row concurrently, in one task group whose first error it raises as is.
+`run.complete` admits and inserts the checks before the close writes anything or counts
+any usage, so a refused close or a failed insert closes nothing, and a close that fails
+after them leaves checks that a retry with the same ids replaces. Both inserts use
+`batched_insert_settings()` and are answered once written. `run.get` reads the checks
+without sequential consistency, so one served by another replica can miss them until
+that replica fetches the part.
+
+The table is keyed by the check id, not written with an insert deduplication token,
+because a coding plugin sends a session's checks again when the session ends, hours
+after each was first reported and past any deduplication window: a key replaces the
+resent row whenever it lands.
+
+`summaries` is the one statement that sums up checks; every reader of several runs calls
+it with their `(namespace, run_id)` pairs, which `query_all_sliced` binds a slice at a
+time. It groups by run and check name, so a slice never splits a row, and answers
+`max(ran_at)`, the count of every `fail` and `error`, the newest failure
+(`maxIf`), the requirement ids named, and the newest pass of each requirement
+(`maxMapIf`). It folds the streaks in SQL from the name's 50 newest results
+(`groupArraySorted`) with `skipped` ones removed, so no result array leaves ClickHouse:
+`latest_result`, `streak_n` (results equal to the latest, from the newest),
+`failing_n` (results that failed or errored, from the newest) and when that failing
+streak started. `check_summaries` in `server/tasks/domain/run_states.py` maps each row
+to a `CheckSummary` and reads the epoch `maxIf` answers over no row as none.
+`tests/unit/test_run_checks_store.py` checks the statement against a pure reference over
+200 generated result sequences.
+
+`coverage` marks a requirement covered when some check name's newest pass naming it is
+later than that name's newest failure: a check naming it passed and no later check of
+the same name failed or errored. `recent` reads the run's newest 200 checks for
+`run.get`'s `check_runs`.
 
 ## Answer provenance
 
@@ -293,16 +393,22 @@ record version it reads.
 
 ## Erasure
 
-The rows carry the run's identity tuple, copied from its `agent_runs` row, and the run's
-person in `actor`. The step `run_ledger.delete` (`server/erasure/store/steps_ledgers.py`,
-over `_RUN_LEDGER_TABLES`) deletes them in each scope:
+The rows carry the run's identity tuple, copied from its `agent_runs` row. A live-state
+row carries the run's person in `actor`, and a check the principal that reported it: the
+run's person, or a CI job's token. The step `run_ledger.delete`
+(`server/erasure/store/steps_ledgers.py`, over `_RUN_LEDGER_TABLES`) deletes the rows of
+both tables in each scope:
 
 - **Namespace:** every row of the namespace.
 - **User:** `CODE_CALLER` (`server/erasure/store/predicates.py`): the rows filed under the
   user id or whose `actor` is one of the user's spellings. A coding plugin's run carries
-  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicate
-  `RUN_STATE_CALLER_UP_TO` bounds it by `updated_at`, so a person who keeps running
-  agents still passes the residue census.
+  `user_id` `-`, so the `actor` arm is what finds a person's runs. The census predicates
+  bound it in time, so a person who keeps running agents still passes the residue
+  census: `RUN_STATE_CALLER_UP_TO` by `updated_at`, and `RUN_ROW_CALLER_UP_TO` by the
+  `recorded_at` of a check. A check a CI job reported on a person's run carries the
+  job's principal, so the person's user erasure reaches it only when the run is filed
+  under their user id. A coding plugin's run is filed under none: the erasure of its
+  session and of its namespace find such a check.
 - **Session:** the rows of the session (`SESSION_TABLES` in
   `server/erasure/domain/scopes.py`).
 
@@ -312,6 +418,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 ## Rolling upgrades
 
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
+- [Checks are recorded by N only](rolling-upgrades.md#the-rules)
 - [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
   the previous build records rewrites the record without the provenance fields.
 
@@ -327,21 +434,29 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 - Every read of `loom.run_state` filters a sort-key prefix under `FINAL` and carries a
   `LIMIT`; a list of `(namespace, run_id)` pairs is bound a slice at a time
   (`query_all_sliced` in `server/core/repo_base.py`).
-- Every free-text field (`doing`, `last_action`, a requirement's text, a summary's texts)
-  is bounded on the wire, masked on the server and checked against the namespace's
-  blacklist; every name a run reports (`branch`, `task_id`, a repository's `owner/name`)
-  is bounded and masked.
+- Every free-text field (`doing`, `last_action`, a requirement's text, a summary's texts,
+  a check's command and summary) is bounded on the wire, masked on the server and
+  checked against the namespace's blacklist; every name a run reports (`branch`,
+  `task_id`, a repository's `owner/name`, a check's name and subagent) is bounded and
+  masked.
+- A call's checks are counted against the run's limit, under `own_write_reads()`,
+  before anything of the call is written.
 - A repository reference resolves through the code registry only for a repository the
   writer may read.
 
 ## Source entry points
 
-- `schemas/migrations/233_run_state.sql` — the table.
+- `schemas/migrations/233_run_state.sql`, `schemas/migrations/239_run_checks.sql` — the
+  tables.
+- `server/tasks/store/run_checks.py` — `counts`, `insert_checks`, `recent`,
+  `summaries`.
 - `server/tasks/store/run_state.py` — `fetch_state`, `states_of`, `insert_state`.
 - `server/tasks/domain/run_states.py` — `state_of`, `merge_progress`, `signal_gap`,
-  `state_writer_ok`.
+  `state_writer_ok`, `touched`, `check_ran_at`, `derived_check_id`, `check_summaries`,
+  `coverage`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
-  `write_close_state`, `state_view`, `task_inbox_of`.
+  `write_close_state`, `state_view`, `task_inbox_of`, `check_drafts`, `admit_checks`,
+  `check_rows`, `close_checks`, `run_story`.
 - `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on; `run_person`,
   the person of a run.
 - `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
@@ -358,8 +473,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 
 ## Related
 
-- [Runs](../features/runs.md) — the run ledger from the caller's side, and its
-  [live state](../features/runs.md#live-state).
+- [Runs](../features/runs.md) — the run ledger from the caller's side, its
+  [live state](../features/runs.md#live-state) and its [checks](../features/runs.md#checks).
 - [Tasks and decisions](../features/tasks-and-decisions.md)
 - [Storage layout](storage-layout.md#runs-tasks-and-leases)
 - [Rolling upgrades](rolling-upgrades.md)

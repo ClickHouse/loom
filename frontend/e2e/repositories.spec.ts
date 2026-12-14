@@ -14,6 +14,7 @@ import {
   TRACKER_PRIVATE_NS,
   TRACKER_PUBLIC_NS,
   MIN_TARGET_PX,
+  type TrackerSourceFixture,
 } from "./fixtures";
 
 // A repository is one list row with two facets: `code.repos` and `tracker.source.list`
@@ -341,6 +342,91 @@ test.describe("document sources", () => {
       await page.keyboard.press("Escape");
       await expect(page.getByRole("dialog")).toHaveCount(0);
     }
+    expect(errors).toEqual([]);
+  });
+});
+
+// What fills a tracker: one with no rows and no reported feed run says so in the Trackers
+// list and on the card, and a maintainer's Settings show how the last feed run ended.
+test.describe("what fills a tracker", () => {
+  test.use({ viewport: { width: 1360, height: 900 } });
+
+  const UNFILLED_NOTE =
+    "No issue or pull request has been written to this tracker's database. Run a feed on a host to fill it.";
+
+  /** The fixture's sources with `qa` changed and its public namespace administered. */
+  const sourcesWith = (over: Partial<TrackerSourceFixture>): TrackerSourceFixture[] =>
+    trackerSourcesFixture().map((s) =>
+      s.name === "qa"
+        ? {
+            ...s,
+            ...over,
+            namespaces: s.namespaces.map((n) =>
+              n.namespace === TRACKER_PUBLIC_NS ? { ...n, member_role: "admin" } : n,
+            ),
+          }
+        : s,
+    );
+
+  /** Opens the card and its Settings, and answers the tracker's details group. */
+  async function settingsOf(page: Page): Promise<Locator> {
+    await unfold(card(page), CODE_REPO);
+    await card(page).getByRole("button", { name: "Settings" }).click();
+    const details = card(page).getByRole("group", { name: "Tracker qa" });
+    await expect(details).toBeVisible();
+    return details;
+  }
+
+  test("a tracker nothing fills says so in the Trackers list, on the card and in Settings", async ({ page }) => {
+    const errors = collectErrors(page);
+    await installApi(page, {
+      codeRepos: codeReposFixture(),
+      trackerSources: sourcesWith({ freshness: { issues: 0, prs: 0, last_refresh_at: "" }, feed: null }),
+    });
+    await page.goto("/repositories");
+    const row = page
+      .getByRole("list", { name: "Trackers" })
+      .getByRole("listitem")
+      .filter({ hasText: "qa_intelligence" });
+    await expect(row.getByText("Nothing fills it yet")).toBeVisible();
+    await expect(row.getByText(UNFILLED_NOTE)).toBeVisible();
+    await expect(row.getByText("0 issues · 0 PRs")).toBeVisible();
+
+    const details = await settingsOf(page);
+    // A maintainer's card also holds the group "Tracker qa".
+    const rec = card(page).getByRole("group", { name: "Tracker", exact: true });
+    await expect(rec.getByText("Nothing fills it yet")).toBeVisible();
+    await expect(rec.getByText(UNFILLED_NOTE)).toBeVisible();
+    await expect(details.getByText("Filled by")).toBeVisible();
+    await expect(details.getByText("Not reported")).toBeVisible();
+    await expect(details.getByText("Last filled")).toHaveCount(0);
+    await expect(details.getByText("Last feed error")).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a tracker whose last feed run failed says why in Settings", async ({ page }) => {
+    const errors = collectErrors(page);
+    await installApi(page, {
+      codeRepos: codeReposFixture(),
+      trackerSources: sourcesWith({
+        feed: { provider: "github", last_run_at: "2026-09-16T17:20:00+00:00", ok: false, error: "credential" },
+      }),
+    });
+    await page.goto("/repositories");
+    await expect(page.getByRole("list", { name: "Trackers" })).toBeVisible();
+    const details = await settingsOf(page);
+    // The tracker holds rows: a failed run is a maintainer's detail, not a warning.
+    await expect(page.getByText("Nothing fills it yet")).toHaveCount(0);
+    await expect(details.getByText("Filled by")).toBeVisible();
+    await expect(details.getByText("GitHub", { exact: true })).toBeVisible();
+    await expect(details.getByText("Last feed error")).toBeVisible();
+    await expect(
+      details.getByText("The provider refused the feed's credential. Give the feed a valid token or application key."),
+    ).toBeVisible();
+    await expect(details.getByRole("time")).toBeVisible();
+    await expect(details.getByText("Last filled")).toHaveCount(0);
+    expect(await violations(page)).toEqual([]);
     expect(errors).toEqual([]);
   });
 });

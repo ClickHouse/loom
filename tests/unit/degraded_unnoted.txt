@@ -553,6 +553,7 @@ server/tracker/app/registry_sources.py::_namespaces_of::1                       
 server/tracker/app/router.py::_record::1                                               telemetry  # the section's QA metric
 server/tracker/app/sources.py::_admits::1                                              noted_by_caller  # refuses; sources._authority marks it the server's with note_answered_unverified
 server/tracker/app/sources.py::_breaker_view::1                                        full_answer_fallback  # a source with no breaker slot has failed nothing: CLOSED is its state
+server/tracker/app/sources.py::_forget_feed::1                                         write  # the source is retired either way; a report left behind is replaced by the next run
 server/tracker/app/sources.py::_publish::1                                             write  # publishing the view for other processes; this answer is whole
 server/tracker/app/sources.py::_published::1                                           cache_fallback  # a failed read of the published view reads the source live
 server/tracker/app/sources.py::_published::2                                           cache_fallback  # an unparsable published view reads the source live

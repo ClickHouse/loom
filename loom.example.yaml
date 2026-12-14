@@ -6643,9 +6643,8 @@ settings:
   # idle); 0 turns the rule off. [live]
   # run_stuck_idle_seconds: 1800
 
-  # Failing results (fail or error) of one check in a row that make a run read stuck
-  # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
-  # [live]
+  # Failing results (fail or error) of one check name in a row, over its 50 newest, that
+  # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
 
   # ===== The tracker plane: records, duplicate checks, bisect =====

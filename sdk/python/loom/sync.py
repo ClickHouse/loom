@@ -431,17 +431,19 @@ class SyncRunScope(RunScope):
     `memory.set` / `memory.search` / `memory.ask` from that thread stamp the
     run_id and `ask` credits its cited keys. Yields itself, the run's RunScope
     (`used()`, `final_response`, `confidence`, `outcome`, `status`, `completed`),
-    whose `progress()`, `note()`, `append_note()` and `trace()` block."""
+    whose `progress()`, `check()`, `note()`, `append_note()` and `trace()` block."""
 
     # RunScope's own signatures and docstrings, blocking. Each runs on the loop, so
     # `progress` takes the scope's next signal and waits for the entry report as the
     # async form does. They are built under private names first, since mypy infers a
     # call assigned to an inherited name from the inherited type, the coroutine.
     _progress = _blocking_scope(RunScope.progress)
+    _check = _blocking_scope(RunScope.check)
     _note = _blocking_scope(RunScope.note)
     _append_note = _blocking_scope(RunScope.append_note)
     _trace = _blocking_scope(RunScope.trace)
     progress = _progress  # type: ignore[assignment]
+    check = _check  # type: ignore[assignment]
     note = _note  # type: ignore[assignment]
     append_note = _append_note  # type: ignore[assignment]
     trace = _trace  # returns Any, which the override check accepts

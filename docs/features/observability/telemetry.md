@@ -663,9 +663,9 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 ### Run coordination
 
-| Metric                    | Type    | Meaning                                                                                                                                                                          |
-| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
+| Metric                    | Type    | Meaning                                                                                                                                                                                                                 |
+| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`, `check`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs, or checks past a run's limit |
 
 ### Backlogs and process state
 

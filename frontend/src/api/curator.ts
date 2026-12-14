@@ -4,6 +4,9 @@
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
+/** The most findings `curator.status` lists a section: the upper bound of its `limit`. */
+export const CURATOR_FINDINGS_MAX = 50;
+
 /** The proposal queue in counts. */
 export interface CuratorProposals {
   pending: number;
@@ -26,6 +29,12 @@ export interface CuratorProposals {
   overridden_since?: string | null;
   /** Why `overridden_30d` was not computed, or "". */
   overridden_unavailable?: string;
+  /** True when more proposals are pending than one listing of the Proposals tab reads. A
+   *  server on an earlier build sends none. */
+  over_scan_cap?: boolean;
+  /** Pending proposals whose stored opinion is not served, because the proposal or its
+   *  evidence changed since. A server on an earlier build sends none. */
+  opinion_withheld?: number;
 }
 
 /** The tokens the guide and the pinned facts spend of their startup budgets. */

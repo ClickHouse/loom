@@ -115,6 +115,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `reflection` | `RunReflection \| None` | `None` | Optional process learning, written as a `reflection` memory (see RunReflection). |
 | `retain` | `Literal['', 'keep', 'demote', 'expire']` | `''` | What happens to the rows this run wrote. '' = the server default (settings.memory_run_complete_retain, `keep`). |
 | `summary` | `RunSummary \| None` | `None` | What the run did and dropped, stored on the run. |
+| `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50, stored as `run.progress` stores them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -134,6 +135,7 @@ Close a run opened with run.begin — call EXACTLY ONCE when the task ends.
 | `retained` | `int` | Rows this run wrote that the `demote`/`expire` mode left alone (pinned, verified, …); 0 under `keep`. |
 | `demoted` | `int` | Rows whose confidence was lowered by `retain=demote`. |
 | `expiring` | `int` | Rows given an expiry by `retain=expire`. |
+| `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
 
 ## `run.get`
 
@@ -165,6 +167,8 @@ Replay one run: goal, status, final response, the memories it relied on, the mem
 | `decisions` | `list[DecisionRow]` | The decisions recorded under the run's id (decision.record with its run_id), newest first, at most 50. |
 | `state` | `RunStateView \| None` | The run's live state and the state computed from it; null for an MCP session's run and a curator's, which report none, and when the read fails (`run_get: state_failed` in `degraded`). |
 | `own` | `bool` | True when the run is the caller's own: its principal is one of the caller's spellings. |
+| `checks` | `list[CheckSummaryView]` | Each check name the run reported, by name, with its newest result and streak; empty when the checks cannot be read (`run_get: checks_failed` in `degraded`). |
+| `check_runs` | `list[CheckRowView]` | The run's newest checks, at most 200, newest first. |
 
 ## `run.grade`
 
@@ -223,7 +227,7 @@ A page of a namespace's agent runs and their match count (`total`), filtered and
 
 ## `run.progress`
 
-Record what the run reports about its live state.
+Record what the run reports about its live state and the checks it ran.
 
 `POST /v1/run.progress` · MCP `loom_run_progress` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
@@ -244,11 +248,13 @@ Record what the run reports about its live state.
 | `head_sha` | `str \| None` | `None` | The commit the run's checkout is at now, hex; null keeps. |
 | `base_commit` | `str \| None` | `None` | The commit the run's work started from, hex; null keeps. |
 | `task_id` | `str \| None` | `None` | The task the run works on now; null keeps. |
+| `checks` | `list[CheckIn]` | *(computed)* | The checks the run ran, at most 50: stored whatever the run's status and whoever of the namespace's writers reports them (a CI job included), one for each check id. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `run_id` | `str` | The run the report named. |
 | `state_recorded` | `bool` | Whether the run's live state was written. |
+| `checks_recorded` | `int` | The checks stored, one for each distinct check id the call sent. |
 | `live_signal_at` | `str` | When the run first reported live state, ISO UTC; "" before. |
 | `skipped` | `list[str]` | The fields not applied, each "field: reason": `run is <status>`, `not the run's person`, `older signal`, `blacklisted` or `run already has a repository`. |
 

@@ -147,7 +147,9 @@ pub struct CallResult<T> {
 #[non_exhaustive]
 pub struct CallFailure {
     pub error: Error,
-    /// None for validation or encoding failures before dispatch.
+    /// None for validation or encoding failures before dispatch, and for an
+    /// automatic call that session protection refused before any attempt was sent.
+    /// A refused resend carries the metadata of the attempt sent before it.
     pub metadata: Option<Box<CallMetadata>>,
 }
 

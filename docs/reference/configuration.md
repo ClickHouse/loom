@@ -2218,7 +2218,7 @@ The task inbox workers and what run.complete does to a run's rows.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_RUN_STUCK_IDLE_SECONDS` | `int` | `1800` | live | Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off. |
-| `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run. |
+| `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check name in a row, over its 50 newest, that make a run read stuck (reason repeated_failure; 0 = off). |
 
 ## Tracker
 

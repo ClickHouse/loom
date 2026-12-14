@@ -17,7 +17,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from server.core.naming import SENTINEL, named, names_session
 from server.core.past_time import Coverage
@@ -31,9 +38,17 @@ from server.tasks.domain.reliance import RelianceState
 from server.tasks.domain.repo_ref import REF_MAX
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
+    CHECK_ID_CHARS,
+    CHECK_NAME_CHARS,
+    CHECK_TEXT_CHARS,
+    CHECKS_PER_CALL,
     DOING_CHARS,
     LAST_ACTION_CHARS,
+    REQUIREMENT_ID_CHARS,
+    SUBAGENT_CHARS,
     TASK_ID_CHARS,
+    CheckResult,
+    CheckSource,
     Presence,
     StateLabel,
     Waiting,
@@ -68,8 +83,85 @@ class RequirementView(BaseModel):
     id: str
     # What it requires; empty when run.begin gave no text.
     text: str = ""
-    # Whether a recorded check covers it; false while no check names the requirement.
+    # Whether a check naming it passed and no later check of that check's name failed or
+    # errored; false while no check names the requirement.
     covered: bool = False
+
+
+class CheckIn(BaseModel):
+    # The client's id for the check, from letters, digits and `._:/-`: a replay with the
+    # same id stores one check. "" derives one from the run, the name, the command and
+    # `ran_at`.
+    check_id: str = Field(default="", max_length=CHECK_ID_CHARS, pattern=r"^[A-Za-z0-9._:/-]*$")
+    # What ran, a tool or a suite ("pytest", "ruff"): the run's checks are summed up by it.
+    name: str = Field(min_length=1, max_length=CHECK_NAME_CHARS)
+    # The command line; credential-shaped spans are stored as [redacted].
+    command: str = Field(default="", max_length=CHECK_TEXT_CHARS)
+    # How it ended: `pass`, `fail`, `error` or `skipped`.
+    result: CheckResult
+    # What it found, one line ("3 failed, 120 passed"); masked as `command` is.
+    summary: str = Field(default="", max_length=CHECK_TEXT_CHARS)
+    # The id of the run's requirement it checks; "" for none.
+    requirement: str = Field(
+        default="", max_length=REQUIREMENT_ID_CHARS, pattern=r"^[A-Za-z0-9._:-]*$"
+    )
+    # Who saw it run: `hook` (a coding plugin's hook), `agent` or `ci`.
+    source: CheckSource = "agent"
+    # When it ran; null, or a time over 30 days before or 5 minutes after the server
+    # receives it, takes the receive time.
+    ran_at: datetime | None = None
+    # How long it ran, in milliseconds.
+    duration_ms: int = Field(default=0, ge=0, le=86_400_000)
+    # The subagent that ran it; "" for the run's own agent.
+    subagent: str = Field(default="", max_length=SUBAGENT_CHARS)
+
+
+class CheckSummaryView(BaseModel):
+    """One check name of a run: its newest result and how many in a row ended the same.
+    Keys that are null are left off the wire."""
+
+    @model_serializer(mode="wrap")
+    def _drop_none(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {k: v for k, v in handler(self).items() if v is not None}
+
+    # The check's name.
+    name: str
+    # Its newest result other than `skipped`; `skipped` when every result was.
+    latest: str
+    # How many results in a row, from the newest, equal `latest`, over its 50 newest
+    # results with `skipped` ones left out.
+    streak: int
+    # How many of its checks failed or errored, all of them.
+    failures: int | None = None
+    # When it last ran, ISO UTC.
+    last_ran_at: str | None = None
+    # The requirement ids its checks named.
+    requirements: list[str] | None = None
+
+
+class CheckRowView(BaseModel):
+    # The check's id.
+    check_id: str
+    # What ran.
+    name: str
+    # The command line, masked.
+    command: str = ""
+    # How it ended.
+    result: str
+    # What it found, masked.
+    summary: str = ""
+    # The requirement id it checks; "" for none.
+    requirement: str = ""
+    # `hook`, `agent` or `ci`.
+    source: str = ""
+    # The subagent that ran it; "" for the run's own agent.
+    subagent: str = ""
+    # When it ran, ISO UTC.
+    ran_at: str = ""
+    # How long it ran, in milliseconds.
+    duration_ms: int = 0
+    # The principal that reported it: a CI job's token, or the run's person.
+    actor: str = ""
 
 
 class RunBeginInput(BaseModel):
@@ -284,6 +376,11 @@ class RunCompleteInput(BaseModel):
     # What the run did and dropped, stored on the run. Omitted keeps the stored summary,
     # which a session brief saved under the run may have filled; an empty one clears it.
     summary: RunSummary | None = None
+    # The checks the run ran, at most 50, stored as `run.progress` stores them. Not listed
+    # over MCP: a run's client or its CI reports them.
+    checks: list[CheckIn] = Field(
+        default_factory=list, max_length=CHECKS_PER_CALL, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("used_versions")
     @classmethod
@@ -327,6 +424,8 @@ class RunCompleteOutput(BaseModel):
     demoted: int = 0
     # Rows given an expiry by `retain=expire`.
     expiring: int = 0
+    # The checks stored, one for each distinct check id the call sent.
+    checks_recorded: int = 0
 
 
 class RunProgressInput(BaseModel):
@@ -363,6 +462,11 @@ class RunProgressInput(BaseModel):
     base_commit: str | None = Field(default=None, max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
     # The task the run works on now; null keeps.
     task_id: str | None = Field(default=None, max_length=TASK_ID_CHARS)
+    # The checks the run ran, at most 50: stored whatever the run's status and whoever of
+    # the namespace's writers reports them (a CI job included), one for each check id. A
+    # call that holds only checks, from the run's own person, counts as the run's
+    # activity.
+    checks: list[CheckIn] = Field(default_factory=list, max_length=CHECKS_PER_CALL)
 
     @field_validator("run_id")
     @classmethod
@@ -377,10 +481,14 @@ class RunProgressOutput(BaseModel):
     run_id: str
     # Whether the run's live state was written.
     state_recorded: bool = False
+    # The checks stored, one for each distinct check id the call sent.
+    checks_recorded: int = 0
     # When the run first reported live state, ISO UTC; "" before.
     live_signal_at: str = ""
     # The fields not applied, each "field: reason": `run is <status>`, `not the run's
-    # person`, `older signal`, `blacklisted` or `run already has a repository`.
+    # person`, `older signal`, `blacklisted` or `run already has a repository`. A check's
+    # text a blacklist pattern matches is stored empty and named by its place in
+    # `checks`, as `checks[2].summary: blacklisted`.
     skipped: list[str] = Field(default_factory=list)
 
 
@@ -543,8 +651,9 @@ class RunStateView(BaseModel):
     # `working`, `waiting_on_person`, `stuck`, `unknown` (no live signal yet), or the
     # closed status.
     state: StateLabel
-    # Why: `permission`, `asked_in_session`, `no_live_signal`, `turn_ended`, `idle`, the
-    # closed status, or "" while working.
+    # Why: `permission`, `asked_in_session`, `no_live_signal`, `repeated_failure` (a check
+    # failed or errored `LOOM_RUN_STUCK_FAIL_STREAK` times in a row), `turn_ended`, `idle`,
+    # the closed status, or "" while working.
     reason: str = ""
     # Since when the state holds, ISO UTC.
     state_since: str = ""
@@ -629,6 +738,11 @@ class RunGetOutput(BaseModel):
     state: RunStateView | None = None
     # True when the run is the caller's own: its principal is one of the caller's spellings.
     own: bool = False
+    # Each check name the run reported, by name, with its newest result and streak; empty
+    # when the checks cannot be read (`run_get: checks_failed` in `degraded`).
+    checks: list[CheckSummaryView] = Field(default_factory=list)
+    # The run's newest checks, at most 200, newest first.
+    check_runs: list[CheckRowView] = Field(default_factory=list)
 
 
 class RunRelianceInput(BaseModel):

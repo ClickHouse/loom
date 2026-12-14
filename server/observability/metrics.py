@@ -434,8 +434,9 @@ def _init_procedure_instruments(meter: Any) -> None:
 def _init_run_instruments(meter: Any) -> None:
     """The run coordination instruments."""
     global _run_progress_parts
-    # The parts of each run.progress call (its live state), by whether they were applied:
-    # a rising share not applied means clients report on runs that are closed or not theirs.
+    # The parts of each run.progress call (its live state, its checks), by whether they were
+    # applied: a rising share not applied means clients report on runs that are closed or
+    # not theirs, or past a run's limit of checks.
     _run_progress_parts = meter.create_counter(
         name="loom.run.progress.parts",
         description="Parts of run.progress calls, by part and whether they were applied",
@@ -1323,7 +1324,7 @@ def record_procedure_run(*, ok: bool) -> None:
 
 @public_only
 def record_run_progress(*, part: str, accepted: bool) -> None:
-    """Count one part of a run.progress call (`state`) by whether it was applied."""
+    """Count one part of a run.progress call (`state`, `check`) by whether it was applied."""
     if _run_progress_parts is None:
         return
     try:
