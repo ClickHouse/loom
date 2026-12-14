@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks`:
+stewardship | tasks | git-hook | runs | guardrails`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -66,6 +66,14 @@ SDK_COMMANDS = {
     "read (`loom stewardship --help`).",
     "tasks": "List the tasks of an inbox or the ones you posted, read one with a weekly "
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
+    "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
+    "say whether it is installed (`loom git-hook --help`).",
+    "runs": "List a namespace's runs, read one with what it was served, grade a closed run "
+    "and retract a run's memory credit (`loom runs --help`; `loom history run` prints the "
+    "text a run was served).",
+    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
+    "list, add, remove and sweep the patterns a namespace never saves "
+    "(`loom guardrails --help`).",
 }
 
 

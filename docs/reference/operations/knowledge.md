@@ -33,6 +33,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -75,6 +76,7 @@ Batched ingestion: many documents in one CH round-trip.
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
+| `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -451,6 +453,7 @@ Fetch a single document by source_uri.
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1, at most 2,000), split at each line feed, with the text's `line_count`. |
+| `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -476,6 +479,7 @@ Fetch a single document by source_uri.
 | `text_owner` | `TextOwner \| None` | Where the document's text is changed. |
 | `write_note` | `str \| None` | One line on how to change this document: the revision to send as expected_revision, or where its text is owned. |
 | `stale_sections` | `list[MarkOut] \| None` | Every open mark of the document, the document level first, then by section order: empty when it has none, null when its marks could not be read (`degraded` names `marks_unread`). |
+| `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -484,6 +488,9 @@ Fetch a single document by source_uri.
 | `superseded_at` | `datetime \| None` | With `known_as_of` or `revision`: when the answered ingestion was retired; null while it is live. |
 | `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |
 | `history_coverage` | `Coverage \| None` | With `known_as_of` or `revision`: what the answer covers and what it may leave out. |
+| `hidden_omitted` | `int` | Hidden text Hidden passages left out of `content` (or of `passages`); a whole-text write built on this read drops them. |
+| `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
+| `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 
 ## `knowledge.grep`
 
@@ -502,7 +509,8 @@ Every line of the namespace's documents that matches a pattern, in path and line
 | `ignore_case` | `bool` | `False` | Match regardless of case, as RE2's (?i) folds it; default false. |
 | `context` | `int` | `0` | Lines to return before and after each matching line, 0 to 3; default 0. |
 | `limit` | `int` | `100` | At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues. |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix and namespaces. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix, namespaces and include_hidden. |
+| `include_hidden` | `bool` | `False` | Hidden text Also grep the passages the original file hid; each line in one says why in `hidden`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -697,6 +705,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `source_uri` | `str` | required | The document to outline. |
 | `section_path` | `list[str]` | *(computed)* | Heading breadcrumb of the section to return as `section_content`; empty returns the outline only. |
 | `include_children` | `bool` | `True` | When True, `section_content` also includes the section's subsections. |
+| `include_hidden` | `bool` | `False` | Hidden text Also outline and return the chunks whose text the original hid, each led by its label in `section_content`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -715,6 +724,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `repositories` | `list[str]` | The names of the scope's repositories the caller reads. |
 | `anchors_current` | `bool` | True when the anchors were recorded from the document's current text; False while its parse is behind, or for a document read from a source. |
 | `automatic` | `AutomaticOut \| None` | Whether the names the document writes as code become anchors and what turned them off, for a caller who reads every repository of its scope; None otherwise. |
+| `hidden_omitted` | `int` | Hidden text Chunks whose text the original hid, left out of the outline and `section_content`. |
 
 ## `knowledge.query`
 
@@ -1092,6 +1102,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
+| `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2054,6 +2065,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
+| `include_hidden` | `bool` | `False` | Hidden text Also read the chunks whose text the original hid, each led by its label. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2071,6 +2083,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `clarification` | `str` | ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification: the dataset to approve (knowledge.dataset_approve); empty otherwise. |
 | `calculations` | `list[SynthesizeCalculation]` | The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`. |
 | `model` | `str` | LLM that wrote the notes and the answer; empty when it abstained before any call. |
+| `hidden_omitted` | `int` | Hidden text Chunks of the named documents whose text the original hid, not read. |
 
 ## `knowledge.update_metadata`
 
@@ -2136,6 +2149,7 @@ Same fields as knowledge.add.
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

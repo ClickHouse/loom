@@ -142,13 +142,16 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
+server/knowledge/app/document_effects.py::_mark_dependants::1                          write  # other pages' source marks after a stored write: the write stands and the links leg marks them
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
+server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
+server/knowledge/app/link_pass.py::verify_links::1                                     logged_only_nonanswer  # the anchor worker's links leg: the failure is recorded in the pass and the leg resumes from its cursor
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
 server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers

@@ -22,7 +22,7 @@ import {
   envNumber,
   envSwitch,
   planeEnabled,
-  postFireAndForget,
+  postBounded,
   readStdinJson,
   redactHead,
   resolveScope,
@@ -33,9 +33,17 @@ import {
   toolImageTurn,
   truncate,
 } from "../lib/loom-client.mjs";
-import { dispatchFlush } from "../lib/flush-job.mjs";
+import { appendInOrder, dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";
-import { isSwitchRow, keptTurns, noteLineSpans, offView, personRow } from "../lib/session-switches.mjs";
+import {
+  isSwitchRow,
+  keptTurns,
+  noteLineSpans,
+  offView,
+  parseSwitch,
+  personRow,
+  promptText,
+} from "../lib/session-switches.mjs";
 import { readCursor, writeCursor } from "../lib/tmp-state.mjs";
 import { fileSize, readLinesFrom } from "../lib/transcript.mjs";
 import { appendTurn, journalCursorPath, readJournal, readJournalCursor, rowsSince } from "../lib/turn-journal.mjs";
@@ -72,6 +80,11 @@ function turnFrom(obj) {
       const image = toolImageTurn(msg.content);
       return image && { ...image, ...at };
     }
+    // A switch row keeps its text blocks without the client blocks that open
+    // them (`promptText`), as `keptObjs` reads it: the text after the switch
+    // stays as typed, so it matches the key the prompt hook stored.
+    const typed = promptText(msg.content);
+    if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
     const content = contentText(msg.content).trim();
     // Skip empties and system-injected/meta turns (<command…>, <system…>).
     if (!content || content.startsWith("<")) return null;
@@ -103,9 +116,11 @@ function switchEcho(obj) {
 }
 
 /** Hand appends to the DETACHED flusher (see the transcript path below for
- *  why): it outlives this hook, awaits every write, and advances the cursor
- *  only when all land. Falls back to inline fire-and-forget without
- *  advancing the cursor, so the next Stop retries. */
+ *  why): it outlives this hook, sends the turns one at a time in transcript
+ *  order, and advances the cursor only when all land. Falls back to sending
+ *  them from this process, in the same order, without advancing the cursor:
+ *  only what fits in this hook's exit grace is sent, and the next Stop
+ *  re-sends the rest from the same cursor. */
 function dispatch(appends, cursorFile, advanceTo) {
   // The owner switched recording off for this namespace (the
   // server said so on a recent append): nothing would be kept, so send
@@ -117,7 +132,7 @@ function dispatch(appends, cursorFile, advanceTo) {
     return;
   }
   if (!dispatchFlush({ appends, cursorPath: cursorFile, advanceTo })) {
-    for (const a of appends) postFireAndForget("conversation.append", a);
+    void appendInOrder(appends, postBounded);
   }
 }
 

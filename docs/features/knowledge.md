@@ -2942,6 +2942,49 @@ opts out), and routes a summary-shaped question to `knowledge.synthesize` when t
 knowledge search concentrates on a few documents. See
 [search and ask](./memory/search-and-ask.md).
 
+### Hidden text
+
+A file can hold text its reader never sees: a Word run set hidden, white text on a white
+page, an HTML element styled `display:none`, invisible PDF text. An extractor that
+declares `hidden_text` (the reference extractor does) checks every DOCX, HTML and PDF
+file it extracts and marks such passages by their formatting alone; nothing reads what
+they say. Agents never read a marked passage:
+
+- `knowledge.search`, `loom_search` and the context pack leave its chunks out.
+- `knowledge.get` serves the text without it, as if the paragraphs around it were
+  written next to each other, and says so: `hidden_omitted` counts the passages left out
+  and `hidden_note` is the sentence to show. A whole-text write built on that read
+  removes them. `lines` and `knowledge.grep` number the lines of that text.
+- `knowledge.outline` and `knowledge.synthesize` leave its chunks out and count them in
+  `hidden_omitted`; a quote check compares against the text without it, and a list
+  preview stops before it.
+- `GET /v1/knowledge.download` serves anyone but a person the text without it
+  (`X-Loom-Hidden-Omitted: <n>`) and refuses them the original file of a document that
+  holds hidden text; a hidden slide or sheet refuses no original.
+- The coding plugins' file hook (`memory.for_file`) prints a covering section's text
+  without it.
+
+A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
+passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`
+prints `[hidden in the original: hidden slide]` under the hit).
+
+A person can read the hidden passages with `include_hidden: true` on `knowledge.get`,
+`knowledge.outline`, `knowledge.search`, `knowledge.synthesize` and `knowledge.grep`
+(`loom docs cat --include-hidden`, `loom docs grep --include-hidden`; in the Python SDK,
+`include_hidden=True` on `get`, `grep` and `search`). `knowledge.get` then lists each one
+in `hidden_passages` with its reason, its label, where it sits in the original (`place`)
+and its offsets in `content`; a search hit, a grep line and each of the `passages` a
+`knowledge.get` at a past time or revision answers say why in `hidden`, and an outline
+leads each hidden chunk's text in `section_content` with its label. Only a person's
+token over HTTP gets them: an agent's token, and any call over MCP, is refused with 403
+`include_hidden_person_only`, since there the text reaches a model. Text a file hides
+in a way the extractor cannot judge
+(a colour over an image, a style it does not follow) is served as written, and a
+document extracted by a service without the capability is not checked:
+[`/v1/health`](../operations/monitoring.md) warns about such a route. How the passages
+are carried and served is in
+[living documents](../architecture/living-documents.md#hidden-text).
+
 ## Browsing documents like files
 
 Addresses read as paths: `knowledge.list` with `delimiter` lists one folder of a
@@ -3770,6 +3813,7 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 | ----------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.                         |
 | Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`             | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)). |
+| Record the documents a page was built from                  | `knowledge.upsert` with `derived_from`                  | The page is marked when one of them changes or is deleted ([built from](./living-documents.md#built-from)).               |
 | Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                     |
 | Change the title, tags or blurb                             | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                     |
 | Rename a document                                           | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                                          |

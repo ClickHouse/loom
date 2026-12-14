@@ -1384,6 +1384,98 @@ show one notice, "No run with this id in this namespace.", and neither prints th
 address carried. A namespace the reader holds no role on opens the page that says so, as
 for [every address](dashboard.md#a-pages-address-and-its-namespace).
 
+## The Loom-Run trailer
+
+A commit can name the run that made it in a `Loom-Run:` trailer. The trailer is opt-in,
+per repository unless repositories share a hooks directory (below): `loom git-hook
+install` adds a marked block to the repository's `prepare-commit-msg` hook, and the block
+writes `Loom-Run: <run id>` into a commit message while the shell that runs `git commit`
+holds the run's id in `LOOM_RUN_ID`. A script that starts an agent exports the id
+`run.begin` answered. The command needs no server and no sign-in. With only the Python
+SDK installed, run it as `python -m loom git-hook install`.
+
+```bash
+loom git-hook install          # the checkout in the current directory; --path DIR for another
+export LOOM_RUN_ID=triage-1234
+git commit -m "Retry the export on a timeout"
+git log -1 --format=%B         # ends with: Loom-Run: triage-1234
+loom git-hook status           # whether the block is installed and LOOM_RUN_ID is set
+loom git-hook uninstall
+```
+
+- The run id is the only thing the block writes to git. A value longer than 128
+  characters, or holding a character other than a letter, a digit or `.`, `_`, `:`, `-`,
+  adds nothing, so a value cannot add a second trailer.
+- A message given with `-m` or `-F`, reused with `-c`, `-C` or `--amend`, or written by a
+  cherry-pick or a revert gets the trailer, including a cherry-pick or revert that
+  stopped on a conflict or ran with `-n` and is committed afterwards. So does the message
+  of a `git commit -m` that ends a merge or a squash. A message git prepares for a merge
+  or a squash gets none, and neither does a message written in the editor.
+- Of these, one that git opens in an editor gets none: a person who clears the text above
+  a trailer to abort the commit would commit the trailer alone, since git's test for an
+  empty message skips only `Signed-off-by:` lines. So `-e`, `-c`, `--amend` without
+  `--no-edit`, and a stopped cherry-pick or revert finished in the editor add none. The
+  exception is `GIT_EDITOR=true`, which a coding agent's shell may set so that git never
+  waits on an editor: it saves the message as git wrote it, so those messages get the
+  trailer. The block reads only `GIT_EDITOR`, which git sets to `:` for the hook when no
+  editor opens, so a `true` named by `core.editor`, `VISUAL` or `EDITOR` counts as a
+  person's editor.
+- A message with no text gets none, so git still aborts a commit whose message is empty:
+  `-m ""`, an empty `-F` file or an editor left empty. A `Signed-off-by:` line that `-s`
+  adds is not text, as git counts it, so `git commit -s -m ""` still aborts. When no
+  editor opens, git keeps lines that start with `#`, so they count as text:
+  `-m "#123 Fix the login"` gets the trailer. With `GIT_EDITOR=true`, git drops those
+  lines and the diff that `-v` writes below its cut line, so neither counts. A hook
+  cannot see `--cleanup`: with `--cleanup=strip` or `commit.cleanup=strip` and no editor,
+  a message of only `#` lines commits holding only the trailer. The block takes
+  `GIT_EDITOR=:` to mean that no editor opens: with `GIT_EDITOR=:` exported in the shell,
+  `-e` on a message of only `#` lines also commits holding only the trailer.
+- A commit made while a rebase is in progress gets none, including one made at a stop of
+  `git rebase -i`. A rebase replays commits that a person or another run may have made,
+  so it leaves each one's trailer, or the lack of one, as it was.
+- A message that already has a `Loom-Run:` trailer is kept as it is, so an amended or
+  rebased commit keeps the run that made it. Other trailers, such as `Co-Authored-By:`,
+  stay in place, and the new trailer goes after them whatever the `trailer.*` git
+  settings say.
+- The block never fails a commit. It needs git 2.20 or later; an older git commits
+  without the trailer.
+- The block goes into the hook git runs: the one in the directory `core.hooksPath` names
+  when it is set, else in the repository's hooks directory, which its linked worktrees
+  share. It goes right after the hook's first line, so a hook that ends in `exec` still
+  runs it. A hook that is not a shell script, or is a symbolic link, is left as it is,
+  and the command says what to change by hand. With `core.hooksPath` set, `install` warns
+  that a tool that manages that directory may overwrite the block.
+- When the hook is a file a commit can carry, one the repository tracks (such as a hook
+  in a committed `.githooks/` directory) or one in its work tree that git does not
+  ignore, `install` says that committing it adds the block for everyone who uses that
+  directory.
+- An absolute `core.hooksPath` set in the global or system git config names a directory
+  that every repository without its own setting runs hooks from. Installing there adds
+  the trailer in all of those repositories, not only the one named, and `install` says
+  so. A relative value names a directory in each repository's work tree, so only the
+  repository named runs the block. One set by `git -c` or a `GIT_CONFIG_*` variable
+  applies wherever that variable is set, over a repository's own setting, and nowhere
+  else: only a commit made with it runs the block, in any repository when the value is
+  an absolute path, and `install` and `uninstall` say so. A git older than 2.26 cannot
+  say where the setting comes from, so `install` and `uninstall` say what holds when an
+  absolute value comes from outside.
+- A `core.hooksPath` in a repository's own config can also name a directory outside the
+  repository, such as `~/.githooks` set by a setup script. Every repository set to that
+  directory runs the block, and `install` says so.
+- Without `core.hooksPath`, a repository's `.git/hooks` can be a symbolic link to a
+  directory outside the repository that other repositories link to as well. Every
+  repository linked there runs the block, and `install` says so.
+- A directory git cannot use, such as one in no repository, one that does not exist or a
+  repository git does not trust, is refused with exit 1 and git's own message.
+- git skips a hook that is not executable. `install` keeps the mode of a hook it adds the
+  block to, and `install` and `status` say when git skips the hook.
+- `loom git-hook uninstall` removes only the block, and deletes a hook left with nothing
+  else. In a hooks directory other repositories use, it says that they no longer add the
+  trailer either.
+
+The server links no commit to a run by its trailer: a reader of the history opens the run it
+names with `run.get` or [a link to a run](#a-link-to-a-run).
+
 ## Operations
 
 | Operation                                                              | Role   | Does                                                                                                                                                                                                                                                                                                                                                                                                   |

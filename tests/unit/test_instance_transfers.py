@@ -1306,7 +1306,7 @@ async def test_a_run_keeps_its_lease_through_a_step_longer_than_half_of_it(
     renewals: list[float] = []
 
     class _Lease(leases.Lease):
-        async def _keeper_renew(self) -> bool:
+        async def _try_renew(self) -> bool:
             renewals.append(time.monotonic())
             return True
 

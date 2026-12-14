@@ -233,8 +233,9 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
             Bundle.open(out)
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
-        ({"version": 2}, "^the bundle is version 2; this build reads 1$"),
-        ({"version": 2, "source": None}, "^the bundle is version 2;"),
+        # an older build's bundle, which carries no identity decisions
+        ({"version": 1}, "^the bundle is version 1; this build reads 2$"),
+        ({"version": 1, "source": None}, "^the bundle is version 1;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
         (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
@@ -1162,7 +1163,8 @@ def test_names_and_flags_the_map_refuses() -> None:
 async def test_a_resumed_run_leaves_a_guide_the_target_holds() -> None:
     """A guide's highest revision is the guide: where the namespace holds any revision,
     say one its owner saved after an earlier run wrote the row, the run writes none, so
-    that one stays current. Per-type settings and policies skip only the keys it holds."""
+    that one stays current. Per-type settings, policies and identity decisions skip only
+    the keys it holds; a decision's principals land mapped and case-folded."""
     from types import SimpleNamespace
 
     from server.cli import instance_import as imp
@@ -1181,17 +1183,31 @@ async def test_a_resumed_run_leaves_a_guide_the_target_holds() -> None:
         "namespace_types": [{**src, "memory_type": "fact"}],
         "namespace_policies": [{**src, "policy_id": p, "created_by": ""} for p in ("p1", "p2")],
         "namespace_guides": [{**src, "revision": r, "updated_by": ""} for r in (1, 2, 3)],
+        "entity_decisions": [
+            {**src, "decision_id": "d1", "actor": "human:ana", "revoked_by": "human:gone"},
+            {**src, "decision_id": "d2", "actor": "human:ana", "revoked_by": ""},
+        ],
     }
+    mapped = {"ana": "Ana@Target.test"}  # `gone` maps to no one
     run: Any = SimpleNamespace(
         ch=SimpleNamespace(query_all=query_all, insert=insert),
         bundle=SimpleNamespace(records=lambda t: iter(records[t])),
         types={t: dict.fromkeys(rows[0], "String") for t, rows in records.items()},
-        subject=lambda org, s: s,
+        subject=lambda org, s: mapped.get(s, s if s != "gone" else None),
         count=lambda *_: None,
     )
     d = NsDecision("s", "n", "t", "team", "create")
-    held.update(namespace_types=[], namespace_policies=["p1"], namespace_guides=["1"])
+    held.update(
+        namespace_types=[],
+        namespace_policies=["p1"],
+        namespace_guides=["1"],
+        entity_decisions=["d2"],
+    )
     await imp._carry(run, d)
+    decisions = inserted.pop("entity_decisions")
+    assert [(r["decision_id"], r["actor"], r["revoked_by"]) for r in decisions] == [
+        ("d1", "human:ana@target.test", "")
+    ]
     assert {
         t: [r.get("policy_id", r.get("memory_type")) for r in v] for t, v in inserted.items()
     } == {
@@ -1199,7 +1215,12 @@ async def test_a_resumed_run_leaves_a_guide_the_target_holds() -> None:
         "namespace_policies": ["p2"],
     }
     inserted.clear()
-    held.update(namespace_types=["fact"], namespace_policies=["p1", "p2"], namespace_guides=[])
+    held.update(
+        namespace_types=["fact"],
+        namespace_policies=["p1", "p2"],
+        namespace_guides=[],
+        entity_decisions=["d1", "d2"],
+    )
     await imp._carry(run, d)
     assert {t: [r["revision"] for r in v] for t, v in inserted.items()} == {
         "namespace_guides": [1, 2, 3]
@@ -1752,6 +1773,7 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
             *rows("alice", policy_id="p", created_by="human:al"),
         ],
         "namespace_guides": rows("team", "alice", revision=1, updated_by="human:gus"),
+        "entity_decisions": rows("team", "alice", actor="human:dee", revoked_by="human:rex"),
         "sso_links": rows("team", "alice", email="a@x"),
         "blacklist": rows("team", "alice", pattern="x"),
     }
@@ -1765,7 +1787,8 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
     writers = await exp._identity_sections(
         w, None, ["acme"], {"acme": ["alice", "team"]}, {"acme": ["team"]}
     )
-    assert writers == {("acme", "pat"), ("acme", "gus")}  # of what the bundle carries
+    # of what the bundle carries
+    assert writers == {("acme", "pat"), ("acme", "gus"), ("acme", "dee"), ("acme", "rex")}
     _finish(w, {"source": {"deployment_id": SOURCE}})
     b = Bundle.open(tmp_path / "b")
     got = {t: sorted(r["namespace"] for r in b.records(t)) for t in tables}
@@ -1773,6 +1796,7 @@ async def test_an_account_brought_for_its_row_brings_no_settings(
         "namespace_types": ["team"],
         "namespace_policies": ["team"],
         "namespace_guides": ["team"],
+        "entity_decisions": ["team"],
         "sso_links": ["alice", "team"],
         "blacklist": ["alice", "team"],
     }
@@ -2707,7 +2731,7 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return bool(landed) and uri == "own.md"  # the owners wrote it since; not one asked
 
-    async def upsert(body: Any, *, review_route: str = "") -> None:
+    async def upsert(body: Any, *, review_route: str = "", hidden: Any = None) -> None:
         assert review_route == "instance.import"
         landed.append(body.content)
         if body.source_uri == "runbook.md":
@@ -3747,7 +3771,7 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return False
 
-    async def upsert(body: Any, *, review_route: str = "") -> None:
+    async def upsert(body: Any, *, review_route: str = "", hidden: Any = None) -> None:
         assert review_route == "instance.import"
         if body.source_uri == "policy.md":
             raise ChecksRequiredError(
@@ -3794,7 +3818,7 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return bool(landed)
 
-    async def upsert(body: Any, *, review_route: str = "") -> None:
+    async def upsert(body: Any, *, review_route: str = "", hidden: Any = None) -> None:
         assert review_route == "instance.import"
         if body.content == "notes":
             raise ChecksRequiredError(

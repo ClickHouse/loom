@@ -184,6 +184,8 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
     )
+    # The review brief's reading order: the calls among its touched definitions
+    await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,

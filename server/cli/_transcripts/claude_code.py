@@ -16,6 +16,7 @@ from server.cli._transcripts.model import (
     _read_jsonl_records,
     _strip_injected_tags,
     guarded,
+    switch_text,
     ts_bounds,
 )
 from server.cli.client_state import switch_word
@@ -29,17 +30,15 @@ _CLIENT_TEXT_RE = re.compile(
 )
 
 
-def _client_row_left_out(text: str, switch_text: str) -> bool:
+def _client_row_left_out(text: str, switch: str) -> bool:
     """A row the client wrote (`isMeta`) that the person did not say: one that opens with a
     tag, known or not, or with hook feedback, as the plugin's `transcriptTurns` drops it, or
     with what older builds wrote with no tag (the local-command caveat, and the call and
     result rows of the read of an @-mentioned file, which hold the file's text); or one whose
-    text blocks (`switch_text`) read as a `loom:` switch, which the plugin's `keptObjs`
+    text blocks (`switch`) read as a `loom:` switch, which the plugin's `keptObjs`
     drops and never lets set a switch."""
     return (
-        text.startswith("<")
-        or bool(_CLIENT_TEXT_RE.match(text))
-        or switch_word(switch_text) is not None
+        text.startswith("<") or bool(_CLIENT_TEXT_RE.match(text)) or switch_word(switch) is not None
     )
 
 
@@ -61,13 +60,22 @@ def _block_text(block: Any, *, images: bool = True) -> str:
     return ""
 
 
-def _extract_claude_text(content: Any, *, images: bool = True) -> str:
+def _extract_claude_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        blocks = (_block_text(block, images=images).strip() for block in content)
+        blocks = (_block_text(block).strip() for block in content)
         return "\n".join(text for text in blocks if text)
     return ""
+
+
+def _text_blocks(content: Any) -> list[str]:
+    """A prompt's text blocks, a string prompt as one, without its images."""
+    if isinstance(content, str):
+        return [content]
+    if isinstance(content, list):
+        return [_block_text(block, images=False) for block in content]
+    return []
 
 
 def _tool_image_turn(content: list[Any]) -> str:
@@ -138,13 +146,13 @@ def _turn(rec: dict[str, Any]) -> SessionTurn | None:
     content = msg.get("content")
     # The switch is read from a prompt's text blocks, as the plugin's `keptObjs` reads a
     # row: the line of an image pasted before `loom: off-record` must not hide it.
-    switch_text: str | None = None
+    switch: str | None = None
     if rec_type == "user" and _has_tool_result(content):
         role, text = "tool", _tool_image_turn(content)
     elif rec_type == "user":
         raw = _extract_claude_text(content)
-        switch_text = _strip_injected_tags(_extract_claude_text(content, images=False))
-        if rec.get("isMeta") and _client_row_left_out(raw, switch_text):
+        switch = switch_text(_text_blocks(content))
+        if rec.get("isMeta") and _client_row_left_out(raw, switch):
             return None
         role, text = "user", _strip_injected_tags(raw)
     elif rec_type == "assistant":
@@ -156,7 +164,7 @@ def _turn(rec: dict[str, Any]) -> SessionTurn | None:
     ts = str(rec.get("timestamp") or "").strip()
     uid = rec.get("uuid")
     native = uid.strip() if isinstance(uid, str) else ""
-    return SessionTurn(role, text, ts, native, None if switch_text == text else switch_text)
+    return SessionTurn(role, text, ts, native, None if switch == text else switch)
 
 
 def parse_claude_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | None:

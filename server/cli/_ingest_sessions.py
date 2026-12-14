@@ -1,6 +1,6 @@
 """`loom ingest-transcript` over the sessions on this machine, `--file x.jsonl`, and
 `--undo`: mode and dry-run resolution, the per-session pipeline, the listing, the import
-with its batch id, and the undo of a batch."""
+with its batch id and the extraction it queues, and the undo of a batch."""
 
 from __future__ import annotations
 
@@ -20,19 +20,30 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
-from typing import Final, TextIO
+from typing import Final, Literal, TextIO
 
-from server.cli._client import NOT_SIGNED_IN, connect, jwt_claims, refused_for_agent
+from server.cli._client import (
+    NOT_SIGNED_IN,
+    agent_mode,
+    connect,
+    jwt_claims,
+    loom_config,
+    refused_for_agent,
+)
+from server.cli._ingest_extract import Window, extracts, window_body, windows
 from server.cli._ingest_http import (
     NamespacePolicy,
     OpReply,
     Readers,
+    capabilities,
     check_op,
+    checked_ops,
     ledger_reader,
     namespace_policy,
     post_op,
     post_turn,
     readers,
+    thread_turns,
 )
 from server.cli._ingest_off_record import (
     LedgerMark,
@@ -70,6 +81,8 @@ from server.cli._transcripts.model import (
     session_sort_key,
     turn_msg_ids,
 )
+from server.cli.native_memory import checkout_remote
+from server.code.domain.index.remote import repo_tag
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -86,6 +99,9 @@ _MAX_UNDO_CALLS: Final = 10_000
 _THREADS_WINDOW_DAYS: Final = 30
 # not a setting: the import throttle: a pause after every 30 posts of a run
 _THROTTLE_EVERY: Final = 30
+# not a setting: a session whose file or last turn changed this recently may still be
+# written by its tool
+STILL_WRITTEN_FOR: Final = timedelta(minutes=5)
 _UNDO_ALONE: Final = (
     "file",
     "project",
@@ -98,13 +114,84 @@ _UNDO_ALONE: Final = (
     "list",
     "title",
     "select",
+    "extract",
 )
 NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
 EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
+_SETTING = "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS"
+
+
+@dataclass(frozen=True)
+class Hold:
+    """Why a run holds back the sessions it would extract: the server cannot store their
+    memories `imported`, and a later run does not extract the turns it finds stored."""
+
+    cause: str  # named on each session held back
+    fix: str  # what makes a rerun extract them
+
+
+# The phrases the hold lines share: the field a server may lack, a replica of an older
+# build, what such a server does with the memories, and the operator's step.
+_NO_FIELD = "does not take source_class on memory.set_from_messages"
+_REPLICA = f"a server replica that {_NO_FIELD}"
+_AS_EXTRACTED = "stored as extracted, not imported"
+_STEP = (
+    f"An operator turns on {_SETTING} once every replica and extraction worker runs a build "
+    "that takes the field."
+)
+# The server refused the declared class: its build takes it, with the setting off.
+OFF: Final = Hold("extraction is off on this server", _STEP)
+# ops.capabilities lists no such field.
+UNSUPPORTED: Final = Hold(
+    f"this server {_NO_FIELD}", f"Their memories would be {_AS_EXTRACTED}. {_STEP}"
+)
+# A replica of an older build took a call and ignored the field.
+IGNORED: Final = Hold(f"{_REPLICA} queued a call", UNSUPPORTED.fix)
+HELD_BACK = "not imported"
+
+
+def mixed_call_line(queue_id: str, session: str, batch: str) -> str:
+    """The line that names a call a replica of an older build queued without the field,
+    whose memories that replica stores `extracted`."""
+    return (
+        f"{_REPLICA} queued extraction call {queue_id} for {session}: its memories are "
+        f"{_AS_EXTRACTED}, with the tag import-batch:{batch}"
+    )
+
+
+def held_line(hold: Hold, held: int) -> str:
+    """The run's closing error once it held back `held` sessions to extract."""
+    return (
+        f"ERROR: {hold.cause}, so {held} session(s) to extract were not imported, or not in "
+        f"full. {hold.fix} Then run it again, or run it now without --extract to import "
+        "their turns only: a later run does not extract the turns it finds stored."
+    )
+
+
+def mixed_line(queue_ids: Sequence[str], batch: str) -> str:
+    """The run's closing error once a replica that ignored the field queued a call."""
+    return (
+        f"ERROR: {_REPLICA} queued extraction call(s) {', '.join(queue_ids)}: their memories "
+        f"are {_AS_EXTRACTED}, with the tag import-batch:{batch}. {_STEP}"
+    )
+
+
+CAPTURED = "already recorded in {namespace} by another agent, such as the coding-agent plugin"
 
 
 def new_batch_id() -> str:
     return "imp_" + secrets.token_hex(8)
+
+
+def queued_line(queued: int, batch: str) -> str:
+    """The extraction calls a run queued, which the server runs whatever ends the run, and
+    the tag their memories carry; "" for none."""
+    if not queued:
+        return ""
+    return (
+        f"queued {queued} extraction call(s): the server extracts memories from them in the "
+        f"background, tagged import-batch:{batch}"
+    )
 
 
 # ---- the status line -------------------------------------------------------------------
@@ -222,6 +309,8 @@ def prepare_args(args: argparse.Namespace) -> int | None:
     run unless --apply. None to go on."""
     file = str(_arg(args, "file") or "")
     zip_file = file.lower().endswith(".zip")
+    if str(_arg(args, "agent") or "").strip() in ("*", "-"):
+        return _usage("--agent names the one agent the import writes as, not '*' or '-'")
     if _arg(args, "undo"):
         if any(_arg(args, n) for n in _UNDO_ALONE) or _arg(args, "retention_days") is not None:
             return _usage("--undo takes only --namespace and --apply")
@@ -233,6 +322,8 @@ def prepare_args(args: argparse.Namespace) -> int | None:
         return _usage("--thread-id names the thread of one --file")
     if file and _arg(args, "retention_days") is not None:
         return _usage("--retention-days applies to session imports, not to --file")
+    if file and _arg(args, "extract"):
+        return _usage("--extract applies to session imports, not to --file")
     export_only = _arg(args, "list") or any(str(_arg(args, n) or "") for n in ("title", "select"))
     dated = any(str(_arg(args, n) or "").strip() for n in ("since", "until"))
     if (export_only and not zip_file) or (dated and file and not zip_file):
@@ -311,6 +402,7 @@ class Tally:
     written: int = 0
     duplicate: int = 0
     deleted: int = 0
+    queued: int = 0  # extraction calls queued
     # Stored turns, new or duplicate, with no search vector because their embed failed.
     # Not counted: a system, tool or high-sensitivity turn, which is never embedded.
     unembedded: int = 0
@@ -341,12 +433,14 @@ def import_turns(
     source: str,
     use_import: bool,
     tally: Tally,
+    start: int = 0,
 ) -> None:
     """Post the turns in order, each carrying the run's batch id, counting into `tally`
     as each answer arrives; stop at the first error, at an ignored `ts`/`source_class`
-    (exit 4) or when recording is off."""
+    (exit 4) or when recording is off. `start` is the first turn's index in its thread's
+    turns, which an error names."""
     meta: dict[str, str] = {"import_batch": target.batch} | ({"source": source} if source else {})
-    for i, t in enumerate(turns):
+    for i, t in enumerate(turns, start):
         body: dict[str, object] = {
             "org": target.org,
             "namespace": target.namespace,
@@ -453,9 +547,11 @@ def recording_off_line(
 
 
 def interrupted(target: ImportTarget, tally: Tally) -> int:
-    """Ctrl-C: the turns written and, once a post was sent, the undo line, since the
-    post in flight may have been stored (exit 130)."""
+    """Ctrl-C: the turns written, the extraction calls queued, and, once a post was
+    sent, the undo line, since the post in flight may have been stored (exit 130)."""
     print(f"interrupted after {tally.written} new turn(s)")
+    if queued := queued_line(tally.queued, target.batch):
+        print(queued)
     if tally.sent:
         print(undo_line(target))
     return 130
@@ -560,10 +656,35 @@ class _Run:
     who: Readers | None = None
     plugin_sessions: int = 0
     checked: int = 0
+    extract: bool = False  # queue memory extraction: on with --extract
+    # Set once the run finds the server cannot store the memories `imported`: from then on
+    # the sessions with a window to extract are held back (`held` counts them), and the
+    # run exits 4.
+    hold: Hold | None = None
+    held: int = 0
+    # The queue ids of the calls a replica that ignored the field queued: their memories
+    # are stored `extracted`, and the run exits 4.
+    ignored: list[str] = field(default_factory=list)
+    scopes: dict[str, list[str]] = field(default_factory=dict)  # project -> its scope tags
+    # The checkout the run started in; None outside one.
+    here: Path | None = None
 
     @property
-    def ledger_on(self) -> bool:
+    def reads_target(self) -> bool:
+        """Whether the target namespace is read (its run ledger, and each session's thread
+        for the turns it holds and who recorded them): with a token and --namespace."""
         return bool(self.target.token and self.target.namespace)
+
+    @property
+    def cutoff(self) -> datetime | None:
+        """The oldest turn time the namespace's conversation retention keeps; None: all."""
+        days = self.policy.retention_days if self.policy else 0
+        return datetime.now(UTC) - timedelta(days=days) if days > 0 else None
+
+    @property
+    def held_back(self) -> str:
+        """Why a session to extract is held back; "" while the run extracts."""
+        return f"{HELD_BACK}: {self.hold.cause}" if self.hold else ""
 
     @cached_property
     def ledgers(self) -> LedgerScope:
@@ -575,8 +696,33 @@ class _Run:
             claims=jwt_claims(self.target.token),
         )
 
+    def scope_tags(self, info: SessionInfo) -> list[str]:
+        """The tags the plugins' default (`tag`) project scope stamps on a capture from
+        the session's folder: `project:<name>`, the name of its checkout (or of the folder
+        outside one), and `repo:<id>` from the checkout's remote as it is now. None for a
+        folder that is gone, and no `repo:` tag without a remote. This shell's
+        LOOM_PROJECT_NAME and LOOM_REPO_REMOTE name the checkout the run started in alone,
+        not a repository nested in it, as the plugin applies them inside the session it
+        runs in."""
+        if info.project not in self.scopes:
+            folder = Path(info.project)
+            tags: list[str] = []
+            if info.project and folder.is_dir():
+                root, here = checkout_root(folder), self.here
+                # A relative folder is no place on this machine, as for `select_sessions`.
+                ours = (
+                    here is not None and folder.is_absolute() and root.resolve() == here.resolve()
+                )
+                env = self.env if ours else {}
+                name = env.get("LOOM_PROJECT_NAME", "").strip() or root.name
+                tags.append(f"project:{name or 'default'}")
+                if repo := repo_tag(checkout_remote(folder, env)):
+                    tags.append(repo)
+            self.scopes[info.project] = tags
+        return self.scopes[info.project]
+
     def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
-        if not self.ledger_on:
+        if not self.reads_target:
             return None
         return ledger_reader(
             self.target.base,
@@ -592,16 +738,28 @@ class _Prepared:
     turns: list[ExportTurn]
     off: int = 0
     skip: str = ""
+    held: bool = False  # skipped as a session to extract the run holds back
+    windows: list[Window] = field(default_factory=list)  # the extraction calls to queue
+
+
+class _ThreadUnread(Exception):
+    """A read of the target's thread failed: the run stops with its exit code."""
+
+    def __init__(self, thread_id: str, r: OpReply) -> None:
+        super().__init__(f"ERROR: could not read thread {thread_id}: {r.error}")
+        self.rc = r.rc
 
 
 def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
-    """One session's turns to send, or why it is skipped whole."""
+    """One session's turns to send, or why it is skipped whole: held back when it has a
+    window to extract and the run holds those back (`run.hold`). A session with none,
+    such as one whose turns the thread holds, imports as it would with the hold off."""
     c = client(info.client)
     view = OffView()
     if c.plugin:
         run.checked += 1
         check = f"checking off-the-record marks: {run.checked}/{run.plugin_sessions} sessions"
-        if run.ledger_on:
+        if run.reads_target:
             run.status.show(check)
         view = off_view(
             info.session_id,
@@ -609,7 +767,7 @@ def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
             tmp=Path(tempfile.gettempdir()),
             ledger=run.ledger_for(info),
         )
-        if run.ledger_on:
+        if run.reads_target:
             run.status.show(check)  # a 429 wait drew its own text
         if view.skip_reason:
             return _Prepared([], skip=view.skip_reason)
@@ -617,7 +775,33 @@ def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
     if reason:
         return _Prepared([], skip=reason)
     turns, off = session_export_turns(info, raw or [], token=run.target.token, view=view)
-    return _Prepared(turns, off)
+    p = _against_thread(run, info, _Prepared(turns, off))
+    if run.held_back and p.windows:
+        return _Prepared([], skip=run.held_back, held=True)
+    return p
+
+
+def _against_thread(run: _Run, info: SessionInfo, p: _Prepared) -> _Prepared:
+    """`p` with its extraction windows over the turns the target's thread does not hold,
+    or skipped whole when another agent, the coding-agent plugin, recorded the session
+    there: every agent's turns of the thread outnumber the import's own. Raises
+    `_ThreadUnread` when a read fails."""
+    extract = run.extract and extracts(info.client)
+    plugin = client(info.client).plugin
+    if not run.reads_target or not (extract or plugin):
+        return replace(p, windows=windows(p.turns, (), run.cutoff) if extract else [])
+    t = run.target
+    where = {"org": t.org, "namespace": t.namespace, "agent": t.agent}
+    own, r = thread_turns(t.base, t.headers, where, info.session_id, ids=extract)
+    if not r.rc and plugin:
+        every, r = thread_turns(
+            t.base, t.headers, {**where, "agent": "*"}, info.session_id, ids=False
+        )
+        if not r.rc and every.count > own.count:
+            return _Prepared([], skip=CAPTURED.format(namespace=t.namespace))
+    if r.rc:
+        raise _ThreadUnread(info.session_id, r)
+    return replace(p, windows=windows(p.turns, own.ids, run.cutoff) if extract else [])
 
 
 def _find(run: _Run, cwd: Path) -> list[SessionInfo] | int:
@@ -652,13 +836,32 @@ def _find(run: _Run, cwd: Path) -> list[SessionInfo] | int:
     return 3
 
 
-def _narrow(run: _Run, sessions: list[SessionInfo]) -> tuple[list[SessionInfo], int] | int:
+def still_written(info: SessionInfo, now: datetime) -> bool:
+    """Whether the session's tool may still be writing it: its last turn, or the last
+    change of its file when the file holds no other session, is within
+    STILL_WRITTEN_FOR. A store of many sessions changes whenever its tool writes any of
+    them, so only the turn counts there. A SQLite file in WAL mode takes its writes in
+    `<file>-wal` first, so that file's change counts too."""
+    changed = [session_sort_key(info)]
+    if not info.shared_store:
+        for path in (info.path, info.path.with_name(info.path.name + "-wal")):
+            try:
+                changed.append(datetime.fromtimestamp(path.stat().st_mtime, UTC))
+            except OSError:
+                pass
+    return max(changed) > now - STILL_WRITTEN_FOR
+
+
+def _narrow(
+    run: _Run, sessions: list[SessionInfo]
+) -> tuple[list[SessionInfo], int, list[SessionInfo]] | int:
     """The sessions within retention (the tighter of the flag and the namespace's),
-    `--since`, `--until` and `--newest`, and how many retention dropped."""
+    `--since` and `--until`, not still being written, and `--newest`; how many retention
+    dropped, and the sessions the dates kept that are left out as still being written."""
     args = run.args
     cli = max(0, int(_arg(args, "retention_days") or 0))  # type: ignore[call-overload]
     ns = run.policy.retention_days if run.policy else 0
-    kept, past = filter_by_retention(sessions, min(cli, ns) if cli and ns else cli or ns)
+    within, past = filter_by_retention(sessions, min(cli, ns) if cli and ns else cli or ns)
     try:
         since_raw = str(_arg(args, "since") or "").strip()
         until_raw = str(_arg(args, "until") or "").strip()
@@ -667,11 +870,27 @@ def _narrow(run: _Run, sessions: list[SessionInfo]) -> tuple[list[SessionInfo], 
     except ValueError as e:
         return _usage(str(e), 4)
     if since is not None:
-        kept = [s for s in kept if session_sort_key(s) >= since]
+        within = [s for s in within if session_sort_key(s) >= since]
     if until is not None:
-        kept = [s for s in kept if (_try_parse_iso_ts(s.first_ts) or session_sort_key(s)) <= until]
+        within = [
+            s for s in within if (_try_parse_iso_ts(s.first_ts) or session_sort_key(s)) <= until
+        ]
+    now = datetime.now(UTC)
+    kept: list[SessionInfo] = []
+    active: list[SessionInfo] = []
+    for s in within:
+        (active if still_written(s, now) else kept).append(s)
     newest = int(_arg(args, "newest") or 0)  # type: ignore[call-overload]
-    return (kept[:newest] if newest > 0 else kept), past
+    return (kept[:newest] if newest > 0 else kept), past, active
+
+
+def _active_line(active: Sequence[SessionInfo]) -> str:
+    named = ", ".join(f"{s.client} {sanitize_display_title(s.session_id)}" for s in active)
+    minutes = int(STILL_WRITTEN_FOR.total_seconds() // 60)
+    return (
+        f"left out {len(active)} session(s) still being written (changed in the last "
+        f"{minutes} minutes): {named}"
+    )
 
 
 def _who(run: _Run) -> str:
@@ -748,22 +967,77 @@ def _old_sessions_hint(sessions: Sequence[SessionInfo]) -> None:
         )
 
 
+def _extraction_line(
+    run: _Run, calls: int, sessions: int, listed: Sequence[SessionInfo], held: int
+) -> str:
+    """What --apply would queue for extraction, which calls the server's model; "" when
+    the run does not extract and no listed session's client could."""
+    if not run.extract:
+        able = [s for s in listed if extracts(s.client)]
+        if not able:
+            return ""
+        clients = ", ".join(sorted({s.client for s in able}))
+        return (
+            "would queue no extraction: --extract has the server extract memories from the "
+            f"{len(able)} {clients} session(s) (memory.set_from_messages, which calls the "
+            "server's model); a later run does not extract the turns this one stores"
+        )
+    if run.hold is not None:
+        return (
+            f"would queue no extraction: {run.hold.cause}, so --apply --extract holds back "
+            f"{held} session(s) to extract; --apply without --extract imports their turns only"
+        )
+    # The setting is read by no call a dry run makes: --apply holds back at its refusal.
+    assumes = f"; the count assumes the server has {_SETTING} on" if calls else ""
+    line = (
+        f"would queue {calls} extraction call(s) for {sessions} session(s) "
+        f"(memory.set_from_messages, which calls the server's model{assumes})"
+    )
+    if turns_only := sorted({s.client for s in listed if not extracts(s.client)}):
+        line += f"; {', '.join(turns_only)} sessions import their turns only"
+    if not run.reads_target:
+        line += "; turns already stored not checked without a token and --namespace"
+    return line
+
+
+def _takes_declared_class(run: _Run, fields: Mapping[str, set[str]]) -> None:
+    """Hold back the sessions to extract when `fields`, the request fields
+    ops.capabilities lists, show the server does not take memory.set_from_messages'
+    `source_class`: it would store their memories `extracted`."""
+    if run.extract and "source_class" not in fields.get("memory.set_from_messages", set()):
+        run.hold = UNSUPPORTED
+
+
 def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
-    """The dry run: each project's sessions with what an import would send."""
-    total_turns = total_off = skipped = 0
+    """The dry run: each project's sessions with what an import would send. With a token
+    and --namespace it reads ops.capabilities, as --apply does, so it names the sessions
+    --apply would hold back on a server without the field."""
+    if run.extract and run.reads_target:
+        fields, r = capabilities(run.target.base, run.target.headers)
+        if not r.rc:
+            _takes_declared_class(run, fields)
+    total_turns = total_off = skipped = held = calls = extracted = 0
     listed: list[SessionInfo] = []
-    for block in summarize(sessions):
-        name = sanitize_display_title(block.project) if block.project else "(project unknown)"
-        run.status.emit(f"{name}  ({len(block.sessions)} sessions)")
-        for info in block.sessions:
-            p = _prepare(run, info)
-            run.status.emit(_session_line(info, p))
-            if p.skip:
-                skipped += 1
-                continue
-            listed.append(info)
-            total_turns += len(p.turns)
-            total_off += p.off
+    try:
+        for block in summarize(sessions):
+            name = sanitize_display_title(block.project) if block.project else "(project unknown)"
+            run.status.emit(f"{name}  ({len(block.sessions)} sessions)")
+            for info in block.sessions:
+                p = _prepare(run, info)
+                run.status.emit(_session_line(info, p))
+                if p.skip:
+                    skipped += 1
+                    held += p.held
+                    continue
+                listed.append(info)
+                total_turns += len(p.turns)
+                total_off += p.off
+                calls += len(p.windows)
+                extracted += bool(p.windows)
+    except _ThreadUnread as e:
+        run.status.clear()
+        print(e, file=sys.stderr)
+        return e.rc
     run.status.clear()
     into = f" into {run.target.namespace}" if run.target.namespace else ""
     unchecked = ""
@@ -775,65 +1049,233 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
         f"would import {len(listed)} session(s) ({total_turns} turns; {total_off} kept off the "
         f"record; {skipped} skipped; {past} past retention){into}{unchecked}"
     )
+    if extraction := _extraction_line(run, calls, extracted, listed, held):
+        print(extraction)
     _old_sessions_hint(listed)
     if not total_turns:
         _nothing_to_apply(run.args)
     return 0
 
 
-def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
-    """The apply: every session in turn, its progress line after it."""
+# How queueing one window's extraction ended: `ignored` is queued by a replica that does
+# not take the declared class, which stores its memories `extracted`.
+_Queued = Literal["queued", "ignored", "refused", "failed"]
+# How one session's import ended: `held` leaves the rest of its turns to a later run.
+_Imported = Literal["imported", "held", "stopped"]
+
+
+def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> _Queued:
+    """Queue one window's extraction, counting a queued call into `tally`: `refused` when
+    the server refuses the declared class (its setting off), `ignored` when the replica
+    that took the call ignored it (named on its line), and `failed`, its exit code in
+    `tally.rc`, on any other failure."""
     t = run.target
-    rc = check_op(t.base, t.headers, "conversation.import", "importing sessions")
+    body = window_body(
+        {"org": t.org, "namespace": t.namespace, "agent": t.agent},
+        session_id=info.session_id,
+        turns=p.turns,
+        window=window,
+        tags=[f"source:{info.client}", *run.scope_tags(info), f"import-batch:{t.batch}"],
+        cutoff=run.cutoff,
+    )
+    r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
+    if r.status == 422 and r.reason == "declared_source_class_off":
+        return "refused"
+    if r.rc:
+        print(f"ERROR: queueing extraction of {info.session_id} failed: {r.error}", file=sys.stderr)
+        tally.rc = r.rc
+        return "failed"
+    # A window of turns removed from the thread (an undo leaves their tombstones) is
+    # answered without a queue id: the server extracts none of them.
+    tally.queued += r.body.get("deferred") is True
+    if "source_class" not in {str(x) for x in r.body.get("ignored_args") or []}:
+        return "queued"
+    # ops.capabilities listed the field, so another replica answered it: this one queued
+    # the call without the field.
+    queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
+    session = sanitize_display_title(info.session_id)
+    print(mixed_call_line(queue_id, session, t.batch))
+    run.ignored.append(queue_id)
+    return "ignored"
+
+
+def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) -> _Imported:
+    """Post the session's turns in order, queueing each window's extraction before its
+    turns: a run that stops between the two leaves the turns unstored, so the rerun
+    queues the window again, and a window whose turns are stored is never queued again.
+    The turns after the last window, which no window extracts, go last. A window the
+    server cannot extract as `imported` sets `run.hold` and leaves the session's later
+    windows unwritten (`held`): a refused one with its own turns, an ignored one, which
+    is queued, after its turns. An ignored last window leaves nothing to hold back; the
+    run still exits 4 for the call it queued (`run.ignored`)."""
+    done = 0
+    for n, window in enumerate(p.windows, 1):
+        queued = _queue(run, info, p, window, tally)
+        if queued == "failed":
+            return "stopped"
+        if queued == "refused":
+            run.hold = OFF
+            return "held"
+        if not _write_turns(run, info, p, tally, done, window.last + 1):
+            return "stopped"
+        done = window.last + 1
+        if queued == "ignored":
+            run.hold = IGNORED
+            if n < len(p.windows):
+                return "held"
+    if not _write_turns(run, info, p, tally, done, len(p.turns)):
+        return "stopped"
+    return "imported"
+
+
+def _write_turns(
+    run: _Run, info: SessionInfo, p: _Prepared, tally: Tally, start: int, end: int
+) -> bool:
+    """Post the session's turns `start` to `end`; whether the run goes on."""
+    import_turns(
+        run.target,
+        thread_id=info.session_id,
+        turns=p.turns[start:end],
+        source=info.client,
+        use_import=True,
+        tally=tally,
+        start=start,
+    )
+    return not (tally.rc or tally.logging_off)
+
+
+def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
+    """One imported session's progress line: what it added to `total` since `before`."""
+    line = f"{head}: {total.written - before.written} new, "
+    line += f"{total.duplicate - before.duplicate} already stored, "
+    line += f"{total.deleted - before.deleted} skipped"
+    line += f", {p.off} kept off the record" if p.off else ""
+    if unembedded := total.unembedded - before.unembedded:
+        line += f", {unembedded} not searchable by meaning (embed failed)"
+    if queued := total.queued - before.queued:
+        line += f", {queued} queued for extraction"
+    return line
+
+
+def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> bool:
+    """Import one session into `total` and print its line; whether it was imported in
+    full. A session to extract that the run holds back, and one whose window the server
+    could not extract as `imported`, count in `run.held`. A run stopping (`total.rc`, or
+    logging off) prints no line."""
+    p = _prepare(run, info)
+    run.status.clear()
+    if p.skip:
+        run.held += p.held
+        print(f"{head}: skipped: {sanitize_display_title(p.skip)}")  # can name the store's path
+        return False
+    before = replace(total)
+    imported = _import_session(run, info, p, total)
+    if imported == "stopped":
+        return False
+    progress = _progress_line(head, p, total, before)
+    if imported == "imported":
+        print(progress)
+        return True
+    run.held += 1
+    wrote = total.written > before.written
+    rest = run.held_back
+    print(f"{progress}; the rest {rest}" if wrote else f"{head}: skipped: {rest}")
+    return False
+
+
+def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
+    """A run stopped before its end: the extraction calls it queued, which the server
+    runs anyway, and the undo line once it wrote a turn; returns `rc`."""
+    if queued := queued_line(total.queued, t.batch):
+        print(queued)
+    if total.written:
+        print(undo_line(t))
+    return rc
+
+
+def _closing(run: _Run) -> int:
+    """The run's exit code once every session was taken: 4, after the line that names
+    the cause, when it held back a session to extract or a replica stored a call's
+    memories `extracted`; else 0."""
+    rc = 0
+    if run.held and run.hold is not None:
+        print(held_line(run.hold, run.held), file=sys.stderr)
+        rc = 4
+    if run.ignored:
+        print(mixed_line(run.ignored, run.target.batch), file=sys.stderr)
+        rc = 4
+    return rc
+
+
+def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
+    """The apply: every session in turn, oldest first by its last turn, its progress line
+    after it. One session's windows are queued in order, their dates (each its last
+    turn's) not decreasing, and the extraction worker takes a namespace's calls in the
+    order queued, sorting each claimed pass by date, so a session's statements are
+    extracted in the order they were said. Across sessions that overlap in time the
+    order is not the order said: a long session is queued after a shorter one that ends
+    first. Once the server cannot store their memories `imported` (it does not take the
+    field, its setting is off, or a replica ignores it), the sessions with a window to
+    extract are held back, the others go on, and the run exits 4 with the line that
+    names the cause and the run without `--extract`."""
+    t = run.target
+    rc, fields = checked_ops(t.base, t.headers, "conversation.import", "importing sessions")
     if rc:
         return rc
+    _takes_declared_class(run, fields)
+    sessions = sorted(sessions, key=session_sort_key)
     print(f"importing {len(sessions)} session(s) into {t.namespace} ({past} past retention)")
     # One tally for the run, so a Ctrl-C mid-session counts what that session stored; a
     # session's line shows what it added.
     total, stored, imported = Tally(), 0, []
     try:
         for i, info in enumerate(sessions, 1):
-            p = _prepare(run, info)
-            run.status.clear()
             head = f"[{i}/{len(sessions)}] {info.client} {sanitize_display_title(info.session_id)}"
-            if p.skip:
-                print(f"{head}: skipped: {sanitize_display_title(p.skip)}")
-                continue
-            before = replace(total)
-            import_turns(
-                t,
-                thread_id=info.session_id,
-                turns=p.turns,
-                source=info.client,
-                use_import=True,
-                tally=total,
-            )
+            before = total.written
+            full = _apply_session(run, head, info, total)
             if total.rc or total.logging_off:
                 if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
-                if total.written:
-                    print(undo_line(t))
-                return total.rc
-            new = total.written - before.written
-            stored += new > 0
-            imported.append(info)
-            line = f"{head}: {new} new, {total.duplicate - before.duplicate} already stored, "
-            line += f"{total.deleted - before.deleted} skipped"
-            line += f", {p.off} kept off the record" if p.off else ""
-            if unembedded := total.unembedded - before.unembedded:
-                line += f", {unembedded} not searchable by meaning (embed failed)"
-            print(line)
+                return _stopped(t, total, total.rc)
+            stored += total.written > before
+            if full:
+                imported.append(info)
+    except _ThreadUnread as e:
+        run.status.clear()
+        print(e, file=sys.stderr)
+        return _stopped(t, total, e.rc)
     except KeyboardInterrupt:
         run.status.clear()
         return interrupted(t, total)
     print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
+    if queued := queued_line(total.queued, t.batch):
+        print(queued)
     if unembedded_note := unembedded_line(total, use_import=True):
         print(unembedded_note)
     if total.written:
         print(undo_line(t))
     _old_sessions_hint(imported)
-    return 0
+    return _closing(run)
+
+
+def plugin_agent_refusal(args: argparse.Namespace, *, home: Path, env: Mapping[str, str]) -> str:
+    """Why `--agent` cannot be the import's agent, "" when it can: it is the agent the
+    coding-agent plugin records a session of a client the run reads as (`LOOM_AGENT`,
+    `agent` in ~/.loom/config.json, else the client id). The import skips a session the
+    plugin recorded by counting the thread's turns under other agents, which would find
+    none, so it would store and extract that session a second time."""
+    agent = str(_arg(args, "agent") or "ingest-cli").strip()
+    config = {} if agent_mode(env) else loom_config(home, env)
+    configured = str(env.get("LOOM_AGENT") or config.get("agent") or "").strip()
+    for c in _strs(args, "client") or list(CLIENT_IDS):
+        if client(c).plugin and agent == (configured or c):
+            return (
+                f"--agent {agent} is the agent the coding-agent plugin records {c} sessions "
+                "as, so the import could not tell the sessions it recorded; choose another, "
+                "such as the default ingest-cli"
+            )
+    return ""
 
 
 def run_sessions(
@@ -841,6 +1283,8 @@ def run_sessions(
 ) -> int:
     """`--discover`, `--project`, `--client` or the current checkout: list what an
     import would send (the default), or import it with `--apply`."""
+    if refused := plugin_agent_refusal(args, home=home, env=env):
+        return _usage(refused)
     token, source = connect(args)
     # An agent gets no token: its dry run checks the local records only, as one without.
     if not args.dry_run and refused_for_agent(source):
@@ -857,7 +1301,9 @@ def run_sessions(
 
     ctx = ScanContext(home, env, platform, [], say=say, show=status.show)
     target = import_target(args, token, new_batch_id())
-    run = _Run(args, home, env, status, ctx, target)
+    run = _Run(args, home, env, status, ctx, target, extract=bool(_arg(args, "extract")))
+    root = checkout_root(cwd)
+    run.here = root if (root / ".git").exists() else None
     try:
         return _run_sessions(run, cwd)
     finally:
@@ -879,10 +1325,12 @@ def _run_sessions(run: _Run, cwd: Path) -> int:
     narrowed = _narrow(run, found)
     if isinstance(narrowed, int):
         return narrowed
-    sessions, past = narrowed
+    sessions, past, active = narrowed
     run.plugin_sessions = sum(1 for s in sessions if client(s.client).plugin)
-    if run.ledger_on and run.plugin_sessions:
+    if run.reads_target and run.plugin_sessions:
         print(_ledger_line(run))
+    if active:
+        print(_active_line(active))
     if run.args.dry_run:
         return _list_sessions(run, sessions, past)
     return _import_sessions(run, sessions, past)

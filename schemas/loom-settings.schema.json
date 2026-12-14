@@ -5380,6 +5380,11 @@
           "type": "integer",
           "description": "Shortest turn, in characters, the coverage sweep reads; shorter \"thanks!\"-sized turns are skipped."
         },
+        "memory_extract_declared_source_class": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`); false refuses it. Turn on once every replica and worker runs a build that takes it."
+        },
         "memory_extract_existing_short_limit": {
           "default": 8,
           "type": "integer",
@@ -5666,7 +5671,7 @@
           "default": 3,
           "minimum": 0,
           "type": "integer",
-          "description": "Places a memory or knowledge search hit moves down within the served results when its linked code (or a knowledge hit's section's described code) changed, was not found again or is gone (0 moves nothing)."
+          "description": "Places a memory or knowledge search hit moves down within the served results when its linked code (or a knowledge hit's section's described code) changed, was not found again or is gone, and a memory hit when a memory it rests on changed after it was written or last confirmed (0 moves nothing)."
         },
         "memory_search_default_mode": {
           "default": "semantic",
@@ -6844,7 +6849,7 @@
           "default": 3000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND)."
+          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin, merge or background writer) also judges and writes again within it while other commits land in its namespaces, then answers 503 ADMISSION_CONTENDED."
         },
         "pg_admission_gap_rows": {
           "default": 200,

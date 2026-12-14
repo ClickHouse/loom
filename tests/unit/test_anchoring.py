@@ -21,8 +21,15 @@ from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.document_rules import NamespaceAnchorRules
-from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning, AutoPolicy
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain.anchor_grammar import (
+    PARSE_VERSION,
+    WARNINGS_MAX,
+    AnchorWarning,
+    AutoPolicy,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -691,10 +698,10 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
 ) -> None:
     """Outside every repository scope, its record says it holds none and its text
     declares none, and neither a write of its text or of its tags alone nor its delete
-    reads its rows or its open marks; once the text declares one, the stored rows are
-    read, since a tombstone may hold the key, and no open mark, which only a record
-    holding anchors can have. A document in a repository scope may hold automatic
-    anchors, so its delete reads both."""
+    reads its rows; once the text declares one, the stored rows are read, since a
+    tombstone may hold the key. A document in a repository scope may hold automatic
+    anchors, so its delete reads them. Each plan reads the open marks once, with the
+    record: a page built from sources holds its source mark without any anchor."""
     reads: list[Sequence[str]] = []
     for_documents = document_anchors.for_documents
 
@@ -717,10 +724,10 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
         ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at, channel="http"
     )
     assert gone.anchors == [] and gone.parse is not None
-    assert reads == [] and mark_reads == []
+    assert reads == [] and mark_reads == [[("docs", "doc://guide.md")]] * 4
     anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", namespace="docs", version=4)
     plan = await _plan(anchored, prior=tagged, at=at)
-    assert len(reads) == 1 and len(plan.anchors) == 1 and mark_reads == []
+    assert len(reads) == 1 and len(plan.anchors) == 1 and len(mark_reads) == 5
     scoped = _doc("# Guide\n\nPlain.\n", source_uri="doc://scoped.md")
     world.store(await _plan(scoped))
     await anchoring.delete_plan(
@@ -732,7 +739,7 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
         at=at,
         channel="http",
     )
-    assert len(reads) == 2 and len(mark_reads) == 1
+    assert len(reads) == 2 and len(mark_reads) == 7
 
 
 async def test_only_a_large_frontmatter_is_read_off_the_event_loop(
@@ -1041,6 +1048,34 @@ async def test_a_marker_added_alone_turns_its_section_off_and_removed_turns_it_o
     assert [r["declared"] for r in _automatic_rows(on)] == ["refund"]
 
 
+async def test_a_marker_in_a_hidden_passage_never_turned_its_section_off(
+    world: _World,
+) -> None:
+    """Fails when the sections a marker turned off at the live record are read from the
+    replaced row's stored text: the parse never read a marker in a passage the original
+    hid, so a write that changes only another section finds nothing again."""
+
+    def written(intro: str, version: int) -> DocumentRow:
+        r = hidden_text.join_parts(
+            [
+                Part("# Guide"),
+                Part(intro),
+                Part("## Pay"),
+                Part("<!-- loom:auto-anchors off -->", "vanish"),
+                Part("Call `refund`."),
+            ]
+        )
+        hidden_json = hidden_text.spans_json(r.spans, checked=True)
+        return _doc(r.content, version=version).model_copy(update={"hidden_json": hidden_json})
+
+    first = written("Intro.", 1)
+    plan = await _plan(first)
+    assert [r["declared"] for r in _automatic_rows(plan)] == ["refund"]
+    world.store(plan)
+    again = await _plan(written("Intro, again.", 2), prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None and not again.read_index
+
+
 async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_its_repository(
     world: _World,
 ) -> None:
@@ -1283,7 +1318,7 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == 2
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:
@@ -1454,6 +1489,83 @@ async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(
         ("m1", "Billing", ["src/billing.py#charge"])
     ]
     assert fixed.outcome.marks_open == []
+
+
+def _source_mark(doc: DocumentRow) -> Mark:
+    """`doc`'s source mark, one open part for the source behind its edge `e1`."""
+    from server.knowledge.domain import marks
+
+    change = marks.PartChange(
+        key="e1",
+        kind="derived_from",
+        channel="",
+        declared="",
+        state="revised",
+        change_kind="",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        revision_used=3,
+        revision_now=4,
+    )
+    mark = marks.raise_parts(
+        None,
+        [change],
+        namespace=doc.namespace,
+        source_uri=doc.source_uri,
+        cause="source",
+        section_key="",
+        section_path=(),
+        section_sha256="",
+        at=T0,
+        mark_id="m-source",
+    )
+    assert mark is not None
+    return mark
+
+
+async def test_a_write_of_a_page_without_anchors_answers_its_open_source_mark(
+    world: _World,
+) -> None:
+    """A page built from sources holds its source mark without any anchor: a write that
+    sends no derived_from (its text, then its tags alone) lists it open and leaves it as
+    it is, which only the links plan changes."""
+    first = _doc("# Guide\n\nPlain.\n", namespace="docs")
+    world.store(await _plan(first))
+    world.marks = [_source_mark(first)]
+    edited = _doc("# Guide\n\nStill plain.\n", namespace="docs", version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert plan.parse is not None and plan.parse["explicit_anchors"] == 0
+    world.store(plan)
+    tagged = edited.model_copy(update={"version": 3, "tags": ["team:billing"]})
+    kept = await _plan(tagged, prior=edited, at=T0 + timedelta(minutes=2))
+    assert kept.parse is None
+    for p in (plan, kept):
+        assert p.marks.transitions == [] and p.outcome.marks_cleared == []
+        assert [(m.mark_id, m.section, m.cause, m.parts) for m in p.outcome.marks_open] == [
+            ("m-source", "", "source", ["e1"])
+        ]
+
+
+async def test_a_delete_closes_the_source_mark_of_a_page_without_anchors(world: _World) -> None:
+    """The delete closes a page's source mark `document_deleted` though its record holds
+    no anchor, so no open mark is left on the deleted page."""
+    page = _doc("# Guide\n\nPlain.\n", namespace="docs")
+    world.store(await _plan(page))
+    world.marks = [_source_mark(page)]
+    gone = await anchoring.delete_plan(
+        ORG, page.namespace, page.source_uri, writer="ada", identity=_ANON, at=T0, channel="http"
+    )
+    assert gone.anchors == [] and gone.parse is not None
+    assert [(m.mark_id, m.cause, m.parts) for m in gone.outcome.marks_cleared] == [
+        ("m-source", "source", ["e1"])
+    ]
+    (t,) = gone.marks.transitions
+    assert t.after.mark_id == "m-source" and not t.after.open
+    assert [(p["key"], p["how"], p["by"]) for p in t.after.parts] == [
+        ("e1", "document_deleted", "ada")
+    ]
 
 
 async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:

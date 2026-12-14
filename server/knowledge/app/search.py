@@ -97,6 +97,9 @@ class HybridSearchQuery:
     # (`search_legs.LegPools.read`). Set in process, by a fused search; no operation
     # carries it.
     rows_after_fusion: bool = False
+    # Also chunks whose text the original hid; a person's read only. Default reads
+    # leave them out in the scope every leg reads (`_common_where`).
+    include_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,8 @@ class ChunkHit:
     # A lexical hit of a fused search whose row is not read: it holds its key and its
     # scores, no text, and an infinite distance unless a tie needed the exact one.
     unread: bool = False
+    # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
+    hidden: str = ""
 
     @property
     def section(self) -> str:
@@ -214,9 +219,10 @@ def fuse_rrf(
     return fused[:top_k]
 
 
-def _structure(chunk_metadata: object) -> dict[str, Any]:
-    """The ChunkHit fields a chunk's metadata records (`read_structure`)."""
-    meta = read_structure(chunk_metadata)
+def _structure(row: dict[str, Any]) -> dict[str, Any]:
+    """The ChunkHit fields of a chunk row beyond its key and provenance: what its
+    metadata records (`read_structure`) and why the original hid its text."""
+    meta = read_structure(row.get("chunk_metadata"))
     return {
         "section_path": meta.section_path,
         "revision": meta.revision,
@@ -224,6 +230,7 @@ def _structure(chunk_metadata: object) -> dict[str, Any]:
         "block_type": meta.block_type,
         "locator": meta.locator,
         "noise": meta.noise,
+        "hidden": str(row.get("hidden_reason") or ""),
     }
 
 
@@ -278,14 +285,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
+            {source_candidates.HIT_FIELDS},
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
         FROM loom.chunks
         WHERE {" AND ".join(where)}
@@ -308,7 +308,7 @@ def vector_hit(row: dict[str, Any], distance: float) -> ChunkHit:
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=distance,
-        **_structure(row.get("chunk_metadata")),
+        **_structure(row),
         score=1.0 - distance,
         ingested_at=row.get("ingested_at"),
         **_provenance(row),
@@ -374,6 +374,9 @@ def _common_where(
         "embedding_dim > 0",
         live,
     ]
+    # Scope, not a filter: a vector index holds no hidden chunk, so it still serves.
+    if not q.include_hidden:
+        where.append("hidden = 0")
     filters, bound = _filters(q)
     return where + filters, params | bound
 
@@ -521,7 +524,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             context=columns[key]["context"],
             tags=list(columns[key]["tags"] or []),
             distance=1.0,
-            **_structure(columns[key].get("chunk_metadata")),
+            **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
             **_provenance(columns[key]),

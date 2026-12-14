@@ -1,21 +1,28 @@
 """`loom docs stale` over a scripted server: the header from the check states as served
 with the local trunk's lead and the refresh hint for writers, the counts by trust class,
-each mark's block, the confirm line that a shell splits back into the words it was
-built from and that confirms its own row from anywhere, who is offered it, the saved
+each mark's block (a page built from other documents included), the confirm line that a
+shell splits back into the words it was built from and that confirms its own row from
+anywhere, who is offered it, the markers a checkout of the repository adds, the saved
 listing, and exit 2 for an unknown repository and for a server that cannot list."""
 
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import stat
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from loom import _checkout
+from loom._checkout import CheckoutCopies, cited_name
+from loom._section_split import body_sha256
 from loom.cli_docs import CLI_TEXT
+from loom.cli_docs_marks import gone_names, section_ordinal
 
 from tests.unit.docs_cli import BASE_URL, ScriptedServer, Wire, checkout, docs, token, wiring
 
@@ -54,6 +61,50 @@ def mark(
         "trust": trust,
         "cannot_check_note": "",
         **more,
+    }
+
+
+def source_mark(
+    *parts: dict[str, Any], trust: str = "possibly_stale", mark_id: str = "s1"
+) -> dict[str, Any]:
+    """A page's built-from mark: document level, no commit, one part per changed source."""
+    return {
+        "mark_id": mark_id,
+        "cause": "source",
+        "section": "",
+        "section_path": [],
+        "state": parts[0]["state"],
+        "change_readable": all(p["source"]["readable"] or p["state"] == "gone" for p in parts),
+        "latest_commit": "",
+        "latest_commit_author": "",
+        "changed_at": "2026-12-01T10:00:00Z",
+        "parts": list(parts),
+        "note": "built from a source that changed: check it before relying on this page",
+        "trust": trust,
+        "cannot_check_note": "",
+    }
+
+
+def source_part(
+    state: str, namespace: str = "", uri: str = "", revision_now: int = 0, *, readable: bool = True
+) -> dict[str, Any]:
+    """An open part naming one source; a source no longer available names none."""
+    shown = readable and state != "gone"
+    source = {
+        "readable": shown,
+        "state": state,
+        "namespace": namespace if shown else "",
+        "source_uri": uri if shown else "",
+        "title": "",
+        "revision": 3 if shown else 0,
+        "revision_now": revision_now if shown else 0,
+    }
+    return {
+        "key": f"e:{uri}",
+        "kind": "derived_from",
+        "state": state,
+        "closed": None,
+        "source": source,
     }
 
 
@@ -155,17 +206,31 @@ def test_each_printed_confirm_line_runs_against_its_row(
 ) -> None:
     """Each line is split by a shell as printed; its words are the argv it was built from,
     and run from a checkout of another repository holding a file at the same path, under
-    a token whose first namespace is not the row's, they confirm the listed row."""
+    a token whose first namespace is not the row's, they confirm the listed row: a code
+    mark with the commit listed, a built-from mark with each source at the revision
+    listed (wherever the source lives, deleted or holding `@`) and its id when a source is
+    no longer available."""
     rows = [
         repo_doc("docs/specs/auth.md", mark("`verifyToken`")),
         doc("guides/set up.md", mark("Paths under $HOME"), namespace="team-b"),
         doc("faq.md", mark('The "fast" path'), mark("Don't retry", mark_id="m2")),
         doc("notes.md", mark(""), mark("--dry-run", mark_id="m3")),
+        doc("pages/revised.md", source_mark(source_part("revised", "team", "kb/refunds.md", 4))),
+        doc("pages/other.md", source_mark(source_part("revised", "support", "kb/ship it.md", 2))),
+        doc("pages/deleted.md", source_mark(source_part("deleted", "team", "kb/old.md", 7))),
+        doc("pages/gone.md", source_mark(source_part("gone"), mark_id="s4")),
+        doc(
+            "pages/mixed.md",
+            source_mark(
+                source_part("revised", "team", "kb/a@b.md", 5), source_part("gone"), mark_id="s5"
+            ),
+        ),
     ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     code, out, _ = docs(capsys, "stale", "--namespace", "team")
     assert code == 0
-    seen = ["--seen", COMMIT[:12], "--note", "<why it still holds>"]
+    note = ["--note", "<why it still holds>"]
+    seen = ["--seen", COMMIT[:12], *note]
     expected = [
         ["docs/specs/auth.md", "--repo", "widgets", "--section", "`verifyToken`", *seen],
         ["knowledge:team-b/guides/set up.md", "--section", "Paths under $HOME", *seen],
@@ -173,6 +238,37 @@ def test_each_printed_confirm_line_runs_against_its_row(
         ["knowledge:team/faq.md", "--section", "Don't retry", *seen],
         ["knowledge:team/notes.md", "--document", *seen],
         ["knowledge:team/notes.md", "--section=--dry-run", *seen],
+        [
+            "knowledge:team/pages/revised.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/refunds.md@4",
+            *note,
+        ],
+        [
+            "knowledge:team/pages/other.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:support/kb/ship it.md@2",
+            *note,
+        ],
+        [
+            "knowledge:team/pages/deleted.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/old.md@7:deleted",
+            *note,
+        ],
+        ["knowledge:team/pages/gone.md", "--document", "--mark", "s4", *note],
+        [
+            "knowledge:team/pages/mixed.md",
+            "--document",
+            "--seen-revision",
+            "knowledge:team/kb/a@b.md@5",
+            "--mark",
+            "s5",
+            *note,
+        ],
     ]
     printed = _act_lines(out)
     assert [_shell_words(ln) for ln in printed] == [
@@ -183,26 +279,43 @@ def test_each_printed_confirm_line_runs_against_its_row(
     checkout(elsewhere, "https://github.com/other/repo.git", {"docs/specs/auth.md": "# Other\n"})
     monkeypatch.chdir(elsewhere)
     monkeypatch.setenv("LOOM_API_KEY", token("scratch"))
+
+    def code(section: str) -> list[dict[str, Any]]:
+        return [{"section": section, "seen_commit": COMMIT[:12]}]
+
+    def source(namespace: str, uri: str, revision: int, deleted: bool = False) -> dict[str, Any]:
+        seen = {"namespace": namespace, "source_uri": uri, "revision": revision}
+        return {"section": "", "seen_source": seen | {"deleted": deleted}}
+
     targets = [
-        ("widgets", "repo-doc:r1:docs/specs/auth.md", "`verifyToken`"),
-        ("team-b", "guides/set up.md", "Paths under $HOME"),
-        ("team", "faq.md", 'The "fast" path'),
-        ("team", "faq.md", "Don't retry"),
-        ("team", "notes.md", ""),
-        ("team", "notes.md", "--dry-run"),
+        ("widgets", "repo-doc:r1:docs/specs/auth.md", code("`verifyToken`")),
+        ("team-b", "guides/set up.md", code("Paths under $HOME")),
+        ("team", "faq.md", code('The "fast" path')),
+        ("team", "faq.md", code("Don't retry")),
+        ("team", "notes.md", code("")),
+        ("team", "notes.md", code("--dry-run")),
+        ("team", "pages/revised.md", [source("team", "kb/refunds.md", 4)]),
+        ("team", "pages/other.md", [source("support", "kb/ship it.md", 2)]),
+        ("team", "pages/deleted.md", [source("team", "kb/old.md", 7, deleted=True)]),
+        ("team", "pages/gone.md", [{"section": "", "mark_id": "s4"}]),
+        (
+            "team",
+            "pages/mixed.md",
+            [source("team", "kb/a@b.md", 5), {"section": "", "mark_id": "s5"}],
+        ),
     ]
-    for words, (namespace, uri, section) in zip(expected, targets, strict=True):
+    for words, (namespace, uri, confirm) in zip(expected, targets, strict=True):
         server = wired(
             ScriptedServer(
                 code_repos=[{"repos": [trunk_row()]}],
                 knowledge_get=[{"found": True, "revision": 4, "text_owner": {"kind": "loom"}}],
-                knowledge_update_metadata=[_cleared(section)],
+                knowledge_update_metadata=[_cleared(confirm[0]["section"])],
             )
         )
         assert docs(capsys, "confirm", *words)[0] == 0, words
         (body,) = server.sent("knowledge.update_metadata")
         assert (body["namespace"], body["source_uri"]) == (namespace, uri)
-        assert body["confirm"] == [{"section": section, "seen_commit": COMMIT[:12]}]
+        assert body["confirm"] == confirm
         assert body["expected_revision"] == 4
 
 
@@ -351,6 +464,27 @@ def test_a_possibly_stale_row_is_never_labelled(
     )
 
 
+def test_source_rows_render(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    """A built-from mark is the page's document level, labelled when its sources are back
+    to the revisions it was built from, with no author; a reader who cannot read one of
+    its sources is told who can check it in place of a confirm line."""
+    back = source_mark(source_part("returned", "team", "kb/a.md", 3), trust="back")
+    unread = source_mark(source_part("revised", readable=False), mark_id="s2")
+    unread["cannot_check_note"] = "Only someone who can read that source can check this"
+    wired(ScriptedServer(knowledge_list=[page(doc("faq.md", back), doc("hub.md", unread))]))
+    out = docs(capsys, "stale", "--namespace", "team")[1].splitlines()
+    assert out == [
+        "1 possibly stale sections · 1 back to anchored text",
+        "1. [faq.md] (whole document) [source back to the revision it was built from]",
+        "   built from a source that changed: check it before relying on this page",
+        "   loom docs confirm knowledge:team/faq.md --document --seen-revision "
+        f"knowledge:team/kb/a.md@3 --note {NOTE}",
+        "2. [hub.md] (whole document)",
+        "   built from a source that changed: check it before relying on this page",
+        "   Only someone who can read that source can check this",
+    ]
+
+
 def test_default_repo_is_the_checkouts_origin(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -402,27 +536,38 @@ def test_server_refusal_exits_2(wired: Wire, capsys: pytest.CaptureFixture[str])
 
 def test_by_commit_groups(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
     other = "b" * 40
+    built = source_mark(source_part("revised", "team", "kb/a.md", 4))
     rows = [
         doc("a.md", mark("A"), mark("B", commit=other, author="lee", mark_id="m2")),
+        doc("faq.md", built),
         doc("b.md", mark("C", mark_id="m3")),
     ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     out = docs(capsys, "stale", "--namespace", "team", "--by-commit")[1].splitlines()
     heads = [ln for ln in out if not ln.startswith(" ")]
     assert heads == [
-        "3 possibly stale sections",
+        "4 possibly stale sections",
         "a1b2c3d4e5f6 (dana): 2 sections",
         "1. [a.md] A",
         "2. [b.md] C",
         "bbbbbbbbbbbb (lee): 1 sections",
         "3. [a.md] B",
+        "built from: 1 documents",
+        "4. [faq.md] (whole document)",
     ]
 
 
 def test_listing_saved_for_row(
     wired: Wire, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    rows = [doc("a.md", mark("A")), repo_doc("docs/b.md", mark("B", mark_id="m2"))]
+    built = source_mark(
+        source_part("deleted", "kb", "old.md", 7), source_part("gone"), trust="possibly_stale"
+    )
+    rows = [
+        doc("a.md", mark("A")),
+        repo_doc("docs/b.md", mark("B", mark_id="m2")),
+        doc("faq.md", built),
+    ]
     wired(ScriptedServer(knowledge_list=[page(*rows)]))
     assert docs(capsys, "stale", "--namespace", "team")[0] == 0
     saved = tmp_path / "docs-stale.json"
@@ -440,6 +585,8 @@ def test_listing_saved_for_row(
             "trust": "possibly_stale",
             "mark_id": "m1",
             "seen_commit": COMMIT,
+            "seen_sources": [],
+            "unavailable": False,
             "changed_at": "2026-12-01T10:00:00Z",
         },
         {
@@ -452,6 +599,24 @@ def test_listing_saved_for_row(
             "trust": "possibly_stale",
             "mark_id": "m2",
             "seen_commit": COMMIT,
+            "seen_sources": [],
+            "unavailable": False,
+            "changed_at": "2026-12-01T10:00:00Z",
+        },
+        {
+            "n": 3,
+            "namespace": "team",
+            "source_uri": "faq.md",
+            "location": "[faq.md] (whole document)",
+            "section": "",
+            "cause": "source",
+            "trust": "possibly_stale",
+            "mark_id": "s1",
+            "seen_commit": "",
+            "seen_sources": [
+                {"namespace": "kb", "source_uri": "old.md", "revision": 7, "deleted": True}
+            ],
+            "unavailable": True,
             "changed_at": "2026-12-01T10:00:00Z",
         },
     ]
@@ -553,3 +718,184 @@ def test_json_prints_the_rows_and_check_states(
     code, out, _ = docs(capsys, "stale", "--namespace", "team", "--json")
     assert (code, json.loads(out)) == (0, {"rows": rows, "checked": [check()], "mine_note": ""})
     assert server.sent("namespace.list_mine") == []
+
+
+SPEC = "docs/specs/auth.md"
+GONE = {"key": "k", "kind": "symbol", "channel": "inline", "declared": "#validateToken"}
+REWORDED = "Call `validateToken` first; it rejects expired tokens."
+SECTION = ["Auth", "Token validation"]
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    argv = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+    return subprocess.run(
+        argv, cwd=cwd, env=env, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _spec(body: str) -> str:
+    return f"# Auth\n\nHow tokens work.\n\n## Token validation\n\n{body}\n\n## Refresh\n\nRotate.\n"
+
+
+def _marked_repository(root: Path) -> tuple[str, str]:
+    """A repository whose trunk wrote SPEC naming validateToken, reworded the section
+    (REWORDED, trunk's text since) and then renamed the function in the commit that marked
+    it; (the first commit, the marking commit)."""
+    root.mkdir(parents=True)
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "remote", "add", "origin", "git@github.com:acme/widgets.git")
+    (root / "docs" / "specs").mkdir(parents=True)
+    (root / SPEC).write_text(_spec("Call `validateToken` first."))
+    (root / "auth.ts").write_text("export function validateToken() {}\n")
+    _git(root, "add", ".")
+    _git(root, "commit", "-q", "-m", "spec")
+    first = _git(root, "rev-parse", "HEAD")
+    (root / SPEC).write_text(_spec(REWORDED))
+    _git(root, "commit", "-q", "-am", "reword")
+    (root / "auth.ts").write_text("export function verifyToken() {}\n")
+    _git(root, "commit", "-q", "-am", "rename")
+    return first, _git(root, "rev-parse", "HEAD")
+
+
+def _worktree(root: Path, name: str, at: str, body: str = "") -> Path:
+    tree = root.parent / name
+    _git(root, "worktree", "add", "-q", "-b", name, str(tree), at)
+    if body:
+        (tree / SPEC).write_text(_spec(body))
+        _git(tree, "commit", "-q", "-am", name)
+    return tree
+
+
+def test_checkout_markers_say_fixed_or_predates(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A copy equal to trunk's text gets no marker; a branch that changed the section and
+    dropped the gone name is fixed in the checkout and gets no confirm line; one branched
+    before the marking commit predates it; one that still names the gone name gets
+    neither marker."""
+    first, marking = _marked_repository(tmp_path / "trunk")
+    trunk_sha = body_sha256(f"\n{REWORDED}\n\n")
+    the_mark = mark(commit=marking, section_path=SECTION, section_sha256=trunk_sha,
+                    parts=[{**GONE, "state": "missing", "closed": None}])  # fmt: skip
+
+    def stale_in(tree: Path, *rows: dict[str, Any]) -> list[str]:
+        monkeypatch.chdir(tree)
+        wired(
+            ScriptedServer(
+                code_repos=[{"repos": [trunk_row()]}],
+                knowledge_list=[page(*rows, checked=[check()])],
+            )
+        )
+        code, out, err = docs(capsys, "stale")
+        assert (code, err) == (0, "")
+        return out.splitlines()[2:]
+
+    block = [
+        "1. docs/specs/auth.md › Token validation",
+        "   validate() changed in a1b2c3d4e5f6; fix the file and commit",
+        "   by dana",
+    ]
+    confirm = (
+        "   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' "
+        f"--seen {marking[:12]} --note {NOTE}"
+    )
+    # Trunk's own checkout, at the marking commit: the section is as trunk has it.
+    current = _worktree(tmp_path / "trunk", "current", marking)
+    signature = mark(commit=marking, section_path=SECTION, section_sha256=trunk_sha)
+    assert stale_in(current, repo_doc(SPEC, signature)) == [*block, confirm]
+    assert stale_in(current, repo_doc(SPEC, the_mark)) == [*block, confirm]
+    fixed = _worktree(tmp_path / "trunk", "fixed", marking, "Call `verifyToken` first.")
+    assert stale_in(fixed, repo_doc(SPEC, the_mark)) == [
+        *block,
+        "   fixed in your checkout",
+        "   clears when your change reaches trunk; don't confirm",
+    ]
+    older = _worktree(tmp_path / "trunk", "older", first)
+    assert stale_in(older, repo_doc(SPEC, the_mark)) == [
+        *block,
+        f"   your checkout predates {marking[:12]}",
+        confirm,
+    ]
+    still = _worktree(tmp_path / "trunk", "still", marking, "Call `validateToken`, now verified.")
+    assert stale_in(still, repo_doc(SPEC, the_mark)) == [*block, confirm]
+    # A mark served without trunk's hash cannot rule equality out: no marker.
+    unhashed = {**the_mark, "section_sha256": ""}
+    assert stale_in(fixed, repo_doc(SPEC, unhashed)) == [*block, confirm]
+    # A document of another repository is not a file of this checkout.
+    other = {
+        **repo_doc(SPEC, the_mark),
+        "text_owner": {**repo_doc(SPEC)["text_owner"], "repo": "r2"},
+    }
+    assert stale_in(fixed, other) == [*block, confirm]
+
+
+def test_a_copy_git_says_nothing_of_or_a_file_not_read_gets_no_marker(tmp_path: Path) -> None:
+    """A marking commit the checkout does not know, with no origin/HEAD to read a merge
+    base from, leaves the copy only different; a file the checkout does not hold compares
+    nothing."""
+    _marked_repository(tmp_path / "trunk")
+    copies = CheckoutCopies(str(tmp_path / "trunk"))
+    unknown = "0" * 40
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "commit": unknown, "gone_names": []}
+    assert copies.verdict(SPEC, SECTION, 1, **kw) == "different"
+    assert copies.verdict("docs/none.md", SECTION, 1, **kw) is None
+
+
+def test_a_merge_base_copy_over_the_bound_is_not_compared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file at the merge base over LOCAL_FILE_MAX_BYTES is not read, as the file hook's
+    git read holds no more: with the marking commit unknown, the copy is only different."""
+    root = tmp_path / "trunk"
+    _marked_repository(root)
+    _git(root, "update-ref", "refs/remotes/origin/HEAD", "HEAD")
+    (root / SPEC).write_text(_spec("Call `verifyToken` first."))
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "commit": "0" * 40, "gone_names": []}
+    at_base = len(_spec(REWORDED).encode())
+    monkeypatch.setattr(_checkout, "LOCAL_FILE_MAX_BYTES", at_base)
+    assert CheckoutCopies(str(root)).verdict(SPEC, SECTION, 1, **kw) == "changes"
+    monkeypatch.setattr(_checkout, "LOCAL_FILE_MAX_BYTES", at_base - 1)
+    assert CheckoutCopies(str(root)).verdict(SPEC, SECTION, 1, **kw) == "different"
+
+
+def test_a_commit_that_is_not_a_sha_is_never_passed_to_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A served marking commit that is not a hex sha (git would read one starting with '-'
+    as an option) marks nothing: the copy is only different, and git is not run."""
+    _marked_repository(tmp_path / "trunk")
+    copies = CheckoutCopies(str(tmp_path / "trunk"))
+    monkeypatch.setattr(_checkout, "_run", Mock(side_effect=AssertionError("git was run")))
+    kw: dict[str, Any] = {"trunk_sha": "f" * 64, "gone_names": []}
+    assert copies.verdict(SPEC, SECTION, 1, commit="--output=x", **kw) == "different"
+    assert copies.verdict(SPEC, SECTION, 1, commit="HEAD~1", **kw) == "different"
+
+
+def test_the_marker_finds_a_repeated_heading_by_its_address() -> None:
+    assert section_ordinal({"section": "Auth > Setup [2]", "section_path": ["Auth", "Setup"]}) == 2
+    assert section_ordinal({"section": "Setup [2]", "section_path": ["Setup [2]"]}) == 1
+    assert section_ordinal({"section": "Setup", "section_path": ["Auth", "Setup"]}) == 1
+
+
+def test_the_gone_names_are_the_open_parts_and_a_copy_cites_one_as_declared() -> None:
+    """The open parts' gone names, in order: a missing or unresolved anchor's as the text
+    declares it and a renamed definition's old one; a closed part and an unrenamed change
+    name none."""
+    renamed = {"state": "moved", "was": {"name": "a.old"}, "place": {"name": "a.new"}}
+    parts = [
+        {**GONE, "state": "missing", "closed": None},
+        {**GONE, "state": "unresolved", "channel": "automatic", "declared": "check",
+         "was": {"name": "Auth.check"}, "closed": None},
+        {**renamed, "closed": None},
+        {**GONE, "declared": "#closed", "state": "missing", "closed": {"how": "confirmed"}},
+        {"kind": "file", "declared": "src/x.ts", "state": "missing", "closed": None},
+        {"state": "changed", "was": {"name": "same"}, "place": {"name": "same"}, "closed": None},
+    ]  # fmt: skip
+    assert gone_names({"parts": parts}) == ["validateToken", "check", "a.old", "src/x.ts"]
+    # A copy citing the declared short name still names it, though the definition's
+    # qualified name is longer.
+    automatic = {**GONE, "state": "missing", "channel": "automatic", "declared": "validateToken",
+                 "was": {"name": "auth.validateToken"}, "closed": None}  # fmt: skip
+    names = gone_names({"parts": [automatic]})
+    assert cited_name("Call `validateToken` first.", names) == "validateToken"

@@ -33,6 +33,7 @@ from server.erasure.store.predicates import (
     CORRECTION_DECIDED,
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
+    DECISION_REVOKER,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -929,6 +930,36 @@ async def scrub_schema_checks_by_user(
             )
         uncertain(False)
         return count
+
+
+# The user leaves the identity decisions they made or revoked; every decision stays as it
+# is in force. Each principal takes the sentinel and its words are emptied. A mutation
+# reads every assignment from the row before it, so `reason` is tested on the actor it
+# had; no assignment touches `version` or `revoked_at`, which decide what is in force.
+ENTITY_DECISIONS_SCRUB = (
+    f"UPDATE reason = if({LABEL_ACTOR}, '', reason), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"revoke_reason = if({DECISION_REVOKER}, '', revoke_reason), "
+    f"revoked_by = if({DECISION_REVOKER}, '{ERASED}', revoked_by)"
+)
+
+
+async def scrub_entity_decisions_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the identity decisions the user made or revoked under any of
+    their spellings, in every namespace of the org: rewritten in place, so a revoke the
+    user made stays the newest version and an erased admin's `different` still binds."""
+    where = f"org = {{org:String}} AND ({LABEL_ACTOR} OR {DECISION_REVOKER})"
+    return await erasure_mutations.count_then_mutate(
+        "loom.entity_decisions",
+        count_where=where,
+        mutation=ENTITY_DECISIONS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
 
 
 async def delete_skills_by_namespace(

@@ -1872,14 +1872,43 @@ class Runtime(TestCase):
             "server.memory.workers.code_links": SimpleNamespace(run_pass=code_links),
             "server.memory.workers.extraction_queue": SimpleNamespace(run_pass=extraction_queue),
             "server.settings": SimpleNamespace(settings=settings),
+            "server.wiring": SimpleNamespace(wire=lambda: events.append("wired")),
         }
         emitter = Emitter()
         with mock.patch.dict(sys.modules, modules), self.assertRaises(ExceptionGroup):
             asyncio.run(native_setup.memory_loop(extraction_queue=True))
-        self.assertEqual(events[:2], ["connected", "emitter started"])
+        self.assertEqual(events[:3], ["wired", "connected", "emitter started"])
         self.assertIn("bench.factory.native_extraction_queue", events)
         self.assertIn("extraction queue", events)
         self.assertEqual(events[-2:], ["emitter stopped", "disconnected"])
+
+    def test_native_setup_wires_before_in_process_operations(self):
+        from unittest import mock
+
+        from examples.software_factory.harbor import native_setup
+
+        events = []
+
+        class Client:
+            async def connect(self):
+                events.append("connected")
+
+            async def disconnect(self):
+                events.append("disconnected")
+
+        modules = {
+            "server.core.ch": SimpleNamespace(get_client=Client, set_query_tag=events.append),
+            "server.wiring": SimpleNamespace(wire=lambda: events.append("wired")),
+            "server.code.workers.scip_apply": SimpleNamespace(watermark_key_for=str.upper),
+        }
+        request = {"operation": "producer_metadata", "body": {"producer": "scip"}}
+        with mock.patch.dict(sys.modules, modules):
+            result = asyncio.run(native_setup.execute(request))
+        self.assertEqual(result, {"watermark_key": "SCIP"})
+        self.assertEqual(
+            events,
+            ["wired", "connected", "bench.factory.native_setup.producer_metadata", "disconnected"],
+        )
 
     def test_corrections_runtime_pins_every_model_role(self):
         from bench.models_used import llm_roles

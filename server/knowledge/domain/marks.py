@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, TypedDict, cast, get_args
@@ -299,7 +299,9 @@ def _applied(p: Part | None, c: PartChange, at: datetime) -> Part | None:
     if c.state == "returned":
         if p is None or p["state"] == "returned":
             return None
-        return cast(Part, {**p, "state": "returned", "returned_at": iso(at)})
+        # a returned source's revision now is the one a confirm names
+        returned = {"state": "returned", "returned_at": iso(at), "revision_now": c.revision_now}
+        return cast(Part, {**p, **returned})
     if p is None:
         return _new_part(c, at)
     new = cast(
@@ -594,6 +596,11 @@ def confirm_conflict(mark: Mark, seen_commit: str) -> str:
     seen = seen_commit.strip().lower()
     hexed = len(seen) >= 7 and all(c in "0123456789abcdef" for c in seen)
     return "" if hexed and mark.latest_commit.startswith(seen) else mark.latest_commit
+
+
+def open_source_parts(ms: Iterable[Mark]) -> dict[str, Part]:
+    """The open source parts of a document's marks, by edge id."""
+    return {p["key"]: p for m in ms if m.cause == "source" for p in open_parts(m)}
 
 
 def worst_state(mark: Mark) -> PartState:

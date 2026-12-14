@@ -38,10 +38,16 @@ class SessionProtectionVectorsTest < Minitest::Test
   end
 
   # A refusal carries no cause: the parser's error for a text block quotes the block.
+  # The walk runs with warnings off: the standard library's parser warns each time it
+  # reads a number past the double range, which one vector holds.
   def outcome_of(envelope)
+    verbose = $VERBOSE
+    $VERBOSE = nil
     ClickHouse::Loom::SessionProtection.marked?(envelope) ? "mirrored" : "clean"
   rescue ClickHouse::Loom::SessionProtectionUnavailable => e
     e.cause.nil? ? "refused" : "refused with a cause"
+  ensure
+    $VERBOSE = verbose
   end
 
   def test_each_vector_gives_its_outcome

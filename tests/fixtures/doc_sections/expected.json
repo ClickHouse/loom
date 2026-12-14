@@ -1,4 +1,114 @@
 {
+  "commonmark_edges.md": [
+    {
+      "path": [],
+      "ordinal": 1,
+      "depth": 0,
+      "start": 0,
+      "end": 43,
+      "body_sha256": "7129f390ace02e3ebc83fbde3c2bcdb98c8ca7324e1837aef0889bc834bcbd3c",
+      "anchor_id": "",
+      "subtree_sha256": "",
+      "token_sha256": "218418ae51c398b5"
+    },
+    {
+      "path": [
+        "Closed heading"
+      ],
+      "ordinal": 1,
+      "depth": 1,
+      "start": 63,
+      "end": 120,
+      "body_sha256": "9d0687d809bfeb517f33c45b38024bbce43d0e6ef5743b0e1ef9cc619ed706d0",
+      "anchor_id": "",
+      "subtree_sha256": "",
+      "token_sha256": "6bc2d536617ac231"
+    },
+    {
+      "path": [
+        "Closed heading",
+        "Using C#"
+      ],
+      "ordinal": 1,
+      "depth": 2,
+      "start": 132,
+      "end": 232,
+      "body_sha256": "72fad2ab9a1e2f2adf8c31ae55d9e602af949595ab62f9ddc46599ddcade9eec",
+      "anchor_id": "",
+      "subtree_sha256": "",
+      "token_sha256": "223d370c0289a82d"
+    },
+    {
+      "path": [
+        "Closed heading",
+        "Using C#",
+        "Indented bold code and tag"
+      ],
+      "ordinal": 1,
+      "depth": 3,
+      "start": 307,
+      "end": 483,
+      "body_sha256": "b89f869eeaa1e74df7994ef639e9cba5e788f27504bbc6f2b90810112aed9724",
+      "anchor_id": "indented",
+      "subtree_sha256": "",
+      "token_sha256": "a108383d5442ec25"
+    },
+    {
+      "path": [
+        "Empty parent"
+      ],
+      "ordinal": 1,
+      "depth": 1,
+      "start": 498,
+      "end": 499,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "anchor_id": "",
+      "subtree_sha256": "7f7e7718907c8e2dce593a32af3dca45d4256fafcd8a3aec5dd07d9efbd523f4",
+      "token_sha256": "e3b0c44298fc1c14"
+    },
+    {
+      "path": [
+        "Empty parent",
+        "Empty child"
+      ],
+      "ordinal": 1,
+      "depth": 2,
+      "start": 514,
+      "end": 515,
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "anchor_id": "",
+      "subtree_sha256": "2de994307d0807e208f1a754063b567af653d41d947598de484846256c1ad444",
+      "token_sha256": "e3b0c44298fc1c14"
+    },
+    {
+      "path": [
+        "Empty parent",
+        "Empty child",
+        "Leaf 🧪 https://example.com"
+      ],
+      "ordinal": 1,
+      "depth": 3,
+      "start": 548,
+      "end": 597,
+      "body_sha256": "d77181deb297824e70d6408cbcc9ce92961fbdda453520d135b31c3a7354ad22",
+      "anchor_id": "",
+      "subtree_sha256": "",
+      "token_sha256": "bda2a30a9bb3f616"
+    },
+    {
+      "path": [
+        "Last été"
+      ],
+      "ordinal": 1,
+      "depth": 1,
+      "start": 608,
+      "end": 655,
+      "body_sha256": "4669a5433a05f8bc922f3e15e807784ae8b34b514c5b68941794324ee6b0a422",
+      "anchor_id": "",
+      "subtree_sha256": "",
+      "token_sha256": "812aae0360e7aca6"
+    }
+  ],
   "crlf.md": [
     {
       "path": [

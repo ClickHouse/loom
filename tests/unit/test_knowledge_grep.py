@@ -29,12 +29,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.knowledge.api.models_grep import KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app import copy_freshness, grep
+from server.knowledge.app import copy_freshness, document_rules, grep
 from server.knowledge.app.copy_freshness import Withheld
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.doc_lines import split_lines
 from server.knowledge.domain.serving import Serving
 from server.knowledge.store import document_grep, pg_documents
 from server.knowledge.store.document_grep import GrepKey, GrepRow
+from server.observability import invocation
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 
@@ -43,10 +45,12 @@ Key = tuple[str, str]
 
 @dataclass
 class FakeStore:
-    """Documents by (namespace, source_uri) as (revision, text); `hit` decides the
-    condition, `fail` may raise for a Q-G2 call, `tick` runs on each one."""
+    """Documents by (namespace, source_uri) as (revision, text); `hidden` holds a
+    document's hidden spans, `hit` decides the condition, `fail` may raise for a Q-G2
+    call, `tick` runs on each one."""
 
     docs: dict[Key, tuple[int, str]] = field(default_factory=dict)
+    hidden: dict[Key, str] = field(default_factory=dict)
     hit: Callable[[str], bool] = lambda text: True
     fail: Callable[[dict[str, Any]], BaseException | None] = lambda call: None
     tick: Callable[[], None] = lambda: None
@@ -76,8 +80,9 @@ class FakeStore:
             raise failure
         through = tuple(kw["through"])
         return [
-            GrepRow(*k, rev, len(text.encode()), self.hit(text))
+            GrepRow(*k, rev, len(text.encode()), hit, self.hidden.get(k, "") if hit else "")
             for k, (rev, text) in sorted(self.docs.items())
+            for hit in (self.hit(text),)
             if self._in_scope(k, namespaces, kw["after"], kw["prefixes"]) and k <= through
         ]
 
@@ -445,6 +450,103 @@ async def test_rows_their_head_does_not_serve_are_dropped_under_postgres(
     # A dropped row is not counted; one Postgres read for the sub-batch.
     assert page.scanned_documents == len(found)
     assert asked == [[("team", "a.md"), ("team", "b.md")]]
+
+
+def _hiding(store: FakeStore, *parts: hidden_text.Part, key: Key = ("team", "a.md")) -> None:
+    rendered = hidden_text.join_parts(parts)
+    store.docs[key] = (1, rendered.content)
+    store.hidden[key] = hidden_text.spans_json(rendered.spans, checked=True)
+
+
+async def test_lines_are_matched_and_numbered_in_the_text_served_without_hidden_passages(
+    store: FakeStore,
+) -> None:
+    """Line 3 is the second visible paragraph, as knowledge.get numbers it; the passage
+    the original hid is neither matched nor counted as a line."""
+    _hiding(
+        store,
+        hidden_text.Part("Visible hit one."),
+        hidden_text.Part("hit hidden here", reason="low_contrast", place="paragraph 2"),
+        hidden_text.Part("Visible hit two."),
+    )
+    page = await _grep()
+    assert [(g.line, g.text, g.hidden) for g in page.lines] == [
+        (1, "Visible hit one.", ""),
+        (3, "Visible hit two.", ""),
+    ]
+
+
+async def test_a_document_whose_only_match_is_hidden_yields_no_line(store: FakeStore) -> None:
+    _hiding(
+        store,
+        hidden_text.Part("Nothing to see."),
+        hidden_text.Part("hit hidden here", reason="vanish", place="paragraph 2"),
+    )
+    assert (await _grep()).lines == []
+
+
+async def test_a_hidden_slide_is_matched_and_labelled(store: FakeStore) -> None:
+    _hiding(
+        store,
+        hidden_text.Part("Shown slide."),
+        hidden_text.Part("hit on a hidden slide", reason="hidden_slide", place="slide 2"),
+    )
+    page = await _grep()
+    assert [(g.line, g.hidden) for g in page.lines] == [(3, "hidden_slide")]
+
+
+async def test_each_row_of_a_hidden_sheet_is_labelled_at_its_line(store: FakeStore) -> None:
+    """A hidden sheet holds a passage a row: each matching row is labelled, the visible
+    lines between them are not."""
+    rows = [hidden_text.Part(f"hit row {k}", reason="hidden_sheet", place="sheet 2") for k in "abc"]
+    _hiding(store, hidden_text.Part("Visible hit."), *rows, hidden_text.Part("Last hit."))
+    page = await _grep()
+    assert [(g.line, g.hidden) for g in page.lines] == [
+        (1, ""),
+        (3, "hidden_sheet"),
+        (5, "hidden_sheet"),
+        (7, "hidden_sheet"),
+        (9, ""),
+    ]
+
+
+async def test_a_person_with_include_hidden_matches_hidden_passages_labelled(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hiding(
+        store,
+        hidden_text.Part("Visible hit one."),
+        hidden_text.Part("hit hidden\nover two lines", reason="low_contrast", place="p 2"),
+        hidden_text.Part("Visible hit two."),
+    )
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "human:ana")
+    with invocation.http_call({}, "knowledge.grep"):
+        page = await _grep(include_hidden=True)
+    assert [(g.line, g.hidden) for g in page.lines] == [
+        (1, ""),
+        (3, "low_contrast"),
+        (6, ""),
+    ]
+
+
+async def test_a_text_of_another_revision_than_its_spans_is_passed_over(
+    store: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q-G3 read a newer revision than the one Q-G2's spans describe: the row is not
+    served, so no span is applied to text it does not describe."""
+    _hiding(
+        store,
+        hidden_text.Part("Visible hit."),
+        hidden_text.Part("hit hidden", reason="low_contrast", place="paragraph 2"),
+    )
+    fetch = store.grep_texts
+
+    async def newer(org: str, keys: Any, **kw: Any) -> dict[GrepKey, tuple[int, str]]:
+        return {k: (rev + 1, text) for k, (rev, text) in (await fetch(org, keys)).items()}
+
+    monkeypatch.setattr(document_grep, "grep_texts", newer)
+    page = await _grep()
+    assert page.lines == [] and page.scanned_documents == 0
 
 
 class _Text(str):

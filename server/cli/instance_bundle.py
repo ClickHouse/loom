@@ -36,7 +36,7 @@ from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
-VERSION = 1
+VERSION = 2
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20
@@ -194,6 +194,7 @@ SECTIONS = frozenset(
         "namespace_types",
         "namespace_policies",
         "namespace_guides",
+        "entity_decisions",
         "sso_links",
         "service_accounts",
         "bots",

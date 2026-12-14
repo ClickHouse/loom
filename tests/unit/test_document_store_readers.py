@@ -238,12 +238,12 @@ APPLIES = frozenset(
         "knowledge.app.datasets.handle_knowledge_dataset_get",
         "knowledge.app.dedup.handle_knowledge_dedup_list",
         "knowledge.app.document_reads._ordinary_get_row",
-        "knowledge.app.document_reads.document_chunks",
         "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
         "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.grep.run_grep",
@@ -260,6 +260,10 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.named",
         "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.link_targets._not_withheld",
+        "knowledge.app.link_targets.readable",
+        "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.serve",
         "knowledge.app.list_directory.list_directory",
         "knowledge.app.past_time._get_at",
         "knowledge.app.past_time._get_revision",
@@ -290,10 +294,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.address_copies.page": "retirement and sync",
     # the pending sweep reads a stored document's text for the names a section cites
     "knowledge.app.anchor_pass._cited_names": "writer",
-    # the anchor reconcile re-parses stored documents to keep their derived rows current;
-    # a focus from an erasure names only documents with a live head
+    # the anchor reconcile re-parses stored documents to keep their derived rows current
     "knowledge.app.anchor_reconcile._focused": "writer",
-    "knowledge.app.anchor_reconcile._live": "erasure",
     "knowledge.app.anchor_reconcile._org": "writer",
     "knowledge.app.anchor_reconcile._probe_if_due": "writer",
     "knowledge.app.anchor_reconcile._scope_page": "writer",
@@ -329,6 +331,14 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
         "inner",
         "knowledge.app.inspect._Inspect.document_living",
     ),
+    # the heads a write or the links leg observes a page's sources against, and the live
+    # documents an erasure's focus names
+    "knowledge.app.link_targets.document_heads": "writer",
+    "knowledge.app.links_read._titles": (
+        "inner",
+        "knowledge.app.links_read._dependants",
+        "knowledge.app.links_read.serve",
+    ),
     "knowledge.app.move._arrived_s": "writer",
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
@@ -362,6 +372,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._delete": "writer",
     "knowledge.app.writes._duplicate_of": "writer",
+    "knowledge.app.writes._rebuild": "writer",
     "knowledge.app.writes._retire_late_chunks": "writer",
     "knowledge.app.writes._retire_leftovers": "writer",
     "knowledge.app.writes._retire_orphans": "writer",

@@ -7,7 +7,9 @@ the second after the one the document's tombstone was stored in (that column kee
 seconds, the effects' tombstones milliseconds), one that revives a row an earlier text
 change tombstoned or an episode an older delete closed, one that revives a parse record
 whose anchors the tombstone purge took (the record would read current with none), a
-carried mark that keeps its old address, and a carry that fails the move it follows."""
+carried mark that keeps its old address, a source mark of a page without anchors left
+behind by its move or not reopened by its restore, one not reopened by a restore past
+the purge horizon, and a carry that fails the move it follows."""
 
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from server.knowledge.app.mark_writes import WavePlan
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.marks import Close, Mark, PartChange
-from server.knowledge.store import document_marks
+from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.documents import DocumentRow
 
 pytestmark = pytest.mark.document_anchors
@@ -101,6 +103,38 @@ def _mark(key: str, mark_id: str) -> Mark:
     return replace(m, version=7)
 
 
+def _source_mark(edge_id: str) -> Mark:
+    """A page's source mark, one open part for the source behind edge `edge_id`."""
+    change = PartChange(
+        key=edge_id,
+        kind="derived_from",
+        channel="",
+        declared="",
+        state="revised",
+        change_kind="",
+        commit="",
+        author="",
+        place=None,
+        was=None,
+        revision_used=3,
+        revision_now=4,
+    )
+    m = marks.raise_parts(
+        None,
+        [change],
+        namespace=NS,
+        source_uri=URI,
+        cause="source",
+        section_key="",
+        section_path=(),
+        section_sha256="",
+        at=OPENED,
+        mark_id="s1",
+    )
+    assert m is not None
+    return replace(m, version=7)
+
+
 def _closed(m: Mark, how: str, at: datetime) -> Mark:
     close = Close(how=how, by="human:ada", by_kind="person", channel="", at=at)  # type: ignore[arg-type]
     out = marks.close_parts(m, {p["key"] for p in m.parts}, close)
@@ -137,17 +171,35 @@ def _held(
     rows: list[AnchorRow],
     open_marks: Sequence[Mark] = (),
     history: Sequence[Mark] = (),
-) -> None:
+) -> list[tuple[str, str]]:
+    """The document's record, anchor rows, open marks and closed episodes, as read under
+    its claim; the documents whose open marks were read, filled as they are."""
+    marks_read: list[tuple[str, str]] = []
+
     async def held(org: str, ns: str, uri: str, *, with_tombstones: bool) -> Any:
         kept = [r for r in rows if with_tombstones or r["tombstoned_at"] is None]
-        return rec, kept, list(open_marks)
+        return rec, kept
 
-    async def closed_by_delete(org: str, ns: str, uri: str, at: datetime, **_: Any) -> list[Mark]:
-        # the statement's filter: the episodes closed `document_deleted` at that instant
-        return [m for m in history if (m.closed_how, m.closed_at) == ("document_deleted", at)]
+    async def open_of(org: str, docs: Sequence[tuple[str, str]]) -> dict[Any, list[Mark]]:
+        marks_read.extend(docs)
+        return {d: list(open_marks) for d in docs}
 
-    monkeypatch.setattr(anchoring, "_held_state", held)
+    async def closed_by_delete(
+        org: str, ns: str, uri: str, since: datetime, **_: Any
+    ) -> list[Mark]:
+        # the statement's filter: the episodes closed `document_deleted` at or after `since`
+        return [
+            m
+            for m in history
+            if m.closed_how == "document_deleted"
+            and m.closed_at is not None
+            and m.closed_at >= since
+        ]
+
+    monkeypatch.setattr(anchoring, "_held_record", held)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_of)
     monkeypatch.setattr(document_marks, "closed_by_delete", closed_by_delete)
+    return marks_read
 
 
 async def test_a_restore_revives_what_its_delete_left_when_the_effects_ran_a_second_later(
@@ -186,7 +238,8 @@ async def test_a_record_an_older_delete_tombstoned_revives_nothing(
     monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
 ) -> None:
     """A record tombstoned before the document's own tombstone is an older delete's (this
-    delete's effects did not run): nothing of it comes back, and nothing once purged."""
+    delete's effects did not run): nothing of it comes back, and no code episode once the
+    record is purged."""
     older = DELETED - timedelta(days=1)
     _held(
         monkeypatch,
@@ -243,13 +296,103 @@ async def test_a_move_carries_rows_record_and_open_marks_where_it_went(
     assert wave.marks.raised == 0  # a carried mark opens no part
 
 
+async def test_a_move_carries_the_source_mark_of_a_page_without_anchors(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """A page built from sources holds its source mark without any anchor: the move
+    carries it with the parts keyed by the copied edges' ids and closes it `moved` where
+    the page was, and reads no anchor row."""
+    rec = _record(None) | {"repo_ids": [], "explicit_anchors": 0}
+    open_mark = _source_mark("e1")
+
+    async def records(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        return {URI: rec} if ns == NS else {}
+
+    async def open_of(org: str, docs: Sequence[tuple[str, str]]) -> dict[Any, list[Mark]]:
+        return {(NS, URI): [open_mark]} if (NS, URI) in docs else {}
+
+    async def no_rows(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a record without anchors holds no anchor row")
+
+    monkeypatch.setattr(document_parses, "records", records)
+    monkeypatch.setattr(document_marks, "open_of_documents", open_of)
+    monkeypatch.setattr(document_anchors, "for_documents", no_rows)
+    edge = document_links.link_row(
+        org=ORG, namespace="notes", source_uri=URI, kind="derived_from", edge_id="e9"
+    )
+    dst = _doc(namespace="notes", version=20)
+    await anchoring.carry_code_state(
+        _doc(), dst, actor="human:ada", at=RESTORED_AT, edges=[edge], edge_ids={"e1": "e9"}
+    )
+    (wave,) = waves
+    assert wave.links == [edge] and wave.anchors == []
+    carried, closed = wave.marks.transitions
+    assert (carried.before, carried.after.namespace, carried.after.cause) == (
+        None,
+        "notes",
+        "source",
+    )
+    assert [(p["key"], p["closed_at"]) for p in carried.after.parts] == [("e9", None)]
+    assert (closed.before, closed.after.closed_how) == (open_mark, "moved")
+    assert [p["key"] for p in closed.after.parts] == ["e1"]
+    (moved,) = wave.parses
+    assert (moved["namespace"], moved["doc_version"]) == ("notes", 20)
+
+
+async def test_a_restore_reopens_the_source_mark_its_delete_closed_without_anchors(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """The delete tombstoned no anchor row of a page built from sources, and closed its
+    source mark with its record: the restore opens that mark again, reading the episodes
+    the delete closed and no open mark (the restore's effects read those)."""
+    by_delete = _closed(_source_mark("e1"), "document_deleted", EFFECTS)
+    rec = _record(EFFECTS) | {"repo_ids": [], "explicit_anchors": 0}
+    marks_read = _held(monkeypatch, rec, [], history=[by_delete])
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    await anchoring.revive(tomb, _doc(version=12), actor="human:ada", at=RESTORED_AT)
+    assert marks_read == []
+    (wave,) = waves
+    assert wave.anchors == [] and len(wave.parses) == 1
+    (t,) = wave.marks.transitions
+    assert (t.before, t.after.mark_id, t.after.open) == (None, "s1", True)
+    assert [p["closed_at"] for p in t.after.parts] == [None]
+
+
+async def test_a_restore_past_the_purge_horizon_reopens_the_source_mark_alone(
+    monkeypatch: pytest.MonkeyPatch, waves: list[WavePlan]
+) -> None:
+    """Seven days after the delete the purge took the page's record and anchor rows: no
+    code episode opens again and the restore's effects parse the text anew, but the source
+    mark its delete closed opens again (no purge takes an episode), and one an older
+    delete closed does not."""
+    history = [
+        _closed(_source_mark("e1"), "document_deleted", EFFECTS),
+        _closed(_mark("k1", "e2"), "document_deleted", EFFECTS),
+        _closed(replace(_source_mark("e0"), mark_id="s0"), "document_deleted", OPENED),
+    ]
+    _held(monkeypatch, None, [], history=history)
+    tomb = _doc(superseded_at=DELETED.replace(microsecond=0))
+    later = EFFECTS + timedelta(days=7)
+    await anchoring.revive(tomb, _doc(version=12), actor="human:ada", at=later)
+    (wave,) = waves
+    assert (wave.anchors, wave.parses) == ([], [])
+    (t,) = wave.marks.transitions
+    assert (t.before, t.after.mark_id, t.after.open) == (None, "s1", True)
+    assert [(p["key"], p["closed_at"]) for p in t.after.parts] == [("e1", None)]
+
+
 async def test_a_failed_carry_leaves_the_write_standing_counted_deferred(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """`guarded` says whether the carry ran: a move ends the edges a deleted document left
+    at the arrival only when it did."""
     counted: list[str] = []
 
     async def fails() -> None:
         raise RuntimeError("ClickHouse is down")
+
+    async def carries() -> None:
+        return None
 
     monkeypatch.setattr(
         document_effects,
@@ -257,5 +400,7 @@ async def test_a_failed_carry_leaves_the_write_standing_counted_deferred(
         lambda *, outcome, **_: counted.append(outcome),
     )
     ctx = WriteContext(ORG, NS, URI, "knowledge.restore", "human:ada", None, _doc())
-    await document_effects.guarded(fails(), ctx)
+    assert await document_effects.guarded(fails(), ctx) is False
+    assert counted == ["deferred"]
+    assert await document_effects.guarded(carries(), ctx) is True
     assert counted == ["deferred"]

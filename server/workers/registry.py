@@ -1050,7 +1050,7 @@ def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> 
 
 # Each worker that takes no org's item, and why.
 ORG_FREE_WORKERS: dict[str, str] = {
-    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "keeper_sweep": "deletes the KeeperMap keys and lease rows a dead process held",
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
@@ -1173,7 +1173,16 @@ ORG_PICKS: dict[str, OrgPicks] = {
         )
     ),
     "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
-    "code_doc_anchors_reconcile": _picks(("server.knowledge.app.anchor_reconcile.reconcile",)),
+    "code_doc_anchors_reconcile": _picks(
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass.verify_links",
+        ),
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass._step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),

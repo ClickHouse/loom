@@ -235,7 +235,7 @@ const openQueue = (query: Record<string, string>) => useStore.getState().navigat
  *  page lists it; any other address by a navigation. */
 function openLink({ view, query }: EntryLink) {
   const store = useStore.getState();
-  if (view === "knowledge" && query.doc) store.openDocument(query.doc, query.mark);
+  if (view === "knowledge" && query.doc) store.openDocument(query.doc, { mark: query.mark });
   else store.navigate(view, { query });
 }
 

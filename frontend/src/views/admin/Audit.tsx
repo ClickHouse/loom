@@ -32,6 +32,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink } from "../../components/PageLink";
 import { healthProblems, useProblemsNoticeShows } from "../../components/ProblemsBanner";
 import { toastError } from "../../components/Toast";
 import { IconButton } from "../../components/IconButton";
@@ -43,6 +44,7 @@ import { PageContainer } from "../../layout/PageContainer";
 import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { PageHeader, TabTrigger } from "../../components/ui";
 import * as words from "../../lib/auditWords";
+import { REQUEST_LINK } from "../../lib/runsWords";
 
 // Events recorded by the control plane that don't represent a user
 // or agent action — operator observability that pollutes the user-
@@ -853,6 +855,9 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
   // The op refuses an empty actor, and a filter already in force is not offered again.
   const offerActor = !!row.actor && row.actor !== filters.actor;
   const offerEvent = !!row.event_type && row.event_type !== filters.event;
+  // A link moves inside the page's namespace: a row of another one, or of none, names a
+  // request the Runs page would read here, where it served nothing.
+  const { namespace } = useIdentity();
 
   return (
     <div className="min-w-0">
@@ -882,6 +887,11 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
                 ariaLabel={words.COPY_REQUEST_ID}
                 className="shrink-0"
               />
+              {!!namespace && row.namespace === namespace && (
+                <PageLink view="runs" query={{ request: row.request_id }} namespace={namespace} mono={false}>
+                  {REQUEST_LINK}
+                </PageLink>
+              )}
             </div>
           )}
           {hasSubject && <pre className="mt-1 font-mono">{JSON.stringify(parsed, null, 2)}</pre>}

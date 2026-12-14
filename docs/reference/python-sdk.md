@@ -253,6 +253,11 @@ process.
   `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
   `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
   blocks named.
+- **Pages built from other documents.** `knowledge.add` and `knowledge.upsert` take
+  `derived_from=`, sent only when given (`[]` ends every link); a `knowledge.bulk_add`
+  entry carries it as a key, and an answer without `sources_linked` raises
+  `NotAppliedError`. A `SearchHit` carries the page's changed sources in
+  `derived_from_changes` ([built from](../features/living-documents.md#built-from)).
 - **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
   `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
   its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of

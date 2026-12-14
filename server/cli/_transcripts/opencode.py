@@ -270,6 +270,7 @@ def _db_sessions(ctx: ScanContext, db: Path) -> list[tuple[str, list[SessionInfo
                     size_bytes=int(size or 0),
                     first_ts=iso_from_ms(created),
                     last_ts=iso_from_ms(updated) or iso_from_ms(created),
+                    shared_store=True,
                 )
                 for sid, directory, _title, _parent, created, updated, size in rows
             ],
