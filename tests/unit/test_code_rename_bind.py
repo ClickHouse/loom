@@ -230,6 +230,8 @@ def _use(source: str) -> dict[int, str]:
             "        locals()[name] = make(name)\n    default = Foo\n",
             {1: "dynamic_scope", 5: "dynamic_scope"},
         ),
+        # `exec` runs its string as code: in such a file a string is no mention
+        ('from pkg.models import *\nexec("Foo.registry = {}")\n', {2: "dynamic_scope"}),
     ],
 )
 def test_a_module_targets_occurrences(source: str, expected: dict[int, str]) -> None:
@@ -1621,6 +1623,29 @@ def test_a_fields_name_in_a_class_bodys_attribute_list_is_left_to_check() -> Non
         ("pkg/models.py", 7): "name_in_string",
         ("pkg/models.py", 8): "mention",  # a module's, which lists no attribute
     }
+
+
+@pytest.mark.parametrize(
+    "lookup",
+    [
+        'object.__setattr__(self, "size", 1)',
+        'super().__setattr__("size", 1)',
+        'object.__getattribute__(self, "size")',
+        'object.__delattr__(self, "size")',
+    ],
+)
+def test_a_field_named_to_a_dunder_attribute_method_is_left_to_check(lookup: str) -> None:
+    field = Def("pkg.models::Owner::size", "size", "field", "pkg/models.py", 3, 3, ("t",))
+    source = (
+        "@dataclass(frozen=True)\nclass Owner:\n    size: int = 0\n"
+        f"    def __post_init__(self):\n        {lookup}\n"
+    )
+    labels, _ = _run(
+        {"pkg/models.py": source},
+        _ix(field, family=Family(OWNER, (), (), (), (), (), True)),
+        owner="Owner",
+    )
+    assert labels == {("pkg/models.py", 3): "edit", ("pkg/models.py", 5): "name_in_string"}
 
 
 def test_a_field_set_by_keyword_is_left_to_check() -> None:

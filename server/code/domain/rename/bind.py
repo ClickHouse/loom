@@ -76,8 +76,9 @@ DECL_KINDS: dict[str, frozenset[VarKind]] = {
     **dict.fromkeys(("field", "property"), _VALUE | _FUNCTION),
 }
 _FIELD_KINDS = frozenset({"field", "variable", "property", "constant"})
-# What reads an attribute named by a string, by its callee's last segment or two, or the
-# namespace a subscript reads (`vars(x)["a"]`): the string is the name, not a mention.
+# What reads an attribute named by a string, by its callee's last segment or two, the
+# dunder methods those builtins call (`object.__setattr__(self, "a", v)`), or the namespace
+# a subscript reads (`vars(x)["a"]`): the string is the name, not a mention.
 _ATTR_LOOKUPS = frozenset(
     {
         "getattr",
@@ -88,6 +89,10 @@ _ATTR_LOOKUPS = frozenset(
         "methodcaller",
         "patch.object",
         "vars",
+        "__getattr__",
+        "__getattribute__",
+        "__setattr__",
+        "__delattr__",
     }
 )
 # ... and what reads a module or a global by name.
@@ -578,8 +583,9 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     of its edits, since a partly renamed file neither parses nor resolves. In a file
     whose names computed ones may bind (`Scope.dynamic`: `exec`, `setattr`, `locals()`,
     a `__dict__`), any binding or read of the name may be the target's or another's, and
-    every occurrence but one in a comment, a string that is no name or other text is the
-    agent's (`dynamic_scope`); only its definition file names a nested target."""
+    every occurrence but one in a comment is the agent's (`dynamic_scope`), a string too,
+    since `exec` and `eval` run one as code; only its definition file names a nested
+    target."""
     p, ff = f.plan, f.ff
     dynamic = any(s.dynamic for s in ff.scopes) and (
         p.place.scope != "nested" or f.path in p.def_paths
@@ -606,7 +612,7 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
         if o.name != p.place.old:
             continue
         answers = _answers(o)
-        if dynamic and o.role not in _MENTION_ROLES:
+        if dynamic and o.role != "comment":
             what, text = SITE, "dynamic_scope"
         else:
             what, text = _verdict(f, i, o, answers)

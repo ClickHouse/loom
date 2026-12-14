@@ -71,7 +71,7 @@ class Scope:
     arrow: bool  # JS arrow function: `this` passes through
     # names bound by computed ones: JS `with` or a direct `eval(` inside; the module of a
     # Python file whose code may bind any name so (`py_scopes._dynamic`). Either makes
-    # every occurrence in its file a site.
+    # every occurrence in its file but one in a comment a site.
     dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
