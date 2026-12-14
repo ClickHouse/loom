@@ -554,7 +554,7 @@ async def test_the_counts_equal_the_reports_own_summary_numbers(counted: Counted
     validate = validate_answer(counts={"orphan_vectors": 2, "divergent_status": 3, "aged": 0})
     assert (audit.criticals, validate.errors) == (2, 5)
     counted.worker_on = True
-    counted.findings["team"] = _folded(finding_counts.fold(audit, validate, None))
+    counted.findings["team"] = _folded(finding_counts.fold(audit, validate, None, None))
     found = await app.waiting(ORG, "team", NOW)
     assert found["audit_critical"] == audit.criticals
     assert found["validate_errors"] == validate.errors
