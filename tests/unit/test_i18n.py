@@ -935,18 +935,19 @@ def _pins(lines: list[str]) -> dict[str, str]:
     return {m[1].lower(): m[2] for m in found if m}
 
 
-def test_the_translation_runtime_pins_the_parsers_these_tests_run() -> None:
-    """The i18n workflow installs scripts/i18n/requirements.txt; these tests run under the
-    dev extra, which Dependabot updates alone. A package both pin has one version, or the
-    tests vouch for a parser the translation never runs."""
+@pytest.mark.parametrize("runtime", ["scripts/i18n", "scripts/docs_site"])
+def test_the_translation_runtime_pins_the_parsers_these_tests_run(runtime: str) -> None:
+    """Dependabot bumps the dev extra these tests run under, not the runtimes the i18n
+    workflow's jobs install; a package both pin has one version."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     dev = _pins(project["optional-dependencies"]["dev"])
-    runtime = _pins((ROOT / "scripts/i18n/requirements.in").read_text().splitlines())
-    shared = {name: (version, dev[name]) for name, version in runtime.items() if name in dev}
+    installed = _pins((ROOT / runtime / "requirements.txt").read_text().splitlines())
+    shared = {name: (version, dev[name]) for name, version in installed.items() if name in dev}
     assert "markdown-it-py" in shared
     assert {n: v for n, v in shared.items() if v[0] != v[1]} == {}, (
-        "set scripts/i18n/requirements.in to the dev extra's versions, then recompile "
-        "requirements.txt with the command at its top"
+        f"set {runtime}/requirements.in to the dev extra's versions, then recompile "
+        "requirements.txt with the command at its top, any --exclude-newer moved past the "
+        "new release"
     )
 
 
