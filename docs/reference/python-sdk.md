@@ -69,7 +69,11 @@ asyncio.run(main())
 
 `memory.search` returns a `MemorySearchResult`: a list of `MemorySearchHit`
 plus the response envelope (`abstain`, `abstain_code`, `abstain_reason`,
-`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`). Under
+`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`,
+`namespaces_searched`, `namespaces_skipped`, `next_page`). `namespaces_skipped` names the
+caller's namespaces the search did not read (address one by name to search it), and
+`next_page` holds the handle a search sent with `paging=True` asked for: send it back as
+`page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
 `taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
@@ -196,6 +200,10 @@ process.
   `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
+  `knowledge.search` returns the hits; `knowledge.search_page` returns a `SearchPage`
+  with `next_cursor`, `live`, `coverage`, `vector_methods`, `lexical_methods`, `degraded`
+  and `raw`, the answer as the server sent it. A group client takes the fields its
+  signature names, and `agent.client.<group>.<method>(body)` takes every field of its op.
   `context.pack(query, reviewed_only=True)` builds the pack from the memory rows a person
   other than their writer verified; the last line of its `rendered` and its `section_meta`
   name the sections left out
@@ -228,7 +236,9 @@ process.
   request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
-  is retryable; `Agent.call` and `Transport.post` raise it too.
+  is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
+  `known_as_of=` or `revision=` and then returns the whole answer, never `None`
+  ([reading a document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
 - **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
   `knowledge.delete` take `expected_revision=`, sent only when given; a
   `knowledge.bulk_add` entry carries it as a key. A write stores only over that live
@@ -236,7 +246,19 @@ process.
   ([concurrent edits](../features/knowledge.md#concurrent-edits)). An answer that shows a
   field the call sent was not applied raises `NotAppliedError`, and `OlderReplicaError`
   for `expected_revision`: an older build stored the write without the check. `Agent.call`
-  and `Transport.post` raise them too.
+  and `Transport.post` raise them too. `knowledge.ingest` and `knowledge.ingest_file` take
+  `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
+  `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
+  blocks named.
+- **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
+  `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
+  its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of
+  `knowledge.search_page` or from `knowledge.get`
+  ([citing a document on a proposal](../features/memory/writing.md#citing-a-document-on-a-proposal)).
+  `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
+  `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
+  `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
+  `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
 
 ### Typed shapes
 
