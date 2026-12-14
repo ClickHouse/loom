@@ -339,6 +339,11 @@ have read it. A confirm line names the document by its full address
 (`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
 it runs as printed from any directory. A caller known to hold only `viewer` on the
 document's namespace gets a line naming who can confirm in its place.
+Run in a checkout of the listed repository, a row of a section of the repository's own
+Markdown files also says what your copy of the section means
+([checking a section against your checkout](#checking-a-section-against-your-checkout)):
+`fixed in your checkout`, with `clears when your change reaches trunk; don't confirm` in
+place of the confirm line, or `your checkout predates <commit>`.
 `--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
 by the commit that marked them, and `--refresh` asks Loom to check the repository now
 (its hint shows only for a writer or admin of it; a refused refresh still lists). The
@@ -361,6 +366,82 @@ was confirmed, 1 when one was not (its mark changed or is no longer open, or `--
 left out a document you are known not to be able to write; a conflict prints the
 server's note), and 2 when it could not run, a refusal of the server included. Against a
 server that does not apply a field the command sends, both commands say so and exit 2.
+
+## Checking a section against your checkout
+
+A mark says trunk's text no longer matches the code. On a branch, your copy of the file
+may already hold the fix, or may be older than the change that marked it. The coding
+plugins' file hook and `loom docs stale` compare a section of the checkout's own
+repository with your copy before they print it, locally, with no request:
+
+1. They find the section in your copy of the file by its heading path and its place
+   among headings of the same path, never by its key, and hash its text as the server
+   does (the hook ports the server's section split to JavaScript; the SDK carries a
+   generated copy of it). A heading with no text of its own hashes the text of the
+   headings below it.
+2. A copy whose hash equals trunk's prints the section as served, as does a file they
+   do not read (missing, outside the checkout, or over 1 MiB).
+3. Otherwise, for a marked section, git answers whether your branch changed it since the
+   commit that marked it: the branch did when HEAD contains that commit, or when your
+   copy differs from the section's text at the merge base of HEAD with that commit (with
+   `origin/HEAD` when HEAD does not contain it). A section the branch changed **changes**
+   with your branch, unless your copy still cites a name the mark says is gone, which
+   **still names** it; a section the branch did not change **predates** the change.
+   When git answers neither in time, the copy only differs.
+
+The hook prints the server's line for each in place of the section's note, and never
+prints trunk's text for a section your copy differs from:
+
+```text
+    docs/auth.md › Token validation: your checkout changes this section; the mark clears when your change reaches trunk, no confirm needed
+    docs/auth.md › Token validation: your checkout changes this section but still names validateToken: …
+    docs/auth.md › Token validation: your checkout predates a1b2c3d4e5f6, which marked this section: …
+```
+
+An unmarked section your copy differs from prints its line and where to read it.
+`loom docs stale` prints `fixed in your checkout` for a section the
+branch changes and `your checkout predates <commit>` for one it predates, and nothing
+for a copy equal to trunk's, whose mark still holds. A comparison
+costs at most four local git calls of 5 to 15 ms each (`rev-parse`, `merge-base
+--is-ancestor`, `merge-base`, `show`), and the hook keeps the merge bases it read for the
+session.
+
+## From a terminal: `loom docs covering`
+
+`loom docs covering` lists the document sections that describe a file or a symbol of a
+repository, nearest first: symbol anchors, then file anchors, then globs. It runs with the
+session `loom login` stored, and prints the server's notes as served.
+
+```bash
+loom docs covering src/auth/token.ts                 # the repository of this checkout's origin
+loom docs covering --symbol Invoice.total --repo acme/billing
+loom docs covering --changed                         # each file this branch changes against the trunk
+loom docs covering --changed origin/release-2.4 --json
+```
+
+Each file prints a header (`src/auth/token.ts in code-widgets: 2 covering sections`), the
+repository's check state, and one numbered row a section: its location, the anchor that ties
+it to the code (`describes validateToken (automatic)`, `covers src/auth/** (frontmatter)`),
+the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
+`[code back to anchored text]`) and note when the code changed since, and
+`not in your hook:` with the reason when the coding plugins' file hook does not offer it
+(`not taken up`, `loaded by the agent already`, `glob without a folder`). When more sections
+cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
+more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
+that exists where you run it is read from the checkout's root; `--in` reads other namespaces
+or collections too.
+
+`--changed` checks every tracked file the branch changes since it forked from the base
+(default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you
+`git add` it), at most 200 files; it lists only files with covering sections and ends with
+how many changed files have none. Run it before opening a pull request. With `--json` it
+prints `{"files": [{"path", "answer"}, …], "left_out": n}`: each file's path beside its
+`knowledge.covering` answer, and how many files past 200 it left out. It asks about the
+first file alone, then 8 at a time: a repository the server does not know stops it at the
+first (the JSON lists that file only). The command exits 0 when it listed, none included,
+and 2 when it could not run: a usage error, outside a checkout without `--repo`, a
+repository the server does not know or you cannot read, or a server that does not support
+the lookup.
 
 ## A document's history and outline
 

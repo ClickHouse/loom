@@ -11,13 +11,15 @@ the record that one still holds, with the stored session.
 
 `stale` lists the marked sections of a repository's documents (default: the repository of
 this checkout's origin remote, else those of --namespace): where each is, what changed and
-who changed it, and the confirm line to run once you have read the change. It saves the
-listing it prints as text for `confirm --row`; --json removes the saved one. `confirm`
-records that a section still holds after the change you read: --seen names that change's
-commit and is never filled in for you. --commit confirms each section the commit only
-moved (--moved), changed only in function bodies (--body), or changed in code that is now
-back as the text describes it (--returned: name the reverted commit, not the revert),
-each with its own commit.
+who changed it, and the confirm line to run once you have read the change. In a checkout
+of the repository, a section your branch already changes reads `fixed in your checkout`
+and is not to be confirmed (the mark clears when the change reaches trunk), and one whose
+marking commit your checkout predates says so. It saves the listing it prints as text for
+`confirm --row`; --json removes the saved one. `confirm` records that a section still
+holds after the change you read: --seen names that change's commit and is never filled in
+for you. --commit confirms each section the commit only moved (--moved), changed only in
+function bodies (--body), or changed in code that is now back as the text describes it
+(--returned: name the reverted commit, not the revert), each with its own commit.
 
 `stale` exits 0 when it printed the listing, empty or not, and 2 for a repository the
 server does not know or you cannot read. `confirm` exits 0 when every section was
@@ -33,6 +35,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -43,6 +46,7 @@ from string import Formatter
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from loom import _checkout
+from loom._section_split import SEPARATOR
 from loom.cli_docs import (
     CLI_TEXT,
     EXIT_FAILED,
@@ -263,7 +267,8 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         print(json.dumps(whole, indent=2, default=str))
         return EXIT_FAILED if repo and listed.unknown(repo) else EXIT_OK
     roles, listed = await asyncio.gather(known_roles(agent, row), listing)
-    _print_checked(listed.checked, row)
+    here = _Here.read()
+    _print_checked(listed.checked, row, here)
     if repo and listed.unknown(repo):
         return EXIT_FAILED
     marks = [(r, m) for r in listed.rows for m in r.get("marks") or []]
@@ -271,7 +276,8 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
         print(line(_counts(m for _, m in marks)))
     elif listed.mine_note:
         print(line(listed.mine_note))
-    rows = _print_rows(_grouped(marks) if args.by_commit else [("", marks)], roles)
+    copies = here.copies(listed.checked)
+    rows = _print_rows(_grouped(marks) if args.by_commit else [("", marks)], roles, copies)
     _save_listing(
         StaleListing(
             server=agent.transport.base_url,
@@ -353,17 +359,41 @@ def _names_field(err: ValidationError, field: str) -> bool:
     return any(isinstance(e, Mapping) and field in (e.get("loc") or ()) for e in errors)
 
 
-def _print_checked(checked: Sequence[Mapping[str, Any]], row: Mapping[str, Any] | None) -> None:
+@dataclass(frozen=True)
+class _Here:
+    """The checkout the command runs in: its root and its origin's owner/name, '' for
+    none."""
+
+    root: str
+    origin: str
+
+    @classmethod
+    def read(cls) -> _Here:
+        root = _checkout.toplevel() or ""
+        return cls(root, _checkout.owner_name(_checkout.origin_repo(root)) if root else "")
+
+    def holds(self, check: Mapping[str, Any]) -> bool:
+        """Whether the checked repository is this checkout's."""
+        return bool(self.origin) and self.origin == str(check.get("name") or "").lower()
+
+    def copies(self, checked: Sequence[Mapping[str, Any]]) -> _Copies:
+        """The comparisons of this checkout's sections with trunk's marks, for the listed
+        repositories that are the checkout's (none compares nothing)."""
+        ids = frozenset(str(c.get("repo") or "") for c in checked if self.holds(c))
+        return _Copies(_checkout.CheckoutCopies(self.root), ids)
+
+
+def _print_checked(
+    checked: Sequence[Mapping[str, Any]], row: Mapping[str, Any] | None, here: _Here
+) -> None:
     """Each repository's check state as the server words it, with how far this checkout's
     trunk is past the commit checked and, for a writer of the listed repository, the
     hint that --refresh checks now."""
-    root = _checkout.toplevel()
-    origin = _checkout.owner_name(_checkout.origin_repo(root)) if root else ""
     writer = row is not None and row.get("my_role") in ("writer", "admin")
     for check in checked:
         text = str(check.get("note") or "")
-        if origin and origin == str(check.get("name") or "").lower():
-            text += _ahead(root, str(check.get("checked_commit") or ""))
+        if here.holds(check):
+            text += _ahead(here.root, str(check.get("checked_commit") or ""))
         if writer and row is not None and check.get("code_namespace") == row["namespace"]:
             text += CLI_TEXT["cli.stale_refresh_hint"]
         print(line(text))
@@ -414,10 +444,13 @@ def _grouped(marks: Sequence[Marked]) -> list[tuple[str, list[Marked]]]:
 
 
 def _print_rows(
-    groups: Sequence[tuple[str, Sequence[Marked]]], roles: Mapping[str, str]
+    groups: Sequence[tuple[str, Sequence[Marked]]],
+    roles: Mapping[str, str],
+    copies: _Copies,
 ) -> list[StaleListingRow]:
     """Each mark as a numbered block: its location and class, the server's note, the
-    commit's author, and the line to act on it; the rows as printed."""
+    commit's author, what this checkout's copy of the section means for it, and the line
+    to act on it; the rows as printed."""
     listed: list[StaleListingRow] = []
     for header, pairs in groups:
         if header:
@@ -430,7 +463,18 @@ def _print_rows(
                 print(line(INDENT + note))
             if author := mark.get("latest_commit_author"):
                 print(line(INDENT + CLI_TEXT["cli.stale_by"].format(author=author)))
-            if act := _act_line(row, mark, roles):
+            verdict = copies.verdict(row, mark)
+            if verdict == "changes":
+                print(line(INDENT + CLI_TEXT["cli.stale_fixed"]))
+            elif verdict == "predates":
+                commit = str(mark["latest_commit"])[:COMMIT_CHARS]
+                print(line(INDENT + CLI_TEXT["cli.stale_predates"].format(c=commit)))
+            act = (
+                CLI_TEXT["cli.stale_fixed_confirm"]
+                if verdict == "changes"
+                else _act_line(row, mark, roles)
+            )
+            if act:
                 print(line(INDENT + act))
             listed.append(
                 StaleListingRow(
@@ -455,6 +499,71 @@ def _label(mark: Mapping[str, Any]) -> str:
     trust = mark.get("trust")
     label = "" if trust == "possibly_stale" else CLI_TEXT.get(f"cli.label.{trust}", "")
     return f" {label}" if label else ""
+
+
+@dataclass(frozen=True)
+class _Copies:
+    """This checkout's copies of the marked sections of its own repository (`ids`: the
+    repository's ids), compared with git once per commit and file."""
+
+    compare: _checkout.CheckoutCopies
+    ids: frozenset[str]
+
+    def verdict(
+        self, row: Mapping[str, Any], mark: Mapping[str, Any]
+    ) -> _checkout.Verdict | Literal[""]:
+        """What this checkout's copy of the section means for a code mark of a document of
+        the checkout's repository, compared with trunk's text (the mark's
+        `section_sha256`) first; '' for any other mark, for a mark served without that
+        hash (only a copy known to differ from trunk's can hold a change of the branch)
+        and for a file not read."""
+        owner = row.get("text_owner") or {}
+        commit = str(mark.get("latest_commit") or "")
+        path = str(owner.get("repo_path") or "")
+        trunk_sha = str(mark.get("section_sha256") or "")
+        if mark.get("cause") != "code" or not mark.get("section") or not commit or not path:
+            return ""
+        if owner.get("kind") != "repository" or owner.get("repo") not in self.ids or not trunk_sha:
+            return ""
+        section_path = [str(p) for p in mark.get("section_path") or []]
+        verdict = self.compare.verdict(
+            path,
+            section_path,
+            section_ordinal(mark),
+            trunk_sha=trunk_sha,
+            commit=commit,
+            gone_names=gone_names(mark),
+        )
+        return verdict or ""
+
+
+def section_ordinal(mark: Mapping[str, Any]) -> int:
+    """The section's ordinal among siblings of its heading path, which its address names
+    with ` [n]` after the joined path; 1 otherwise."""
+    joined = SEPARATOR.join(str(p) for p in mark.get("section_path") or [])
+    found = re.fullmatch(r"(.*) \[(\d+)\]", str(mark.get("section") or ""), re.DOTALL)
+    return int(found.group(2)) if found and found.group(1) == joined else 1
+
+
+def gone_names(mark: Mapping[str, Any]) -> list[str]:
+    """The names the mark's open code parts say no longer resolve on trunk, as the hook's
+    checkout lines name them: a missing or unresolved anchor's name as the text declares
+    it, and a moved or changed definition's old name when it was renamed."""
+    names: list[str] = []
+    for p in mark.get("parts") or []:
+        if p.get("closed") is None and (name := _gone_name(p)) and name not in names:
+            names.append(name)
+    return names
+
+
+def _gone_name(part: Mapping[str, Any]) -> str:
+    declared = str(part.get("declared") or "")
+    was, place = part.get("was") or {}, part.get("place") or {}
+    if part.get("state") in ("missing", "unresolved"):
+        # The name the text cites: after `#` for `#Name` and `path#Name`.
+        return declared.rpartition("#")[2] if part.get("kind") == "symbol" else declared
+    renamed = was.get("name") and place and place.get("name") != was.get("name")
+    return str(was["name"]) if part.get("state") in ("moved", "changed") and renamed else ""
 
 
 def _act_line(row: Mapping[str, Any], mark: Mapping[str, Any], roles: Mapping[str, str]) -> str:

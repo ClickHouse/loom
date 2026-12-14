@@ -64,11 +64,16 @@
 // with them, inside the same recalled-data block: each section once per
 // session and agent context after a read, once per TTL before an edit, and
 // shown again when its text or note changed. A repository document read gets
-// its open marks instead. An answer's anchored symbols are kept per file, and
-// before an edit of the file, looked up or not, lines name the sections that
-// describe them, with no server call: first those of the symbols the edit
-// names, then those whose lines it changes, then the rest (at most
-// EDIT_LINES_MAX per call, across every file an apply_patch names). Past the
+// its open marks instead. A section of the checkout's own repository is
+// compared with the checkout's copy: a copy that differs from trunk's prints
+// no trunk text but the local file, and for a marked section whether the
+// branch changes it or predates the commit that marked it (git, at most four
+// calls of 1 s each, none started past the hook's bound). An answer's
+// anchored symbols are kept per file, and before an edit of the file, looked
+// up or not, lines name the sections that describe them, with no server call:
+// first those of the symbols the edit names, then those whose lines it
+// changes, then the rest (at most EDIT_LINES_MAX per call, across every file
+// an apply_patch names). Past the
 // session's document tokens, sections print by location and only the edit
 // lines of named or changed symbols print, in short form. A repository whose
 // Markdown files are not documents brings its notice once per machine, where
@@ -117,7 +122,10 @@ import {
   lineMap,
   markdownBeyondHost,
   readDocState,
+  sessionSpent,
   withAnchored,
+  withBases,
+  withCheckout,
   withPrinted,
   writeDocState,
 } from "../lib/doc-context.mjs";
@@ -163,6 +171,10 @@ const DOCS = docSettings();
 // for no longer (its row in WAITED, loom-record.mjs).
 const READ_EXIT_MS = 2 * READ_LOOKUP_TIMEOUT_MS;
 const NO_DOCUMENTS = { documents: [], edits: "", notice: [], systemMessage: "" };
+// What a read leaves of READ_EXIT_MS after its last checkout git call, to print
+// and keep the answer; and the time an edit's checkout comparison has.
+const CHECKOUT_MARGIN_MS = 250;
+const CHECKOUT_EDIT_MS = 1000;
 
 /** Mark `keys` seen and `records` (unheld's) held, and add to the session's counts, on
  *  the state as it is now: another hook of the session may have written it
@@ -297,39 +309,54 @@ function editedFiles(root, { targets, toolName, toolInput }, state, opts) {
 /** What git says that documentsPart needs, asked first: the part then reads,
  *  changes and writes the doc-context state with no wait in between (another
  *  hook of the session may write it while git answers), and a read checks
- *  after this that the launcher still waits. {files, markdown}: editedFiles'
- *  answer for `edit` ({targets, toolName, toolInput}), with the anchored
- *  symbols of `answered` kept; and, when an answer brings a documents-off
- *  notice still to be shown on this machine, whether the checkout at `root`
- *  tracks Markdown its client does not load, asked once per checkout and
- *  session (a git that does not answer, as in a timeout in a large checkout,
- *  counts as no such Markdown: no notice and no second wait), else undefined. */
-async function documentsProbe(payload, root, answered, ttlMs, edit = null) {
+ *  after this that the launcher still waits. {files, markdown, answered,
+ *  bases}: editedFiles' answer for `edit` ({targets, toolName, toolInput}),
+ *  with the anchored symbols of `answered` kept; when an answer brings a
+ *  documents-off notice still to be shown on this machine, whether the
+ *  checkout at `root` tracks Markdown its client does not load, asked once per
+ *  checkout and session (a git that does not answer, as in a timeout in a large
+ *  checkout, counts as no such Markdown: no notice and no second wait), else
+ *  undefined; and `answered` with each section of the checkout's repository
+ *  compared with the checkout's copy when `own` (withCheckout, no git call
+ *  started past `deadline`, epoch ms), with the merge bases git read. */
+async function documentsProbe(payload, root, answered, ttlMs, { own = false, deadline = 0, edit = null } = {}) {
   const off = offIn(answered);
-  if (!DOCS.on || (!edit && !off)) return { files: [] };
+  const compares = Boolean(own && root && answered.length);
+  if (!DOCS.on || (!edit && !off && !compares)) return { files: [], answered, bases: {} };
   const state = readDocState(payload.session_id);
   const asksMarkdown = root && off && state.markdown?.[root] === undefined && documentsOffDue(off);
   const now = Date.now();
   const opts = { agentId: payload.agent_id, now, ttlMs, settings: DOCS };
-  const [files, markdown] = await Promise.all([
+  // Past the session's budget rows print their short lines, which say nothing of the checkout.
+  const checks = compares && !sessionSpent(state, DOCS);
+  const [checked, files, markdown] = await Promise.all([
+    checks
+      ? withCheckout(answered, { root, state, deadline, agentId: opts.agentId, now, ttlMs })
+      : { files: answered, bases: {} },
     edit ? editedFiles(root, edit, withAnswered(state, answered, now), opts) : [],
     asksMarkdown ? markdownBeyondHost(root, hookClient()).then(Boolean) : undefined,
   ]);
-  return { files, markdown };
+  return { files, markdown, answered: checked.files, bases: checked.bases };
 }
+
+/** Whether the request named the checkout's own repository (its first `repo:`
+ *  tag is the scope's): only then are its repository documents files of this
+ *  checkout, which the checkout comparison reads. */
+const ownRepository = (scope, repoIds) => Boolean(scope.repo?.id) && repoIds[0] === scope.repo.id;
 
 /** What the documents add to the hook's answer, printed from and kept in the
  *  session's doc-context state, which is read and written here with no wait
  *  between: the documents part of each answered file (`answered`: {abs, rel,
- *  answer}, shown once within `ttlMs`), the edit lines of `probe.files`
- *  (documentsProbe's answer), then the documents-off notice. {documents,
+ *  answer}, shown once within `ttlMs`, its rows compared by documentsProbe),
+ *  the edit lines of `probe.files` (documentsProbe's answer), then the
+ *  documents-off notice; the merge bases the probe read are kept. {documents,
  *  edits, notice, systemMessage}; nothing while documents are off. A state
  *  that nothing changed is not written. */
 function documentsPart(payload, root, answered, ttlMs, probe) {
   if (!DOCS.on) return NO_DOCUMENTS;
   const opts = { agentId: payload.agent_id, now: Date.now(), ttlMs, settings: DOCS };
   const before = readDocState(payload.session_id);
-  let state = before;
+  let state = withBases(before, probe.bases);
   const documents = answered.map(({ abs, rel, answer }) => {
     const block = documentsBlock(answer, state, { ...opts, fileAbs: abs });
     state = withAnchored(withPrinted(state, block, opts.now), abs, rel, answer, opts.now);
@@ -367,6 +394,7 @@ const printsAny = (answer) => Boolean(answer.rendered || answer.documentsRendere
  *  call and no request. `wait` is the launcher's signal, aborted once it no
  *  longer waits for the answer. */
 async function afterRead(payload, token, wait) {
+  const started = Date.now();
   scheduleExit(0, READ_EXIT_MS);
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
@@ -428,11 +456,14 @@ async function afterRead(payload, token, wait) {
     const replied = unseen
       .map((f, i) => ({ ...f, answer: answers[i] }))
       .filter((f) => f.answer && (counts(f) || f.answer.repositoryDocuments));
-    const probe = await documentsProbe(payload, root, replied, Infinity);
+    const probe = await documentsProbe(payload, root, replied, Infinity, {
+      own: ownRepository(scope, repoIds),
+      deadline: started + READ_EXIT_MS - CHECKOUT_MARGIN_MS,
+    });
     // A file of an answer the launcher no longer waits for stays unseen too: the
     // session is not shown it. Nothing waits after this check, so what is
     // marked shown below is what the answer shows.
-    const answered = wait?.aborted ? [] : replied;
+    const answered = wait?.aborted ? [] : probe.answered;
     const { blocks, records } = unheld(
       sessionId,
       payload.agent_id,
@@ -453,12 +484,13 @@ async function afterRead(payload, token, wait) {
 }
 
 /** The lookups of an edit's files this hook took (`lookups`: {path, abs}
- *  each), asked side by side with the hooks' bound: {answered, teamNamespace},
- *  `answered` being {abs, rel, answer, rendered} for each file the server
- *  answered, `rendered` its memory part without what the agent context holds.
- *  An unanswered file holds off its next edit lookup (`unansweredKey`). */
+ *  each), asked side by side with the hooks' bound: {answered, teamNamespace,
+ *  own}, `answered` being {abs, rel, answer, rendered} for each file the server
+ *  answered, `rendered` its memory part without what the agent context holds,
+ *  and `own` whether the request named the checkout's own repository. An
+ *  unanswered file holds off its next edit lookup (`unansweredKey`). */
 async function editLookups(payload, token, root, lookups, { key, unansweredKey }) {
-  if (!lookups.length) return { answered: [], teamNamespace: "" };
+  if (!lookups.length) return { answered: [], teamNamespace: "", own: false };
   const cwd = payload.cwd || process.cwd();
   const sessionId = payload.session_id;
   const scope = resolveScope(cwd);
@@ -468,11 +500,12 @@ async function editLookups(payload, token, root, lookups, { key, unansweredKey }
   // The checkout's cached repo entry names the repository's primary code
   // namespace; its team file rules ride the same one request.
   const entry = root ? readCache(root) : null;
+  const repoIds = checkoutRepoIds(scope, cwd);
   const ask = {
     scope,
     tokenBudget: TOKENS,
     entry,
-    repoIds: checkoutRepoIds(scope, cwd),
+    repoIds,
     documents: documentsAsked(sessionId),
     post: postBounded,
     bound: { token, serverUrl: resolveServerUrl(), headers: runLabelHeaders(sessionId) },
@@ -500,6 +533,7 @@ async function editLookups(payload, token, root, lookups, { key, unansweredKey }
   return {
     answered: answered.map((f, i) => ({ ...f, rendered: blocks[i] })),
     teamNamespace: teamRulesNamespace(entry, scope),
+    own: ownRepository(scope, repoIds),
   };
 }
 
@@ -547,10 +581,14 @@ async function beforeEdit(payload, token) {
   try {
     const root = gitToplevel(cwd);
     const lookups = due.filter((t) => taken.has(key(t)));
-    const { answered, teamNamespace } = await editLookups(payload, token, root, lookups, { key, unansweredKey });
+    const { answered, teamNamespace, own } = await editLookups(payload, token, root, lookups, { key, unansweredKey });
     const edit = { targets, toolName: payload.tool_name, toolInput: payload.tool_input };
-    const probe = await documentsProbe(payload, root, answered, TTL_MS, edit);
-    const docs = documentsPart(payload, root, answered, TTL_MS, probe);
+    const probe = await documentsProbe(payload, root, answered, TTL_MS, {
+      own,
+      deadline: Date.now() + CHECKOUT_EDIT_MS,
+      edit,
+    });
+    const docs = documentsPart(payload, root, probe.answered, TTL_MS, probe);
     return answerOf("PreToolUse", answered, teamNamespace, docs);
   } finally {
     release();

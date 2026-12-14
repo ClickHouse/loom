@@ -9,20 +9,28 @@
 // sentence is the server's; the plugin selects lines and joins them with
 // newlines.
 //
+// A section of a repository document of the checkout's own repository is also
+// a file of the checkout: when the checkout's copy of the section does not
+// hash as trunk's, the row prints no trunk text, points to the local file and,
+// when it is marked, says what the copy means for the mark (checkoutVerdict).
+//
 // The state is a file of its own (`doc-context`), so the read hook's state stays
 // small: the document tokens the session printed (blocks and edit lines, sent
 // back as `session_document_tokens` and the budget after which only short lines
 // print), the short edit lines printed, what each agent context was shown, the
-// anchored symbols of the files answered last, and whether a checkout tracks
-// Markdown its client does not load. A compaction forgets what was shown and the
-// symbols; the counts stay, since the budget is the session's.
+// anchored symbols of the files answered last, whether a checkout tracks
+// Markdown its client does not load, and the merge bases the checkout
+// comparison read. A compaction forgets what was shown and the symbols; the
+// counts and the git facts stay, since the budget is the session's.
 
 import fs from "node:fs";
+import path from "node:path";
 import { dueNotice, onceNotice, tokensOf } from "./attention.mjs";
+import { sectionFinder, textSha256, WORD_CHAR } from "./doc-sections.mjs";
 import { heldLine, markedWithin, patchText, seenKey, withHeld, withMarks } from "./file-context.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { envNumber, envSwitch } from "./loom-client.mjs";
-import { COMMIT_ID, gitBeside } from "./session-memory.mjs";
+import { COMMIT_ID, gitBeside, gitExitBeside } from "./session-memory.mjs";
 import { readSessionState, writeSessionState } from "./tmp-state.mjs";
 
 export const DOC_CONTEXT_STATE = "doc-context";
@@ -77,11 +85,17 @@ export function documentsRequest(settings, state) {
 export const readDocState = (sessionId) => readSessionState(DOC_CONTEXT_STATE, sessionId);
 export const writeDocState = (sessionId, state) => writeSessionState(DOC_CONTEXT_STATE, sessionId, state);
 
-/** What a compaction leaves of the state: the session's counts and the
- *  checkout probe. What the context was shown goes with it. */
-export const afterCompaction = ({ tokens, short, markdown }) => ({ tokens, short, markdown });
+/** What a compaction leaves of the state: the session's counts, the checkout
+ *  probe and the merge bases. What the context was shown goes with it. */
+export const afterCompaction = ({ tokens, short, markdown, bases }) => ({
+  tokens,
+  short,
+  markdown,
+  ...(bases ? { bases } : {}),
+});
 
-const spentOf = (state, settings) => (Number(state.tokens) || 0) >= settings.sessionTokens;
+/** Whether the session printed its document tokens: rows then print short lines. */
+export const sessionSpent = (state, settings) => (Number(state.tokens) || 0) >= settings.sessionTokens;
 const shortLeft = (state, settings) => settings.editShortMax - (Number(state.short) || 0);
 const sectionId = (s) => `${s.namespace}\n${s.source_uri}\n${s.section}`;
 
@@ -104,23 +118,50 @@ export const editKey = (agentId, fileAbs, section) => seenKey(agentId, `edit\n${
 
 const present = (line) => (line ? [line] : []);
 
+/** Whether a row's checkout copy (withCheckout's `compared`) differs from
+ *  trunk's; false for a row no comparison read, which prints as served. */
+const differs = (item, asServed) => !asServed && Boolean(item.compared) && item.compared.verdict !== "equal";
+
+/** The server's line for what the checkout's copy means for a marked section,
+ *  by the verdict; "" for a copy that only differs. */
+function checkoutLine(item) {
+  const lines = item.checkout || {};
+  const { verdict, name } = item.compared;
+  if (verdict === "changes") return lines.changes || "";
+  if (verdict === "still_names") return lines.still_names?.[name] || "";
+  return verdict === "predates" ? lines.predates || "" : "";
+}
+
 /** A covering row's lines: its line, then its text (labelled when nearer rows
- *  are marked) or, for the nearest row, where to read it, then its note. */
-const rowLines = (row, nearest) =>
-  [row.line, ...(row.text ? [row.substituted, row.text] : present(nearest && row.pointer)), row.note].filter(Boolean);
+ *  are marked) or, for the nearest row, where to read it, then its note. A row
+ *  whose checkout copy differs prints no trunk text: its line, the pointer to
+ *  the local file, then its checkout line in place of its note. */
+const rowLines = (row, nearest, asServed) =>
+  differs(row, asServed)
+    ? [row.line, row.pointer, checkoutLine(row) || row.note].filter(Boolean)
+    : [row.line, ...(row.text ? [row.substituted, row.text] : present(nearest && row.pointer)), row.note].filter(
+        Boolean,
+      );
+
+/** A mark's line: its checkout line in place of it when the checkout's copy of
+ *  the section differs. */
+const markLine = (m, asServed) => (differs(m, asServed) && checkoutLine(m)) || m.line;
 
 /** The lines of `marks` and `rows` in the server's order: each part under its
  *  header and closed by the line naming what it left out. Once the session's
- *  budget is spent (`spent`) each mark and row prints its short line alone. */
-function documentLines(answer, marks, rows, spent) {
+ *  budget is spent (`spent`) each mark and row prints its short line alone.
+ *  `asServed` prints every row as the server rendered it. */
+function documentLines(answer, marks, rows, spent, asServed = false) {
   const out = [];
   if (marks.length) {
-    out.push(answer.documentMarksHeader, ...marks.map((m) => (spent ? m.short_line : m.line)));
+    out.push(answer.documentMarksHeader, ...marks.map((m) => (spent ? m.short_line : markLine(m, asServed))));
     out.push(...present(answer.documentMarksMore));
   }
   if (rows.length) {
     out.push(answer.documentsHeader);
-    for (const row of rows) out.push(...(spent ? [row.short_line] : rowLines(row, row === answer.documents[0])));
+    for (const row of rows) {
+      out.push(...(spent ? [row.short_line] : rowLines(row, row === answer.documents[0], asServed)));
+    }
     out.push(...present(answer.documentsMore));
   }
   return out;
@@ -130,7 +171,7 @@ function documentLines(answer, marks, rows, spent) {
  *  the document read or a repository section whose note words a code mark
  *  (what follows the part's own lines in `documents_rendered`), or "". */
 function closingLine(answer) {
-  const full = documentLines(answer, answer.documentMarks, answer.documents, false).join("\n");
+  const full = documentLines(answer, answer.documentMarks, answer.documents, false, true).join("\n");
   return full && answer.documentsRendered.startsWith(`${full}\n`)
     ? answer.documentsRendered.slice(full.length + 1)
     : "";
@@ -142,7 +183,7 @@ function closingLine(answer) {
  *  passes Infinity, an edit its window). Returns {text, keys}: "" when nothing
  *  is left to print, and what the printed marks and rows are held under. */
 export function documentsBlock(answer, state, { agentId, fileAbs, now, ttlMs, settings }) {
-  const spent = spentOf(state, settings);
+  const spent = sessionSpent(state, settings);
   const unshown = (item) => !markedWithin(state.held, item.key, now, ttlMs);
   const marks = answer.documentMarks.map((m) => ({ m, key: markKey(agentId, fileAbs, m) })).filter(unshown);
   const rows = answer.documents.map((r) => ({ r, key: docKey(agentId, r) })).filter(unshown);
@@ -417,7 +458,7 @@ function rankedSymbols(symbols, { names, ranges }, map) {
  *  any other file reads nothing and asks git nothing. */
 export function editMayPrint(abs, state, { agentId, now, ttlMs, settings }) {
   const entry = state.files?.[abs];
-  if (!entry || (spentOf(state, settings) && shortLeft(state, settings) <= 0)) return false;
+  if (!entry || (sessionSpent(state, settings) && shortLeft(state, settings) <= 0)) return false;
   return entry.symbols.some((s) =>
     s.sections.some((section) => !markedWithin(state.edits, editKey(agentId, abs, section), now, ttlMs)),
   );
@@ -458,7 +499,7 @@ function overflowLine(more, left) {
  *  `settings.editShortMax` a session. Returns {text, keys, edits, short} for
  *  withPrinted, `text` "" when there is no line. */
 export function editLines(files, state, { agentId, now, ttlMs, settings }) {
-  const spent = spentOf(state, settings);
+  const spent = sessionSpent(state, settings);
   const kept = files.map((file) => state.files?.[file.abs]);
   const perFile = files.map((file, i) =>
     kept[i] ? fileSections(file, kept[i], state, { agentId, now, ttlMs, spent }).map((c) => ({ ...c, file: i })) : [],
@@ -482,6 +523,191 @@ export function editLines(files, state, { agentId, now, ttlMs, settings }) {
     edits: true,
     short: spent ? printed.length : 0,
   };
+}
+
+// --- the checkout comparison ---------------------------------
+// Rows with a `local_path` (a repository document of the repository the
+// request named) and the open marks of a repository document read are files of
+// this checkout when that repository is the checkout's. Each is compared by the
+// text hash of its section, found by heading path and ordinal: equal prints the
+// row as served; otherwise a marked one asks git whether the branch changed
+// the section since the commit that marked it.
+
+// The merge bases kept in the state, newest last: one per HEAD and the
+// commit or origin/HEAD they were taken against.
+export const BASES_KEPT = 32;
+// A larger local file is not read; its sections count as absent.
+const LOCAL_FILE_MAX_BYTES = 1024 * 1024;
+const GIT_CALL_MS = 1000;
+const COMMIT = /^[0-9a-f]{7,40}$/i;
+
+/** The checkout verdict of a section (tests/fixtures/checkout_compare/cases.json,
+ *  shared with loom._checkout.checkout_verdict). `localSha` is "" when the
+ *  section is not in the checkout's file; `baseSha` null when no merge base
+ *  could be read, "" when the section was not there; `containsMarking` null
+ *  when unknown. A marked copy git answered nothing about is only `different`. */
+export function checkoutVerdict({ localSha, trunkSha, marked, containsMarking, baseSha, citesGone }) {
+  if (localSha && localSha === trunkSha) return "equal";
+  if (!marked || (containsMarking === null && baseSha === null)) return "different";
+  const branchChanged = containsMarking === true || (baseSha !== null && localSha !== baseSha);
+  if (!branchChanged) return "predates";
+  return citesGone ? "still_names" : "changes";
+}
+
+const escaped = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The first of `names` that `text` cites as a word, "" for none: a superset of
+ *  the server's citation rule, so an uncertain case still names the name. A word
+ *  character is Python's `\w`, as loom._checkout.cited_name reads it. */
+export function citedName(text, names) {
+  for (const name of Array.isArray(names) ? names : []) {
+    if (typeof name !== "string" || !name) continue;
+    if (new RegExp(`(?<![${WORD_CHAR}.:])${escaped(name)}(?![${WORD_CHAR}])`, "u").test(text)) return name;
+  }
+  return "";
+}
+
+/** The checkout's file at `rel` (from its root `root`), or null when it is not
+ *  read: missing, outside the checkout once links are resolved (as
+ *  loom._checkout.local_text reads it), not a file, over LOCAL_FILE_MAX_BYTES
+ *  or unreadable. */
+function localText(root, rel) {
+  try {
+    const top = fs.realpathSync(root);
+    const abs = fs.realpathSync(path.resolve(top, String(rel)));
+    if (!abs.startsWith(top + path.sep) || fs.statSync(abs).size > LOCAL_FILE_MAX_BYTES) return null;
+    return fs.readFileSync(abs, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** The git reads of one hook's comparisons in the checkout at `root`, each
+ *  bounded by GIT_CALL_MS and none started past `deadline` (epoch ms): HEAD,
+ *  read once; whether HEAD holds a commit, once per commit; a merge base; and
+ *  a file at a commit, read and split once per commit and path. */
+export function checkoutGit(root, deadline) {
+  const left = () => Math.min(GIT_CALL_MS, deadline - Date.now());
+  const once = new Map();
+  const memo = (key, read) => {
+    if (!once.has(key)) once.set(key, read());
+    return once.get(key);
+  };
+  const exit = (args) => {
+    const ms = left();
+    return ms > 0 ? gitExitBeside(args, root, { timeoutMs: ms }) : Promise.resolve({ code: null, stdout: "" });
+  };
+  return {
+    head: () => memo("head", async () => (await exit(["rev-parse", "--verify", "HEAD"])).stdout.trim()),
+    contains: (commit) =>
+      memo(`contains\n${commit}`, async () => {
+        const { code } = await exit(["merge-base", "--is-ancestor", commit, "HEAD"]);
+        return code === 0 ? true : code === 1 ? false : null;
+      }),
+    mergeBase: (ref) => memo(`base\n${ref}`, async () => (await exit(["merge-base", "HEAD", ref])).stdout.trim()),
+    /** The file at `rel` in `commit`: its sectionFinder, false when the
+     *  commit has no such file, null when git did not answer. */
+    show: (commit, rel) =>
+      memo(`show\n${commit}\n${rel}`, async () => {
+        const { code, stdout } = await exit(["show", `${commit}:${rel}`]);
+        return code === 0 ? sectionFinder(stdout) : code === null ? null : false;
+      }),
+  };
+}
+
+const sectionPath = (row) => (Array.isArray(row.section_path) ? row.section_path : []);
+const sectionOrdinal = (row) => Number(row.section_ordinal) || 1;
+
+/** The section's text hash at the merge base of HEAD with the marking commit
+ *  (when the checkout knows it), else with origin/HEAD, from `known` (the
+ *  state's merge bases) when this HEAD's was read before, else read into
+ *  `read`: "" when the section was not there, null when no merge base or file
+ *  could be read. */
+async function baseSha(git, { known, read }, { commit, containsMarking, rel, row }) {
+  const head = await git.head();
+  const ref = containsMarking === false ? commit : "refs/remotes/origin/HEAD";
+  const key = `${head}\n${ref}`;
+  let base = head ? known[key] : "";
+  if (!base) {
+    base = await git.mergeBase(ref);
+    if (base && head) read[key] = base;
+  }
+  if (!base) return null;
+  const sections = await git.show(base, rel);
+  if (!sections) return sections === false ? "" : null;
+  const sec = sections(sectionPath(row), sectionOrdinal(row));
+  return sec ? textSha256(sec) : "";
+}
+
+/** What the checkout's copy of a served section at `rel` means (`row` a
+ *  covering row or an open mark of the file read, `sections` the copy's
+ *  sectionFinder): {verdict, name}, `name` the gone name a `still_names` copy
+ *  cites; null, which compares nothing, when the file is not read (`sections`
+ *  null), for the document level (no text of its own) and for a row served
+ *  without trunk's text hash: only a copy known to differ from trunk's can
+ *  hold a change of the branch, as in `loom docs stale`. Git is asked only for
+ *  a marked section whose copy differs from trunk's; `bases` ({known, read})
+ *  holds the merge bases read before and gains the ones read. */
+export async function compareCheckout({ sections, rel, row, git, bases }) {
+  if (!sections || !row.section || !row.section_sha256) return null;
+  const local = sections(sectionPath(row), sectionOrdinal(row));
+  const localSha = local ? textSha256(local) : "";
+  const trunkSha = String(row.section_sha256);
+  const commit = String(row.checkout?.marking_commit || "");
+  const marked = COMMIT.test(commit);
+  if ((localSha && localSha === trunkSha) || !marked) {
+    return { verdict: checkoutVerdict({ localSha, trunkSha, marked, containsMarking: null, baseSha: null }), name: "" };
+  }
+  const containsMarking = await git.contains(commit);
+  const base = containsMarking === true ? null : await baseSha(git, bases, { commit, containsMarking, rel, row });
+  const name = local ? citedName(local.text, row.checkout.gone_names) : "";
+  const verdict = checkoutVerdict({ localSha, trunkSha, marked, containsMarking, baseSha: base, citesGone: name });
+  return { verdict, name: verdict === "still_names" ? name : "" };
+}
+
+/** `files` ({abs, rel, answer} each, rel from the checkout's root `root`) with
+ *  each row a file of this checkout compared (`compared` on the row): the
+ *  covering rows by their `local_path`, the open marks of a repository document
+ *  read by the file itself. A row this agent context was shown within `ttlMs`
+ *  of `now` is not printed (documentsBlock), so it is not compared. Rows and
+ *  files are compared side by side, each local file read and split once.
+ *  Returns {files, bases}, `bases` the merge bases git read, which the caller
+ *  keeps with withBases. */
+export async function withCheckout(files, { root, state, deadline, agentId, now, ttlMs }) {
+  const git = checkoutGit(root, deadline);
+  const bases = { known: state.bases || {}, read: {} };
+  const copies = new Map();
+  const copy = (rel) => {
+    if (!copies.has(rel)) {
+      const text = localText(root, rel);
+      copies.set(rel, text === null ? null : sectionFinder(text));
+    }
+    return copies.get(rel);
+  };
+  const compared = async (row, rel, key) => {
+    if (!rel || markedWithin(state.held, key, now, ttlMs)) return row;
+    const c = await compareCheckout({ sections: copy(rel), rel, row, git, bases });
+    return c ? { ...row, compared: c } : row;
+  };
+  const out = await Promise.all(
+    files.map(async (f) => {
+      const [documents, documentMarks] = await Promise.all([
+        Promise.all(f.answer.documents.map((r) => compared(r, r.local_path, docKey(agentId, r)))),
+        Promise.all(f.answer.documentMarks.map((m) => compared(m, f.rel, markKey(agentId, f.abs, m)))),
+      ]);
+      return { ...f, answer: { ...f.answer, documents, documentMarks } };
+    }),
+  );
+  return { files: out, bases: bases.read };
+}
+
+/** `state` with the merge bases `read` (withCheckout's) added newest, the
+ *  BASES_KEPT newest kept. */
+export function withBases(state, read) {
+  const added = Object.entries(read);
+  if (!added.length) return state;
+  const older = Object.entries(state.bases || {}).filter(([key]) => !(key in read));
+  return { ...state, bases: Object.fromEntries([...older, ...added].slice(-BASES_KEPT)) };
 }
 
 // --- the documents-off notice --------------------------------
