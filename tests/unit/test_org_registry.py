@@ -1363,6 +1363,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert not org_registry.takes_work("acme", [])  # no read landed yet
+    assert org_registry.gate_shut()
     serving.write("acme", "active")
     serving.write("hold", "suspended")
     serving.write("next", "deleting")  # a state this build does not know
@@ -1370,6 +1371,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     assert org_registry.takes_work("acme", [])
     assert not org_registry.takes_work("hold", [])
     assert not org_registry.takes_work("next", [])
+    assert not org_registry.gate_shut()  # refused for their state, the gate open
     assert org_registry.takes_work("new", [])  # no row, the registry not required yet
     assert not org_registry.takes_work("acme", None)  # the list read with the gate shut
     assert list(org_registry.taken(["acme"], None, str)) == []
@@ -1385,6 +1387,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     assert not org_registry.gates_locally()
     refused = await org_registry.work_refused()
     assert refused == [] and org_registry.takes_work("hold", refused)
+    assert not org_registry.gate_shut()
 
 
 @pytest.mark.asyncio
@@ -1406,9 +1409,11 @@ async def test_a_view_older_than_the_stale_bound_refuses_every_org(serving: _Org
     assert await cell.refresh()
     serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1)
     assert not org_registry.takes_work("acme", [])
+    assert org_registry.gate_shut()
     assert await org_registry.work_refused() is None
     assert await cell.refresh()
     assert org_registry.takes_work("acme", [])
+    assert not org_registry.gate_shut()
     assert await org_registry.work_refused() == []
 
 

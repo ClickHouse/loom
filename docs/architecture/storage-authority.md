@@ -1056,7 +1056,7 @@ it, and holds every sweep's start back until it is retried or deleted (`parked_d
 counts them); one parked because its payload was cleared never sends and does not count.
 Deliveries of a suspended, deleting or deleted org do not count either, since no claim takes
 them, and a sweep passes that org's namespaces. Making the org active again changes its
-registry row, and the first sweep that begins after that reads every row of its namespaces
+registry row, and a sweep after that reads every row of its namespaces
 (`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
 it answers, and a sweep begins at its own start.
 

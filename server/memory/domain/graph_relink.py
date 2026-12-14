@@ -73,8 +73,8 @@ class Cursor:
             return None
 
     def text(self) -> str:
-        """The cursor as the status row stores it: ten elements, `keyed` the eighth so
-        the build before reads the first seven as its own, then the two registry seqs.
+        """The cursor as the status row stores it: ten elements, of which the build
+        before reads the first eight as its own, and the last two are the registry seqs.
         What is too long to store is left blank, the last key first, then the leg, then
         the namespace: the next pass reads from the start of what is left."""
         when = [self.sweeps, self.began, self.since]

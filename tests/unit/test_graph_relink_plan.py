@@ -205,9 +205,9 @@ def test_a_cursor_without_keyed_is_the_start_of_a_sweep_with_nothing_passed(stor
     assert read.keyed == 0 and not read.passed("acme", "a") and not read.passed("", "")
 
 
-def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_seven() -> None:
-    # Fails when `keyed` moves an element the build before reads by position: it would
-    # read another sweep count, time or namespace.
+def test_the_stored_cursor_keeps_the_form_of_the_build_before_in_its_first_eight() -> None:
+    # Fails when the registry seqs move an element the build before reads by position:
+    # it would read another sweep count, time, namespace or `keyed`.
     cursor = Cursor(
         2,
         "acme",
@@ -830,15 +830,15 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
 ) -> None:
     # Fails when a sweep that passed a suspended org holds the next window back for
     # every org, or when the sweep after the org's registry row changed reads it from
-    # that window: what it wrote before it was suspended would then be read by no
-    # sweep. The first pass is cut after the suspended org; the sweep's seq is the
-    # least its passes judged orgs by.
+    # that window: what it wrote before it was suspended would then be read by no sweep.
+    # Fails too when a sweep keeps the seq of its last pass: the first pass is cut after
+    # the suspended org and judges orgs by an older map than the pass after it.
     from server.core import org_registry
     from server.memory.app import graph_relink
     from server.memory.store import graph_relink as store
     from server.memory.store.graph_relink import Page
 
-    refusals, seqs = [["paused"], ["paused"], []], [9, 7, 12]
+    refusals, seqs = [["paused"], ["paused"], []], [7, 9, 12]
     asked: list[tuple[int, datetime | None]] = []
     reads: list[tuple[str, datetime | None]] = []
 
@@ -888,3 +888,51 @@ async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole
     window = Cursor(since=_BEGAN).written_since()
     assert asked == [(7, window)]
     assert reads == [("acme", window)] * 2 + [("paused", None)] * 2 + [("zeta", window)] * 2
+
+
+async def test_a_gate_that_shuts_mid_pass_holds_the_cursor_at_the_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a pass steps past the namespaces a shut cell gate refuses, as it steps
+    # past a suspended org's: it would end the sweep and move the window past what those
+    # active orgs wrote, which no later sweep reads.
+    from server.core import cell, org_registry
+    from server.memory.app import graph_relink
+    from server.memory.store import graph_relink as store
+    from server.memory.store.graph_relink import Page
+    from server.settings import settings
+
+    reason = {"now": ""}
+    reads: list[str] = []
+
+    async def namespaces_from(ch: Any, *, org: str, namespace: str, limit: int) -> list:
+        names = [("acme", "team"), ("beta", "team"), ("zeta", "team")]
+        return [n for n in names if n >= (org, namespace)][:limit]
+
+    async def unlinked_page(ch: Any, tables: Any, *, org: str, **_: Any) -> Page:
+        reads.append(org)
+        if org == "acme":  # the cell's rows go unread past the stale bound
+            reason["now"] = "the cell's rows were last read 601 s ago"
+        return Page(False, (), [])
+
+    _Store(monkeypatch, [])
+    monkeypatch.setattr(store, "namespaces_from", namespaces_from)
+    monkeypatch.setattr(store, "unlinked_page", unlinked_page)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(org_registry, "_required", False)
+    monkeypatch.setattr(org_registry, "_orgs", dict.fromkeys(["acme", "beta", "zeta"], "active"))
+    monkeypatch.setattr(org_registry, "_cursor", 9)
+    monkeypatch.setattr(cell, "gate_reason", lambda: reason["now"])
+    cursor = Cursor(1, began=_BEGAN, since=_BEFORE, keyed=1, orgs_began=9, orgs_since=3)
+
+    held = await graph_relink.relink(object(), cursor)
+
+    assert not held.swept and reads == ["acme"] * 2
+    assert held.cursor == replace(cursor, org="beta", namespace="team")
+    # Open again: the next pass reads on from there and ends the sweep.
+    reason["now"] = ""
+    done = await graph_relink.relink(object(), held.cursor)
+
+    assert done.swept and done.cursor == Cursor(2, since=_BEGAN, keyed=2, orgs_since=9)
+    assert reads == ["acme"] * 2 + ["beta"] * 2 + ["zeta"] * 2

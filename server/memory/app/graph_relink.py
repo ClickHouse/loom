@@ -38,7 +38,8 @@ replayed write too (`projections.write_entity_triples`). A sweep passes the name
 of an org that is not active, and reads every key link and row of an org whose registry
 row changed since the sweep before began (`org_registry.changed_since`): an org made
 active again holds writes from before its suspension that no window since holds. A
-deleting or deleted org is never active again.
+deleting or deleted org is never active again. A pass that finds the cell gate shut
+stops where it is, so the sweep passes no active org.
 
 A page's own reads take their heads under FINAL in two steps: the sort keys of its
 rows, then the heads of those keys, so the merge covers only their granules
@@ -51,7 +52,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -107,7 +108,7 @@ class Progress:
     left: int = 0
     finished: bool = False
     swept: bool = False
-    whole: frozenset[str] = field(default_factory=frozenset)
+    whole: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -158,6 +159,8 @@ async def relink(
             if (org, namespace) != (progress.cursor.org, progress.cursor.namespace):
                 progress.cursor = _at_namespace(progress.cursor, org, namespace)
             if not org_registry.takes_work(org, refused):
+                if org_registry.gate_shut():
+                    return progress  # the gate shut mid-pass: the next pass starts here
                 continue  # its org is not active on this cell: the sweep passes it
             pass_context.set_namespace(namespace)
             if not await _relink_namespace(ch, progress, budget, page):

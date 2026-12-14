@@ -377,6 +377,14 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
     return answer.admits
 
 
+def gate_shut() -> bool:
+    """Whether `takes_work` refuses orgs now because the cell gate is shut, not for their
+    state: a pass that walks a cursor holds it rather than step past them."""
+    from server.core import cell
+
+    return bool(settings.cell and _holds and cell.gate_reason())
+
+
 def work_seq() -> int:
     """The `change_seq` of the rows a pass here judges orgs by (`takes_work`): on a cell,
     that of this process's map, which only grows; 0 elsewhere, which every row is past."""
