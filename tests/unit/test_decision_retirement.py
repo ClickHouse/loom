@@ -105,8 +105,8 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
     return seen
 
 
-# The optional fields a record that states none holds as null, the server-set provenance
-# fields among them.
+# The optional fields decision.record stores as null when the call states none, the
+# server-set provenance fields among them (it always fills decision_maker).
 _UNSTATED = (
     "realized_outcome",
     "success",
@@ -1001,8 +1001,12 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
         {"key": _KEY},
     )
     (record,) = [json.loads(r["record_json"]) for r in rows]
-    absent = {*_UNSTATED, "decision_maker"} - {"realized_outcome"}
-    assert record == {**_SEEDED, "realized_outcome": "ok", **dict.fromkeys(absent)}
+    assert record == {
+        **_SEEDED,
+        **dict.fromkeys(_UNSTATED),
+        "decision_maker": None,
+        "realized_outcome": "ok",
+    }
 
 
 @pytest.mark.asyncio

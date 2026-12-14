@@ -391,7 +391,7 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
     expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
-    row: Any = {"request_id": "r", "org": "o", "id": "r"}
+    row: Any = {"org": "o", "id": "r"}
     # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
     reopens = [("o", "r")] * 3 if authority == "postgres" else []
 
