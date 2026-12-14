@@ -17,6 +17,7 @@ class MutationRow(TypedDict):
     is_done: int
     parts_to_do: int
     latest_fail_reason: str
+    create_time: datetime
 
 
 class RequestRow(TypedDict):

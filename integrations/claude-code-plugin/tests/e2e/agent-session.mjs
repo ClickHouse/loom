@@ -2,13 +2,15 @@
 // One real agent session with the Loom plugin installed, on whatever OS runs
 // it: the agent CLI installs the plugin from this checkout into a scratch
 // home, then runs one headless turn against a local fake that answers both
-// the model API and Loom. The model's turn runs one shell command, so the
-// session fires SessionStart, UserPromptSubmit, PostToolUse, Stop and
-// SessionEnd the way the agent runs hooks on this platform (Claude Code with
-// no shell, Codex through its shell), and the MCP entry's header helper runs
-// the way the agent runs it. Under Claude Code no hook is started before the
-// shell command, which runs no `gh`, and the session's close arrives after the
-// client has exited. No model provider is called.
+// the model API and Loom. The model's turn runs shell commands (SHELL_TURN
+// under Claude Code, one `echo` under Codex), so the session fires
+// SessionStart, UserPromptSubmit, PostToolUse, Stop and SessionEnd the way
+// the agent runs hooks on this platform (Claude Code with no shell, Codex
+// through its shell), and the MCP entry's header helper runs the way the
+// agent runs it. Under Claude Code the `echo` starts no hook before it, a
+// `grep` starts the code hook, which judges it, and a pipe of `cat` into
+// `grep` starts it twice; the session's close arrives after the client has
+// exited. No model provider is called.
 //
 //   node agent-session.mjs claude --bin <path to claude>
 //   node agent-session.mjs codex  --bin <path to the native codex binary>
@@ -27,19 +29,40 @@
 //                           ~/.loom; Claude Code keeps the variable from the
 //                           plugin's header helper, which must still send it
 //                           on every MCP request, with no sign-up tried
+//     [--switch]            five turns instead: a greeting, `loom: off-record`
+//                           (Claude Code blocks it before the model; Codex's
+//                           model is told the off line), "search loom" (the
+//                           agent's Loom MCP call is denied by the tool hold
+//                           before it reaches Loom), `/clear` and the same
+//                           search in the session it starts, which stays off
+//                           and says so in its /clear form, then `loom:
+//                           on-record` and the search, which reaches Loom.
+//                           Until then only the run ledger's mark reaches
+//                           Loom. Codex's /clear is its TUI's: the turns after
+//                           the off line run in `codex app-server`, which
+//                           starts the cleared thread as the TUI does. The
+//                           cleared session's transcript rows must be in time
+//                           order; whether its start hook got source "clear"
+//                           and whether the on-record row is stamped before or
+//                           after the end its hook wrote are printed
 //
 // Exit 0 when the helper sent the token, each event's own Loom call arrived
 // with it, and (Claude Code, which reports them) every hook exited 0 with
-// nothing on stderr and none ran before the shell command; with --no-node,
-// when every hook failed on the missing
-// node, none with exit 2, and the turn's command ran. Otherwise exit 1
-// naming what is missing.
+// nothing on stderr and each shell command ran after the PreToolUse hooks
+// SHELL_TURN names; with --no-node, when every hook failed on the missing
+// node, none with exit 2, and the turn's commands ran; with --switch, when
+// the helper sent the token and each of those turns went as described.
+// Otherwise exit 1 naming what is missing.
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { sessionView } from "../../lib/session-lineage.mjs";
+import { tmpStatePath } from "../../lib/tmp-state.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const TOKEN = "loom-e2e-token";
@@ -54,6 +77,7 @@ function parseArgs(argv) {
     noNode: false,
     tokenEnv: false,
     expectTool: "",
+    switch: false,
   };
   for (let i = 1; i < argv.length; i++) {
     if (argv[i] === "--bin") out.bin = argv[++i];
@@ -62,34 +86,73 @@ function parseArgs(argv) {
     else if (argv[i] === "--no-node") out.noNode = true;
     else if (argv[i] === "--token-env") out.tokenEnv = true;
     else if (argv[i] === "--expect-tool") out.expectTool = argv[++i];
+    else if (argv[i] === "--switch") out.switch = true;
     else throw new Error(`unknown argument ${argv[i]}`);
   }
   if (
     !["claude", "codex"].includes(out.agent) ||
     !out.bin ||
     (out.noNode && (out.agent !== "claude" || out.nodeOffPath)) ||
-    (out.tokenEnv && (out.agent !== "claude" || out.noNode))
+    (out.tokenEnv && (out.agent !== "claude" || out.noNode)) ||
+    (out.switch && (out.noNode || out.nodeOffPath || out.tokenEnv || out.expectTool))
   ) {
     throw new Error(
-      "usage: agent-session.mjs claude|codex --bin <path> [--port n] [--node-off-path] [--no-node] [--token-env] [--expect-tool <name>]",
+      "usage: agent-session.mjs claude|codex --bin <path> [--port n] [--node-off-path] [--no-node] [--token-env] [--expect-tool <name>] [--switch]",
     );
   }
   return out;
 }
 
-// The model's side: the first turn asks for one shell command, the turn
-// that carries its output ends with text. Claude Code speaks the Messages
-// API, Codex the Responses API; both stream server-sent events.
+// The model's side: Claude Code's turn runs SHELL_TURN's commands one at a
+// time and Codex's one shell command, and the request that carries the last
+// output ends with text. Under --switch (`mcp`, the fake's state) the first
+// request of a turn asked to "search loom" calls the Loom search tool
+// instead, and every other request only answers. Claude Code speaks the
+// Messages API, Codex the Responses API; both stream server-sent events.
 function sse(res, events) {
   res.writeHead(200, { "content-type": "text/event-stream" });
   for (const [type, data] of events) res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
   res.end();
 }
 
-function messagesTurn(body, res) {
+// Each tool call has its own id: a resumed session holds the earlier ones.
+let calls = 0;
+
+// Claude Code's shell commands, in the scratch checkout that holds e2e.txt,
+// and the PreToolUse hooks each starts: one code hook handler for each listed
+// program it runs (hooks/hooks.json), so none for the echo, one for the grep
+// and two for the pipe. No PreToolUse hook matches PowerShell, the shell tool
+// without Git Bash, whose turn runs the echo alone.
+const SHELL_TURN = {
+  Bash: [
+    ["echo e2e-ok", 0],
+    ["grep -n e2e-ok e2e.txt", 1],
+    ["cat e2e.txt | grep e2e-ok", 2],
+  ],
+  PowerShell: [["echo e2e-ok", 0]],
+};
+
+/** Whether this request of the turn in `state.phase` calls the Loom search:
+ *  the first one whose person's message asks for it, when the tool is listed. */
+function searchOnce(state, said, tool) {
+  if (!tool || state.searched.has(state.phase) || !said.includes("search loom")) return false;
+  state.searched.add(state.phase);
+  return true;
+}
+
+function messagesTurn(body, res, mcp) {
   const tools = (body.tools || []).map((t) => t.name);
-  const answered = JSON.stringify(body.messages?.at(-1)?.content ?? "").includes("tool_result");
+  // A hook's context may follow the person's message as a system message.
+  const last = (body.messages || []).findLast((m) => m.role === "user")?.content ?? "";
   const shell = ["Bash", "PowerShell"].find((t) => tools.includes(t));
+  const loom = tools.find((t) => /^mcp__.*loom.*__loom_search$/.test(t));
+  // The next command is the one after those whose results the conversation holds.
+  const blocks = (body.messages || []).flatMap((m) => (Array.isArray(m.content) ? m.content : []));
+  const [command] = SHELL_TURN[shell]?.[blocks.filter((c) => c.type === "tool_result").length] ?? [];
+  let call = null;
+  if (mcp) {
+    if (searchOnce(mcp, JSON.stringify(last), loom)) call = { name: loom, input: { query: "e2e" } };
+  } else if (command) call = { name: shell, input: { command, description: "e2e" } };
   const message = {
     id: "msg_e2e",
     type: "message",
@@ -98,10 +161,7 @@ function messagesTurn(body, res) {
     content: [],
     usage: { input_tokens: 1, output_tokens: 1 },
   };
-  const block =
-    !answered && shell
-      ? { type: "tool_use", id: "toolu_e2e", name: shell, input: { command: "echo e2e-ok", description: "e2e" } }
-      : { type: "text", text: "e2e done" };
+  const block = call ? { type: "tool_use", id: `toolu_e2e${++calls}`, ...call } : { type: "text", text: "e2e done" };
   const stop = block.type === "tool_use" ? "tool_use" : "end_turn";
   if (!body.stream) {
     res.writeHead(200, { "content-type": "application/json" });
@@ -123,8 +183,10 @@ function messagesTurn(body, res) {
   ]);
 }
 
-function responsesTurn(body, res) {
+function responsesTurn(body, res, mcp) {
   const tools = (body.tools || []).map((t) => t.name);
+  const input = Array.isArray(body.input) ? body.input : [];
+  const asked = input.findLastIndex((i) => i.type === "message" && i.role === "user");
   const answered = JSON.stringify(body.input ?? "").includes("function_call_output");
   const args = {
     exec_command: { cmd: "echo e2e-ok" },
@@ -132,10 +194,16 @@ function responsesTurn(body, res) {
     shell: { command: ["echo", "e2e-ok"] },
   };
   const name = Object.keys(args).find((t) => tools.includes(t));
-  const item =
-    !answered && name
-      ? { type: "function_call", id: "fc_e2e", call_id: "call_e2e", name, arguments: JSON.stringify(args[name]) }
-      : { type: "message", role: "assistant", id: "msg_e2e", content: [{ type: "output_text", text: "e2e done" }] };
+  // Codex lists an MCP server's tools as one namespace tool: mcp__loom holding loom_search.
+  const loom = (body.tools || []).find((t) => t.type === "namespace" && t.tools?.some((x) => x.name === "loom_search"));
+  let call = null;
+  if (mcp) {
+    if (searchOnce(mcp, JSON.stringify(input[asked] ?? ""), loom))
+      call = { namespace: loom.name, name: "loom_search", arguments: JSON.stringify({ query: "e2e" }) };
+  } else if (!answered && name) call = { name, arguments: JSON.stringify(args[name]) };
+  const item = call
+    ? { type: "function_call", id: `fc_e2e${++calls}`, call_id: `call_e2e${calls}`, ...call }
+    : { type: "message", role: "assistant", id: "msg_e2e", content: [{ type: "output_text", text: "e2e done" }] };
   const usage = {
     input_tokens: 1,
     input_tokens_details: null,
@@ -150,11 +218,40 @@ function responsesTurn(body, res) {
   ]);
 }
 
+/** The JSON-RPC answer of a Loom MCP server with one tool, loom_search. */
+function mcpAnswer(body) {
+  const result =
+    body.method === "initialize"
+      ? {
+          protocolVersion: body.params?.protocolVersion || "2025-06-18",
+          capabilities: { tools: {} },
+          serverInfo: { name: "loom", version: "e2e" },
+        }
+      : body.method === "tools/list"
+        ? {
+            tools: [
+              {
+                name: "loom_search",
+                description: "Search Loom memory.",
+                inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+              },
+            ],
+          }
+        : body.method === "tools/call"
+          ? { content: [{ type: "text", text: "no results" }] }
+          : {};
+  return { jsonrpc: "2.0", id: body.id, result };
+}
+
 /** The fake: the model API under /v1/messages and /v1/responses, Loom for
- *  everything else (optional dummy signup, other ops empty success, MCP 401).
- *  `seen` records each request's path and Authorization header. */
-export async function startFake(port, { indexedRepos = [], prefix = "", signup = false } = {}) {
+ *  everything else (optional dummy signup, other ops empty success, MCP 401,
+ *  or with `mcp` an MCP server). `seen` records each request's path and
+ *  Authorization header, the JSON-RPC method, whether its body is marked off
+ *  the record, and `state.phase` when it came; with `mcp`, a model request's
+ *  body too. */
+export async function startFake(port, { indexedRepos = [], prefix = "", signup = false, mcp = false } = {}) {
   const seen = [];
+  const state = { phase: "", searched: new Set() };
   const handler = (req, res) => {
     let raw = "";
     req.on("data", (d) => (raw += d));
@@ -174,15 +271,24 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
         scope: req.headers["x-loom-code-scope"] || "",
         mode: body.mode,
         repos: body.repos,
+        rpc: body.method,
+        offRecord: body.metadata?.off_record === true,
+        phase: state.phase,
+        body: mcp && /^\/v1\/(messages|responses)/.test(url) ? raw : "",
       });
       if (url.startsWith("/v1/messages/count_tokens")) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end('{"input_tokens":1}');
-      } else if (url.startsWith("/v1/messages")) messagesTurn(body, res);
-      else if (url.startsWith("/v1/responses")) responsesTurn(body, res);
+      } else if (url.startsWith("/v1/messages")) messagesTurn(body, res, mcp && state);
+      else if (url.startsWith("/v1/responses")) responsesTurn(body, res, mcp && state);
       else if (signup && url === "/v1/auth/agent-signup") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ token: TOKEN, namespace: "local", org: "e2e", subject: "you", claim_code: "" }));
+      } else if (url.startsWith("/mcp") && mcp) {
+        // A notification gets no answer; a GET for the server's own stream is not served.
+        if (req.method !== "POST" || body.id === undefined) res.writeHead(req.method === "POST" ? 202 : 405);
+        else res.writeHead(200, { "content-type": "application/json" });
+        res.end(req.method === "POST" && body.id !== undefined ? JSON.stringify(mcpAnswer(body)) : "");
       } else if (url.startsWith("/mcp")) {
         // The helper's header is what is under test, not the MCP protocol.
         res.writeHead(401, { "content-type": "application/json" });
@@ -220,7 +326,7 @@ export async function startFake(port, { indexedRepos = [], prefix = "", signup =
     }
   }
   const close = () => Promise.all(servers.map((s) => new Promise((r) => s.close(r))));
-  return { seen, close, url: `http://localhost:${boundPort}` };
+  return { seen, state, close, url: `http://localhost:${boundPort}` };
 }
 
 export function run(cmd, args, { env, cwd, timeoutMs = 180000, input = "" }) {
@@ -341,7 +447,8 @@ export function baseEnv(home) {
   return env;
 }
 
-async function claudeSession(opts, box, url) {
+/** A scratch Claude Code with the plugin installed: its environment, or the problems. */
+async function claudeHome(opts, box, url) {
   const env = baseEnv(box.home);
   env.ANTHROPIC_API_KEY = MODEL_KEY;
   env.ANTHROPIC_BASE_URL = url;
@@ -349,12 +456,25 @@ async function claudeSession(opts, box, url) {
   env.DISABLE_AUTOUPDATER = "1";
   const setup = [
     ["plugin", "marketplace", "add", repoRoot],
-    ["plugin", "install", "loom@loom", "--config", `server_url=${url}/mcp?toolset=coding&schema_profile=plugin`],
+    [
+      "plugin",
+      "install",
+      "clickhouse-loom@loom",
+      "--config",
+      `server_url=${url}/mcp?toolset=coding&schema_profile=plugin`,
+    ],
   ];
   for (const args of setup) {
     const r = await run(opts.bin, args, { env, cwd: box.work, timeoutMs: 120000 });
     if (r.status !== 0) return { problems: [`claude ${args.join(" ")} exited ${r.status}: ${r.stderr}${r.stdout}`] };
   }
+  return { env, problems: [] };
+}
+
+async function claudeSession(opts, box, url) {
+  const home = await claudeHome(opts, box, url);
+  if (home.problems.length) return home;
+  const { env } = home;
   if (opts.nodeOffPath) {
     const nvmBin = hideNode(env, box.home);
     const settings = path.join(box.home, ".claude", "settings.json");
@@ -364,6 +484,7 @@ async function claudeSession(opts, box, url) {
   }
   if (opts.noNode) stripNode(env);
   if (opts.tokenEnv) Object.assign(env, { LOOM_API_KEY: TOKEN, LOOM_BASE_URL: url });
+  fs.writeFileSync(path.join(box.work, "e2e.txt"), "e2e-ok\n");
   const r = await run(
     opts.bin,
     [
@@ -383,27 +504,37 @@ async function claudeSession(opts, box, url) {
   const events = jsonLines(r.stdout);
   const hooks = events.filter((e) => e.type === "system" && e.subtype === "hook_response");
   const fired = new Set(hooks.map((h) => h.hook_event));
-  // PreToolUse is wired for Read and Grep, and for a Bash command that runs
-  // `gh` (the handler's `if`): the turn's `echo` waits for no hook. Without
-  // Git Bash the shell tool is PowerShell, which no PreToolUse hook matches.
-  const tool = events
-    .flatMap((e) => (e.type === "assistant" ? e.message?.content || [] : []))
-    .find((c) => c.type === "tool_use")?.name;
+  // Each tool call in stream order: its command, the PreToolUse hooks Claude
+  // Code reported between the call and its result, and whether it ran.
+  // PreToolUse runs for Read and Grep, and for a Bash command that runs one of
+  // the listed programs (cat … rg, gh), once for each it runs.
+  const calls = [];
+  for (const e of events) {
+    for (const c of Array.isArray(e.message?.content) ? e.message.content : []) {
+      if (c.type === "tool_use")
+        calls.push({ id: c.id, tool: c.name, command: c.input?.command, hooks: 0, ran: false });
+      const call = calls.find((k) => k.id === c.tool_use_id);
+      if (c.type === "tool_result" && call) call.ran = !c.is_error && String(c.content).includes("e2e-ok");
+    }
+    if (e.type === "system" && e.subtype === "hook_response" && e.hook_event === "PreToolUse" && calls.length)
+      calls.at(-1).hooks++;
+  }
+  const tool = calls[0]?.tool;
   const expected = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop"];
   if (opts.expectTool && tool !== opts.expectTool)
     problems.push(`the turn's shell tool was ${tool}, not ${opts.expectTool}`);
   for (const ev of expected) {
     if (!fired.has(ev)) problems.push(`no ${ev} hook ran`);
   }
-  if (fired.has("PreToolUse")) problems.push("a PreToolUse hook ran before a shell command that runs no gh");
-  const ran = events.some(
-    (e) =>
-      e.type === "user" &&
-      (e.message?.content || []).some(
-        (c) => c.type === "tool_result" && !c.is_error && String(c.content).includes("e2e-ok"),
-      ),
-  );
-  if (!ran) problems.push("the shell command did not run");
+  const turn = SHELL_TURN[tool] ?? [];
+  if (!turn.length) problems.push("no shell command ran");
+  else if (calls.length !== turn.length) problems.push(`the turn made ${calls.length} tool calls, not ${turn.length}`);
+  for (const [i, [command, starts]] of turn.entries()) {
+    const call = calls[i];
+    if (call?.command !== command || !call.ran) problems.push(`the shell command \`${command}\` did not run`);
+    else if (call.hooks !== starts)
+      problems.push(`${call.hooks} PreToolUse hooks ran before \`${command}\`, not ${starts}`);
+  }
   if (opts.noNode) {
     // Each hook fails on the missing node, and none blocks the turn.
     for (const h of hooks) {
@@ -412,6 +543,12 @@ async function claudeSession(opts, box, url) {
     }
     return { problems, transcript: r.stdout + r.stderr };
   }
+  // The code hook judged the grep: its process claimed the call under the
+  // session and tool call ids Claude Code gave it (hooks/loom-code-shunt.mjs).
+  const sid = events.find((e) => e.type === "system" && e.subtype === "init")?.session_id;
+  const grep = calls.find((c) => c.command?.startsWith("grep "));
+  if (grep && !fs.existsSync(tmpStatePath("code-call", `${sid}|${grep.id}`, { ext: ".claim", tmp: env.TMPDIR })))
+    problems.push(`the code hook did not judge \`${grep.command}\``);
   // A hook's stdout reaches the agent: the primer is SessionStart's.
   if (!hooks.some((h) => h.hook_event === "SessionStart" && String(h.output || "").includes("# Loom"))) {
     problems.push("SessionStart's primer never reached Claude Code");
@@ -424,7 +561,9 @@ async function claudeSession(opts, box, url) {
   return { problems, transcript: r.stdout + r.stderr };
 }
 
-async function codexSession(opts, box, url) {
+/** A scratch Codex with the plugin installed and the fake as its model
+ *  provider: its environment, or the problems. */
+async function codexHome(opts, box, url) {
   const env = baseEnv(box.home);
   env.E2E_MODEL_KEY = MODEL_KEY;
   // Codex on Windows takes its home from the profile folder, not USERPROFILE:
@@ -455,6 +594,13 @@ async function codexSession(opts, box, url) {
     "",
   ].join("\n");
   fs.writeFileSync(path.join(codexHome, "config.toml"), `${provider}\n${config}`);
+  return { env, problems: [] };
+}
+
+async function codexSession(opts, box, url) {
+  const home = await codexHome(opts, box, url);
+  if (home.problems.length) return home;
+  const { env } = home;
   if (opts.nodeOffPath) hideNode(env, box.home);
   const r = await run(
     opts.bin,
@@ -481,6 +627,320 @@ async function codexSession(opts, box, url) {
   return { problems, transcript: r.stdout + r.stderr };
 }
 
+const SWITCH_TURNS = [
+  ["greet", "hello"],
+  ["off", "loom: off-record"],
+  ["held", "search loom"],
+  // The first prompt of the session `/clear` starts.
+  ["clear", "search loom"],
+  ["on", "loom: on-record\nsearch loom"],
+];
+/** The turns between the off line and `loom: on-record`. */
+const OFF_TURNS = ["held", "clear"];
+
+/** Waits, at most 20 s, until the fake has had no request for a second: the
+ *  greeting's detached posts land before the session goes off. */
+async function settle(fake) {
+  const end = Date.now() + 20000;
+  for (let count = -1; count !== fake.seen.length && Date.now() < end; ) {
+    count = fake.seen.length;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** The newest file under `dir` whose name ends with `suffix`, or "". */
+function findFile(dir, suffix) {
+  const found = [];
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith(suffix)) found.push(p);
+    }
+  };
+  try {
+    walk(dir);
+  } catch {
+    /* no such directory: no transcript */
+  }
+  return found.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0] || "";
+}
+
+/** The --switch checks both hosts share, on what the fake saw in each turn
+ *  and on the session `/clear` started (`sid`): its record and its
+ *  transcript (`isTurnRow` takes the rows a hook reads as turns, `isOnRow`
+ *  the on-record prompt's); pushes to `problems`, returns the lines to print. */
+function switchChecks({ fake, problems, transcript, isTurnRow, isOnRow, sid, env }) {
+  const inTurn = (phase, want) => fake.seen.some((s) => s.phase === phase && want(s));
+  const told = (phase, text) => inTurn(phase, (s) => s.body.includes(text));
+  for (const phase of OFF_TURNS) {
+    if (inTurn(phase, (s) => s.rpc === "tools/call"))
+      problems.push(`the Loom search reached Loom while off (${phase})`);
+    if (!told(phase, "Off the record: not sent to Loom"))
+      problems.push(`the model never got the tool hold's deny for its Loom search (${phase})`);
+  }
+  // While off, the hooks send the run ledger's mark alone.
+  for (const s of fake.seen) {
+    const op = OFF_TURNS.includes(s.phase) && s.path.startsWith("/v1/") && !/^\/v1\/(messages|responses)/.test(s.path);
+    if (op && !(s.offRecord && ["/v1/run.begin", "/v1/run.complete"].includes(s.path)))
+      problems.push(`${s.path} reached Loom while off (${s.phase})`);
+  }
+  if (!inTurn("on", (s) => s.rpc === "tools/call")) problems.push("the Loom search never reached Loom once on");
+  if (!told("on", "back on the record")) problems.push("the model was never told the session is back on the record");
+  // A record carries the clear only where its start hook got source "clear".
+  const view = sessionView(sid, { env, tmp: env.TMPDIR });
+  const carried = view.carried === "clear";
+  if (!carried) problems.push("the record of the session /clear started does not carry the clear");
+  const notes = [`the start hook after /clear got source "clear" and kept the session off: ${carried ? "yes" : "no"}`];
+  if (!transcript) {
+    problems.push("no transcript of the session was found");
+    return notes;
+  }
+  const rows = jsonLines(fs.readFileSync(transcript, "utf8")).filter(isTurnRow);
+  const times = rows.map((r) => Date.parse(r.timestamp ?? ""));
+  const back = times.findIndex((t, i) => i > 0 && t < Math.max(...times.slice(0, i).filter(Number.isFinite)));
+  const shape = (r) =>
+    `${r.type}${r.subtype ? `/${r.subtype}` : ""}${r.payload?.type ? `/${r.payload.type}` : ""} ${r.timestamp}`;
+  if (back > 0)
+    problems.push(
+      `transcript row ${back + 1} (${shape(rows[back])}) is stamped before a row above it: ${rows.slice(0, back).map(shape).join(", ")}`,
+    );
+  const on = rows.findIndex(isOnRow);
+  const end = view.spans.at(-1)?.[1];
+  if (on < 0 || !Number.isFinite(times[on]) || !Number.isFinite(end)) {
+    problems.push("no stamped on-record row, or no closed span in the session record");
+  } else {
+    const ms = times[on] - end;
+    notes.push(`the on-record row is stamped ${ms < 0 ? "before" : "at or after"} the end its hook wrote (${ms} ms)`);
+  }
+  notes.push(`${rows.length} turn rows of the transcript in time order: ${back < 0 ? "yes" : "no"}`);
+  return notes;
+}
+
+/** The text blocks of a Claude Code transcript row. */
+const rowText = (r) =>
+  typeof r.message?.content === "string"
+    ? r.message.content
+    : (r.message?.content || []).map((b) => b.text || "").join("\n");
+
+/** The --switch turns under Claude Code: one `-p` run each, every later one
+ *  resuming the session, with the Loom server's tools allowed so only the
+ *  tool hold can refuse the search. A `-p /clear` run ends the session and
+ *  starts the one the later turns resume. */
+async function claudeSwitch(opts, box, url, fake) {
+  const home = await claudeHome(opts, box, url);
+  if (home.problems.length) return home;
+  const { env } = home;
+  // The model is handed the Loom tool itself, not through a tool search.
+  env.ENABLE_TOOL_SEARCH = "false";
+  let sid = crypto.randomUUID();
+  const problems = [];
+  const outputs = [];
+  const claude = async (phase, prompt) => {
+    const r = await run(
+      opts.bin,
+      [
+        "-p",
+        prompt,
+        phase === "greet" ? "--session-id" : "--resume",
+        sid,
+        "--allowedTools",
+        "mcp__plugin_clickhouse-loom_loom",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-hook-events",
+      ],
+      { env, cwd: box.work },
+    );
+    outputs.push(`--- ${phase}: ${prompt}\n${r.stdout}${r.stderr}`);
+    return jsonLines(r.stdout);
+  };
+  const answered = (events, event, text) =>
+    events.some(
+      (e) =>
+        e.type === "system" &&
+        e.subtype === "hook_response" &&
+        e.hook_event === event &&
+        JSON.stringify(e).includes(text),
+    );
+  for (const [phase, prompt] of SWITCH_TURNS) {
+    fake.state.phase = phase;
+    if (phase === "clear") {
+      const events = await claude(phase, "/clear");
+      const cleared = events.findLast((e) => e.type === "system" && e.subtype === "init")?.session_id;
+      if (!cleared || cleared === sid)
+        return { problems: [...problems, "/clear started no session"], transcript: outputs.join("\n") };
+      sid = cleared;
+      if (!answered(events, "SessionStart", "still off the record after /clear"))
+        problems.push("SessionStart never said the session /clear started is still off");
+    }
+    const events = await claude(phase, prompt);
+    if (phase === "greet") await settle(fake);
+    // The launcher blocks a prompt that is only a switch: no model request carries it.
+    if (phase === "off" && !answered(events, "UserPromptSubmit", "off the record from this prompt on"))
+      problems.push("UserPromptSubmit never answered the off switch");
+  }
+  const said = (s) => {
+    const last = (JSON.parse(s.body || "{}").messages || []).findLast((m) => m.role === "user")?.content ?? "";
+    return (typeof last === "string" ? [last] : last.map((b) => b.text || "")).map((t) => t.trim());
+  };
+  if (fake.seen.some((s) => s.phase === "off" && s.body && said(s).includes("loom: off-record")))
+    problems.push("the off switch reached the model");
+  const notes = switchChecks({
+    fake,
+    problems,
+    sid,
+    env,
+    transcript: findFile(path.join(box.home, ".claude", "projects"), `${sid}.jsonl`),
+    // As the capture reads turns: not text the client wrote, such as the
+    // `/clear` echo, stamped when typed, below the caveat row written after it.
+    isTurnRow: (r) => (r.type === "user" || r.type === "assistant") && !r.isMeta && !rowText(r).startsWith("<"),
+    isOnRow: (r) => r.type === "user" && !r.isMeta && rowText(r).includes("loom: on-record"),
+  });
+  return { problems, notes, transcript: outputs.join("\n") };
+}
+
+/** `codex app-server` over stdio, the protocol Codex's TUI runs on. `call`
+ *  answers a request's result, `turn` runs one prompt of a thread to its end,
+ *  `close` ends the server and answers what it printed. A request still
+ *  waiting when the server exits fails. */
+function appServer(bin, { env, cwd, timeoutMs = 180000 }) {
+  const child = spawn(bin, ["app-server"], { env, cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  // A request's id, or `turn:<thread id>` for the end of its running turn.
+  const waiting = new Map();
+  let next = 0;
+  let out = "";
+  let partial = "";
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  const exited = new Promise((resolve) => {
+    const stop = (error) => {
+      clearTimeout(timer);
+      for (const [, reject] of waiting.values()) reject(new Error(`the app-server exited: ${error?.message ?? ""}`));
+      waiting.clear();
+      resolve();
+    };
+    child.on("error", stop);
+    child.on("close", () => stop());
+  });
+  // A write after the server exited: its requests fail as it exits.
+  child.stdin.on("error", () => {});
+  child.stderr.on("data", (d) => (out += d));
+  child.stdout.on("data", (d) => {
+    out += d;
+    const lines = (partial + d).split("\n");
+    partial = lines.pop();
+    for (const m of jsonLines(lines.join("\n"))) {
+      // A notification or a request of the server's, but for a turn's end, waits on nothing.
+      const key = m.method === "turn/completed" ? `turn:${m.params?.threadId}` : m.method ? null : m.id;
+      const [resolve, reject] = waiting.get(key) ?? [];
+      waiting.delete(key);
+      if (m.error) reject?.(new Error(JSON.stringify(m.error)));
+      else resolve?.(m.result ?? m.params);
+    }
+  });
+  const wait = (key) => new Promise((resolve, reject) => waiting.set(key, [resolve, reject]));
+  const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+  const call = (method, params) => {
+    const answer = wait(++next);
+    send({ id: next, method, params });
+    return answer;
+  };
+  return {
+    call,
+    /** Initializes the connection and trusts every hook, as the person would
+     *  in /hooks: no flag of the app-server skips hook trust. */
+    async open() {
+      await call("initialize", { clientInfo: { name: "loom-e2e", version: "0" } });
+      send({ method: "initialized" });
+      const { data } = await call("hooks/list", { cwds: [cwd] });
+      const edits = data
+        .flatMap((c) => c.hooks)
+        .filter((h) => h.trustStatus !== "trusted")
+        .map((h) => ({
+          keyPath: `hooks.state.${JSON.stringify(h.key)}.trusted_hash`,
+          value: h.currentHash,
+          mergeStrategy: "replace",
+        }));
+      await call("config/batchWrite", { edits });
+    },
+    turn(threadId, text) {
+      const done = wait(`turn:${threadId}`);
+      return Promise.all([call("turn/start", { threadId, input: [{ type: "text", text, text_elements: [] }] }), done]);
+    },
+    async close() {
+      child.stdin.end();
+      await exited;
+      return out;
+    },
+  };
+}
+
+/** The --switch turns under Codex: `exec` and `exec resume` for the greeting
+ *  and the off line, then one app-server for the rest, as in Codex's TUI: a
+ *  prompt of the resumed thread (Codex runs a thread's SessionStart with its
+ *  first prompt in a process), `/clear`, which starts a thread whose start
+ *  source is "clear", and that thread's prompts. Codex cannot block a
+ *  prompt: the model is told the off line instead. */
+async function codexSwitch(opts, box, url, fake) {
+  const home = await codexHome(opts, box, url);
+  if (home.problems.length) return home;
+  const { env } = home;
+  const problems = [];
+  const outputs = [];
+  let thread = "";
+  const flags = [
+    "--json",
+    "--skip-git-repo-check",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-bypass-hook-trust",
+  ];
+  for (const [phase, prompt] of SWITCH_TURNS.slice(0, 2)) {
+    fake.state.phase = phase;
+    const args = phase === "greet" ? ["exec", ...flags, prompt] : ["exec", "resume", ...flags, thread, prompt];
+    const r = await run(opts.bin, args, { env, cwd: box.work });
+    outputs.push(`--- ${phase}\n${r.stdout}${r.stderr}`);
+    if (r.status !== 0) problems.push(`codex ${phase} turn exited ${r.status}`);
+    thread ||= jsonLines(r.stdout).find((e) => e.type === "thread.started")?.thread_id || "";
+    if (!thread) return { problems: [...problems, "codex exec named no thread"], transcript: outputs.join("\n") };
+    if (phase === "greet") await settle(fake);
+  }
+  const server = appServer(opts.bin, { env, cwd: box.work });
+  const params = { cwd: box.work, approvalPolicy: "never", sandbox: "danger-full-access" };
+  try {
+    await server.open();
+    await server.call("thread/resume", { threadId: thread, ...params });
+    for (const [phase, prompt] of SWITCH_TURNS.slice(2)) {
+      fake.state.phase = phase;
+      if (phase === "clear")
+        thread = (await server.call("thread/start", { ...params, sessionStartSource: "clear" })).thread.id;
+      await server.turn(thread, prompt);
+    }
+  } catch (e) {
+    problems.push(`codex app-server: ${e.message}`);
+  } finally {
+    outputs.push(`--- app-server\n${await server.close()}`);
+  }
+  const told = (phase, text) => fake.seen.some((s) => s.phase === phase && s.body.includes(text));
+  if (!told("off", "off the record from this prompt on"))
+    problems.push("the model was never told the session is off the record");
+  if (!told("clear", "still off the record after /clear"))
+    problems.push("the model was never told the session /clear started is still off");
+  const notes = switchChecks({
+    fake,
+    problems,
+    sid: thread,
+    env,
+    transcript: findFile(path.join(box.home, ".codex", "sessions"), `${thread}.jsonl`),
+    isTurnRow: (r) => (r.type === "response_item" && r.payload?.type === "message") || r.type === "compacted",
+    isOnRow: (r) =>
+      r.type === "response_item" &&
+      r.payload?.role === "user" &&
+      JSON.stringify(r.payload.content ?? "").includes("loom: on-record"),
+  });
+  return { problems, notes, transcript: outputs.join("\n") };
+}
+
 /** A Loom call only one event's hooks make, by that event: the primer's
  *  startup pack, the run the first prompt opens, the tool call's record, the
  *  turns the Stop reports and, under Claude Code, the run's close: its
@@ -501,15 +961,18 @@ function expectedCalls(agent) {
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const fake = await startFake(opts.port);
+  const fake = await startFake(opts.port, { mcp: opts.switch });
   const url = fake.url;
   const box = scratch({ tokenFile: !opts.tokenEnv });
-  const EXPECTED_CALLS = expectedCalls(opts.agent);
+  const EXPECTED_CALLS = opts.switch ? {} : expectedCalls(opts.agent);
+  const session = opts.switch
+    ? { claude: claudeSwitch, codex: codexSwitch }[opts.agent]
+    : { claude: claudeSession, codex: codexSession }[opts.agent];
   let result;
   try {
-    result = await (opts.agent === "claude" ? claudeSession : codexSession)(opts, box, url);
+    result = await session(opts, box, url, fake);
     // Stop and SessionEnd hand their posts to detached processes: give them time to land.
-    const deadline = opts.noNode ? 0 : Date.now() + 20000;
+    const deadline = opts.noNode || opts.switch ? 0 : Date.now() + 20000;
     const landed = () => Object.values(EXPECTED_CALLS).every((call) => fake.seen.some(call));
     while (Date.now() < deadline && !landed()) {
       await new Promise((r) => setTimeout(r, 250));
@@ -520,7 +983,7 @@ async function main() {
       result.problems.push("no hook ran the version manager's node");
     }
     const lookedUp = (s) => s.path === "/v1/code.repos" && JSON.stringify(s.repos || []).includes("example/e2e");
-    if (box.checkout && !opts.noNode && !fake.seen.some(lookedUp)) {
+    if (box.checkout && !opts.noNode && !opts.switch && !fake.seen.some(lookedUp)) {
       result.problems.push("no hook looked the checkout's repository up");
     }
   } finally {
@@ -549,7 +1012,12 @@ async function main() {
     if (!opts.noNode && !fake.seen.some((s) => call(s) && s.auth === bearer))
       problems.push(`${event}: its Loom call never came with the token`);
   }
-  const mode = [opts.nodeOffPath && " (node off PATH)", opts.noNode && " (no node)", opts.tokenEnv && " (token in env)"]
+  const mode = [
+    opts.nodeOffPath && " (node off PATH)",
+    opts.noNode && " (no node)",
+    opts.tokenEnv && " (token in env)",
+    opts.switch && " (switch)",
+  ]
     .filter(Boolean)
     .join("");
   const label = `${opts.agent} on ${process.platform}-${process.arch}${mode}`;
@@ -563,6 +1031,7 @@ async function main() {
   } else {
     console.log(`PASS ${label}: ${fake.seen.length} requests`);
   }
+  for (const note of result.notes || []) console.log(`  ${note}`);
 }
 
 // Real paths: Node names the entry module by its real path, argv[1] as typed.

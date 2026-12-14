@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration._resources import decided_nothing_for_a_writer
 from tests.integration.test_copy_rule_preview import _Pair, ok, person, post
 
 _COPIES = """
@@ -159,6 +160,9 @@ def test_every_row_a_run_writes_names_the_owner(control_plane_url: str, ch_clien
         "applied": 2,
         "failed": 0,
         "pending": 0,
+        "source_counts": "served",
+        "outcome": None,
+        "reason": None,
     }
     held = pair.copies()
     assert sorted(held) == ["share/deploys", "share/pager"]
@@ -260,7 +264,7 @@ def test_a_service_account_cannot_accept_it(
         org=pair.org, namespaces=[pair.team], roles=["admin"], subject="sa:reviewer"
     )
     r = pair.decide(robot, "accept", "share/a")
-    assert (r.status_code, r.json()["detail"]["code"]) == (403, "AUTH_INSUFFICIENT"), r.text
+    assert decided_nothing_for_a_writer(r), r.text
     assert pair.copies()["share/a"]["status"] == "proposed"
 
 
@@ -590,7 +594,7 @@ def test_a_source_erasure_leaves_the_copy(
     result = ok(control_plane_url, admin, "erasure.request", {"org": pair.org, **request})
     assert result["status"] == "completed", result
     assert pair.copies() == held
-    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope) == {"rules": []}
+    assert ok(control_plane_url, pair.alice, "memory.copy_rule.list", pair.scope)["rules"] == []
 
 
 # ---------------------------------------------------------------- the record and the reversal
@@ -627,6 +631,10 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         "pending": 0,
         "truncated": False,
         "reasons": {},
+        # The owner ran it by hand, on their own authority.
+        "trigger": "manual",
+        "executed_as": "copy_rule:shared@1",
+        "authorized_by": "alice",
     }
     assert subject["applied_rows"] == [
         {
@@ -643,6 +651,9 @@ def test_the_run_row_holds_revision_actor_counts_and_receipts(
         ("alice", "share/b", True, "shared@1"),
     ]
     assert {s["to_memory_id"] for _, s in copied} == {row["memory_id"] for row in held.values()}
+    assert {(s["trigger"], s["executed_as"], s["authorized_by"]) for _, s in copied} == {
+        ("manual", "copy_rule:shared@1", "alice")
+    }
 
 
 def test_reversal_by_origin_deletes_one_revisions_copies(
@@ -668,8 +679,15 @@ def test_reversal_by_origin_deletes_one_revisions_copies(
         "share/a",
         "share/b",
     ]
+    # The write names the rows the preview showed, each at the version it showed.
+    rows = [
+        {"memory_key": r["memory_key"], "version": r["version_text"]}
+        for r in seen["rows"]
+        if r["status"] == "would_apply"
+    ]
+    reviewed = {k: v for k, v in apply.items() if k != "limit"} | {"target": {"rows": rows}}
     done = ok(
-        control_plane_url, pair.bob, "memory.apply", {**pair.scope, **apply, "dry_run": False}
+        control_plane_url, pair.bob, "memory.apply", {**pair.scope, **reviewed, "dry_run": False}
     )
     assert sorted(r["memory_key"] for r in done["rows"] if r["status"] == "applied") == [
         "share/a",
@@ -745,6 +763,9 @@ _DESTINATION = (
     "failed",
     "pending",
     "applied_rows",
+    "trigger",
+    "executed_as",
+    "authorized_by",
 )
 
 

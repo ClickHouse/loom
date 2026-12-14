@@ -43,9 +43,12 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  Locked,
   LoomError,
   NETWORK_ERROR_CODE,
+  NotAppliedError,
   NotFound,
+  OlderReplicaError,
   PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,
@@ -71,6 +74,7 @@ export {
 } from "./logging.js";
 export type { KeySource, MachineLoginOptions, TokenProvider } from "./machine.js";
 export { MachineLogin, machineLogin } from "./machine.js";
+export { notApplied } from "./not-applied.js";
 export type { CursorPage } from "./pagination.js";
 export { collect, paginate } from "./pagination.js";
 export type { PointerReply, PointerRequest, PointerUnit } from "./pointers.js";

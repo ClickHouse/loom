@@ -396,17 +396,48 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
       accounts: BRIEF.responsible,
       moreAccounts: 4,
       url: BRIEF.url,
+      sources: null,
     });
     expect(Object.keys(WAITING_LABEL).sort()).toEqual(Object.keys(BRIEF.waiting).sort());
   });
 
   // Fails when a key another build adds is dropped or breaks the panel.
   it("a waiting key without a label is shown as its name", () => {
-    const { counts } = reminderBrief({ ...BRIEF, stewardship: {}, waiting: { sources_withheld: 2, reports_open: 1 } });
+    const { counts } = reminderBrief({ ...BRIEF, stewardship: {}, waiting: { checks_failed: 2, reports_open: 1 } });
     expect(counts).toEqual([
       { label: "Open reports", n: 1 },
-      { label: "sources withheld", n: 2 },
+      { label: "checks failed", n: 2 },
     ]);
+  });
+
+  // Fails when the deletion time is listed as a count of sources, the count is listed twice,
+  // or the time is not the brief's epoch second.
+  it("the two source keys leave the count rows and give one sentence's parts", () => {
+    const due = Date.UTC(2027, 0, 20, 9, 30) / 1000;
+    const said = reminderBrief({
+      ...BRIEF,
+      stewardship: {},
+      waiting: { reports_open: 1, sources_delete_at: due, sources_withheld: 2 },
+    });
+    expect(said.counts).toEqual([{ label: "Open reports", n: 1 }]);
+    expect(said.sources).toEqual({ withheld: 2, deleteAt: "2027-01-20T09:30:00.000Z" });
+  });
+
+  // Fails when a missing or unreadable time is drawn as a date.
+  it("a count without a date gives no date", () => {
+    const sources = (waiting: Record<string, unknown>) => reminderBrief({ waiting }).sources;
+    expect(sources({ sources_withheld: 1 })).toEqual({ withheld: 1, deleteAt: null });
+    for (const at of [0, -5, "1800000000", null, Number.NaN, 1e18])
+      expect(sources({ sources_withheld: 3, sources_delete_at: at })).toEqual({ withheld: 3, deleteAt: null });
+  });
+
+  // Fails when a time alone says a source is withheld, or is listed as a count.
+  it("a date without a count gives nothing", () => {
+    for (const withheld of [undefined, 0, "2", -1]) {
+      const said = reminderBrief({ waiting: { sources_withheld: withheld, sources_delete_at: 1800000000 } });
+      expect(said.sources).toBeNull();
+      expect(said.counts).toEqual([]);
+    }
   });
 
   // Fails when a zero is drawn as something that waits.
@@ -420,7 +451,16 @@ describe("the weekly reminder (kind namespace_reminder)", () => {
 
   // Fails when a brief of another shape throws in the panel.
   it("a malformed brief reads as empty", () => {
-    const empty = { objective: "", week: "", namespace: "", counts: [], accounts: [], moreAccounts: 0, url: "" };
+    const empty = {
+      objective: "",
+      week: "",
+      namespace: "",
+      counts: [],
+      accounts: [],
+      moreAccounts: 0,
+      url: "",
+      sources: null,
+    };
     expect(reminderBrief(null)).toEqual(empty);
     expect(reminderBrief({})).toEqual(empty);
     expect(

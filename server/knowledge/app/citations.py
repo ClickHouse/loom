@@ -24,7 +24,6 @@ from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import request_work
-from server.core.ch import own_write_reads
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import note_restricted_access
@@ -38,6 +37,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
+from server.knowledge.app import copy_freshness, hidden_reads
 from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
@@ -260,8 +260,8 @@ async def _identified(
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
         listed = _keys_that_fit(pending)
-        with own_write_reads():
-            heads = await documents_repo.revision_heads(org, ns, list(listed))
+        served = await copy_freshness.served(org, ns, listed)
+        heads = await documents_repo.revision_heads(org, ns, served, own_write=True)
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -304,11 +304,15 @@ async def _compared(
     """One text read per namespace, under the consistency of the identifier read, then
     the verdicts on the row that carried the text. A write since the identifier read can
     have replaced a document with a larger one, so both text budgets are held again on
-    the bytes that were read."""
+    the bytes that were read. Quotes are compared with, and passages cut from, the text
+    without the passages the original hid (`hidden_text.served`): a quote inside one is
+    not found."""
+    # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
-        with own_write_reads():
-            read = await documents_repo.get_many_by_uris(org, ns, [d.key for d in documents])
+        # Asked again: a source may pass the bound between the two reads.
+        served = await copy_freshness.served(org, ns, [d.key for d in documents])
+        read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
         rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)
@@ -324,8 +328,14 @@ async def _compared(
                 left -= size
                 # One document at a time, off the loop: the compared form and a search
                 # of a marked text hold the interpreter.
+                text = hidden_reads.served(
+                    row.content,
+                    row.hidden_json,
+                    row.hidden_visible,
+                    op="knowledge.citations.check",
+                ).text
                 compared = await asyncio.to_thread(
-                    _verdicts, document.citing, row.content, row.revision, passages
+                    _verdicts, document.citing, text, row.revision, passages
                 )
                 for answer in compared.values():
                     if answer.verdict == "found":

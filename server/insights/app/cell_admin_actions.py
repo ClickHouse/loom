@@ -39,6 +39,7 @@ from server.insights.app.admin_models import (
     RatelimitSetInput,
     SettingRow,
     SettingSetOutput,
+    SettingWarning,
 )
 from server.memory.app import blacklist
 from server.settings import Settings, settings
@@ -57,18 +58,27 @@ def _selected(name: str) -> bool:
 
 
 async def check_arguments(input: CellActionInput) -> None:
-    """Refuse, before the started audit, an argument no stored state can make valid, a key
-    to retire the cell does not hold or cannot spare, or a global regex past the scope's
-    RE2 program budget."""
+    """Refuse, before the started audit, an invalid argument, a setting change the settings
+    in force refuse, a key to retire the cell does not hold or cannot spare, or a global
+    regex past the scope's RE2 program budget."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     try:
         if isinstance(input, CellSettingsSetInput | CellSettingsHistoryInput):
             if not _selected(input.name):
                 raise ValidationError(f"{input.name} is not a non-secret live setting")
-        if isinstance(input, CellSettingsSetInput) and not input.clear:
-            value = settings_overrides.check(input.name, input.value)
-            json.dumps(to_json(Settings, input.name, value), allow_nan=False)
+        if isinstance(input, CellSettingsSetInput):
+            # The value alone first, which needs no read: an argument no stored state can
+            # make valid is refused even with the store down.
+            if not input.clear:
+                settings_overrides.check_field(input.name, input.value)
+            # Then judged with the overrides stored now, as the change judges it: a change
+            # stored through another process since is unsettled.
+            value = await settings_overrides.check_change(
+                input.name, input.value, clear=input.clear
+            )
+            if not input.clear:
+                json.dumps(to_json(Settings, input.name, value), allow_nan=False)
         elif isinstance(input, CellRatelimitNamespaceSetInput):
             if input.op_class not in DEFAULT_LIMITS:
                 raise ValidationError(f"no rate-limit class is named {input.op_class!r}")
@@ -128,16 +138,22 @@ async def settings_set(input: CellSettingsSetInput) -> dict[str, Any]:
     auth = current_auth()
     if auth is None:
         raise ValueError("an authenticated cell administrator is required")
-    row = await settings_changes.change(
+    row, warnings = await settings_changes.change(
         input.name,
         input.value,
         clear=input.clear,
         expected=input.expected if input.expected is not None else settings_overrides.NOT_GIVEN,
         actor=auth.subject,
     )
-    return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None).model_dump(
-        mode="json"
-    )
+    # A cell action's answer leaves the cell: a source's org, namespace and name stay
+    # inside it, and the answer counts them.
+    counted = [
+        SettingWarning(**{**w, "sources": [], "more": w.get("more", 0) + len(w.get("sources", []))})
+        for w in warnings
+    ]
+    return SettingSetOutput(
+        ok=True, setting=SettingRow(**row) if row else None, warnings=counted
+    ).model_dump(mode="json")
 
 
 async def settings_history(input: CellSettingsHistoryInput) -> dict[str, Any]:

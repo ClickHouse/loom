@@ -174,6 +174,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
     monkeypatch.setattr(conflicts_repo, "count_review", count)
 
+    async def backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", backlog)
+
     async def no_live_pair(*_: Any, **__: Any) -> dict[tuple[str, str], tuple[str, str]]:
         return {}
 
@@ -281,6 +286,35 @@ async def test_a_peer_on_trial_stays_on_trial(
     assert store.statuses() == wrote  # the proposal is not written, so nothing is refused
     # `allow` still keeps the pair from being flagged again once the proposal is served.
     assert store.allowlisted == ([("deploy_day_draft", "deploy_day_new")] * (decision == "allow"))
+
+
+@pytest.mark.parametrize(
+    ("decision", "wrote"),
+    [("revise", {NEW: "active"}), ("contract", {NEW: "tombstoned"}), ("allow", {NEW: "active"})],
+    ids=DECISIONS,
+)
+async def test_a_peer_flagged_only_against_other_rows_is_left_as_it_is(
+    store: _Store, decision: str, wrote: dict[str, str]
+) -> None:
+    # NEW restates a value OLD replaced, and is flagged against OLD alone (one-sided);
+    # OLD awaits a decision of its own, against DRAFT. Deciding NEW decides NEW alone.
+    store.change(OLD, conflict_with=[DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_draft", OLD)
+    out = await _resolve(NEW, decision)
+    assert (out.resolved, out.affected_memory_ids) == (True, [NEW])
+    assert store.statuses() == wrote
+    assert (store.rows[OLD].status, store.rows[OLD].conflict_with) == ("conflicted", [DRAFT])
+    # `allow` still keeps NEW from being flagged against OLD's text again.
+    assert store.allowlisted == ([("deploy_day", "deploy_day_new")] * (decision == "allow"))
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+async def test_a_one_sided_flag_with_peer_id_resolves_nothing(store: _Store, decision: str) -> None:
+    # OLD awaits a decision, against DRAFT only: NEW and OLD are no pair to decide.
+    store.change(OLD, conflict_with=[DRAFT])
+    store.rows[DRAFT] = _row(DRAFT, "deploy_day_draft", OLD)
+    assert _unresolved(await _resolve(NEW, decision, peer_id=OLD))
+    assert store.written == [] and store.allowlisted == []
 
 
 async def test_a_named_peer_narrows_the_resolve_to_that_peer(store: _Store) -> None:

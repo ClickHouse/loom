@@ -1,5 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory`:
+copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
+instructions | repo-group | docs | agent-use | suites | definitions | learnings |
+stewardship | tasks | git-hook | runs | guardrails`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -18,23 +20,60 @@ SDK_COMMANDS = {
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
-    "curator": "Report what in a namespace needs a person, set its curator mode and name its "
-    "reminders inbox (`loom curator --help`).",
+    "curator": "Report what in a namespace needs a person, ask a model about chosen proposals, "
+    "set its curator mode and name its reminders inbox (`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
-    "publish, reject, archive or delete it, write a published skill to a folder, and "
-    "report which revisions were fetched (`loom skill --help`).",
+    "publish, reject, archive or delete it, write a published skill to a folder, report "
+    "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
     "copy-rule": "Preview a namespace's copy rule or run it to propose each new match, "
     "consent to its schedule, and list a namespace's rules (`loom copy-rule --help`).",
-    "proposals": "List a namespace's pending proposals, read one whole, and accept or reject "
-    "by the hash of the text that was read (`loom proposals --help`).",
-    "history": "Read what a memory key or a namespace held at another time, with what the "
-    "answer covers (`loom history --help`).",
+    "proposals": "List a namespace's pending proposals, read one whole, accept or reject by "
+    "the hash of the text that was read, and read or set the namespace's review rule "
+    "(`loom proposals --help`).",
+    "history": "Read what a memory key or a namespace held at another time, or what a run "
+    "was served, with what the answer covers (`loom history --help`).",
     "corrections": "List a namespace's corrections, read one, cancel an open one, and accept "
     "or reject a change plan (`loom corrections --help`).",
+    "reports": "List a namespace's reports on memories and documents, read, file and settle "
+    "one (`loom reports --help`; `loom report` prints a bug report about Loom itself).",
     "worklist": "Print what waits for a person's decision in a namespace, by kind, and one "
     "kind's rows (`loom worklist --help`).",
-    "memory": "Preview one change over the memories a filter selects, with the pinned and "
-    "verified rows counted, and write it with `--apply` (`loom memory --help`).",
+    "memory": "Preview one change over a set of memories and apply a plan file; preview the "
+    "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
+    "memory kept for one session, branch or person apply everywhere; list, dismiss and "
+    "undecline user corrections (`loom memory --help`).",
+    "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
+    "and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
+    "instructions": "Render one instruction file into the files other coding agents read, "
+    "and check the copies for drift (`loom instructions --help`).",
+    "repo-group": "List, set and delete the repository groups of an org: named sets of code "
+    "namespaces a maintainer of every member edits (`loom repo-group --help`).",
+    "docs": "Loom's documents from a terminal with the stored session (`loom docs --help`; "
+    "`loom knowledge` runs on the server host).",
+    "agent-use": "Print how coding agents used the code index, one row per repository "
+    "(`loom agent-use --help`).",
+    "suites": "List and read a namespace's regression suites, publish one from a file, retire "
+    "one, dismiss draft cases, and read or record the results of its cases "
+    "(`loom suites --help`).",
+    "definitions": "List the names whose definitions in a namespace differ, and record by hash "
+    "that two both apply or that they disagree, or withdraw that record "
+    "(`loom definitions --help`).",
+    "learnings": "List the candidates that wait for review in a namespace, read one whole, "
+    "and accept, reject or rewrite it, a curator's draft by the hash of the text read "
+    "(`loom learnings --help`).",
+    "stewardship": "List who answers for a namespace's shared memories and documents, read "
+    "one with its reviews, assign a steward, and record a review by the hash of the content "
+    "read (`loom stewardship --help`).",
+    "tasks": "List the tasks of an inbox or the ones you posted, read one with a weekly "
+    "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
+    "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
+    "say whether it is installed (`loom git-hook --help`).",
+    "runs": "List a namespace's runs, read one with what it was served, grade a closed run "
+    "and retract a run's memory credit (`loom runs --help`; `loom history run` prints the "
+    "text a run was served).",
+    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
+    "list, add, remove and sweep the patterns a namespace never saves "
+    "(`loom guardrails --help`).",
 }
 
 

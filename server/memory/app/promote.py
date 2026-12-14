@@ -37,6 +37,7 @@ from server.memory.api.models_lifecycle import (
     MemoryPromoteOutput,
 )
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.sensitivity_level import decoded_text, detect_level
 from server.memory.domain.definition_check import liveness_lapse, sensitivity_lapse
 from server.memory.domain.definitions import (
@@ -67,6 +68,8 @@ async def handle_memory_promote(
     import server.memory.store as memory_repo
     from server.memory.domain.excerpt import build_excerpt
 
+    # Before the source is read: both writes of a shared row are behind it.
+    await refuse_non_person(input.org, input.namespace)
     src = await memory_repo.get_by_key(
         memory_repo.Identity(
             org=input.org,

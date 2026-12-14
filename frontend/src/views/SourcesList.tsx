@@ -4,39 +4,71 @@
  * last sync. Shown on a repository's card (for its docs namespace) and on the Library
  * (for the namespace in view): a reader sees them. An admin manages the shared-credential
  * sources, and a writer manages the sources they added from their own connected account.
+ * An admin also assigns a source to a worker subject from Add a source; its row takes the
+ * focus when the list read after the save holds it.
+ * A worker source is paused, resumed, refreshed and retired from its row; the owner of a
+ * registered one edits its selection there and opens what the server behind its account
+ * supports, and the subject that assigned one edits its assignment there. An assigned
+ * source that holds a retirement says so on its row, and the subject that assigned it or
+ * a platform admin accepts the loss from the row's menu. A source that excludes documents
+ * counts them on its row; its details list them, exclude a listed document and let an
+ * excluded one back in. Where the server
+ * answers a member's own worker accounts, the Library's open section shows "Worker
+ * accounts"; whatever they answer, it says once how a connection the person started there
+ * ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
- * use. The counts are information only: nothing waits for a person to confirm a row.
+ * use. The counts are information only; the one thing a row waits for a person to confirm
+ * is the loss a held retirement keeps back.
  */
 import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { listKnowledgeSources, syncKnowledgeSourceNow } from "../api/knowledgeSources";
-import { useStore } from "../lib/state";
+import {
+  listKnowledgeSources,
+  listWorkerAccounts,
+  syncKnowledgeSourceNow,
+  type WorkerAccountIds,
+} from "../api/knowledgeSources";
+import { setViewParam, urlParam, useStore } from "../lib/state";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ApiError } from "../lib/errors";
 import { useAbortableEffect } from "../lib/hooks";
 import {
+  ACCEPT_ABSENT_LABEL,
+  absentHeldLine,
+  absentHeldSourcesWords,
   actorScope,
   copiesExpired,
+  copiesWithheld,
   copyCountsLine,
   detailsHidden,
+  excludedWords,
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  outsideBound,
+  workerModeWords,
   silentLine,
+  sourceActions,
   SYNC_OFF,
   syncBadge,
   syncCounts,
   syncRequestWords,
   unconvertedDetail,
+  withheldSourcesWords,
+  workerKind,
   type KnowledgeSource,
   type PlaceNoun,
+  type SourceAction,
+  type SourceCaller,
   type SyncTone,
 } from "../lib/knowledgeSources";
 import { isOpAbsent } from "../lib/opAbsent";
+import { hasPlatformAdminClaim } from "../lib/role";
+import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { NameBadge } from "../components/AgentBadge";
 import { Skeleton } from "../components/Skeleton";
@@ -44,6 +76,7 @@ import { IconButton } from "../components/IconButton";
 import { BusyButton } from "../components/ui/BusyButton";
 import { toast, toastError } from "../components/Toast";
 import { ListTime, LoadingSkeleton, TipTarget } from "../components/ui";
+import { Tip } from "../components/ui/Tooltip";
 import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
@@ -59,6 +92,9 @@ const CheckSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.CheckSourceDialog })),
 );
 const SyncNowDialog = lazy(() => import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.SyncNowDialog })));
+const AcceptAbsentDialog = lazy(() =>
+  import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.AcceptAbsentDialog })),
+);
 const RotateSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RotateSourceDialog })),
 );
@@ -72,6 +108,37 @@ const SourcePushDialog = lazy(() => import("../flows/SourcePushDialog").then((m)
 const RetireSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RetireSourceDialog })),
 );
+const PauseSourceDialog = lazy(() =>
+  import("../flows/PauseSourceDialog").then((m) => ({ default: m.PauseSourceDialog })),
+);
+const WorkerAccountsDialog = lazy(() =>
+  import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
+);
+const WorkerCapabilitiesDialog = lazy(() =>
+  import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
+const WorkerSourceEditDialog = lazy(() =>
+  import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
+);
+const AssignedSourceEditDialog = lazy(() =>
+  import("../flows/AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceEditDialog })),
+);
+
+/** How a returned connection ended, said once. A live region announces a change to its
+ *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
+ *  page, which is when its key leaves the address. */
+function Said({ text }: { text: string }) {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    setOn(true);
+    setViewParam("worker_account", null);
+  }, []);
+  return (
+    <p role="status" className="text-sm">
+      {on ? text : ""}
+    </p>
+  );
+}
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
@@ -85,30 +152,67 @@ type State =
       selfService: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
       copyCounts: string;
+      /** How many sources have withheld copies, in words; "" for none. */
+      withheld: string;
+      /** How many sources hold a retirement, in words; "" for none. */
+      held: string;
     }
   | { kind: "absent" }
   | { kind: "refused" }
   | { kind: "error"; error: unknown };
 
-type Verb = "check" | "sync" | "rotate" | "retire" | "push" | "edit";
+// `edit` edits a native source's items; `edit-selection` a registered worker source's
+// selection; `edit-assignment` an assigned source's documents and document limit;
+// `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps.
+type Verb =
+  | "check"
+  | "sync"
+  | "accept-absent"
+  | "rotate"
+  | "retire"
+  | "push"
+  | "edit"
+  | "edit-selection"
+  | "edit-assignment"
+  | "pause"
+  | "resume";
 
 function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuItem[]; onOpen: () => void }) {
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents);
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
-  // its namespace, and any other worker source's to nobody.
+  // its namespace, and a source worker's registration's to its owner and the place's
+  // administrators. It names a connected source's owner to the place's administrators.
   const worker = isWorkerSource(s);
   const assigned = isAssignedSource(s);
+  // A registration's turn, as the server answered it to this caller; null when it did not.
+  const turn = typeof s.worker?.status === "string" ? s.worker : null;
+  // Its copies are stored and no read serves them: how many, since when, and when they go.
+  const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld);
+  // Its last full listing dropped more copies than one turn may retire: they stay in
+  // search until someone accepts the loss.
+  const held = assigned ? absentHeldLine(s.sync) : "";
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
-  const waits = assigned && (badge.tone === "warn" || badge.tone === "danger") ? badge.tip : "";
+  // The withheld line and the held line are shown below whatever the badge says.
+  const waits =
+    assigned && (badge.tone === "warn" || badge.tone === "danger") && badge.tip !== withheld && badge.tip !== held
+      ? badge.tip
+      : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
-  // Its copies are still stored: the line says for how long nobody verified them.
-  const silent = assigned ? silentLine(s.sync, s.created_at) : "";
+  // Its copies are still served: the line says for how long nobody verified them. The
+  // withheld line says the same and more.
+  const silent = assigned && !withheld ? silentLine(s.sync, s.created_at) : "";
+  // Its own rhythm is slower than a copy bound: every copy goes between two turns.
+  const outside = assigned ? outsideBound(s.sync) : "";
   const privateSync = detailsHidden(s) || worker;
+  // How a source worker's registration reads: its mode is its freshness statement.
+  const mode = workerModeWords(s);
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
+  // How many documents its exclusion list keeps out; its details list them.
+  const excluded = excludedWords(s.excluded);
   return (
-    <li className="flex items-start gap-2 text-sm min-w-0">
+    <li className="flex items-start gap-2 text-sm min-w-0" data-source={s.name}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           {/* The name opens the source's details: its settings and the documents it wrote. */}
@@ -116,8 +220,12 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             {s.name}
           </Link>
           <span className="text-xs text-text-muted">{kindLabel(s.kind)}</span>
+          {mode && <span className="text-xs text-text-muted">{mode}</span>}
+          {/* Every reader of the place is answered whether a worker source is paused. */}
+          {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {assigned && (
-            // The account host assigned it and is the only place it is changed.
+            // Who syncs it, and the subject that assigned it, which alone edits, pauses and
+            // retires it, here, from the API or from the CLI.
             <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
               Synced by <NameBadge name={s.worker_subject ?? ""} quiet />. Managed by{" "}
               <NameBadge name={s.managed_by ?? ""} quiet />.
@@ -127,6 +235,35 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             <TipTarget tip={badge.tip}>
               <Badge text={badge.text} state={TONE_STATE[badge.tone]} size="sm" />
             </TipTarget>
+          ) : privateSync && !worker && !s.owned_by_caller && s.owner_subject ? (
+            // An administrator of the place is told whom to ask: only the owner reconnects it.
+            <span className="flex flex-wrap items-center gap-x-1 text-xs text-text-muted">
+              Connected by <NameBadge name={s.owner_subject} quiet />, who sees its sync state. Ask them to reconnect it
+              if results are missing.
+            </span>
+          ) : turn ? (
+            <>
+              {/* A registration read live takes no turn: it has no status to word until one is recorded. */}
+              {(turn.status || turn.mode !== "live") && (
+                <span className="text-xs text-text-muted">{workerStatusWords(turn.status ?? "")}</span>
+              )}
+              {turn.last_synced_at && (
+                <span className="text-xs text-text-muted">
+                  synced <ListTime time={turn.last_synced_at} quiet />
+                </span>
+              )}
+              {turn.requested_at && (
+                <span className="text-xs text-text-muted">
+                  refresh requested <ListTime time={turn.requested_at} quiet />
+                </span>
+              )}
+              {/* A turn read a resource before its interval because its server said it had changed. */}
+              {turn.hinted_at && (
+                <span className="text-xs text-text-muted">
+                  refreshed early after a change notice <ListTime time={turn.hinted_at} quiet />
+                </span>
+              )}
+            </>
           ) : privateSync ? (
             <span className="text-xs text-text-muted">
               {worker
@@ -150,6 +287,7 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
               sync requested <ListTime time={s.sync.requested_at} quiet />
             </span>
           )}
+          {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
         </div>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
@@ -163,7 +301,10 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
           </div>
         )}
         {waits && <div className="text-xs text-text-muted break-words">{waits}</div>}
+        {held && <div className="text-xs text-text-muted break-words">{held}</div>}
         {expired && <div className="text-xs text-text-muted break-words">{expired}</div>}
+        {withheld && <div className="text-xs text-text-muted break-words">{withheld}</div>}
+        {outside && <div className="text-xs text-text-muted break-words">{outside}</div>}
         {silent && <div className="text-xs text-text-muted break-words">{silent}</div>}
         {s.sync.error && s.sync.status !== "ok" && (
           <div className="text-xs text-text-muted break-words">{s.sync.error}</div>
@@ -190,22 +331,44 @@ interface SourcesListProps {
   busy?: boolean;
   /** Render as the Library's own section under this heading: a button named for it, in
    *  the header's actions, that opens the section in `panel`, so the closed list takes no
-   *  room above the rows. It shows only once the list has answered, and to a caller who
-   *  cannot add, only while it lists a source. */
+   *  room above the rows. It shows only once the list has answered; an empty place its
+   *  caller cannot add to shows it only once their worker accounts answered, or for a
+   *  returned connection's sentence. */
   section?: string;
   /** Where the open section goes (below the page header). */
   panel?: HTMLElement | null;
   /** The Library's collections: the add dialog then lets the person pick where the copies
    *  go, this place first. Without it (a repository's card) the place is fixed. */
   destinations?: SourceDestinations;
+  /** Lists one source's documents on the page that holds this list: an assigned source's
+   *  details then offer it. Without it (a repository's card) they do not. */
+  onShowDocuments?: (source: string) => void;
+  /** A change of a source's exclusion list landed: a page that lists the place's
+   *  documents reads them again. */
+  onExclusionsChanged?: () => void;
 }
 
 export function SourcesList(props: SourcesListProps) {
   const scope = useStore(actorScope);
+  const { section } = props;
+  // How a connection of the person's own account ended, which the page the authorization
+  // server returns to puts in the Library's address: said once. The key leaves when the
+  // sentence is on the page (`Said`), so a list that is still loading, or hidden after a
+  // failed read, keeps it for a reload; a word with no sentence leaves at once. Held here:
+  // the list below starts again when the caller's role arrives.
+  const [returned, setReturned] = useState("");
+  useEffect(() => {
+    const word = section ? urlParam("worker_account") : null;
+    if (word === null) return;
+    const sentence = workerAccountWords(word);
+    if (!sentence) setViewParam("worker_account", null);
+    setReturned(sentence);
+  }, [section]);
   return (
     <ScopedSourcesList
       key={JSON.stringify([props.org, props.namespace, props.manageable, props.connectedManageable, scope])}
       {...props}
+      returned={returned}
     />
   );
 }
@@ -220,13 +383,19 @@ function ScopedSourcesList({
   section,
   panel,
   destinations,
-}: SourcesListProps) {
-  const subject = useStore((s) => s.whoami?.subject);
+  onShowDocuments,
+  onExclusionsChanged,
+  returned,
+}: SourcesListProps & { returned: string }) {
+  const whoami = useStore((s) => s.whoami);
+  const subject = whoami?.subject;
   const canAdd = manageable || connectedManageable;
   const [state, setState] = useState<State>({ kind: "loading" });
   const headingId = useId();
   const panelId = useId();
-  const [open, setOpen] = useState(false);
+  // The Library's section opens from its address (`?sources=open`), so a reload and a
+  // copied link show the same; a repository card's list has no section and reads no key.
+  const [open, setOpen] = useState(() => !!section && urlParam("sources") === "open");
   const phone = useMedia(PHONE_QUERY);
   const heading = useRef<HTMLHeadingElement>(null);
   const listFocus = useRef<HTMLElement>(null);
@@ -243,6 +412,9 @@ function ScopedSourcesList({
   const [itemsStale, setItemsStale] = useState(false);
   const [adding, setAdding] = useState(false);
   const [acting, setActing] = useState<{ verb: Verb; source: KnowledgeSource } | null>(null);
+  // A review found that this server knows no assignment preview: Edit assignment is not
+  // offered again while the section stays mounted. No call says it before the first review.
+  const [previewUnserved, setPreviewUnserved] = useState(false);
   // An ended session keeps open dialogs and their input; no new action starts until sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const blocked = busy || reloadingItems || expired;
@@ -257,7 +429,18 @@ function ScopedSourcesList({
   }, [connection]);
   // Details is a read: any reader may open it.
   const [details, setDetails] = useState<string | null>(null);
+  // The person's own worker accounts, in the Library's section: the entry shows once the
+  // server answered `ok` to a one-row read, whatever the caller may add here, since the
+  // server decides who may hold an account. A refusal, a deployment with no source worker,
+  // a server without the op and a failed read all hide it without a message.
+  const [accountsEntry, setAccountsEntry] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  // The account of a registered worker source whose server's capabilities are open.
+  const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
+  // The name of an assignment Add a source saved here, until the next list read lands.
+  const assignedName = useRef<string | null>(null);
+  const rows = useRef<HTMLUListElement>(null);
   const reload = () => {
     // A fresh read shows the source's current state, so the connection hint has done its job.
     setConnection(null);
@@ -287,9 +470,13 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           copyCounts: copyCountsLine(r.copy_counts),
+          withheld: withheldSourcesWords(r.copy_counts),
+          held: absentHeldSourcesWords(r.sources),
         });
       } catch (e) {
         if (!live()) return;
+        // No row to move the focus to: a later read is not the one an assignment waited for.
+        assignedName.current = null;
         if (isOpAbsent(e)) setState({ kind: "absent" });
         else if (e instanceof ApiError && e.status === 403) setState({ kind: "refused" });
         // An ended session keeps the list it showed; the read after sign-in replaces it.
@@ -306,12 +493,18 @@ function ScopedSourcesList({
     [org, namespace, nonce, expired],
   );
 
+  // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
+  const closed = state.kind === "ready" && !state.accepts;
+  // Who looks at the list: what a worker source's row offers, and which exclusion buttons
+  // of a source's details carry a reason.
+  const caller: SourceCaller = {
+    subject,
+    admin: manageable,
+    writer: manageable || connectedManageable,
+    platformAdmin: hasPlatformAdminClaim(whoami),
+    closed,
+  };
   const menu = (s: KnowledgeSource): RowMenuItem[] => {
-    // The server serves only removal for a worker source; the dashboard offers none. An
-    // assigned one is changed where it was assigned, never here: a writer of its
-    // namespace may ask for its next turn, and the subject that assigned it may retire it.
-    const assigned = isAssignedSource(s);
-    if (isWorkerSource(s) && !assigned) return [];
     const connected = s.credential_mode === "connected";
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
@@ -319,8 +512,6 @@ function ScopedSourcesList({
     const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
     const rotate: RowMenuItem = { label: "Rotate credential", icon: "key", onSelect: act("rotate") };
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
-    // A place that takes no new source refuses a sync and a rotation: Check and Retire remain.
-    const closed = state.kind === "ready" && !state.accepts;
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
     const disable = (items: RowMenuItem[]) =>
@@ -329,16 +520,43 @@ function ScopedSourcesList({
         disabled: busy || reloadingItems,
         reason: item.reason ?? (expired ? "Sign in again to use this." : null),
       }));
-    if (assigned) {
-      // A request starts no turn on a source whose access the provider withdrew.
-      const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
-      const asks = !closed && (manageable || connectedManageable);
-      // The server takes an assigned source's removal only from the subject that assigned it.
-      const removes = !!subject && s.managed_by === subject;
-      return disable([
-        ...(asks ? [{ ...sync, reason: s.sync.status === "revoked" ? withdrawn : null }] : []),
-        ...(removes ? [retire] : []),
-      ]);
+    // A worker source is paused, resumed, refreshed and retired, a registered one's
+    // selection is edited by its owner and an assigned one's assignment by the subject that
+    // assigned it, and the loss of the copies an assigned one's held retirement keeps is
+    // accepted; nothing else of it is changed here. `sourceActions` says which of them
+    // this caller is offered.
+    if (isWorkerSource(s)) {
+      const item: Record<SourceAction["action"], RowMenuItem> = {
+        "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
+        "edit-selection": { label: "Edit selection", icon: "pencil", onSelect: act("edit-selection") },
+        pause: { label: "Pause", icon: "pause", onSelect: act("pause") },
+        resume: { label: "Resume", icon: "play", onSelect: act("resume") },
+        sync,
+        "accept-absent": { label: ACCEPT_ABSENT_LABEL, icon: "warning", danger: true, onSelect: act("accept-absent") },
+        retire,
+      };
+      const offered = sourceActions(s, caller);
+      const shown = offered.filter(({ action }) => action !== "edit-assignment" || !previewUnserved);
+      const items: RowMenuItem[] = shown.map(({ action, reason }) => ({ ...item[action], reason }));
+      // What the server behind a registration's account supports: a read, not an action on
+      // the source, so `sourceActions` does not list it. The entry carries the connection
+      // only for its owner, and an assigned source reads through no account of the caller's.
+      const account = isAssignedSource(s) ? null : s.worker;
+      if (account?.worker_id && account.profile_digest && account.connection_id) {
+        const ids = {
+          workerId: account.worker_id,
+          profileDigest: account.profile_digest,
+          connectionId: account.connection_id,
+        };
+        // Before Retire, which stays last.
+        const last = shown.findIndex(({ action }) => action === "retire");
+        items.splice(last < 0 ? items.length : last, 0, {
+          label: "What this server supports",
+          icon: "info-in-circle",
+          onSelect: () => setSupports(ids),
+        });
+      }
+      return disable(items);
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
     // its owner edits its items or manages its connection.
@@ -408,16 +626,67 @@ function ScopedSourcesList({
     reload();
   };
 
+  // A source assigned to a worker subject from Add a source. One saved to another place
+  // leaves this list alone. Here the list is read again, also when the save's answer was
+  // lost, and an answered save's row takes the focus once that read lists it.
+  const assigned = (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => {
+    if (to && to.namespace !== namespace) return;
+    reload();
+    if (answered) assignedName.current = name;
+  };
+  // `state` is set anew by each read that lands. The dialog's close returns the focus to
+  // Add a source in a timeout as it unmounts: queued the same way, the row's focus lands
+  // after it. A row the read does not list leaves the focus where it is.
+  useEffect(() => {
+    const name = assignedName.current;
+    if (name === null) return;
+    assignedName.current = null;
+    const timer = setTimeout(() => {
+      const row = [...(rows.current?.querySelectorAll<HTMLElement>("li[data-source]") ?? [])].find(
+        (li) => li.dataset.source === name,
+      );
+      row?.querySelector("button")?.focus();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [state]);
+
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
+  // An empty place stays shown once the caller's worker accounts answered: an account is
+  // connected before the place's first worker source exists. It is shown too while it has
+  // a returned connection's end to say, whatever the accounts answer.
   const empty = state.kind === "ready" && state.sources.length === 0;
   const closedAndEmpty = empty && (!state.accepts || !state.selfService);
   const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
-  if (section && (closedAndEmpty || nothingForReader || loading || failedForReader)) return null;
+  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
+  const hidden = !!section && (nothingToShow || loading || failedForReader);
+  // Asked once, when the Library's section is open and its list is read: a Library load
+  // with the section closed reads nothing more, a repository card's list (no section) never
+  // asks, and a link that opens the section (`?sources=open`) reads the accounts of an
+  // empty place too. An ended session asks nothing; signing in again asks, so a section
+  // opened in between is not left without its entry.
+  const drawn = state.kind === "ready" && !!section && open;
+  const probed = useRef(false);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!drawn || probed.current || expired) return;
+      try {
+        const out = await listWorkerAccounts(org, namespace, { limit: 1 }, { signal });
+        if (!live()) return;
+        probed.current = true;
+        setAccountsEntry(out.status === "ok");
+      } catch {
+        /* the entry stays hidden */
+      }
+    },
+    [org, namespace, drawn, expired],
+  );
+  if (hidden) return null;
   const list = (
     <section ref={listFocus} aria-label={`Document sources · ${place.label}`} tabIndex={-1} className="space-y-1.5">
+      {returned && <Said text={returned} />}
       {state.kind === "loading" && (
         <LoadingSkeleton label={`Loading the ${place.noun}'s document sources`}>
           <Skeleton className="h-4 w-1/2" />
@@ -452,16 +721,47 @@ function ScopedSourcesList({
       )}
       {state.kind === "ready" && state.copyCounts && <p className="text-xs text-text-muted">{state.copyCounts}</p>}
       {state.kind === "ready" && state.sources.length > 0 && (
-        <ul className="space-y-1.5" aria-label="Document sources" aria-busy={reading || reloadingItems || undefined}>
+        <ul
+          ref={rows}
+          className="space-y-1.5"
+          aria-label="Document sources"
+          aria-busy={reading || reloadingItems || undefined}
+        >
           {state.sources.map((s) => (
             <SourceRow key={s.name} s={s} items={menu(s)} onOpen={() => setDetails(s.name)} />
           ))}
         </ul>
       )}
-      {canAdd && state.kind === "ready" && state.accepts && state.selfService && (
-        <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
-          Add a source
-        </Button>
+      {state.kind === "ready" && ((canAdd && state.accepts && state.selfService) || accountsEntry) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canAdd && state.accepts && state.selfService && (
+            <Button type="empty" htmlType="button" iconLeft="plus" disabled={blocked} onClick={() => setAdding(true)}>
+              Add a source
+            </Button>
+          )}
+          {accountsEntry && (
+            <Button type="empty" htmlType="button" disabled={expired} onClick={() => setAccountsOpen(true)}>
+              Worker accounts
+            </Button>
+          )}
+        </div>
+      )}
+      {accountsOpen && (
+        <Suspense fallback={null}>
+          <WorkerAccountsDialog
+            org={org}
+            namespace={namespace}
+            // Where this section offers Add a source, a connected account offers it too.
+            canAdd={state.kind === "ready" && canAdd && state.accepts && state.selfService}
+            onAdded={reload}
+            onClose={() => setAccountsOpen(false)}
+          />
+        </Suspense>
+      )}
+      {supports && (
+        <Suspense fallback={null}>
+          <WorkerCapabilitiesDialog org={org} namespace={namespace} {...supports} onClose={() => setSupports(null)} />
+        </Suspense>
       )}
       {details && (
         <Suspense fallback={null}>
@@ -470,6 +770,14 @@ function ScopedSourcesList({
             namespace={namespace}
             name={details}
             noun={place.noun}
+            caller={caller}
+            // The row is read again for its count, and the page that lists the place's
+            // documents is told: an exclusion retired a copy it may show.
+            onChanged={() => {
+              reload();
+              onExclusionsChanged?.();
+            }}
+            onShowDocuments={onShowDocuments}
             onClose={() => setDetails(null)}
           />
         </Suspense>
@@ -495,6 +803,7 @@ function ScopedSourcesList({
                 action: { label: "Open", run: () => destinations.onOpenPlace(to.namespace) },
               });
             }}
+            onAssigned={assigned}
           />
         </Suspense>
       )}
@@ -511,6 +820,7 @@ function ScopedSourcesList({
               if (!v) setAdding(false);
             }}
             onAdded={(name, _to, shared) => added(name, shared)}
+            onAssigned={assigned}
           />
         </Suspense>
       )}
@@ -576,9 +886,53 @@ function ScopedSourcesList({
               org={org}
               namespace={namespace}
               name={acting.source.name}
-              assigned={isAssignedSource(acting.source)}
+              worker={workerKind(acting.source)}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {acting.verb === "accept-absent" && (
+            <AcceptAbsentDialog
+              open
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              onOpenChange={close}
+              onRequested={reload}
+            />
+          )}
+          {acting.verb === "edit-selection" && (
+            <WorkerSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
+            />
+          )}
+          {acting.verb === "edit-assignment" && (
+            <AssignedSourceEditDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              noun={place.noun}
+              onOpenChange={close}
+              onSaved={reload}
+              onUnserved={() => setPreviewUnserved(true)}
+            />
+          )}
+          {(acting.verb === "pause" || acting.verb === "resume") && (
+            <PauseSourceDialog
+              open
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              paused={acting.verb === "pause"}
+              onOpenChange={close}
+              onDone={reload}
             />
           )}
           {acting.verb === "rotate" && (
@@ -603,7 +957,7 @@ function ScopedSourcesList({
               name={acting.source.name}
               enabled={state.kind === "ready" && state.enabled}
               access={acting.source.access}
-              assigned={isAssignedSource(acting.source)}
+              worker={workerKind(acting.source)}
               onOpenChange={close}
               onRetired={reload}
             />
@@ -615,17 +969,37 @@ function ScopedSourcesList({
   if (!section) return list;
   const count = state.kind === "ready" ? state.sources.length : 0;
   const name = count > 0 ? `${section} (${count})` : section;
-  const toggle = { "aria-expanded": open, "aria-controls": panelId, onClick: () => setOpen((v) => !v) };
+  const toggle = {
+    "aria-expanded": open,
+    "aria-controls": panelId,
+    onClick: () => {
+      setViewParam("sources", open ? null : "open");
+      setOpen(!open);
+    },
+  };
+  // The list this toggle was shown for already says whether a source's copies are
+  // withheld and whether one holds a retirement: the mark costs no request.
+  const marks = state.kind === "ready" ? [state.withheld, state.held].filter(Boolean).join(", ") : "";
+  const label = marks ? `${name}: ${marks}` : name;
   return (
     <>
       {/* A disclosure toggle; its icon alone, with a tooltip, on a phone, where the header
           has no room for another label. */}
       {phone ? (
-        <IconButton icon="connect" label={name} {...toggle} />
+        <IconButton icon={marks ? "warning" : "connect"} label={label} {...toggle} />
       ) : (
-        <Button type="empty" htmlType="button" iconRight={open ? "chevron-up" : "chevron-down"} {...toggle}>
-          {name}
-        </Button>
+        <Tip content={label} disabled={!marks} describes={false}>
+          <Button
+            type="empty"
+            htmlType="button"
+            iconLeft={marks ? "warning" : undefined}
+            iconRight={open ? "chevron-up" : "chevron-down"}
+            aria-label={marks ? label : undefined}
+            {...toggle}
+          >
+            {name}
+          </Button>
+        </Tip>
       )}
       {open &&
         panel &&

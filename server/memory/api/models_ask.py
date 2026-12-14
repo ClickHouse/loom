@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -281,7 +282,13 @@ class MemoryAskOutput(BaseModel):
         data: dict[str, Any] = handler(self)
         if self.coverage is None:
             data.pop("coverage", None)
+        if not self.upstream_changed_keys:
+            data.pop("upstream_changed_keys", None)
         return data
+
+    # Not on the wire: the hits whose passage the knowledge block given to the model
+    # held, for the read receipts (`knowledge_hits` is a count).
+    _knowledge_passages: list[Any] = PrivateAttr(default_factory=list)
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""
@@ -303,6 +310,16 @@ class MemoryAskOutput(BaseModel):
     # Citations: the memory_keys the answer drew on (all recalled keys in
     # retrieval_only mode).
     memory_keys: list[str] = Field(default_factory=list)
+    # The version of each key of `memory_keys`, in the same order, as decimal text: the
+    # version this answer's read receipt records for the row, which can differ from the
+    # `version` its hit in `results` prints. "0" when the answer holds no row version
+    # for the key (cited from a passage of the row, or a row of another namespace).
+    # Send it beside the key in run.complete's `used_versions`.
+    memory_key_versions: list[str] = Field(default_factory=list)
+    # The keys of `memory_keys` whose memory rests on another that changed after it was
+    # written or last confirmed (its hit in `results` has `upstream_changed`); the
+    # synthesis read them as such. Left out when there is none.
+    upstream_changed_keys: list[str] = Field(default_factory=list)
     # The raw retrieved memories, so callers still see the sources.
     results: list[_MemorySearchHit] = Field(default_factory=list)
     # The sessions the cited memories were written under: the `session_id` of every hit

@@ -336,14 +336,15 @@ def test_a_stored_scope_that_is_not_complete_never_replays(stored):
 
 
 def test_a_narrowed_token_is_refused_schema_checks():
-    """Fails when a token bounded to one user or session can set, get or list a schema
-    check: a check is the namespace's record, and its target is content the namespace
-    shares."""
+    """Fails when a token bounded to one user or session can set, run, get or list a
+    schema check: a check is the namespace's record, and its target is content the
+    namespace shares."""
     from server.identity.domain.read_scope import honours_read_scope
     from server.knowledge.api.ops_schema_checks import OPERATIONS
 
     assert [op.name for op in OPERATIONS] == [
         "knowledge.schema_checks.set",
+        "knowledge.schema_checks.run",
         "knowledge.schema_checks.get",
         "knowledge.schema_checks.list",
     ]

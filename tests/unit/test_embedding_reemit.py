@@ -413,8 +413,8 @@ def _native_admission(monkeypatch, ch):
     async def fetch(*args, **kwargs):
         return []
 
-    async def fetchval(*args, **kwargs):
-        return None
+    async def fetchval(sql, *args, **kwargs):
+        return True if "pg_try_advisory" in sql else None
 
     @asynccontextmanager
     async def transaction():
@@ -801,6 +801,21 @@ async def test_an_active_vector_still_carrying_invalid_at_is_rewritten() -> None
     (live,) = ch.live_emb()
     assert (live["status"], live["invalid_at"]) == ("active", None)
     assert await M.mirror_status_to_embeddings([head], ch=ch) == 0, "now mirrored"
+
+
+@pytest.mark.asyncio
+async def test_a_carried_column_rewrites_a_vector_whose_status_already_matches() -> None:
+    """A keep changes a capture's tags, which a search filters on. Fails when a vector with
+    the old tags is skipped as mirrored, or one with the new tags is written again."""
+    ch = _RMTCH()
+    ch.emb.append(dict(_LIVE))
+    head = {**_LIVE, "tags": ["t", "source_role:user"]}
+    head.pop("version")
+    assert await M.mirror_status_to_embeddings([head], ch=ch) == 0, "status alone matches"
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 1
+    (live,) = ch.live_emb()
+    assert live["tags"] == ["t", "source_role:user"]
+    assert await M.mirror_status_to_embeddings([head], ch=ch, carry=("tags",)) == 0
 
 
 @pytest.mark.asyncio

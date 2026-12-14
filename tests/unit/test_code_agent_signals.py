@@ -11,8 +11,8 @@ import pytest
 from server.code.app import common as code_common
 from server.code.app import grep, index_status
 from server.code.app.search import handler as search_mod
-from server.code.app.ttl_cache import clear_all
 from server.code.domain.index.repos import RepoConfig
+from server.core.ttl_cache import clear_all
 from server.settings import settings
 
 pytestmark = pytest.mark.usefixtures("mirror_here")

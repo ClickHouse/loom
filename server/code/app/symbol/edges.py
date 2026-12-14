@@ -52,10 +52,11 @@ async def _walk_edges(
     via_for: dict[str, str],
     overlay: PrOverlay | None,
     via_member: dict[str, str],  # member id -> owner qualified name
-) -> tuple[list[CodeEdgeWire], bool, int, dict[int, int]]:
+) -> tuple[list[CodeEdgeWire], bool, int, dict[int, int], list[str]]:
     """The bounded hop walk of code.callers / code.callees: (edges, truncated, hops,
-    distinct next-frontier size per hop). An edge whose near end is a dispatch seed
-    carries that seed's qualified name as `via_override`; `max_nodes` bounds the union."""
+    distinct next-frontier size per hop, the symbols past the seeds whose edges it read).
+    An edge whose near end is a dispatch seed carries that seed's qualified name as
+    `via_override`; `max_nodes` bounds the union."""
     from server.code.domain.extract.registration import is_registration_caller
 
     edges_out: list[CodeEdgeWire] = []
@@ -65,6 +66,7 @@ async def _walk_edges(
     truncated = False
     hops = 0
     by_hop_counts: dict[int, int] = {}
+    expanded: list[str] = []
     kinds = _walk_kinds(input)
     read_limit = input.max_nodes * 2
     for _hop in range(max(1, min(input.depth, 3))):
@@ -74,6 +76,8 @@ async def _walk_edges(
             truncated = True  # a frontier is left unwalked
             break
         hops += 1
+        if _hop:
+            expanded.extend(frontier)
         with code_span(f"{direction}.hop", depth=_hop + 1, seeds=len(frontier)) as sp:
             rows = await repo.edges_for_symbols(
                 org,
@@ -133,7 +137,7 @@ async def _walk_edges(
                 next_frontier.append(nxt)
         by_hop_counts[_hop + 1] = len(next_frontier)
         frontier = next_frontier
-    return edges_out, truncated, hops, by_hop_counts
+    return edges_out, truncated, hops, by_hop_counts, expanded
 
 
 def _hop_counts(impacted: dict[str, dict[str, Any]]) -> dict[int, int]:

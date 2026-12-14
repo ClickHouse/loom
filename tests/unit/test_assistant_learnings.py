@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -872,6 +873,39 @@ async def test_a_request_cannot_turn_filing_on(
     assert out.ignored_args == ignored
 
 
+@pytest.mark.parametrize("asked", [None, True])
+@pytest.mark.asyncio
+async def test_a_declared_request_files_no_learning(
+    monkeypatch: pytest.MonkeyPatch, asked: bool | None
+) -> None:
+    """Fails when a request that declares a class files the assistant's rules: an
+    approved rule is stored `extracted`, a promotion over the declared `imported`.
+    Asking for them is dropped and named. (A session import's windows carry a coding
+    client's `source:` tag, which turns them off in the pipeline as well.)"""
+    from server.memory.api.models_bulk import MemorySetFromMessagesOutput
+    from server.memory.app.extract import handler
+
+    seen: list[tuple[Any, bool]] = []
+
+    async def fake_inner(
+        input: Any, rule_agent: str, learnings_on: bool
+    ) -> MemorySetFromMessagesOutput:
+        seen.append((input.agent_learnings, learnings_on))
+        return MemorySetFromMessagesOutput()
+
+    monkeypatch.setattr(settings, "memory_extract_agent_learnings", True)
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+    monkeypatch.setattr(handler, "_set_from_messages", fake_inner)
+    monkeypatch.setattr(
+        "server.knowledge.app.conversations.namespace_recording_enabled",
+        AsyncMock(return_value=True),
+    )
+    body = _body(agent_learnings=asked, source_class="imported")
+    out = await handler.handle_memory_set_from_messages(body)
+    assert seen == [(None, False)]
+    assert out.ignored_args == (["agent_learnings"] if asked else [])
+
+
 @pytest.mark.asyncio
 async def test_a_replay_files_for_the_agent_stored_with_it(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -881,7 +915,7 @@ async def test_a_replay_files_for_the_agent_stored_with_it(monkeypatch: pytest.M
 
     seen: list[str | None] = []
 
-    async def fake_handler(input: Any, *, rule_agent: str | None = None) -> Any:
+    async def fake_handler(input: Any, *, rule_agent: str | None = None, **_: Any) -> Any:
         seen.append(rule_agent)
         return MemorySetFromMessagesOutput()
 
@@ -928,7 +962,7 @@ async def test_the_write_step_files_rules_and_never_writes_them(
         filed.append(facts)
         return len(facts)
 
-    async def fake_bulk_set(bulk_input: Any) -> Any:
+    async def fake_bulk_set(bulk_input: Any, **_kw: Any) -> Any:
         written.append(bulk_input)
 
         class _Out:
@@ -1539,7 +1573,7 @@ async def test_a_pinned_tokens_loom_search_serves_its_signed_bots_rules(
     monkeypatch.setattr(fanout, "request_scope", lambda: None)
     monkeypatch.setattr("server.auth.fanout.namespaces_to_search", namespaces)
     monkeypatch.setattr(
-        fanout, "answer_first", lambda payload, _ns, explain, moved=frozenset(): Lead()
+        fanout, "answer_first", lambda payload, _ns, explain, moved, keep_conversations: Lead()
     )
     payload = await fanout.search_sections(
         org="o",
@@ -1587,10 +1621,10 @@ async def test_a_pinned_tokens_ask_passages_serve_its_signed_bots_rules(
         "refund",
         enabled=True,
     )
-    block, n = await context.current()
+    block = await context.current()
 
-    assert n == 2 and "support rule" in block and "Refunds take five days." in block
-    assert "sales rule" not in block
+    assert block.hits == 2 and "support rule" in block.text
+    assert "Refunds take five days." in block.text and "sales rule" not in block.text
     assert asked == asked_for
 
 
@@ -1668,8 +1702,8 @@ async def test_an_unpinned_ask_under_the_default_agent_serves_every_bots_rules(
         ask.query,
         enabled=True,
     )
-    block, n = await context.current()
-    assert n == 5 and "support rule" in block
+    block = await context.current()
+    assert block.hits == 5 and "support rule" in block.text
     assert await handler._maybe_route_to_synthesize(ask, await route_scope(ask)) is None
     assert picked == [[uri for uri, _text, _tags in _RANKED]]
     assert asked == [5, 20]

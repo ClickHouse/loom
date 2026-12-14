@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import asdict
-from typing import Any
+from typing import Any, get_type_hints
 
 import pytest
 
@@ -20,6 +20,16 @@ from tests.unit.schema_ddl import column_names, columns
 
 # (repository module, constant, table, columns the DDL fills and no writer sends)
 CASES: list[tuple[str, str, str, frozenset[str]]] = [
+    (
+        "server.knowledge.store.document_rules",
+        "DOCUMENT_RULES_COLUMNS",
+        "loom.document_rules",
+        frozenset(),
+    ),
+    ("server.knowledge.store.document_links", "COLUMNS", "loom.document_links", frozenset()),
+    ("server.auth.local_orgs", "COLUMNS", "loom.org_directory", frozenset()),
+    ("server.core.org_admins", "CH_COLUMNS", "loom.org_admins", frozenset()),
+    ("server.erasure.store.org_deletions", "_CH_COLUMNS", "loom.org_deletions", frozenset()),
     ("server.knowledge.store.query_history", "_COLUMNS", "loom.query_history_sources", frozenset()),
     ("server.knowledge.store.reports", "COLUMNS", "loom.knowledge_reports", frozenset()),
     (
@@ -61,6 +71,13 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     ("server.memory.store.code_links", "LINK_COLS", "loom.memory_code_links", frozenset()),
+    ("server.memory.store.event_refs", "COLS", "loom.memory_event_refs", frozenset()),
+    (
+        "server.memory.store.user_corrections",
+        "COLS",
+        "loom.memory_user_corrections",
+        frozenset(),
+    ),
     (
         "server.memory.app.extraction_queue",
         "COLUMNS",
@@ -97,10 +114,23 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.code.store.index.rows",
+        "CODE_CONTRACT_FACETS_COLS",
+        "loom.code_contract_facets",
+        frozenset(),
+    ),
+    (
         "server.code.store.coverage_watches",
         "WATCH_COLS",
         "loom.code_coverage_watches",
         frozenset(),
+    ),
+    # `created_at` is the DDL's `now()`, the ReplacingMergeTree version.
+    (
+        "server.code.store.index.commit_cache",
+        "COMMIT_CACHE_COLUMNS",
+        "loom.code_commit_cache",
+        frozenset({"created_at"}),
     ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
     (
@@ -126,6 +156,24 @@ def test_the_column_set_is_the_tables(
     assert len(cols) == len(set(cols)), f"{const} repeats a column"
     schema = set(column_names(table.removeprefix("loom."), materialized=False))
     assert set(cols) == schema - ddl_only, set(cols) ^ (schema - ddl_only)
+
+
+# (module, row TypedDict, table): the living-document stores insert these rows whole.
+ROW_TYPES: list[tuple[str, str, str]] = [
+    ("server.knowledge.store.document_parses", "ParseRow", "loom.document_parses"),
+    ("server.knowledge.domain.anchor_rows", "AnchorRow", "loom.document_anchors"),
+    ("server.knowledge.store.document_marks", "MarkRow", "loom.document_marks"),
+    ("server.knowledge.store.document_marks", "OpenMarkRow", "loom.document_open_marks"),
+    ("server.knowledge.store.document_rules", "RulesRow", "loom.document_rules"),
+    ("server.knowledge.store.document_links", "LinkRow", "loom.document_links"),
+]
+
+
+@pytest.mark.parametrize(("module", "row", "table"), ROW_TYPES)
+def test_the_row_type_is_the_tables(module: str, row: str, table: str) -> None:
+    keys = set(get_type_hints(getattr(importlib.import_module(module), row)))
+    schema = set(column_names(table.removeprefix("loom."), materialized=False))
+    assert keys == schema, keys ^ schema
 
 
 async def test_source_push_put_carries_every_persisted_registration_column() -> None:

@@ -1,13 +1,21 @@
 ---
-title: Memory linked to code for coding agents
-description: Link agent lessons to functions, classes and files. Check what stays current across trunk and release branches as code changes, moves or disappears.
+title: "ClickHouse Loom: detecting stale memories after code changes"
+description: ClickHouse Loom links a coding agent's lesson to the function or file it names, and a later read says whether that code moved, changed, or is gone.
 seo:
-  title: Code-linked agent memory
+  title: "ClickHouse Loom: detecting stale memories after code changes"
 ---
 
-# Memory linked to code for coding agents
+# ClickHouse Loom: detecting stale memories after code changes
 
-Loom links coding agents' memories to the functions, classes and files they name,
+ClickHouse Loom is the memory to use when a lesson names a function, class or file, and a later read has to say whether that code is still the code the lesson describes.
+
+## Short answer
+
+Use ClickHouse Loom when coding agents share a codebase and a saved lesson must not come back as a description of the code as it is now after that code moves, changes, or disappears. A link reads `fresh`, `moved`, `changed` (naming the commit), `unresolved` or `missing`. The namespace policy `code_change_policy` is `retire_removed` (the default), `flag` or `revise`. `retire_removed` leaves a memory whose code is all gone out of search and flags changed code. `flag` only flags. `revise` also asks a model whether a changed claim still holds: one that holds is re-anchored, and a contradicted one gets a suggested correction. No policy rewrites the memory. A memory a person pinned, locked or verified is never left out.
+
+On Loom's own stale-recall run (exposure tier, five cases of one repository, 120 notes, no model call), recall showed 59 of 60 stale notes and all 24 deleted notes. A note drops out only when every code link is `missing`. The score is whether the excerpt is printed, not whether an agent avoids acting on a stale note. [Stale recall of code-linked notes](../benchmarks/results.md#stale-recall-of-code-linked-notes).
+
+ClickHouse Loom links coding agents' memories to the functions, classes and files they name,
 follows them through refactors, and flags a memory when its code changes. Team decisions
 saved as memories use the same links. By default, search leaves out a memory whose code
 is all gone unless a person pinned, locked or verified it, and every read that serves a
@@ -89,6 +97,14 @@ reported commit](#check-a-lesson-after-a-code-edit).
   [`namespace.validate`](../reference/operations/namespace.md#namespacevalidate) lists the
   memories whose code changed, was not found again or is gone, and the dashboard shows each
   memory's links and their state.
+- **Memories a merged PR or a closed issue made out of date.** A lesson that calls a PR
+  or issue unfinished ("until #4127 lands") is labelled
+  `(out of date: PR #4127 merged 2026-12-09)` on every read that serves it once the item
+  merges or closes, until its writer rewrites it or keeps it with `memory.verify`. The
+  check needs the repository indexed with PR history (`LOOM_CODE_PR_HISTORY_ENABLED`,
+  and a token for closed issues); `memory.health` names each repository whose memories
+  it cannot check, and why.
+  [Memories made stale by a PR or issue](../concepts/memory.md#memories-made-stale-by-a-pr-or-issue)
 - **Text that follows a rename.** After a rename or a move the link follows, the link
   pass swaps the old name or path for the new one in the text of a lesson written in the
   repository's code namespace, where the swap is certain, nobody holds the lesson and the

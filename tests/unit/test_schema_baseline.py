@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from server.core.schema.partition_layout import TENANT_PARTITIONED
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -29,6 +30,7 @@ TRANSIENT_TABLES = {
     "read_receipts": "which revision of an item a read served: identifiers and a hash",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
+    "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "context_blobs": "offloaded context whose writer sets expires_at",
     "idempotency": "replay records of idempotency keys, gone at expires_at",
     "llm_response_cache": "a cache of model responses, refilled on a miss",
@@ -43,6 +45,7 @@ TRANSIENT_TABLES = {
     "knowledge_uploads": "a verified upload waiting for its ingestion; the document keeps the file",
     "knowledge_ingestions": "the ingestion job queue and its status; the document holds the result",
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
+    "document_mark_events": "the opens and closes of section marks that precision counts over",
 }
 
 # Objects that are gone and must not come back.
@@ -209,6 +212,75 @@ def test_the_journal_files() -> None:
         "160_copy_rule_schedule.sql",
         "161_memory_copy_rule_runs.sql",
         "162_authority_copy.sql",
+        "163_conflict_allowlist_confirmed.sql",
+        "164_reinforcement_usage_counters.sql",
+        "165_code_chunks_unpartitioned.sql",
+        "166_org_registry_gate.sql",
+        "167_shared_versions.sql",
+        "168_cost_rollup_ingested_at.sql",
+        "169_blob_upload_location.sql",
+        "170_agent_spend_hourly.sql",
+        "171_retention_stamps.sql",
+        "172_usage_meter.sql",
+        "173_memory_embeddings_dim_index.sql",
+        "174_memory_vectors.sql",
+        "175_local_org_directory.sql",
+        "176_retention_restamp.sql",
+        "177_org_usage.sql",
+        "178_ttl_merge_interval.sql",
+        "179_read_receipts_as_of.sql",
+        "180_memory_versions_by_key.sql",
+        "181_oauth_signin_state_key_limit.sql",
+        "182_org_usage_counts_gate.sql",
+        "183_sql_runs_view.sql",
+        "184_usage_totals_by_bumped.sql",
+        "185_memory_spelling_word_indexes.sql",
+        "186_captured_conflict_provenance.sql",
+        "187_name_lookup_projections.sql",
+        "188_namespace_review_policy.sql",
+        "189_knowledge_suite_documents.sql",
+        "190_stewardship_target_revision.sql",
+        "191_graph_link_row_key.sql",
+        "192_knowledge_report_search.sql",
+        "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_org_directory_state.sql",
+        "198_search_miss_rule.sql",
+        "199_session_lexical.sql",
+        "200_session_term_backfill.sql",
+        "201_drop_dead_claim_tables.sql",
+        "202_code_contract_facets.sql",
+        "203_run_used_versions.sql",
+        "204_chunk_terms.sql",
+        "205_session_erasure.sql",
+        "206_code_pr_history_head_ref.sql",
+        "207_code_commit_cache.sql",
+        "208_code_repo_groups.sql",
+        "209_code_trace_identity.sql",
+        "210_usage_events_retention.sql",
+        "211_scope_ending.sql",
+        "212_code_hook_events.sql",
+        "213_drop_org_usage.sql",
+        "214_instruction_close_cut.sql",
+        "215_org_deletion.sql",
+        "216_memory_user_corrections.sql",
+        "217_memory_spelling_freq.sql",
+        "218_provider_participant_exit_evidence.sql",
+        "219_document_parses.sql",
+        "220_document_anchors.sql",
+        "221_knowledge_suite_ids.sql",
+        "222_document_marks.sql",
+        "223_oauth_state_connection.sql",
+        "224_document_rules.sql",
+        "225_documents_auto_anchors_off.sql",
+        "226_agent_runs_summary.sql",
+        "227_hidden_text_marks.sql",
+        "228_entity_decisions.sql",
+        "229_document_links.sql",
+        "230_document_parses_links.sql",
+        "231_hidden_text_review.sql",
     ]
 
 
@@ -275,22 +347,30 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
     )
 
 
-def test_code_chunks_is_partitioned_by_repository_index() -> None:
-    """Each repository index has its own parts, so a retired index leaves by
-    DROP PARTITION. A partition key is CREATE-only, so the baseline declares it."""
-    key = "\nPARTITION BY (org, namespace)\nORDER BY (org, namespace, embedding_model, path, chunk_id)"
-    assert key in ddl("code_chunks")
-    baseline = BASELINE.read_text()
-    create = baseline.split("CREATE TABLE IF NOT EXISTS loom.code_chunks\n", 1)[1].split(";", 1)[0]
-    assert key in create
+# Tables partitioned by a hash of the tenant modulo a constant: that many partitions
+# whatever the number of tenants, so a namespace's rows share parts with other tenants'
+# and a mutation walks a fixed number of partitions.
+TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
 
 
-def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:
-    """Exactly one migration statement declares an HNSW index, the CREATE of
-    loom.chunk_vectors, and the schema holds that one alone: every other vector
-    search is an exact cosineDistance scan."""
+def test_no_table_gains_a_partition_per_tenant() -> None:
+    partitioned = {}
+    for name in tables():
+        m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
+        if m and re.search(r"\b(org|namespace)\b", m.group(1)):
+            partitioned[name] = m.group(1)
+    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    for name, by in TENANT_BUCKETED.items():
+        buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
+        assert buckets and int(buckets.group(1)) <= 100, (name, by)
+
+
+def test_vector_indexes_are_declared_only_on_index_tables() -> None:
+    """Exactly two migration statements declare an HNSW index, the CREATEs of
+    loom.chunk_vectors and loom.memory_vectors, one index each, and the schema holds those
+    two alone: every other vector search is an exact cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
-    from server.core.schema.vector_index_ddl import declares_index
+    from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
     declaring = [
         stmt
@@ -298,11 +378,12 @@ def test_a_vector_index_is_declared_only_on_chunk_vectors() -> None:
         for stmt in split_statements(path.read_text())
         if "vector_similarity" in stmt.lower()
     ]
-    assert len(declaring) == 1 and declares_index(declaring[0]), declaring
-    assert declaring[0].startswith("CREATE TABLE IF NOT EXISTS loom.chunk_vectors\n")
-    assert declaring[0].count("vector_similarity(") == 1
-    assert schema_text().count("vector_similarity(") == 1
-    assert "vector_similarity(" in ddl("chunk_vectors")
+    assert [stmt.split("\n", 1)[0] for stmt in declaring] == [
+        f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
+    ]
+    assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 2
+    assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 
 

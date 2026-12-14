@@ -128,6 +128,24 @@ describe("PastTimeControl with a namespace", () => {
     expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe("2029-12-05T10:00:00Z");
   });
 
+  it("offers no earliest time for shared copies older than their history, which are counted", async () => {
+    // The gap with a count is listed at a time inside the history kept: it names the
+    // copies promoted before the history began, not a time asked too early.
+    const counted: Coverage = {
+      ...STATED,
+      complete: false,
+      kinds: [...KINDS, { kind: "shared", level: "exact", retained_from: "2029-12-05T10:00:00Z", reason: null }],
+      gaps: [{ kind: "shared", reason: "before_retained_history", count: 3 }],
+    };
+    render(<Page content={counted} scoped={false} />);
+    await userEvent.click(await screen.findByRole("button", { name: "1 gap" }));
+    const gaps = within(await screen.findByRole("list", { name: "What the answer may leave out" }));
+    expect(
+      gaps.getByText("Shared copies promoted before their history was kept are not shown. (3)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("past-time-earliest")).not.toBeInTheDocument();
+  });
+
   it("shows no sentence of its own when the server does not answer, or no namespace is named", async () => {
     answer = new Error("404");
     render(<Page />);

@@ -2,14 +2,18 @@
 namespace a repository's links live in, the indexed head, the paths a commit range kept,
 moved or deleted, and the definitions a file holds at a commit. Those are parsed from the
 file in the bare mirror, so they are the commit's own; the index only proposes
-candidates."""
+candidates.
+
+No git starts on a host without the mirror: a link pass asks `mirror_gap` before a
+repository's reads, a lesson read asks `mirror_here` or `mirrors.present_dir`, and
+`descends`, which a guidance read asks on every host, asks for itself."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
 
@@ -30,10 +34,13 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
+    externally_indexed,
     repo_for_namespace,
     repo_members,
 )
+from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
+from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -62,6 +69,27 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
         if cfg.org == org and repo_tag(cfg.git_remote or cfg.repo) in wanted:
             return trunk_namespace(org, cfg.namespace)
     return ""
+
+
+def trunk_entries(org: str) -> dict[str, RepoConfig]:
+    """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
+    every entry's own remote (a fork's too), in one pass over one registry snapshot.
+    Where two repositories share a remote, the first configured entry's decides."""
+    entries = [cfg for cfg in configured_repos() if cfg.org == org]
+    members: dict[str, list[RepoConfig]] = {}
+    for cfg in entries:
+        members.setdefault(cfg.repo, []).append(cfg)
+    trunks = {repo: repo_members(org, repo, group)[0] for repo, group in members.items()}
+    by_tag: dict[str, RepoConfig] = {}
+    for cfg in entries:
+        by_tag.setdefault(repo_tag(cfg.git_remote or cfg.repo), trunks[cfg.repo])
+    return by_tag
+
+
+def entry_for_tag(org: str, tag: str) -> RepoConfig | None:
+    """The trunk entry of the repository a `repo:` tag names; None when none is
+    configured."""
+    return trunk_entries(org).get(tag)
 
 
 def code_namespaces() -> list[str]:
@@ -114,13 +142,23 @@ async def kept_paths(org: str, namespace: str, base: str, head: str) -> dict[str
         return None
 
 
+async def mirror_gap(org: str, namespace: str) -> str:
+    """Why this host has no mirror of the namespace's repository to read, in
+    `mirrors.history_dir`'s words; '' when it has one. A link pass asks before a
+    repository's reads below, which run git on the mirror: without one it leaves the
+    repository alone and says why. It starts no clone: an entry's first clone is the
+    ingest pass's, which records its stage."""
+    return (await mirrors.history_dir(repo_for_namespace(org, namespace), clone=False))[1]
+
+
 async def descends(org: str, namespace: str, ancestor: str, descendant: str) -> bool:
     """Whether `descendant` has `ancestor` in its history; False also when git cannot
-    tell (a commit it does not know, an unreadable mirror)."""
-    cfg = repo_for_namespace(org, namespace)
-    if cfg is None or not ancestor or not descendant:
+    tell (a commit it does not know, an unreadable mirror) and on a host without the
+    mirror, where no git is started (a guidance read asks this on every host)."""
+    if not ancestor or not descendant:
         return False
-    return bool(await gitrepo.is_ancestor(cfg.git_dir, ancestor, descendant))
+    git_dir = await mirrors.present_dir(repo_for_namespace(org, namespace))
+    return bool(git_dir) and bool(await gitrepo.is_ancestor(git_dir, ancestor, descendant))
 
 
 async def commits_after(org: str, namespace: str, base: str, head: str) -> list[str]:
@@ -287,21 +325,74 @@ async def candidates(
     names: list[str] | None = None,
     qualified_names: list[str] | None = None,
 ) -> list[Definition]:
-    """Indexed tree-sitter definitions by bare name or qualified name: where to look,
-    to be confirmed with `parsed`."""
+    """Indexed tree-sitter definitions by bare name or qualified name, with their kind
+    and the lines of every overload of a name in a file (the first start, the last end):
+    where to look, to be confirmed with `parsed`."""
     rows = await CodeRepo().parser_definitions(
         org, namespace, names=names, qualified_names=qualified_names
     )
-    unique = {(str(r["path"]), str(r["qualified_name"])): r for r in rows}
-    return [
-        Definition(
+    return _definitions(rows)
+
+
+async def symbol_definitions(
+    org: str, namespace: str, mention: str, *, file: str, limit: int
+) -> tuple[list[Definition], bool]:
+    """The definitions `mention` names (`anchor.names_symbol`), of `file` unless it is ''
+    (`anchor.path_matches`), in (path, qualified_name) order from a read of at most
+    `limit` rows, and whether the read held more: a definition that names it was not
+    read."""
+    rows, cut = await CodeRepo().symbol_definitions(org, namespace, mention, file=file, limit=limit)
+    return _definitions(rows), cut
+
+
+async def file_candidates(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[Definition]:
+    """`candidates` defined in `path`, read from that file's rows alone: a bare name the
+    whole repository defines costs what its definitions in `path` cost."""
+    rows = await CodeRepo().file_parser_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return _definitions(rows)
+
+
+def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
+    """One definition per (path, qualified_name) of `rows`, in their order, spanning its
+    overloads."""
+    unique: dict[tuple[str, str], Definition] = {}
+    for r in rows:
+        d = Definition(
             path=str(r["path"]),
             qualified_name=str(r["qualified_name"]),
             name=str(r.get("name") or ""),
             symbol_id=str(r["symbol_id"]),
+            start_line=int(r.get("start_line") or 0),
+            end_line=int(r.get("end_line") or 0),
+            kind=str(r.get("kind") or ""),
         )
-        for r in unique.values()
-    ]
+        held = unique.get((d.path, d.qualified_name))
+        if held is not None:
+            d = replace(
+                d,
+                start_line=min(held.start_line, d.start_line),
+                end_line=max(held.end_line, d.end_line),
+            )
+        unique[(d.path, d.qualified_name)] = d
+    return list(unique.values())
+
+
+@dataclass(frozen=True)
+class IndexedFile:
+    """A file as the index holds it: its blob and the commit it was parsed at."""
+
+    blob_sha: str
+    indexed_commit: str
+
+
+async def indexed_files(org: str, namespace: str, paths: list[str]) -> dict[str, IndexedFile]:
+    """Each live indexed file of `paths`; a file the index does not hold is absent."""
+    rows = await CodeRepo().file_rows_for_paths(org, namespace, paths)
+    return {p: IndexedFile(str(r["blob_sha"]), str(r["indexed_commit"])) for p, r in rows.items()}
 
 
 class ParseFailed(Exception):
@@ -454,14 +545,42 @@ def file_definitions(path: str, source: bytes, named: str = "") -> list[Definiti
     return file_at(path, source, named).defs
 
 
+async def present_paths(org: str, namespace: str, paths: Sequence[str]) -> set[str]:
+    """Which of `paths` the index holds live, exactly as written (no basename match),
+    500 per read."""
+    repo = CodeRepo()
+    present: set[str] = set()
+    # the store answers for at most 500 paths of one read
+    for some in batched(sorted(set(paths)), 500):
+        present |= await repo.live_paths_present(org, namespace, list(some))
+    return present
+
+
+async def glob_hits(org: str, namespace: str, globs: Sequence[tuple[str, str]]) -> set[int]:
+    """The indexes of `globs` ((prefix, re2) pairs) that match at least one live file of
+    the namespace's index. One statement per GLOB_PREFIXES_MAX distinct prefixes, run
+    concurrently."""
+    by_prefix: dict[str, list[int]] = {}
+    for i, (prefix, _) in enumerate(globs):
+        by_prefix.setdefault(prefix, []).append(i)
+    groups = [
+        [i for prefix in some for i in by_prefix[prefix]]
+        for some in batched(sorted(by_prefix), GLOB_PREFIXES_MAX)
+    ]
+    repo = CodeRepo()
+    found = await asyncio.gather(
+        *(repo.glob_hits(org, namespace, [globs[i] for i in group]) for group in groups)
+    )
+    return {group[k] for group, hits in zip(groups, found, strict=True) for k in hits}
+
+
 async def live_paths(org: str, namespace: str, refs: list[str]) -> dict[str, str]:
     """ref -> the live path it names: itself when indexed, else the one live path whose
     basename it is. Unresolved or ambiguous refs are absent."""
     repo = CodeRepo()
     out: dict[str, str] = {}
-    # the store answers for at most 500 paths of one read
     for some in batched(sorted(set(refs)), 500):
-        present = await repo.live_paths_present(org, namespace, list(some))
+        present = await present_paths(org, namespace, some)
         out.update((r, r) for r in some if r in present)
         bare = [r for r in some if r not in present and "/" not in r]
         named = await repo.live_paths_by_basename(org, namespace, bare) if bare else {}
@@ -476,32 +595,48 @@ async def refresh_repos() -> None:
     await refresh_db_repos()
 
 
-_MARK = "memory_links_checked"
+# the state key of the head a namespace's memory links were last checked at
+MEMORY_CHECKED = "memory_links_checked"
 
 
-async def checked_head(org: str, namespace: str) -> str:
-    """The head the namespace's memory links were last checked at."""
-    return await CodeRepo().get_state(org, namespace, _MARK)
+async def checked_head(org: str, namespace: str, *, mark: str = MEMORY_CHECKED) -> str:
+    """The head the namespace's anchors were last checked at, under their subject's
+    `mark`."""
+    return await CodeRepo().get_state(org, namespace, mark)
 
 
-async def set_checked_head(org: str, namespace: str, head: str) -> None:
-    await CodeRepo().set_state(org, namespace, _MARK, head)
+async def set_checked_head(
+    org: str, namespace: str, head: str, *, mark: str = MEMORY_CHECKED
+) -> None:
+    await CodeRepo().set_state(org, namespace, mark, head)
 
 
-async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
-    """(org, trunk namespace) -> the head its memory links were last checked at ('' =
-    never) for each configured repository whose indexed head is another commit, in one
-    read. Links live in a repository's trunk namespace, so no other is listed."""
-    marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
-    checked = marks[_MARK]
+def followed_trunks() -> set[tuple[str, str]]:
+    """(org, trunk namespace) of every configured repository this deployment indexes: a
+    trunk another Loom instance indexes has no mirror here, so no pass follows it."""
     # One snapshot of the entries for the pass: deriving them costs a parse and a stat
     # of every entry, and this runs on the event loop.
     members: dict[tuple[str, str], list[RepoConfig]] = {}
     for cfg in configured_repos():
         members.setdefault((cfg.org, cfg.repo), []).append(cfg)
-    trunks = {
-        (org, repo_members(org, repo, group)[0].namespace) for (org, repo), group in members.items()
+    return {
+        (org, trunk.namespace)
+        for (org, repo), group in members.items()
+        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
     }
+
+
+async def unchecked_heads(
+    ch: Any | None = None, *, mark: str = MEMORY_CHECKED
+) -> dict[tuple[str, str], str]:
+    """(org, trunk namespace) -> the head its anchors were last checked at under `mark`
+    ('' = never) for each configured repository whose indexed head is another commit,
+    in one read. Anchors live in a repository's trunk namespace, so no other is listed.
+    A trunk another Loom instance indexes is left out: no pass here can follow its
+    anchors, since this deployment keeps no mirror of it."""
+    marks = await CodeRepo(ch).state_values_for_keys(["git_head", mark])
+    checked = marks[mark]
+    trunks = followed_trunks()
     return {
         entry: checked.get(entry, "")
         for entry, head in marks["git_head"].items()
@@ -509,13 +644,91 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     }
 
 
-_CURSOR_NS = "memory_code_links"
+async def git_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
+    """(org, code namespace) -> its indexed head, for every namespace that has one, in
+    one read."""
+    return (await CodeRepo(ch).state_values_for_keys(["git_head"]))["git_head"]
 
 
-async def link_cursor(name: str) -> str:
-    """The memory link worker's cursor `name` ('' before its first pass)."""
-    return await CodeRepo().get_state("", _CURSOR_NS, name)
+async def item_states(org: str, ns: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """number -> the PR-history mirror's rows of that PR or issue in the trunk `ns`, as
+    they are now (`CodeRepo.item_states`); a number the mirror does not hold is absent."""
+    return await CodeRepo().item_states(org, ns, numbers)
 
 
-async def set_link_cursor(name: str, value: str) -> None:
-    await CodeRepo().set_state("", _CURSOR_NS, name, value)
+async def branch_states(org: str, ns: str, names: list[str]) -> dict[str, dict[str, Any]]:
+    """branch name -> the newest merged PR opened from it in the trunk `ns` (`pr`,
+    `last_merged_at`), as the PR-history mirror holds it now (`CodeRepo.branch_states`);
+    a branch no merged PR came from is absent."""
+    return await CodeRepo().branch_states(org, ns, names)
+
+
+# the state namespace of the memory link worker's cursors
+MEMORY_CURSOR_NS = "memory_code_links"
+
+
+async def link_cursor(name: str, *, namespace: str) -> str:
+    """The cursor `name` a worker keeps under the state `namespace` ('' before its first
+    pass)."""
+    return await CodeRepo().get_state("", namespace, name)
+
+
+async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
+    await CodeRepo().set_state("", namespace, name, value)
+
+
+async def last_commits(
+    org: str, namespace: str, base: str, head: str, paths: Sequence[str]
+) -> dict[str, gitrepo.CommitRef]:
+    """path -> the newest first-parent commit of `base..head` that changed it (`base` ''
+    reads `head`'s history); {} without a mirror or when git cannot tell."""
+    cfg = repo_for_namespace(org, namespace)
+    if cfg is None or not head or not paths:
+        return {}
+    try:
+        return await gitrepo.last_commits(cfg.git_dir, base, head, paths)
+    except gitrepo.GitError as e:
+        log.warning(
+            "document anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e
+        )
+        return {}
+
+
+async def index_states(
+    pairs: Sequence[tuple[str, str]], keys: Sequence[str]
+) -> dict[tuple[str, str], dict[str, StateEntry]]:
+    """(org, code namespace) -> its state rows of `keys`, for every pair, in one read."""
+    found = await CodeRepo().all_state_many(list(pairs))
+    wanted = set(keys)
+    return {pair: {k: v for k, v in state.items() if k in wanted} for pair, state in found.items()}
+
+
+async def state_rows_for_keys(
+    keys: Sequence[str],
+    ch: Any | None = None,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+) -> tuple[dict[str, dict[tuple[str, str], StateEntry]], int]:
+    """key -> (org, code namespace) -> the `keys` rows of every trunk (value, detail and
+    version), or of the (org, code namespace) `pairs` only, and ClickHouse's clock in ns,
+    in one read."""
+    return await CodeRepo(ch).state_rows_for_keys(
+        list(keys), None if pairs is None else list(pairs)
+    )
+
+
+async def write_states(key: str, rows: Mapping[tuple[str, str], tuple[str, str]]) -> None:
+    """(org, code namespace) -> (value, detail): one state insert for many trunks."""
+    await CodeRepo().write_key_rows(key, dict(rows))
+
+
+async def worker_cursors(prefix: str, *, namespace: str) -> dict[str, str]:
+    """name -> value of a worker's non-empty cursors under `namespace` whose name starts
+    with `prefix`."""
+    return await CodeRepo().state_with_prefix("", namespace, prefix)
+
+
+async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
+    """Every version of those cursors."""
+    if names:
+        await CodeRepo().delete_state_keys("", namespace, list(names))

@@ -253,19 +253,25 @@ describe("Review queue in the rail", () => {
 
 describe("operator entries", () => {
   const who = (roles: string[]) => ({ authenticated: true, roles }) as never;
-  it("open Users to an org admin and Deployment settings to a platform admin alone", () => {
+  it("open Users to an org admin and the Deployment pages to a platform admin alone", () => {
     expect(operatorItems(who(["org_admin"])).map((i) => i.id)).toEqual(["admin:users"]);
     expect(operatorItems(who(["platform_admin"])).map((i) => i.id)).toEqual([
       "admin:users",
+      "admin:orgs",
       "admin:settings",
       "admin:transfers",
     ]);
     expect(operatorItems(who(["admin"]))).toEqual([]);
   });
+  it("leave out Orgs with auth off, where the server refuses the org ops", () => {
+    const off = { authenticated: false } as never;
+    expect(operatorItems(off).map((i) => i.id)).toEqual(["admin:users", "admin:settings", "admin:transfers"]);
+    expect(isDrawerView("admin:orgs")).toBe(true);
+  });
   it("file Deployment settings under Deployment, for every org", () => {
     const groups = groupAdminItems(operatorItems(who(["platform_admin"])));
     expect(groups.map((g) => g.label)).toEqual(["Access", "Deployment"]);
-    expect(scopeHint(must(groups[1]?.items[0], "the settings entry"))).toBe("for every org on this Loom");
+    expect(scopeHint(must(groups[1]?.items[1], "the settings entry"))).toBe("for every org on this Loom");
     expect(isDrawerView("admin:settings")).toBe(true);
   });
 });

@@ -39,7 +39,6 @@ import asyncio
 import contextvars
 import dataclasses
 import logging
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -47,8 +46,15 @@ from typing import NamedTuple
 
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
-from server.knowledge.app import copy_freshness, search, vector_index_state
-from server.knowledge.domain import vector_index as vi
+from server.core.ttl_cache import TtlCache
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
+from server.knowledge.app import copy_freshness, search
+from server.knowledge.domain.vector_index import (
+    CANDIDATE_SPARE_KEYS,
+    DOCUMENT_INDEX,
+    nearest_unretired,
+)
 from server.knowledge.store import source_candidates
 from server.knowledge.store import vector_index as repo
 from server.observability import degradations
@@ -106,31 +112,27 @@ class Plan(NamedTuple):
         return Plan((), self.skipped | dict.fromkeys(self.indexed, vi.SKIP_FAILED))
 
 
-# The namespaces whose index this process does not read, each until a time of its
-# monotonic clock.
-_skip_until: dict[tuple[str, str], float] = {}
+# The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`.
+_skips: TtlCache[tuple[str, str], bool] = TtlCache(
+    vi.INDEX_SKIP_SECONDS, name="knowledge.index_skips", maxsize=10_000
+)
 
 
 def reset_skips() -> None:
     """Tests only."""
-    _skip_until.clear()
+    _skips.clear()
 
 
 def _skipped(org: str, namespace: str) -> bool:
-    until = _skip_until.get((org, namespace))
-    if until is None:
-        return False
-    if until > time.monotonic():
-        return True
-    del _skip_until[(org, namespace)]
-    return False
+    return (org, namespace) in _skips
 
 
 def _request_refusal(q: search.HybridSearchQuery) -> str:
     """Why this request reads no index, whatever its namespaces' state; '' when it may."""
     if q.brute_force:
         return vi.SKIP_REQUESTED
-    if search.filtered(q):
+    # The index holds no hidden chunk (`vector_index._INDEXABLE`): a read of them scans.
+    if search.filtered(q) or q.include_hidden:
         return vi.SKIP_FILTERED
     if vi.candidate_count(int(q.top_k)) > vi.CANDIDATE_CEILING:
         return vi.SKIP_PAGE_SIZE
@@ -141,14 +143,14 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
     """Which of the request's namespaces the vector leg reads through their index, and
     why it scans the others whose method is `hnsw`. A namespace with no such method is
     in neither. With no state to read, no namespace has an index."""
-    asked = await vector_index_state.indexed_namespaces(q.org)
+    asked = await index_state.indexed_namespaces(DOCUMENT_INDEX, q.org)
     asked = asked.intersection(q.namespaces)
     if not asked:
         return Plan((), {})
     refusal = _request_refusal(q)
     if refusal:
         return Plan((), dict.fromkeys(sorted(asked), refusal))
-    verified = await vector_index_state.verified_states(q.org)
+    verified = await index_state.verified_states(DOCUMENT_INDEX, q.org)
     if verified is None:
         return Plan((), dict.fromkeys(sorted(asked), vi.SKIP_UNVERIFIED))
     # The term that leaves withheld copies out is a filter on the rows a graph returned:
@@ -175,6 +177,29 @@ async def plan(q: search.HybridSearchQuery, ch: search._CHClient) -> Plan:
         indexed = []
     rows = sum(verified.states[ns].counted_rows() for ns in indexed)
     return Plan(tuple(indexed), skipped, rows)
+
+
+async def default_search_skip(
+    org: str, namespace: str, *, model: str, width: int, ch: search._CHClient
+) -> str:
+    """Why a search of the namespace that sets no field but its query is ranked by
+    brute force now; '' when it reads the index. The answer is `plan`'s for the rows
+    that search asks its vector leg for, so the status of an index and a search decide
+    by one function."""
+    # Here, not at the top: `knowledge_search` imports this module.
+    from server.knowledge.app.knowledge_search import default_vector_leg_rows
+
+    q = search.HybridSearchQuery(
+        org=org,
+        namespaces=(namespace,),
+        embedding_model=model,
+        query_vec=[0.0] * width,
+        top_k=default_vector_leg_rows(org, namespace),
+    )
+    found = await plan(q, ch)
+    if namespace in found.indexed:
+        return ""
+    return found.skipped.get(namespace, vi.SKIP_BUILDING)
 
 
 def record(plan: Plan, namespaces: tuple[str, ...]) -> None:
@@ -214,7 +239,7 @@ async def _whole_page(
     )
     if len(candidates) < min(count, rows):
         return None  # a partition was dropped since the builds counted `rows`
-    nearest, more = vi.nearest_unretired(candidates, limit + vi.CANDIDATE_SPARE_KEYS)
+    nearest, more = nearest_unretired(candidates, limit + CANDIDATE_SPARE_KEYS)
     where, params = await search._where(dataclasses.replace(q, namespaces=namespaces), ch)
     # The keyed read ranks nothing: it takes no query vector and no limit of the leg.
     params = {name: value for name, value in params.items() if name not in ("q", "top_k")}
@@ -257,7 +282,7 @@ async def page(
         )
         hits = None
     if hits is None:
-        until = time.monotonic() + vi.INDEX_SKIP_SECONDS
-        _skip_until.update(dict.fromkeys(((q.org, ns) for ns in namespaces), until))
+        for ns in namespaces:
+            _skips.put((q.org, ns), True)
         return None
     return hits[: int(q.top_k)]

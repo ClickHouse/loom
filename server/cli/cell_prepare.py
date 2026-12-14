@@ -41,7 +41,7 @@ import httpx
 from server.cli import cell as cell_cli
 from server.cli import cell_control
 from server.cli._ch import writes
-from server.core import cell, cell_identity, deployment_config
+from server.core import cell, cell_identity, deployment_config, pg
 from server.router import fingerprints, routing
 from server.router.limits import MAX_BODY_BYTES, json_exceeds
 from server.settings import settings
@@ -76,8 +76,8 @@ class _CellRows:
 @dataclass
 class _Beat:
     """One live process: the `LOOM_CELL` it runs with, its fingerprint's stored form (None
-    with no heartbeat row, as a build before cells writes none, or an unreadable one) and
-    the root-secret fingerprint its instance row reports."""
+    with no readable heartbeat row) and the root-secret fingerprint its instance row
+    reports."""
 
     instance_id: str
     cell: str
@@ -93,7 +93,7 @@ def _args_problem(args: argparse.Namespace) -> str:
             f"LOOM_CELL is {settings.cell!r}: prepare runs with the cell's own configuration, "
             f"LOOM_CELL={args.cell}"
         )
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return (
             "a cell keeps its state in Postgres: set LOOM_STORAGE_AUTHORITY=postgres and "
             "LOOM_PG_DSN"
@@ -177,7 +177,9 @@ def _beat_fields(beats: list[_Beat], rows: _CellRows) -> list[dict[str, Any]]:
     if missing:
         raise Refused(
             f"live process(es) {', '.join(missing[:5])} report no readable heartbeat row: a build "
-            "before cells (upgrade it), or one that just started (rerun shortly)"
+            "before cells (upgrade it), one that just started (rerun shortly), or one under "
+            "the ClickHouse authority (a cell needs LOOM_STORAGE_AUTHORITY=postgres on every "
+            "process)"
         )
     elsewhere = [b.instance_id for b in beats if b.cell and b.cell != settings.cell]
     if elsewhere:

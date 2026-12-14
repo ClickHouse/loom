@@ -24,6 +24,8 @@ Which documents are a source's: see `SYNC_WORKER_ACTOR`.
 from __future__ import annotations
 
 import json
+import os
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -34,10 +36,12 @@ from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
 from server.core.leases import LOCK_HOLDER, LOCK_RELEASE
 from server.core.naming import not_reserved_sql
+from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
+    copy_source_sql,
     decode_assigned_source,
 )
 from server.knowledge.domain.live_chunks import has_live_chunks_sql, live_chunk_sql
@@ -45,7 +49,10 @@ from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
+    WORKER_ACCOUNT_ROWS,
     WORKER_HISTORY,
+    WORKER_RESTORE_ROWS,
+    WORKER_UNVERIFIABLE,
     worker_owner_rows,
 )
 from server.knowledge.domain.source_crawl import Options
@@ -243,6 +250,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         config = options_in(kind, legacy_config)
         # A row an older build wrote holds its items in its config alone.
         items = stored_items(raw_items) or items_from_config(kind, legacy_config)
+    native = json_object(str(row.get("options_json") or "")) if history is None else {}
     return KnowledgeSource(
         org=str(row.get("org") or ""),
         namespace=str(row.get("namespace") or ""),
@@ -267,8 +275,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         crawl_credential_hash=str(row.get("crawl_credential_hash") or ""),
         worker_subject=str(row.get("worker_subject") or ""),
         # Off only where a native row's options say so: a row without the key mines.
-        mine_decisions=history is not None
-        or json_object(str(row.get("options_json") or "")).get("mine_decisions") is not False,
+        mine_decisions=native.get("mine_decisions") is not False,
+        repo=str(native.get("repo") or ""),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -291,6 +299,21 @@ async def list_sources(
     return [_source(r) for r in rows]
 
 
+async def reads_through(
+    org: str, namespace: str, connection_ids: list[str], *, ch: _CHClient | None = None
+) -> bool:
+    """Whether an active source of the namespace reads through one of the connections."""
+    if not connection_ids:
+        return False
+    row = await (ch or _default_client()).query_one(
+        f"SELECT 1 AS present FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND active "
+        "AND connection_id IN {ids:Array(String)} LIMIT 1",
+        params={"org": org, "ns": namespace, "ids": connection_ids},
+    )
+    return row is not None
+
+
 async def sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
@@ -304,6 +327,35 @@ async def sources_in(
         params={"org": org, "names": namespaces},
     )
     return [(str(r["namespace"]), str(r["name"])) for r in rows]
+
+
+async def collection_sources(
+    org: str, *, hidden: list[str], limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, str]]:
+    """`(namespace, name, kind)` of at most `limit` active sources of the org's collections,
+    personal ones and the `hidden` names aside, in `(namespace, name)` order. The kind is
+    the one `knowledge.source.list` answers: `mcp` for a worker row."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT namespace, name, kind, source_kind, credential_mode FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND startsWith(namespace, {collection:String}) "
+        "AND NOT startsWith(namespace, {personal:String}) AND active "
+        "AND namespace NOT IN {hidden:Array(String)} "
+        "ORDER BY namespace, name LIMIT {lim:UInt32}",
+        params={
+            "org": org,
+            "collection": COLLECTION_PREFIX,
+            "personal": PERSONAL_PREFIX,
+            "hidden": hidden,
+            "lim": limit,
+        },
+    )
+    out = []
+    for row in rows:
+        legacy_kind, source_kind = str(row["kind"] or ""), str(row["source_kind"] or "")
+        worker = worker_source_marker(source_kind, legacy_kind, str(row["credential_mode"] or ""))
+        kind = "mcp" if worker else source_kind or legacy_kind
+        out.append((str(row["namespace"]), str(row["name"]), kind))
+    return out
 
 
 async def connected_sources(
@@ -542,9 +594,13 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
         if src.credential_mode == "crawl" and not retired_without
         else {}
     )
-    if src.credential_mode != "crawl" and not src.mine_decisions:
-        # A crawl source's options are its selectors alone: it is mirrored, never mined.
-        stored = {"mine_decisions": False}
+    if src.credential_mode != "crawl":
+        # A crawl source's options are its selectors alone: it is mirrored, never mined
+        # or tagged.
+        stored = {
+            **({"mine_decisions": False} if not src.mine_decisions else {}),
+            **({"repo": src.repo} if src.repo else {}),
+        }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,
@@ -887,6 +943,50 @@ async def read_states_of(
     }
 
 
+class GapSource(NamedTuple):
+    """An active assigned source and the seconds between its last two verified turns."""
+
+    org: str
+    namespace: str
+    name: str
+    gap_seconds: int
+
+
+async def sources_with_gap_above(
+    bound: int, *, limit: int, ch: _CHClient | None = None
+) -> tuple[int, list[GapSource]]:
+    """How many active sources assigned to a worker subject, of every org, hold a gap
+    between their last two verified turns (`verified_gap_s` of the sync state) above
+    `bound` seconds, and `limit` of them in the order of org, namespace and name. One
+    statement: the registry's active assignments select their state rows by the state
+    table's sorting key `(org, namespace, state_key)`, so what it reads follows the
+    assigned sources and not the rows the state table holds. A source whose state holds
+    no gap is left out."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, "
+        "JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found "
+        f"FROM {STATE_TABLE} FINAL "
+        "WHERE (org, namespace, state_key) IN ("
+        "SELECT org, namespace, concat({prefix:String}, name) "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '') "
+        "AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} "
+        "ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
+        params={
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "bound": bound,
+            "limit": limit,
+        },
+    )
+    found = int(rows[0]["found"]) if rows else 0
+    return found, [
+        GapSource(str(r["org"]), str(r["namespace"]), str(r["source_name"]), int(r["gap"]))
+        for r in rows
+    ]
+
+
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state
@@ -991,7 +1091,8 @@ async def source_documents(
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, ingested_at "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -1027,6 +1128,47 @@ async def copies_at(
         },
     )
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
+
+
+async def copies_named(
+    org: str,
+    namespace: str,
+    uris: list[str],
+    *,
+    tag: str = "",
+    prefix: str = "",
+    ch: _CHClient | None = None,
+) -> dict[str, tuple[str, str]]:
+    """{address: (title, the host's document id)} of the live documents the sync wrote
+    at `uris` that are one source's own: under `tag` for a source whose documents carry
+    its tag (`domain.home`), inside the key range `prefix` for an assigned source
+    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
+    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+    if not uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, title, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
+        "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "prefix": prefix,
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {
+        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
+        for r in rows
+    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -1362,11 +1504,58 @@ async def count_assigned_copies(
     return int((row or {}).get("n") or 0)
 
 
+# The sources one count statement names. Each is a bound parameter, which travels as a
+# form field, and ClickHouse refuses a request of more than `http_max_fields` fields,
+# 1,000 by default: half of that, for a server configured lower.
+_COUNT_SOURCES = 500  # not a setting: follows ClickHouse's default limit of form fields
+
+
+async def count_copies_by_source(
+    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many live copies each assigned source of `source_ids` owns
+    (`assigned_copies`), by source id, grouped by the source id each copy address
+    names. A source that owns none is absent.
+
+    Each asked source is held by its own start of the sort key, so the statement reads
+    the granules the asked sources' key ranges lie in, not the rest of the namespace's
+    copies; a comparison of the id inside the address would give no key range and read
+    every copy of the namespace.
+    Its planning grows with the sources asked, not with the copies the namespace holds.
+    One statement for up to `_COUNT_SOURCES` sources, and one more for each further
+    such list."""
+    ids = sorted(set(source_ids))
+    client = ch or _default_client()
+    counts: dict[str, int] = {}
+    for at in range(0, len(ids), _COUNT_SOURCES):
+        ranges = [assigned_prefix(source_id) for source_id in ids[at : at + _COUNT_SOURCES]]
+        params: dict[str, Any] = {
+            "org": org,
+            "ns": namespace,
+            # The longest start, character by character, that the asked addresses share.
+            "prefix": os.path.commonprefix(ranges),
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(ranges),
+        }
+        params.update({f"range{n}": start for n, start in enumerate(ranges)})
+        asked = " OR ".join(
+            f"startsWith(source_uri, {{range{n}:String}})" for n in range(len(ranges))
+        )
+        rows = await client.query_all(
+            f"SELECT {copy_source_sql(params)} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
+            f"AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+            params=params,
+        )
+        counts.update({str(r["copy_source"]): int(r["n"]) for r in rows})
+    return counts
+
+
 __all__ = [
     "ASSIGNED_PAGE_SIZE",
     "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
+    "GapSource",
     "REVISIONS_PAGE",
     "SUBJECT_SOURCES_MAX",
     "SubjectSource",
@@ -1381,6 +1570,7 @@ __all__ = [
     "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
+    "count_copies_by_source",
     "count_documents",
     "directory_row",
     "document_at",
@@ -1401,29 +1591,97 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "sources_with_gap_above",
     "trust_made",
-    "worker_history_exists",
     "worker_history_owners",
     "write_state",
 ]
 
+# A higher limit clears it; a listing cut short would keep or remove the wrong rows.
+_WORKER_RESTORE_BOUND = (
+    "more source worker accounts or registrations than "
+    "LOOM_KNOWLEDGE_CONNECTED_REGISTRY_SCAN_LIMIT reads"
+)
 
-async def worker_history_exists(*, ch: _CHClient | None = None) -> bool:
-    """Whether any raw registry row carries a worker marker, read without FINAL so an
-    older version a merge has not yet replaced counts too."""
+
+async def worker_restore_inventory(*, ch: _CHClient | None = None) -> list[tuple[str, str, int]]:
+    """Each `(org, connection_id)` the worker-marked rows other than assignments name
+    (`WORKER_RESTORE_ROWS`), with the number of its raw rows no worker account can vouch
+    for (`WORKER_UNVERIFIABLE`). Read without FINAL and with sequential consistency, so
+    a version a merge has not replaced and a row another replica wrote count; a larger
+    set than the registry scan bound refuses rather than truncates."""
+    maximum = settings.knowledge_connected_registry_scan_limit
     with sequential_reads():
-        row = await (ch or _default_client()).query_one(
-            f"SELECT 1 AS present FROM {TABLE} WHERE {WORKER_HISTORY} LIMIT 1"
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT org, connection_id, countIf({WORKER_UNVERIFIABLE}) AS unreadable "
+            f"FROM {TABLE} WHERE {WORKER_RESTORE_ROWS} "
+            "GROUP BY org, connection_id ORDER BY org, connection_id LIMIT {limit:UInt64}",
+            params={"limit": maximum + 1},
         )
-    return row is not None
+    if len(rows) > maximum:
+        raise RestoreRefused(_WORKER_RESTORE_BOUND)
+    return [(str(row["org"]), str(row["connection_id"]), int(row["unreadable"])) for row in rows]
+
+
+async def worker_account_sources(
+    org: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """Each distinct registration, by namespace, name and id, among the org's raw worker
+    rows bound to `connections` (`WORKER_ACCOUNT_ROWS`): what a restore removes, and what
+    retirement needs to find its copies. Past the registry scan bound it refuses."""
+    maximum = settings.knowledge_connected_registry_scan_limit
+    found: dict[tuple[str, str, str], KnowledgeSource] = {}
+    with sequential_reads():
+        for part in ch_params.chunks(list(connections)):
+            rows = await (ch or _default_client()).query_all(
+                "SELECT namespace, name, toString(source_id) AS source_id "
+                f"FROM {TABLE} WHERE {WORKER_ACCOUNT_ROWS} "
+                "GROUP BY namespace, name, source_id ORDER BY namespace, name, source_id "
+                "LIMIT {limit:UInt64}",
+                params={"org": org, "connections": part, "limit": maximum + 1},
+            )
+            if len(rows) > maximum:
+                raise RestoreRefused(_WORKER_RESTORE_BOUND)
+            for row in rows:
+                # A registration whose versions name two accounts answers in two lists.
+                namespace, name, source_id = (
+                    str(row["namespace"]),
+                    str(row["name"]),
+                    str(row["source_id"]),
+                )
+                found[namespace, name, source_id] = KnowledgeSource(
+                    org=org,
+                    namespace=namespace,
+                    name=name,
+                    kind="mcp",
+                    source_id=source_id,
+                    access=MIRRORED_ACCESS,
+                    credential_mode="worker",
+                    active=False,
+                )
+    return list(found.values())
+
+
+async def erase_worker_accounts(
+    org: str, namespace: str, connections: Sequence[str], *, ch: _CHClient | None = None
+) -> None:
+    """Delete every raw version, active or not, of the namespace's worker rows bound to
+    `connections` (`WORKER_ACCOUNT_ROWS`). The caller holds this namespace's source
+    lease."""
+    for part in ch_params.chunks(list(connections)):
+        await (ch or _default_client()).execute(
+            f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {WORKER_ACCOUNT_ROWS}",
+            params={"org": org, "ns": namespace, "connections": part},
+            settings={"lightweight_deletes_sync": 2},
+        )
 
 
 async def worker_history_owners(
     *, org: str | None = None, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """Every (org, owner_subject) that owns a worker-marked row in any namespace, read
-    without FINAL like `worker_history_exists`; a larger set than the registry scan
-    bound refuses rather than truncates."""
+    without FINAL, so an older version a merge has not yet replaced counts too; a larger
+    set than the registry scan bound refuses rather than truncates."""
     maximum = settings.knowledge_connected_registry_scan_limit
     where = WORKER_HISTORY
     params: dict[str, Any] = {"limit": maximum + 1}

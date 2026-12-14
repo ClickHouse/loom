@@ -14,7 +14,7 @@ export function RestoreVersionDialog({
   onSubmit,
   onClose,
 }: {
-  /** What comes back, as its history names it ("Restore v3", "Restore revision 2"). */
+  /** What the dialog does, as its button reads ("Restore this version", "Restore revision 2"). */
   title: string;
   description: string;
   /** The text that becomes current. */

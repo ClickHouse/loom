@@ -85,6 +85,7 @@ async def test_the_orphan_scan_keeps_the_oldest_heads_across_its_slices() -> Non
     out = await memory_repo.find_memories_without_embedding_rows(
         batch_size=100,
         embedding_model="m",
+        since_seconds=900,
         ch=ch,  # type: ignore[arg-type]
     )
     assert _fits(ch.sent)
@@ -98,12 +99,12 @@ async def test_late_rows_of_long_keys_are_folded_a_form_field_at_a_time() -> Non
 
     class _CH:
         async def execute(self, sql: str, params: dict[str, Any]) -> None:
-            table = "memory_doc_stats" if "memory_doc_stats" in sql else "memory_term_freq"
+            table = sql.split("INSERT INTO loom.", 1)[1].split()[0]
             sent.setdefault(table, []).append(params["keys"])
 
     late = [_row(k, version=1, embedding_dim=3, tombstoned_at=None) for k in KEYS]
     assert await bm25_stats.index_late_rows(late, ch=_CH()) == 500  # type: ignore[arg-type]
-    assert set(sent) == {"memory_doc_stats", "memory_term_freq"}
+    assert set(sent) == {"memory_doc_stats", "memory_term_freq", "memory_spelling_freq"}
     for parts in sent.values():
         assert _fits(parts) and sorted(k for part in parts for k in part) == sorted(KEYS)
 
@@ -141,13 +142,13 @@ async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time
 
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             if "max(version) AS ev" not in sql:
-                return [r | {"version": 1} for r in rows]
+                return [r | {"version": 1, "created_at_s": 1} for r in rows]
             self.sent.append(params["keys"])
             fields = ("agent", "user_id", "session_id", "memory_key")
             return [dict(zip(fields, k, strict=True)) | {"ev": 5} for k in params["keys"]]
 
     ch = _CH()
-    out = await sweeps.find_memories_to_reindex(
+    out, position = await sweeps.find_memories_to_reindex(
         "o",
         "n",
         embedding_model="m",
@@ -157,6 +158,7 @@ async def test_the_reindex_reads_its_rows_newest_versions_a_form_field_at_a_time
     )
     assert _fits(ch.sent) and sum(len(p) for p in ch.sent) == 2000
     assert len(out) == 2000 and {r["version"] for r in out} == {6}
+    assert position is not None and position.key == out[-1]["memory_key"]  # a full page
 
 
 @pytest.mark.asyncio

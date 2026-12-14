@@ -67,8 +67,11 @@ async def _members(repo: CodeRepo, org: str, ns: str) -> None:
                 {"path": "b/src/gone.ts", "symbols": [_symbol(_TOMB, "function", 1)]},
             ]
         ),
+        tier="typescript",
     )
-    await apply_delta(repo, org, ns, _delta([{"path": "b/src/gone.ts", "deleted": True}]))
+    await apply_delta(
+        repo, org, ns, _delta([{"path": "b/src/gone.ts", "deleted": True}]), tier="typescript"
+    )
 
 
 async def test_the_store_reads_each_key_s_compiler_tier_kind(env: Any) -> None:
@@ -100,6 +103,7 @@ async def test_a_held_edge_is_written_only_into_a_stored_function(env: Any) -> N
                 }
             ]
         ),
+        tier="typescript",
     )
     assert stats.edges_dropped_unresolved == 3
     rows = await repo.live_edges_for_path(org, ns, _A_PATH, "scip")

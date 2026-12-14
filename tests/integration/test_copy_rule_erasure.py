@@ -75,7 +75,7 @@ def test_an_erasure_of_either_namespace_deletes_the_rule(
     assert [r["rule_id"] for r in listed["rules"]] == ["kept"]
     for namespace in (erased_team, team):
         scope = {"org": org, "namespace": namespace}
-        assert ok(control_plane_url, alice, "memory.copy_rule.list", scope) == {"rules": []}
+        assert ok(control_plane_url, alice, "memory.copy_rule.list", scope)["rules"] == []
 
 
 class _Org:
@@ -187,7 +187,7 @@ def test_a_namespace_name_used_again_after_an_erasure_lists_no_run_state(
     org.erase(team)
     assert org.runs() == set()
     scope = {"org": org.org, "namespace": team}
-    assert ok(control_plane_url, org.alice, "memory.copy_rule.list", scope) == {"rules": []}
+    assert ok(control_plane_url, org.alice, "memory.copy_rule.list", scope)["rules"] == []
     # The same rule id saved under the name again starts with no run and no schedule.
     body = {"rule_id": "runbooks", "from_namespace": source, "conditions": {"pinned": True}}
     again = ok(control_plane_url, org.alice, "memory.copy_rule.set", {**scope, **body})

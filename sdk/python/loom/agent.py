@@ -138,6 +138,7 @@ class Agent:
         mentor_brief: bool | None = None,
         profile: str | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -192,6 +193,7 @@ class Agent:
             consumer=consumer,
             auth=auth,
             session_protection=session_protection,
+            declare_session_protection=declare_session_protection,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer

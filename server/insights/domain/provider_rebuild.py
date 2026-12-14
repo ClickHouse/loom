@@ -45,6 +45,8 @@ EMBEDDING_SURFACES = (
     EmbeddingSurface("memory_chunks", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "embedding", "reembed"),
     EmbeddingSurface("memory_embeddings", "memory_key_embedding", "reembed"),
+    # The index table for memory search vectors, as `chunk_vectors` is for chunks.
+    EmbeddingSurface("memory_vectors", "embedding", "derive_index"),
     EmbeddingSurface("qa_item_embeddings", "embedding", "reembed"),
     EmbeddingSurface("query_nodes", "embedding", "reembed"),
     EmbeddingSurface("session_summaries", "summary_embedding", "reembed"),

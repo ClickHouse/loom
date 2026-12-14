@@ -13,17 +13,24 @@ from fastapi import Request, Response
 
 from server.auth import authz
 from server.auth.authz import ActedForRefused, may_act_in_org
+from server.auth.context import caller_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
+    ORG_REFUSED,
     LoomServerError,
     UnknownBranchError,
     WrongCellError,
     classified,
     unverified_class,
 )
-from server.core.naming import present
-from server.identity.app.caller_home import caller_org
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.operations.base import Role
 from server.transport.mcp_config import (
@@ -38,7 +45,7 @@ from server.transport.mcp_op import invalid_private_request_id
 from server.transport.mcp_schemas import set_tool_loading
 
 if TYPE_CHECKING:
-    from server.auth.jwt import AuthInfo
+    from server.auth.jwt import AuthInfo, TokenError
 
 
 async def _may_read(auth: AuthInfo, org: str, ns: str) -> tuple[bool, bool]:
@@ -90,6 +97,10 @@ def _not_accessible_result(
         # before the grant read that fails.
         noted = authz.wielding_admits(auth, role, org, ns)
         return ar.mcp_result(ar.refusal(auth, org, ns, noted=noted))
+    if is_reserved_name(ns):
+        # No grant admits a mirror's or a code store's name, so no advice could work: the
+        # gate's reason, as HTTP gives it. The form is fixed, so naming it confirms nothing.
+        return _refusal_body(RESERVED_REFUSED, ns, auth, org, role)
     from server.auth import sharing
 
     # Someone else's personal collection takes no grant: no advice could work. Any other
@@ -164,7 +175,7 @@ def _refusal_body(
     itself when the token holds a `platform_admin` it does not wield
     (`authz.wielding_admits`): from the token and the name alone, so the answer is the same
     whether or not the namespace exists, and never above a read."""
-    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns))
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns), auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -207,7 +218,7 @@ async def _plane_namespace(
     the UNKNOWN_NAMESPACE result when it names nothing, or None when it
     exists (the caller refuses as before). A repository's name the caller
     cannot read is refused on the real namespace; a commit-hash near miss
-    resolves only to a namespace the caller reads. A restricted namespace the
+    resolves only to a namespace the caller reads. A restricted or closed namespace the
     listings keep from the caller (`nr.kept_from`) counts as no name: given or
     matched, the call is answered as if it were not configured, but only on reads that
     all ran: where the gate's check or `kept_from`'s read on such a name failed, no other
@@ -223,6 +234,8 @@ async def _plane_namespace(
 
     if not ar.is_plane_tool(str(tool_name or "")):
         return None, False
+    if is_reserved_name(ns):
+        return None, False  # a mirror's or a code store's name: refused as given, as on HTTP
     if not org or not may_act_in_org(auth, org):
         return None, False  # another org's names are not this token's to confirm or list
     if registry_unread() and str(tool_name or "").startswith("loom_code_"):
@@ -301,6 +314,13 @@ async def _verify_bearer(request: Request) -> AuthInfo | None:
     # helper named one; applied to namespace-less code.* calls. Read here, on
     # the same per-request path that reads the bearer.
     set_code_scope(request.headers.get("x-loom-code-scope"))
+    # The checkout's repository and the coding-agent client: a memory the repository's
+    # instruction file already carries for that client is left out of what is served.
+    set_request_repo(request.headers.get("x-loom-repo"))
+    set_request_client(request.headers.get("x-loom-client"))
+    # And its line of work, which serves a session- or branch-scoped memory on it.
+    set_request_lineage(request.headers.get("x-loom-lineage"))
+    set_request_branch(request.headers.get("x-loom-branch"))
     # Whether the client asks for no tool schema loaded upfront (a plugin connection).
     set_tool_loading(request.headers.get("x-loom-tool-loading"))
     from server.auth.bearer import bearer_token
@@ -339,11 +359,12 @@ def _requires_auth(method: str, mode: str) -> bool:
 def _oauth_challenge_header(request: Request) -> str:
     """`WWW-Authenticate` value pointing a native MCP connector at the
     protected-resource metadata, so it can discover the authorization server and
-    start the browser OAuth sign-in. Same issuer logic as the discovery routes
-    (`server.auth.oauth.issuer`) so the advertised URL can't drift."""
-    from server.auth.oauth import issuer
+    start the browser OAuth sign-in. Same base as the discovery route
+    (`server.auth.oauth.resource_base`) so the advertised URL can't drift: on an org
+    host its own metadata, whichever host signs in for it."""
+    from server.auth.oauth import resource_base
 
-    prm = f"{issuer(request)}/.well-known/oauth-protected-resource"
+    prm = f"{resource_base(request)}/.well-known/oauth-protected-resource"
     return f'Bearer resource_metadata="{prm}"'
 
 
@@ -419,9 +440,7 @@ def _reject_unauthenticated(
     on whether this deployment runs an authorization server.
     """
     if invalid_token_reason is None:  # a refused token was counted by _token_refused
-        from server.observability.metrics import record_auth_refusal
-
-        record_auth_refusal(None, transport="mcp")
+        _record_refusal(None, payload)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
         request, invalid_token_reason=invalid_token_reason
@@ -429,17 +448,48 @@ def _reject_unauthenticated(
     return _err(_echo_request_id(payload), INVALID_REQUEST, message)
 
 
-def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
-    """The 403 for a valid token MCP does not serve (an end-user token)."""
+def _record_refusal(error: BaseException | None, payload: Any) -> None:
+    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
+    would have written a counted ledger row), or one `other` tick for a POST with none
+    (initialize, tools/list, ping, a notification, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    messages = payload if isinstance(payload, list) else [payload]
+    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    if calls:
+        record_auth_refusal(error, transport="mcp", surface="op", n=calls)
+    else:
+        record_auth_refusal(error, transport="mcp")
+
+
+def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
+    """The 403 for a valid token MCP does not serve (an end-user token)."""
+    _record_refusal(error, payload)
     response.status_code = 403
     return _err(
         _echo_request_id(payload),
         INVALID_REQUEST,
         "an end-user token calls the HTTP API (/v1/<op>), not MCP",
     )
+
+
+def _served_without_token(request: Request, error: TokenError) -> bool:
+    """Whether open mode serves a request whose bearer failed verification as one with no
+    token, so a client with a mis-templated header still works: not a person SCIM
+    refuses, and not an answer token or one delegated from one (`claims_answer_token`).
+    An answer's tool calls read under its viewer token for one namespace; served with no
+    token they would reach what the single user reaches, so that bearer is refused."""
+    from server.auth.answer_tokens import claims_answer_token
+    from server.auth.bearer import bearer_token
+    from server.auth.jwt import TokenError
+
+    if error.reason == "provisioning":
+        return False
+    try:
+        token = bearer_token(request.headers.get("authorization"))
+    except TokenError:
+        return True
+    return token is None or not claims_answer_token(token)
 
 
 def _token_refused(
@@ -449,9 +499,8 @@ def _token_refused(
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
     make the client discard it and re-authenticate."""
     from server.auth.jwt import AuthUnavailable
-    from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
         response.headers["Retry-After"] = "5"
@@ -505,7 +554,7 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth), auth
         )
         return _ok(
             req.get("id"),
@@ -545,9 +594,10 @@ async def _screen_tool_call(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
-    except WrongCellError as e:
-        # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
-        # 409 with no JSON-RPC frame and lose the batch's other answers.
+    except (WrongCellError, *ORG_REFUSED) as e:
+        # Another cell's org, or one the org registry refuses, as a tool result: escaping,
+        # it would answer a bare HTTP error with no JSON-RPC frame and lose the batch's
+        # other answers.
         from server.transport.mcp_refusals import refusal_result
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)

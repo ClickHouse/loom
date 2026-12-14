@@ -486,7 +486,7 @@ async def test_rows_are_read_in_one_batch_and_written_once_each_in_order(
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     ids = [f"m{i}" for i in range(40)]
     n = await lifecycle.write_versions_by_ids("o", [*ids, "m3", "", "gone"], update, namespace="n")
-    assert reads == [[*ids, "m3", "gone"]]
+    assert reads == [[*ids, "gone"]]
     assert updated == ids and n == len(ids)
 
 

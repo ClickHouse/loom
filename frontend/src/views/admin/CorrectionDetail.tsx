@@ -6,57 +6,36 @@ import { Link } from "@clickhouse/click-ui/Link";
 import {
   getCorrection,
   type CorrectionDetail as Correction,
-  type CorrectionInspected,
   type CorrectionReference,
-  type CorrectionRow,
   type CorrectionStage,
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
+import { PageLink, referencePage } from "../../components/PageLink";
 import { TableSkeleton } from "../../components/Skeleton";
 import { Alert, ListTime, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import {
+  CANCELLED_BY,
+  CORRECTIONS_ABSENT,
+  planWords,
+  REASON,
+  resultWords,
+  RUN,
+  stateWords,
+  usd,
+  worded,
+} from "../../lib/corrections";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { CorrectionPlan, worded } from "./CorrectionPlan";
+import { CorrectionPlan } from "./CorrectionPlan";
 import { CorrectionReasonDialog } from "./CorrectionReasonDialog";
 
-const STATE: Record<string, string> = { open: "Open", closed: "Closed", cancelled: "Cancelled" };
-const RESULT: Record<string, string> = {
-  no_correction_needed: "No correction needed",
-  evidence_unavailable: "Evidence unavailable",
-  budget_exhausted: "Budget exhausted",
-  awaiting_review: "Plan ready",
-};
-const PLAN: Record<string, string> = {
-  awaiting_review: "Awaiting review",
-  partly_applied: "Partly published",
-  applied: "Published",
-  rejected: "Rejected",
-  stale: "Stale",
-};
 const OUTCOME: Record<string, string> = { completed: "Completed", skipped: "Skipped", failed: "Failed" };
 /** A reference the host did not read: the gap, in place of a revision. */
 const GAP: Record<string, string> = { unreadable: "Not read: no access", missing: "Not read: missing" };
 const EXTERNAL: Record<string, string> = { read: "Read", unavailable: "Unavailable", no_access: "No access" };
-
-export const stateWords = (code: string) => worded(STATE, code);
-export const resultWords = (code: string) => worded(RESULT, code);
-
-/** A plan's state, followed by how many of its changes are published: wherever one is,
- *  a rejected plan included, and with `counted` also where none is. */
-export function planWords(
-  row: Pick<CorrectionRow, "plan_state" | "plan_items" | "applied_items">,
-  counted = false,
-): string {
-  const state = worded(PLAN, row.plan_state ?? "");
-  const applied = row.applied_items ?? 0;
-  return applied > 0 || counted ? `${state}, ${fmtInt(applied)} of ${fmtInt(row.plan_items ?? 0)} published` : state;
-}
-
-/** A sum in US dollars; a dash for none. */
-export const usd = (sum: number | undefined) => (sum && sum > 0 ? `$${sum.toFixed(4)}` : "—");
 
 /** Whole hours or minutes where the seconds make them, else the seconds. */
 function span(seconds: number): string {
@@ -70,8 +49,6 @@ function span(seconds: number): string {
 }
 
 const NOT_AVAILABLE = "This correction is not available: it does not exist, or you cannot read it.";
-/** What the list and an open correction say on a server that does not serve corrections. */
-export const CORRECTIONS_ABSENT = "Corrections are not available on this deployment yet.";
 /** Why Cancel is unavailable, by the reason code the server gives for it. */
 const cancelRefusal = (code: string | undefined) =>
   code === "state" ? "This correction is already final." : "Only its opener or an admin of this namespace can cancel.";
@@ -94,16 +71,18 @@ export interface CorrectionDetailProps {
 }
 
 /**
- * One correction, in place of the list: its state, its inputs and limits, and each stage
- * the host recorded, in the stored order, with what it inspected, what it read outside
- * Loom and what it cost. A correction with a plan shows it under the stages
- * (`CorrectionPlan`), where it is accepted or rejected.
+ * One correction, in place of the list: its state, why it ended and the run it was made
+ * in, its inputs and limits, and each stage the host recorded, in the stored order, with
+ * what it inspected, what it read outside Loom and what it cost. A correction with a plan
+ * shows it under the stages (`CorrectionPlan`), where it is accepted or rejected.
  *
  * The server decides what the caller reads: a correction that does not exist and one the
  * caller may not read are one sentence. Cancel is offered on an open correction where the
  * server's `actions` names it; where they do not, it stays in view with the reason. Every
- * string the server sends is drawn as text: an address is never a link. It reads when it
- * opens, on Retry, after a cancel and after a decision on its plan.
+ * string the server sends is drawn as text. An external address is never a link: the
+ * server did not read it. A report or run reference links to its page in the dashboard,
+ * which reads the record under the caller's token. It reads when it opens, on Retry, after
+ * a cancel and after a decision on its plan.
  */
 export function CorrectionDetail({ org, namespace, correctionId, onBack, onChanged }: CorrectionDetailProps) {
   const [read, setRead] = useState<Read>({ at: "loading" });
@@ -151,14 +130,12 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
       )}
       {held && (
         <>
-          <Facts correction={held} onCancel={() => setCancelling(true)} />
+          <Facts correction={held} namespace={namespace} onCancel={() => setCancelling(true)} />
           <section>
             <SectionHeading label="Inputs" />
             <ul className="m-0 list-none space-y-1 p-0 text-sm">
               {(held.inputs ?? []).map((input, i) => (
-                <li key={`${i}:${input.ref}`} className="flex flex-wrap items-baseline gap-x-2">
-                  <Reference reference={input} />
-                </li>
+                <Inspected key={`${i}:${input.ref}`} reference={input} namespace={namespace} />
               ))}
             </ul>
           </section>
@@ -178,7 +155,7 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
             ) : (
               <ol className="m-0 list-none space-y-3 p-0">
                 {(held.stages ?? []).map((stage) => (
-                  <Stage key={stage.stage} stage={stage} />
+                  <Stage key={stage.stage} stage={stage} namespace={namespace} />
                 ))}
               </ol>
             )}
@@ -224,10 +201,23 @@ export function CorrectionDetail({ org, namespace, correctionId, onBack, onChang
   );
 }
 
-function Facts({ correction, onCancel }: { correction: Correction; onCancel: () => void }) {
+function Facts({
+  correction,
+  namespace,
+  onCancel,
+}: {
+  correction: Correction;
+  namespace: string;
+  onCancel: () => void;
+}) {
   const offered = (correction.actions ?? []).includes("cancel");
   // Offered on an open correction only: on a closed one the same call rejects its plan.
   const cancellable = correction.state === "open" || !offered;
+  // Who cancelled it. Whoever accepted or rejected a plan is named in the plan.
+  const canceller =
+    correction.state === "cancelled" && correction.decided_by && correction.decided_by !== "-"
+      ? correction.decided_by
+      : null;
   return (
     <section className="space-y-3">
       <SectionHeading label="Correction" level={2} />
@@ -237,9 +227,26 @@ function Facts({ correction, onCancel }: { correction: Correction; onCancel: () 
         </MetaRow>
         <MetaRow label="State">{stateWords(correction.state)}</MetaRow>
         {correction.result && <MetaRow label="Result">{resultWords(correction.result)}</MetaRow>}
+        {correction.reason && (
+          <MetaRow label={REASON} className="whitespace-pre-wrap">
+            {correction.reason}
+          </MetaRow>
+        )}
+        {canceller && (
+          <MetaRow label={CANCELLED_BY}>
+            <NameBadge name={canceller} />
+          </MetaRow>
+        )}
         <MetaRow label="Opened by">
           <NameBadge name={correction.opened_by} />
         </MetaRow>
+        {correction.run_id && (
+          <MetaRow label={RUN}>
+            <PageLink view="runs" query={{ run: correction.run_id }} namespace={namespace}>
+              {correction.run_id}
+            </PageLink>
+          </MetaRow>
+        )}
         <MetaRow label="Attempt">{fmtInt(correction.attempt)}</MetaRow>
         <MetaRow label="Opened">
           <ListTime time={correction.opened_at} />
@@ -267,12 +274,19 @@ function Facts({ correction, onCancel }: { correction: Correction; onCancel: () 
 }
 
 /** A reference as it was given, or its kind alone for a record the caller cannot read
- *  now, with the revision that was read. */
-function Reference({ reference }: { reference: CorrectionReference }) {
+ *  now, with the revision that was read. A report or a run is the link to its page. */
+function Reference({ reference, namespace }: { reference: CorrectionReference; namespace: string }) {
   const revision = reference.revision_text ?? "0";
+  const page = reference.ref ? referencePage(reference.ref) : null;
   return (
     <>
-      {reference.ref ? (
+      {page ? (
+        <span className="min-w-0 break-all">
+          <PageLink view={page.view} query={page.query} namespace={namespace}>
+            {reference.ref}
+          </PageLink>
+        </span>
+      ) : reference.ref ? (
         <span className="min-w-0 break-all font-mono">{reference.ref}</span>
       ) : (
         <span className="text-text-muted">{`A ${reference.kind} that is not shown to you`}</span>
@@ -282,12 +296,20 @@ function Reference({ reference }: { reference: CorrectionReference }) {
   );
 }
 
-function Inspected({ reference }: { reference: CorrectionInspected }) {
-  const gap = GAP[reference.state];
+/** A reference the correction read, an input or one a stage inspected, and whether the
+ *  record changed since. An input has no `state`, so it never reads as a gap. */
+function Inspected({
+  reference,
+  namespace,
+}: {
+  reference: CorrectionReference & { state?: string };
+  namespace: string;
+}) {
+  const gap = reference.state ? GAP[reference.state] : undefined;
   return (
     <li className="flex flex-wrap items-baseline gap-x-2">
       {/* A gap keeps no revision: the reference alone, then why it was not read. */}
-      <Reference reference={gap ? { ...reference, revision_text: "0" } : reference} />
+      <Reference reference={gap ? { ...reference, revision_text: "0" } : reference} namespace={namespace} />
       {gap ? (
         <span className="text-warn">{gap}</span>
       ) : reference.changed_since === true ? (
@@ -299,7 +321,7 @@ function Inspected({ reference }: { reference: CorrectionInspected }) {
   );
 }
 
-function Stage({ stage }: { stage: CorrectionStage }) {
+function Stage({ stage, namespace }: { stage: CorrectionStage; namespace: string }) {
   const { cost } = stage;
   const tokens =
     (cost.input_tokens ?? 0) > 0 || (cost.output_tokens ?? 0) > 0
@@ -324,7 +346,7 @@ function Stage({ stage }: { stage: CorrectionStage }) {
             <p className="section-label m-0">Inspected</p>
             <ul className="m-0 list-none space-y-1 p-0">
               {inspected.map((reference, i) => (
-                <Inspected key={`${i}:${reference.ref}`} reference={reference} />
+                <Inspected key={`${i}:${reference.ref}`} reference={reference} namespace={namespace} />
               ))}
             </ul>
           </div>

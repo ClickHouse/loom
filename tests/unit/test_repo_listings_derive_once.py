@@ -102,7 +102,7 @@ def _directory() -> RecordingCH:
         ],
     )
     ch.on(
-        "WHERE lower(subject) IN",
+        "WHERE (org, lower(subject)) IN",
         [{"org": "o", "namespace": "code-gears-25-8", "status": "active", "role": "viewer"}],
     )
     ch.on(
@@ -328,12 +328,12 @@ async def _unlinked(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, list[str
         asked.extend(ids)
         return []
 
-    async def cursor(name: str) -> str:
+    async def cursor(name: str, *, namespace: str) -> str:
         return cursors[name]
 
     monkeypatch.setattr(code_unlinked.store, "linkable_of_namespace", served)
     monkeypatch.setattr(code_unlinked.store, "link_states", link_states)
-    monkeypatch.setattr(code_unlinked.link_pass.code, "link_cursor", cursor)
+    monkeypatch.setattr(code_unlinked.code, "link_cursor", cursor)
     with acting_as(_member()):
         out = await code_unlinked.unlinked("o", "personal")
     return {c: [m["memory_key"] for m in rows] for c, rows in out.items() if rows}, asked

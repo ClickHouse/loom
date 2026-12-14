@@ -33,7 +33,7 @@ it is optional runs without it, except a `code.*` op, which takes the code names
 | Secrets written as memory are embedded and served                     | Sensitivity detection; `high` rows, and chunks, digests and turns that read as high, are never embedded                                                                                                                                                                                                                                                                                                  | `server/memory/domain/sensitivity.py`, `sensitivity_sweep` worker                                                                 |
 | Audit rows are edited or deleted                                      | Per-row hashes plus a hash-chained checkpoint per window                                                                                                                                                                                                                                                                                                                                                 | `server/observability/audit.py`, `audit_verifier` worker                                                                          |
 | Erasure leaves residue                                                | Checkpointed saga ending in a residue census                                                                                                                                                                                                                                                                                                                                                             | `server/erasure/app/saga.py`, `server/erasure/store/census.py`                                                                    |
-| A service signs beyond its end users                                  | Each issuer signs for its listed orgs alone, no two for one org; a token names one user and agent, never a group or a role                                                                                                                                                                                                                                                                               | `server/auth/jwt.py` (`_verify_end_user`), `server/settings/catalog.py` (`EndUserIssuer`)                                         |
+| A service signs beyond its end users                                  | A platform issuer signs for its listed orgs alone, no two for one org, and an org's own issuer for that org alone; a token names one user and agent, never a group or a role                                                                                                                                                                                                                             | `server/auth/jwt.py` (`_verify_end_user`), `server/settings/catalog.py` (`EndUserIssuer`)                                         |
 | A collection is read without a grant                                  | Only grants of the request's principals, inherited down the tree, open one                                                                                                                                                                                                                                                                                                                               | `server/auth/sharing.py`, `server/auth/authz.py` (`check_authorized`)                                                             |
 | A hostile document takes over a parser                                | Parsing runs in the extractor service, never the server: each extraction in a child with no token, no environment, no socket (seccomp) while extractions run one at a time (the default), no new process and bounded memory and CPU; the server checks what it returns as untrusted                                                                                                                      | `extractor/loom_extractor/child.py`, `server/knowledge/domain/extract/validate.py`, [document extraction](document-extraction.md) |
 | A hostile repository file stalls a code parser or exhausts its memory | Every tree-sitter parse runs first in a child process (resource limits, not a sandbox) under `code_parse_timeout_s` and `code_parse_memory_mb`, and is parsed in the server, one parse at a time and off the event loop, only when it finished there within both; a PR overlay starts no overlay job later than one parse deadline past its window. The bounds and their overhead are in `bounded_parse` | `server/code/domain/extract/bounded_parse.py`, `server/code/domain/extract/parse_child.py`, `server/code/app/index/pr_overlay.py` |
@@ -85,6 +85,13 @@ delegation never copies it. The assistant sets it explicitly for one answer only
 its caller names the same person as the delegated creator; an answer's child loses it.
 Mirrored source registration remains unavailable while the document-access and session
 protections are incomplete ([document sources](document-sources.md#who-may-read)).
+
+The same rule names the person behind a credential for raw sessions
+(`server/auth/own_namespace.py`, `person_behind`): a sign-in, a personal token, or a root
+token that is not a service account and acts for nobody else (`loom mint-token --subject
+<email> --user-token`). A general service-account token (a Standard or capture dashboard
+token, `loom mint-token` without `--user-token`), an admin-minted token and every child
+token name nobody, so each is its own writer ([session reach](#session-reach)).
 
 **Signing keys.** `LOOM_JWT_SECRET` is the root secret: it signs as kid `default` and
 seals the private half of every other key in `loom.signing_keys`, so a database reader
@@ -231,8 +238,14 @@ Each op declares `required_role`.
 
 - Grants, a scoped token's `ns_roles` and `loom mint-token --roles` hold only `viewer`,
   `writer` or `admin`. An `ns_roles` entry naming anything else confers nothing.
-- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom itself
-  never assigns it.
+- A flat `roles` claim may name any role, so a gateway can sign `org_admin`. Loom assigns
+  it only to a subject whose org's owner claim it redeemed, at sign-in and while its
+  `loom.org_admins` row is live, on a cell and with no router alike
+  ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
+  the subject, never the same name's tokens in another org. No new account takes a name
+  holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
+  sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
+  admin.
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
@@ -304,8 +317,11 @@ the org-wide rollups (`context.reads_every_namespace`), the erasure handlers and
 blacklist pattern of `org` or `global` scope. The checks that read the token's own role
 read `wielded_roles` too: the delegation ceiling (`delegation.ceiling_role`), the search
 `top_k` ceiling, the restricted gate's own-role factor and a collection's claim limit.
-`/v1/whoami` lists the roles as minted, so a refusal that turns on the role says it
-counts as `writer` and why. One rule decides where (`authz.wielding_admits`): the token
+`/v1/whoami` lists the roles as minted in `roles` and the flat roles the checks count
+in `wielded_roles` (a token with `ns_roles` acts by those), which the dashboard's role
+checks read, so a token that holds `platform_admin` without wielding it is offered no
+platform page. A refusal that turns on the role says it counts as `writer` and why. One
+rule decides where (`authz.wielding_admits`): the token
 holds the role without wielding it, and the role wielded would admit the call; a token
 that wields the role or never held it gets no note. Where no namespace binds the check
 (an org-level role, another org, a check `platform_admin` passes anywhere) the role
@@ -318,22 +334,50 @@ and the repository read authority adds a repository's read.
 
 No refusal tells what a namespace is to a caller that cannot read it, except the
 restricted gate's note (below). The gate's other refusals decide the note on the kind,
-which their join hint tells anyway (`_access_hint`, after the note where both apply). A handler that takes a yes or no from
-`authz.row_in_scope` and refuses in its own words (`authz.scope_refusal`), and the MCP
-refusal of a code or tracker index, which replaces the gate's message, decide it on the
-kind only where the caller reads the namespace (`authz.wielding_admits_read`); over MCP
-that is the gate's own note (`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a
-read's refusal has the note from the token and the name alone, the same for a restricted
-namespace and a missing one, and a refusal above a read has none; the MCP namespace
-screen, which refuses any call on a namespace the caller cannot read, follows the call's
-role the same way.
+which their join hint tells anyway on any but a closed repository (`_access_hint`, after
+the note where both apply). A handler that takes a yes or no from `authz.row_in_scope`
+and refuses in its own words (`authz.scope_refusal`), and the MCP refusal of a code or
+tracker index, which replaces the gate's message, decide it on the kind only where the
+caller reads the namespace (`authz.wielding_admits_read`); over MCP that is the gate's
+own note (`authz.UnwieldedRefusal`), as HTTP gives it. Elsewhere a read's refusal has the
+note from the token and the name alone, the same for a restricted namespace and a missing
+one, and a refusal above a read has none; the MCP namespace screen, which refuses any
+call on a namespace the caller cannot read, follows the call's role the same way.
 
-So no refusal offers a remedy that would not admit the call, with one window: the note
+A closed namespace takes no join, and to a caller with no grant or request there
+`namespace.join` answers it as a name that does not exist; `code.repos` and
+`namespace.browse` leave it out, but for a flat admin (the adopt path). So a closed
+repository's refusals carry no join hint, and a token whose claim does not cover it is
+refused in a missing name's words; only the note, for a token holding `platform_admin`
+without wielding it, still tells the two apart, as the restricted gate's does. A scoped
+token's grant hint stays where its claim names the repository, since a grant admits
+there. The gate reads the rule from the org's classification snapshot, read before the
+refusal, which notes each closed row (`directory().may_be_closed`); with no snapshot
+held, no repository's refusal has the join hint. The MCP namespace screen keeps a closed
+namespace from such a caller as it keeps a restricted one, unless the token's claim names
+it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
+branch spelling resolves past it. A missing name's suggestions leave a closed or
+restricted namespace out unless the claim names it, for its members too, who find it in
+`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+where the deployment sets no default one, is refused naming the code namespaces the
+caller reads in the org the call acts in: the entries `code.repos` lists to it as
+readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
+The directory is read for that org's entries alone: no statement of the lookup names
+another org's. A call that names no namespace draws no rate-limit bucket, so the lookup
+draws `code.repos`' buckets itself before it reads anything, from a slot of its own per
+token subject and in that org (`gates.code_names_rate_limit`). With those empty, or the
+limiter failing, nothing is read: the refusal points to `code.repos` and carries no
+`namespaces`, where an empty list says the caller reads none.
+
+So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot
 (`_is_code_namespace`), while the gate reads a repository from the registry
-(`directory().is_repository`). A repository registered since the snapshot last
-refreshed is refused as a repository at writer or above, and that refusal can carry the
-note and no join hint until the snapshot holds it.
+(`directory().is_repository`). A repository registered since the snapshot last refreshed
+is refused as a repository at writer or above, and that refusal can carry the note and no
+join hint until the snapshot holds it. And the join hint reads the closed rule from the
+classification snapshot, which refreshes on its TTL while reads succeed and stays the
+last good one while they fail: a repository closed since it was read can still get the
+hint, though the join answers it as a missing name, and one opened since then gets none.
 
 A restricted namespace's note is its gate's (`_check_restricted`): on a repository read,
 which a token wielding the role reads on its own authority whether or not the claim
@@ -520,10 +564,7 @@ An op addressed by an org-wide id alone (a `memory_id`, `erasure_id` or blacklis
 `pattern_id`), such as `memory.get_by_id`, gets no namespace check from the transport.
 It declares `row_scoped=True` on its `Operation`, and the transport admits a flat token
 on its own role and a namespace-scoped token on its best namespace role in the org.
-`memory.verify`, which can also be addressed by namespace and key, declares
-`skip_namespace_authz=True` instead, which admits only a flat token (a scoped token gets
-400 `IDENTITY_INCOMPLETE`). The handler authorizes the caller on the scope that holds
-the row, on one of two paths:
+The handler authorizes the caller on the scope that holds the row, on one of two paths:
 
 - **Before the read.** `memory.get_by_id`, `memory.update_by_id` and `memory.verify`
   (by id) resolve the id to the namespaces that hold it (`id_namespace.namespace_for_id`),
@@ -537,6 +578,32 @@ the row, on one of two paths:
 
 Every refusal on these two paths answers as a missing row does, except those two
 blacklist cases, which refuse with 403 since neither pattern belongs to another tenant.
+
+`extraction_policy.get` and `memory.verify` carry a `namespace` field the transport
+cannot authorize, because a transport may fill it from the caller's session. Both declare
+`skip_namespace_authz=True` and `row_scoped=True`, and the handler authorizes the
+namespace:
+
+- `extraction_policy.get` reads its `scope` field, not `namespace`, to tell whether the
+  org's row or a namespace's is meant. Its handler authorizes the namespace the scope
+  names ([extraction policy](#extraction-policy)) and answers every refused caller with
+  the same 403, which is the answer a namespace that does not exist gets.
+- `memory.verify` is addressed by `memory_id`, or by `namespace` and `memory_key`, and
+  ignores a `namespace` beside a `memory_id`. By key, its handler refuses a caller
+  without writer on the named namespace with 403 `FORBIDDEN` before the lookup, the same
+  answer whether or not the key exists. By id, it takes the first path above.
+
+`audit.list` and `erasure.list` list rows of every namespace the caller reads, so the
+transport has no one namespace to check. Both declare `skip_namespace_authz=True` and
+`row_scoped=True`. `audit.list` authorizes a namespace the call names, and both scope the
+read that names none. A namespace-scoped token reads the namespaces its claim names that the
+gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace it
+cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
+namespace a claim names, so such a token reads no row filed under it.
+
+The first-write registration of a namespace follows the transport's namespace check: the
+transport registers the namespace it authorized, so an op that skips the check registers
+no namespace there.
 
 **Why not 403.** A 403 confirms the id exists in another tenant. "Not found" makes a
 foreign row and a missing row look the same.
@@ -559,6 +626,105 @@ namespace reads the writing agent, the sampled key, the fact reported as harmful
 middle entity of a path, through the body the suite sends as another tenant, so an empty
 answer never passes. `curator.` is a covered group: `curator.status` needs the admin role,
 so it is not a read-only op, and the group is what brings it into the walk.
+
+### Confirming a marked section
+
+A confirm (`knowledge.update_metadata` `confirm`) closes a stale mark in the caller's
+name, so it needs more than writer on the document's namespace: the caller must read
+every repository of the mark's open parts (`authz.row_reach` with viewer on each trunk
+code namespace). A refusal answers 403 `cannot_read_change` and names no repository; a
+repository the registry does not know answers the same, so the refusal tells nothing of
+a repository the caller cannot see. A grant that could not be read answers 503 and writes
+nothing: an unverified refusal is never taken as a grant. An agent must say why in
+`note`.
+
+The close records the actor (`provenance.acting_actor`), its kind and the client
+channel. The channel is a label for people reading history, never an authority, and the
+transport decides it before the request does: `invocation.call_transport()` reads the
+binding `http_call` and `mcp_call` make around each call, so every MCP call records
+`mcp` whatever its `client_channel` states (the field is hidden from MCP tools), a call
+outside any request records `worker`, and only an HTTP call's stated `dashboard`, `cli`,
+`cli_unattended` or `http` is recorded as sent.
+
+### Session reach
+
+Every raw turn records its writer: a `loom.conversations` row, its `loom.conversation_embeddings`
+row and a `loom.memory_evidence` row carry `writer`, set to `session_owner()`
+(`server/memory/app/provenance.py`). That is `human:<subject>` for the person behind the
+credential (`person_behind`), else the token's own actor (`process:sa:...`). A deferred
+extraction stores the owner when it is queued and stamps it on replay. A row with no writer
+(`''`, written before writers were recorded or by the previous build) is nobody's.
+
+`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
+session reach (`server/knowledge/app/session_reach.py`):
+
+- In a namespace that is the caller's own, or whose Record conversations switch is on, the
+  caller reads every session.
+- Elsewhere the caller reads only turns whose `writer` is in its writer list, and never a turn
+  with no writer.
+- A turn older than its namespace's retention window (the namespace's days, else the org's,
+  else the deployment's) is left out of search before the sweep removes it.
+- A thread is listed, counted and opened only from its turns in reach. Its thread row records
+  no writer, and the titler writes its title from the opening turns, so where the caller reads
+  only their own sessions `conversation.get` answers a thread with none of their turns as
+  missing rather than serve its title.
+- `memory.provenance` reports a conversation live (`thread_exists`, with its title), and
+  `memory.proposals` calls a conversation source readable, only from the thread's turns in
+  reach (`knowledge.app.conversations.readable_threads`). A namespace directory or thread
+  read that fails makes no thread live instead of refusing the read: `memory.provenance`
+  names `thread_unread` in `degraded`, and `memory.proposals` leaves the source with no
+  state.
+- `memory.evidence` links an item to its session and turn only from turns in reach
+  (`knowledge.app.conversations.readable_turns`). A namespace directory or a turn read that
+  fails links nothing instead of refusing the read.
+
+`conversation.delete` (writer role) applies the same writer list to whole sessions
+(`delete_verdict`, `server/knowledge/domain/session_reach.py`). It reads every writer of
+the session, its recorded, embedded and kept turns, live or deleted, in one statement
+(`session_lexical.session_writers`): retention expires a turn's row but not its embedding,
+which keeps part of the turn's text. An admin of the namespace may delete any session. Any
+other caller may delete only a session whose writers are all in its list. A caller who
+wrote none of it is answered 404, as for a missing session, so the answer never confirms
+that someone else's session exists. One who wrote part of it gets 403, whose message names
+no other writer, since a row with no writer or another writer's row needs an admin. Search
+hits and `conversation.get` answer `deletable` by the same rule.
+
+The writer list is `session_owner()` alone for a token, so a token never reads its creator's
+or a sibling token's sessions. For a person it adds the unrevoked tokens the person made that
+read through the person's grants (`inherit_creator_grants`), read from
+`loom.service_accounts` and cached for the revocation refresh interval. Those tokens already
+read whatever the person reads. A registry that cannot be read leaves the person alone in the
+list, which shows fewer sessions, never more. A namespace directory that cannot be read
+refuses the read with 503.
+
+**Own.** `caller_owns` (`server/auth/own_namespace.py`) decides whether a namespace is the
+caller's own. It is own when the person behind the credential is its `owner_email` and the
+namespace is a personal one (`personal-`, `u-`, `col-me-`) or is named after its owner (self
+sign-up and single sign-on accounts, a claimed agent sign-up). An agent sign-up's own service
+account owns its namespace. With sign-in off every namespace is own. A registry that cannot be
+read is not own, and neither is a soft-deleted namespace. `namespace.get` answers `own`, and
+`own_with_personal_token` when the namespace is not own but the person who made this token, or
+whom a default `loom mint-token` token names, owns it: a "My coding agent" token would be own
+there. It grants nothing.
+`server.identity.app.namespace.namespace_is_own` reads the directory row for a caller that
+holds only the name.
+
+**The recording switch.** `conversation.set_logging` needs writer at the gate; its handler
+(`check_may_set_logging`, `server/identity/app/conversation_logging.py`) admits an admin of
+the namespace, or a caller for whom it is own (`caller_owns`), so a person turns recording
+on or off in their own namespace with a "My coding agent" token. A soft-deleted or
+unregistered namespace is nobody's own. Everyone else gets a 403: a token whose maker owns
+the namespace but which is not that person (`creator_owns`) is told it needs a "My coding
+agent" token, and anyone else that only an admin of the namespace can. A `loom mint-token
+--subject <person>` token holds that person's grants, so where she is an admin it passes as
+one. In a shared namespace the switch stays its admins', since turning it on lets every
+member read every session.
+
+**Why not the `creator` claim.** Every delegated token carries `creator`, including an org
+admin's shared CI token and a narrow token a person hands to a tool. Reading as the creator
+would give each of them the creator's private sessions. The signed `reads_as_creator` claim
+is the one statement that a token is the person.
 
 ### Authority kept past a request
 
@@ -634,18 +800,18 @@ exist:
   is active, and `namespace.join` answers such a caller too; to anyone else the join
   answers it as a missing name.
 - Over MCP, a code or tracker tool naming it, or a near name the screen would resolve to
-  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near name
-  resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
+  it, gets `UNKNOWN_NAMESPACE` with the suggestions a missing name gets, and the near
+  name resolves past it (`namespace_resolve.kept_from`), as a `<repository>@<branch>`
   spelling does on either transport (`namespace_resolve.resolve_branch`). It is kept as
   `code.repos` keeps it: unless its directory row is active and its rule resolves to
-  approval or the caller holds a grant or a request there. The screen reads the
-  directory row and the caller's rows only for a configured name the gate refused and
-  the classification restricts, and for every such name while the classification
-  cannot be read. A namespace is passed over only on reads that all ran, and a branch
-  spelling reads for it only where another repository could take the name. So while
-  the gate's check or one of these reads fails, a name or branch spelling that another
-  configured repository could take, readable or not, is refused and counted as the
-  server's, instead of answered as it would be without the hidden namespace.
+  approval or the caller holds a grant or a request there. The screen reads the directory
+  row and the caller's rows only for a configured name the gate refused and the
+  classification restricts or the snapshot lists as closed, and for every such name while
+  the classification cannot be read. A namespace is passed over only on reads that all
+  ran, and a branch spelling reads for it only where another repository could take the
+  name. So while the gate's check or one of these reads fails, a name or branch spelling
+  that another configured repository could take, readable or not, is refused and counted
+  as the server's, instead of answered as it would be without the hidden namespace.
 - A refusal suggests a restricted namespace only to a token whose claim names it, a
   tracker namespace being restricted by its source's flag or by its directory row, and
   the checkout's code scope (the client's `X-Loom-Code-Scope` header) only when it is a
@@ -654,6 +820,30 @@ exist:
 A token whose claim covers every name (`*`), or names the namespace, is admitted to a name
 that does not exist, so for it the refusal itself sets a restricted namespace apart, and
 so can the note above.
+
+A person's sign-in names, besides their own namespaces, each restricted namespace they hold
+a live direct grant on (`login.widen_with_restricted_grants`), so its maintainers and
+approved readers need no second token. A soft-deleted one is named only where the grant is
+`admin`: its admins decide whether it comes back, and a sign-in after the delete names it
+to none of its readers and writers. Every op that brings a soft-deleted namespace back (`namespace.register` with
+`active: true`, `code.repo.add`, `code.repo.add_branch`, `tracker.source.add`) asks this
+gate at admin, so of those sign-ins an org admin's or platform admin's can; a `writer`
+sign-in's own role stays below admin there, as on a live restricted namespace, and a
+delegated token never holds a grant above `writer` on one
+(`token_grants.restricted_grant_role`). The name follows the grant alone, never the role:
+an OAuth refresh or a dashboard sign-in re-reads the role after the claim was resolved, and
+a role change alone never changes the names. The name serves calls that address it: no `all_mine`
+fan-out or `tracker.duplicate_check` sweep reads a soft-deleted namespace, no call that
+names none lands in one (the default namespace, `memory.instructions_sync` without
+namespaces), and `namespace.list_mine` does not list one, so once that list answers the
+dashboard neither offers it nor lands on it unless a link names it. Its admin can review it and bring it back
+without its memories reaching an agent's recall. These read the namespace-kind directory
+(`namespace_kinds.deleted`), which fails open: while it cannot be read and no snapshot is
+cached, nothing counts as deleted. A delete or a claim release reaches the server process
+that served it at once and every other process within 30 seconds, as a namespace brought
+back does.
+`code.search`'s tie-break still reads the file paths of the caller's recent memories in
+every namespace they may read.
 
 The org-admin routes that change who administers a namespace (`/v1/admin/namespace.adopt`,
 `/v1/admin/claim_release`) follow the same rule. On a restricted namespace where the
@@ -702,6 +892,98 @@ can be switched off.
 | `LOOM_RESTRICTED_SERVE`        | `true`  | `false` refuses every restricted read while ingest continues.     |
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `true`  | `false` writes the audit row beside the answer (a kill loses it). |
 
+### The review rule
+
+A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
+is on, and any other stored value reads as on) refuses new shared memory from a writer
+who is not a person. It is enforced in the admission every memory commit passes
+(`server/memory/domain/admission.py::admit`, called by `checked_write` under ClickHouse
+and by `commit_versions` under the Postgres memory authority) and, for an op the
+admission does not hold, before that op's first write
+(`server/memory/app/review_routes.py::refuse_non_person`): a promotion to the shared
+tier and a guide save write no memory row, the settlement of a conflict keeps the text
+its rows serve, and a rollback, a restore into a namespace that exists and a
+consolidation would be refused after part of their work. Every op that is not read-only
+is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
+`tests/unit/test_review_policy_routes.py` fails for one that is not.
+
+- **The writer** is the request's (`provenance.writer_actor`): the token's actor, else
+  the actor of the running job. Only an actor that begins `human:` is a person; a
+  service account, a pipeline, a command, a call with no identity and a process whose
+  writer seam is not wired are not. No body field and no stored column is read.
+- **The check** (`review_policy.enforce_policy`) judges each row the whole namespace
+  would be served. It passes a row that serves what its key's head serves, compared by
+  the hash of the served value, and a row the review handler granted its exact permit;
+  it refuses every other with 403 `AUTH_INSUFFICIENT`, `reason: "review_required"`, and
+  nothing of the batch is stored. Both commit functions admit a batch before they tell
+  what the refused-value check answers, so a write the rule forbids answers this 403
+  whether or not a deletion or an erasure also refuses its value (422 `forgotten`).
+- **The outcome before the commit.** `memory.set` and `memory.bulk_set` read the rule
+  once a pass, before they build a row, and store a covered write as a proposal: a
+  row with status `proposed` serves nothing, so the check passes it. A key that holds
+  an accepted fact is refused (`memory.set`, 409 `KEY_HOLDS_FACT`) or skipped
+  (`memory.bulk_set`, the verdict `review_required`), and a covered batch retires,
+  supersedes and flags no other row. The pass hands the rule it read to the check
+  (`review_policy.known`), which reads it no second time. Extraction and
+  `memory.import` write through the bulk write. The check stays behind every route: a
+  covered row that would still be served is refused there
+  ([what each write answers](../features/memory/writing.md#the-review-rule)).
+- **The judging permit.** A correction plan's dry run of each item runs inside
+  `review_policy.judging()`: it is judged as the write of the person who will accept
+  the plan, whoever submits it. Only a dry run honours the permit, and nothing else
+  enters it.
+- **A write that replaces a row.** `memory.move` retires its old key for the row it
+  writes under the new one, so that write runs inside `review_policy.replacing()` and
+  is never stored as a proposal: the check refuses a covered move with 403 and the old
+  key stays served.
+- **Fail closed.** The commit function reads the rule before its commit section
+  (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
+  read that fails, and a row whose namespace the read did not answer, refuse the write
+  with 503 `OVERLOADED`, in a namespace with the rule on or off.
+- **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
+  every namespace-wide write by a writer who is not a person, in every namespace. A
+  person's write sends the statements it sent before. An op refused before its write adds
+  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
+  one for each pair that names a shared row.
+- **The restore permit.** `loom instance import` restores rows that were served in the
+  instance they came from, and writes them inside `review_policy.restoring()`; nothing
+  else enters it.
+
+Only a person who administers the namespace changes the rule, and it turns on only on a
+server that requires sign-in, once every live replica runs the migration that adds the
+column ([rolling-upgrade rule 191](rolling-upgrades.md#the-rules)). The change is
+inserted with `wait_for_async_insert`, leaves an audit row `namespace.review_policy`,
+and moves the organisation's grant watermark and, under the Postgres memory authority,
+its policy generation.
+
+### Who decides a proposal
+
+`memory.proposal_decide` takes a writer. `proposals.decider_for` reads the caller once per
+call, and `proposals._gate` refuses with 403, before any read, a caller who may decide no
+row:
+
+- **(a) An administrator.** A person with admin on the namespace accepts a proposal it is
+  independent of (`reviewers.reviewer_subjects`) and is recorded in `verified_by`; an
+  administrator rejects and reopens any proposal.
+- **(b) The one user** of a server without sign-in, over the HTTP op transport from a
+  loopback peer, decides as an administrator with independence waived
+  ([the one user](#the-one-user)).
+- **(c) The writer, in its own namespace.** Where the namespace is the caller's own
+  ([own](#session-reach)), a writer, a service account included, keeps, drops and reopens
+  the session memories it wrote (`source_class` `extracted` with a `session_id`), and
+  nothing else: any other row answers `not_writer`. Its keep attests nothing:
+  `verified_by` stays empty, so a read that keeps only verified memories leaves the row
+  out, and its audit row says `self_review: true`. Elsewhere a writer that is no
+  administrator decides nothing.
+
+The own read is `capture_review.own` over `namespace_is_own`. A read that fails is not
+own, and only a True is cached (`memory.own_namespace`, for `grant_cache_ttl_seconds`), so
+a failure never grants and a lost claim applies within the cache's life, as a revoked
+grant does. The entry is the credential's (its id and subject): a default
+`loom mint-token` token and a personal token share a subject, and only the second acts as
+the person. A server pass that chose its rows itself, the owner's policy, decides as
+`proposals.INTERNAL`, which rejects and never accepts.
+
 ### History policy
 
 `LOOM_POLICY_MODE` (`off` by default, `shadow`, `enforce`) turns on rules written with
@@ -733,6 +1015,12 @@ nor is any call in another mode, so tenant isolation and failing closed are unch
 wherever a token decides who the caller is. Caller identity and token-management routes
 use the deliberate dev identity only when no credential is supplied. A malformed bearer
 or another authorization scheme is refused; auth off does not turn it into `you`.
+The dashboard with auth off is that single user too: the page names its subject and org
+(`window.__LOOM_AUTH_OFF_SUBJECT`, `window.__LOOM_AUTH_OFF_ORG`), forgets a token a past
+sign-in left in the browser before its first call, so no call acts as that token's owner
+(its session on the server is not revoked, as a pasted `loom login` token may still serve a CLI),
+and lists the namespaces the user's grants name (`namespace.list_mine`,
+`/v1/me/sharing-summary`), not every namespace of the org.
 MCP's `open` mode retains its separate [authentication rules](../reference/mcp.md#authentication).
 In `trust-network`, passwords are argon2id and there is no email verification or password
 reset. In `gateway`, Loom never sees a
@@ -940,17 +1228,40 @@ through `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. The OAuth server:
   account is active and re-derives its roles.
 
 **Sessions.** Each sign-in starts a session family. Its access tokens (one hour) carry the
-family as their `sid` claim, and its refresh tokens rotate within it. Revoking the family in
-`loom.revoked_tokens` ends every token of the session: on logout (`/oauth/revoke`), when the
-provider refuses the user at a refresh, and when a spent refresh token, code or device code
-comes back (RFC 9700 reuse detection). A spent credential coming back means a copy is in
-other hands, or a client lost the answer that spent it; rotation cannot tell the two apart,
-so it does what is safe for both: the session ends, and its owner signs in again. That
-verdict reaches no further: tokens minted from a `loom login` or dashboard SSO session, the
-person's other sessions and the subject are never touched by it (a third-party MCP client's
-minted tokens end with its session, below), and nothing automatic writes a subject-wide
-revocation (which could replace an operator's outright ban). A subject revoked outright is
-issued nothing.
+family as their `sid` claim, and its refresh tokens rotate within it. Ending the session
+ends every token of it: on logout (`/oauth/revoke`), when the provider refuses the user at
+a refresh, and when a spent refresh token, code or device code comes back (RFC 9700 reuse
+detection). A spent credential coming back means a copy is in other hands, or a client
+lost the answer that spent it; rotation cannot tell the two apart, so it does what is safe
+for both: the session ends, and its owner signs in again. That verdict reaches no further:
+tokens minted from a `loom login` or dashboard SSO session, the person's other sessions and
+the subject are never touched by it (a third-party MCP client's minted tokens end with its
+session, below), and nothing automatic writes a subject-wide revocation (which could
+replace an operator's outright ban). A subject revoked outright is issued nothing.
+
+**How a session ends.** The family's key in Keeper (below) moves one generation past its
+current refresh token and records when the session ended. That move is never undone, so the
+key refuses every refresh token of the session for as long as one could live. A revocation
+of the family in `loom.revoked_tokens` stops its access tokens. It lasts about a day: the
+longest an access token can live and the clock leeway, both at their setting caps, plus the
+clock skew between replicas, a device grant put back and redeemed late, and an issue in
+flight. When the key cannot be ended, the revocation lasts as long as the refresh tokens
+can (30 days). A key that reads as absent is created ended: a code or device grant
+presented again while its first issue runs ends a key that is not there yet, so that issue's
+refresh token never becomes current and is never handed out, and a read a moment behind
+Keeper meets the key in the insert and reads it again. A key a replay creates lasts as long
+as a refresh token can. One an access-token logout creates lasts as long as the revocation,
+which covers a session that never had a key (dashboard SSO). Ending the key revokes the
+identity provider's token that the session's current refresh token holds, so a client that
+never comes back leaves no live provider token. A refresh that fails or is cancelled after
+the provider rotated its token, in a session ended meanwhile, revokes the rotated token when
+it puts its refresh token back. While a token of the session may still verify, a credential
+of the ended session writes the revocation if it is missing (the first end answered 503) and
+revokes the provider token it holds. Once the provider accepts a revocation, a mark in
+Keeper records it, so a client retrying a dead token, or a second path that ends the
+session, calls the provider no more. A call the provider refused or never answered leaves no
+mark, and the next path asks again. Later the key answers alone, with no write and no call
+to the identity provider.
 
 Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's SSO
 sign-in; the access token's `fps` claim) are not clipped to the session's hour, and they
@@ -987,12 +1298,14 @@ not a lease's: no timing or replica lag can let two requests through. Codes and 
 grants are the Keeper value itself; a refresh token's grant is a `loom.oauth_state` row
 written before the token is handed out and read with sequential consistency. Each key
 carries its credential's expiry and is swept once it passes. Starting a sign-in writes
-nothing on the server, so only an authenticated callback, a device sign-in start or a code
-adds a key. Sign-in starts are limited per address (an IPv6 /64 counts as one), and the
-table's key limit is the backstop: past it new sign-ins answer 503 and `/v1/health` reports
-`oauth_signin_state_full`. When Keeper fails mid-change, the change is undone before the
-client is told to retry, so its retry is not taken for a replay. A refresh token without a
-family is refused, so its owner signs in again.
+nothing on the server, so every key is created by a credential (an authenticated callback, a
+device sign-in start, a code) or by a sign-out, and expires with it. Sign-in starts are
+limited per address (an IPv6 /64 counts as one), and the table's key limit is the backstop:
+past it new sign-ins answer 503 and `/v1/health` reports `oauth_signin_state_full` ([the
+limit per cell](../operations/sso.md#sign-in-state-in-clickhouse-keeper)). When
+Keeper fails mid-change, the change is undone before the client is told to retry, so its
+retry is not taken for a replay; a session's end is kept, since another request may already
+have acted on it. A refresh token without a family is refused, so its owner signs in again.
 
 The OIDC-verified email is carried explicitly through resolved sign-in, consent, codes,
 device approval and refresh grants. `verified_email` is optional session metadata in the
@@ -1034,7 +1347,7 @@ the tab would store unasked.
 
 **A revocation that cannot be written is owed.** When ending a session cannot write
 `loom.revoked_tokens`, a `revocation_owed` row in `loom.oauth_state` stands in for it for
-as long as a session revocation lasts (30 days): the process that wrote it refuses the
+30 days, the longest a session revocation lasts: the process that wrote it refuses the
 session at once, and the revocation snapshot every process loads (at boot and on its
 refresh cadence) counts the family as revoked, after any restart. A refresh asks storage
 itself whether its session ended, so it never waits for a snapshot. When neither write
@@ -1173,6 +1486,161 @@ run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1
 attempts are waiting async inserts, so a burst shares parts and cannot take the
 ClickHouse pool every route uses.
 
+### An org's own sign-in connection
+
+Under the Postgres memory authority an org's admin connects the org's own OIDC identity
+provider with `org.sso.set` (rows of `loom.org_oidc_connections`,
+`server/auth/org_connections.py`); `org.sso.get` lists them and `org.sso.delete` removes
+one. The client secret is sealed at rest, resealed by `loom secrets reseal`, and never
+answered, logged, replayed or written to the audit row. At most one connection of an org is
+enabled, and an enabled one names an admin group: it closes the org's other ways in, so
+without one nobody could sign in able to change it. A change keeps every field it leaves
+out. The issuer must be https at a public address, and is not the deployment's own; each
+later call to its discovery, keys, token or UserInfo endpoints is vetted the same way
+(`webhooks.pinned_target`) and ends within `LOOM_IDENTITY_PROVIDER_TIMEOUT_S`, its reply
+read included; the reply is taken only uncompressed and read up to 1 MiB. With ClickHouse
+alone there is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
+
+A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
+calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
+SCIM provisioning for every person, whose SCIM deprovisions only the cell provider's
+people. While one serves:
+
+- the org host is the org's OAuth issuer, and its sign-in, device and connect pages start
+  at the org's provider;
+- the org's other ways in are closed: password sign-in, self-signup, set-password links,
+  agent claims and password invites are refused in the org (`org_connections.sso_only`);
+- a sign-in through it reads and writes only the org's accounts and links, confers no
+  platform role, and carries the org's admin role when the ID token's `groups` lists the
+  connection's admin group, else the connection's role (viewer or writer). A first
+  sign-in whose verified email is at an admitted domain gets an account in the org, tagged
+  `org-sso`, whatever the deployment's JIT settings;
+- the deployment's own provider reads past every account and link a connection made and
+  every row of the org (`sso_links.env_scope`), so neither captures nor blocks the other.
+
+A session started through a connection keeps its id and issuer and refreshes at that
+provider. Its role at a refresh is the lower of the role it held and the connection's role
+now, and the admin role lasts only while the refreshed ID token still lists the group, so a
+refresh never raises a role. Once the connection is disabled, deleted, or points at another
+issuer, or connections stop serving, its sessions end at their next refresh with no call to
+any provider. A session the org's people started another way before the connection served is
+refused at its next refresh with "sign in again". A sign-in in flight finishes, at its
+callback and at a link or consent page after it, only at the connection version it started
+at. A device approval after the callback checks only that the same connection still serves
+at the same issuer, so a role the connection lowers in between holds from the session's
+first refresh.
+
+Each process keeps an org's rows and the set of orgs with an enabled connection for at
+most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set
+that could not be read again within that bound answers 503 rather than reopening a
+closed way in.
+
+### An org's own end-user issuers
+
+Under the Postgres memory authority an org's admin registers the org's own end-user token
+issuers with `org.issuers.set` (rows of `loom.org_token_issuers`, one per org and issuer,
+`server/auth/org_issuers.py`); `org.issuers.get` lists them and `org.issuers.delete` removes
+one. A token whose `iss` is none of Loom's own, the trusted and the platform end-user
+issuers (`LOOM_JWT_END_USER_ISSUERS_JSON`) and whose `org` claim names one org verifies only
+with an enabled issuer of that org for its `iss`, as a platform issuer's end-user token does
+(`_verify_end_user`): RS256, a key of the row's `jwks_url` by `kid`, and an `aud` among the
+row's `audiences` (`LOOM_JWT_AUDIENCE` when it lists none). An org's issuer signs for that
+org alone, so its token naming another org is refused, and so is one on another org's host.
+Several orgs may register one issuer; its token verifies only with the keys at the
+`jwks_url` of the org it names.
+
+A write refuses three things: an issuer the deployment already accepts, so a row never
+widens Loom's own, a trusted or a platform issuer; a `jwks_url` that is not https at a
+public address; and a new issuer of an org that has 20, so one org's rows and key sets stay
+few in every process. Each key fetch is vetted again and bounded as a sign-in connection's
+calls are (`server/auth/issuer_keys.py`), and a federated key (`LOOM_JWT_PUBLIC_KEYS_JSON`)
+served there verifies nothing. A cell cannot see another cell's issuers: behind a router a
+token of an issuer another cell accepts goes to that cell, which refuses it, so a row naming
+such an issuer verifies nothing.
+
+Each process keeps an org's rows and the set of orgs with an enabled issuer for at most
+`LOOM_ORG_IDENTITY_CACHE_S`. A token naming an org outside the set is refused before any row
+is read, so tokens of made-up issuers and orgs cost no store read, and a change made
+anywhere, a disable or a delete included, reaches every process within that bound. A set or
+rows that could not be read again within it answer 503 rather than honour a removed issuer.
+With ClickHouse alone there is no table, `org.issuers.*` answers 409, and the token path
+reads no store.
+
+Behind a router no cell lists an end-user issuer: the router sends a token of an issuer no
+cell lists to the cell its `org` claim is placed on ([cells](cells.md#the-router), rule 3),
+which verifies it and refuses an org it does not hold.
+
+### The one user
+
+With auth off a call carries no token, and an op that a signed-in server answers only for
+a named caller has no one to name. On a single-user server only this machine reaches
+(the single-user identity provider, a loopback `LOOM_BIND_HOST`, `LOOM_LISTEN_HOST` unset
+or loopback, `LOOM_PUBLIC_BASE_URL` empty or loopback, and `LOOM_TRUSTED_PROXIES` and
+uvicorn's own `FORWARDED_ALLOW_IPS` empty or naming only loopback addresses), a call
+without a token acts as the one user, subject `you` (`server.auth.single_user`), when it
+arrived on a loopback address of this machine. That address is the connection's own (the
+ASGI `scope["server"]`), so a server started by hand with `uvicorn --host 0.0.0.0` and
+no `LOOM_BIND_HOST`, which the settings take for a loopback one, answers a caller on its
+LAN address as no one:
+
+- On every transport, the user forks a procedure, copies a memory between namespaces
+  (`memory.copy_to`, `memory.cross_promote`), saves and runs copy rules, opens a
+  correction, and is named the creator of a knowledge source, the administrator of a
+  tracker source's namespaces, and the actor of a setting change.
+- The decisions a signed-in server takes from a person (publishing a skill, accepting a
+  proposal, promoting a curator draft, reviewing a stewarded item, accepting a
+  correction's plan, verifying a memory as `human:`, by default or by naming
+  `human:you`) are the user's only over the HTTP op transport (the dashboard, the CLI,
+  the SDKs) from a loopback peer address. That address is the connection's, as uvicorn
+  reports it: it applies an `X-Forwarded-For` only from a peer it trusts as a proxy, and
+  every such peer is loopback here, so a header can name another host and never this
+  one. Over MCP these decisions are refused, so an agent that has only its tool
+  connection cannot approve what agents wrote. The user verifies only as `human:you`:
+  another `human:` actor names a person who is not there.
+- What the user does is recorded under `human:you` only from that same HTTP call. Any
+  other call without a token is the user's agent: a correction it opens, a copy it makes
+  and the proposals of a copy rule run it starts are recorded under `process:you`, as a
+  token that stands for no person writes as `process:<subject>`, and a decision that
+  needs no person (rejecting or archiving a skill, rejecting a proposal or a candidate)
+  is taken and recorded as any call without a token is, naming no one.
+
+A skill publish, a proposal acceptance and a correction's acceptance need a reviewer
+independent of the authors. One person cannot be, so for the one user that test is
+waived (`Reviewer.independent_of`), with what serves only it: a skill revision's
+contributors, a proposal's proposer and the unknown proposer of a proposal written
+without a token, a correction's opener and the filers of the reports its plan rests on,
+and a report that cannot be read. The reviewer's admin role is not read either: sign-in
+off admits every call. The hash of the text read, a revision's origin check and a
+required suite's checks still apply, and each audit row of the decision says
+`single_user: true`. Any process on the machine that calls the HTTP port decides as the
+user, as it can already write the memories and procedures agents load.
+
+A relay on this machine that reaches the port over loopback without adding an
+`X-Forwarded-For` makes every caller it carries a loopback peer, and so the user. The
+settings above cannot see such a relay, and these are the cases:
+
+- A port forward: `ssh -R`, `socat`, an editor's or a cloud workspace's forward.
+- A reverse proxy on this machine that does not append the client to
+  `X-Forwarded-For`.
+- A container that reaches the host's loopback through `host.docker.internal` (Docker
+  Desktop, OrbStack, Lima): its calls arrive as loopback peers.
+
+The frontend's dev server (`npm run dev`, `frontend/vite.config.ts`) adds the header, so
+a caller that reaches `vite --host` from another host is that host to the server while
+`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; otherwise uvicorn ignores the
+header and that caller is the user. An operator who runs a single-user server does not
+forward its port, and runs no container on the machine that should not act as the user.
+
+On any other server (sign-in on, a bind, listen or public address others can reach, a
+trusted proxy beyond loopback, a call on a local address other than loopback, a call with
+a token) none of this applies and these ops refuse a call without a person. That
+includes the container stack (`compose.yaml`, the image), which publishes the port on
+loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every
+peer on its network reaches it: it runs as plain auth off, and the person's decisions
+need a server listening on loopback (`loom serve`, `make server`). The dashboard offers
+the decisions only on a page this machine loaded from a single-user server it alone
+reaches (`window.__LOOM_SINGLE_USER`).
+
 ### What a new name may claim
 
 Self-signup and agent sign-up hand the caller an admin account on the name they claim
@@ -1188,19 +1656,24 @@ there (`steps_pg.pg_holds_namespace`). Every other table keyed by namespace is e
 with a reason (`tests/unit/test_in_use_coverage.py`), which a new table cannot skip. A
 namespace can hold such rows without a registry row when auto-registration failed or was
 off, for data older than it, and for a grant made before the first write. The ClickHouse
-read is one statement that stops at the first row in each table
-(`server/identity/store/namespace_census.py`, `in_use`), read under the name's claim and
-the account's (`account_change`, which `namespace.register` and `namespace.restore` hold
-too) with sequential consistency; when it cannot be read the sign-up fails and nothing
-is provisioned. The personal-namespace auto-claim passes over a name in use to its
-fallback name, a workload trust's exchange refuses an agent name in use, and a first
-write's auto-registration names no owner on a name in use (rows a read or a run leaves
-aside, `namespace_autoregister.READ_TRACES`, which a fresh `namespace.register` still
-counts), so only an admin of the name completes the registration, a writer that is one
-included. It names none either for a token of another org (a platform administrator's,
-`namespace_autoregister.maybe_autoregister`): a name in a tenant org is that org's to
-own. The exchange sets aside the rows a request writes about itself under the name it
-names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
+read is one statement with a branch per table (`server/identity/store/namespace_census.py`,
+`in_use`). A branch stops at its first row; a fresh name matches none, so each branch reads
+to the end of the name's range, or of the org's for the few tables keyed by org alone, and
+never another org's rows. `sso_links`, `sql_access` and `erasure_requests` are not sorted by
+the name: their branches list the name's keys from a projection sorted by it, then read
+those keys through the table's own key. The statement is read under the name's claim and the
+account's (`account_change`, which `namespace.register` and `namespace.restore` hold too)
+with sequential consistency, which costs one Keeper round trip per table read on a
+replicated or shared table and nothing on a plain MergeTree table; when it cannot be read
+the sign-up fails and nothing is provisioned. The personal-namespace auto-claim passes
+over a name in use to its fallback name, a workload trust's exchange refuses an agent name
+in use, and a first write's auto-registration names no owner on a name in use (rows a read
+or a run leaves aside, `namespace_autoregister.READ_TRACES`, which a fresh
+`namespace.register` still counts), so only an admin of the name completes the registration,
+a writer that is one included. It names none either for a token of another org (a platform
+administrator's, `namespace_autoregister.maybe_autoregister`): a name in a tenant org is
+that org's to own. The exchange sets aside the rows a request writes about itself under the
+name it names (`namespace_census.REQUEST_TRACES`: a latency reading, an exposure, a search
 trace), so a lookup of an agent's name before its first exchange does not take the name
 from the agent; a run's ledger row counts there. Every other path that registers a name
 as new and makes its caller admin (`namespace.register`, `namespace.restore` into a
@@ -1287,7 +1760,10 @@ its value.
 never `unsafe-inline`, and whose `frame-src 'none'` allows no frame. It also carries
 `Cross-Origin-Opener-Policy: same-origin`: a page of another origin that opened the
 dashboard keeps no handle on its window, so it cannot navigate it to a sign-in link of its
-own. An uploaded document is attacker-chosen bytes under an attacker-chosen type, so
+own. The dashboard page under `/worker-connect/` sends `Referrer-Policy: no-referrer`,
+because [its address carries a code](mcp-source-worker-boundary.md#a-persons-own-authorization),
+and it posts only with `fetch`, which keeps its `Origin`. An uploaded document is
+attacker-chosen bytes under an attacker-chosen type, so
 `knowledge.download` previews inline only plain text (text, Markdown, CSV and JSON, all
 served as `text/plain`) and PNG, JPEG, GIF and WebP whose bytes match their type; anything
 else (HTML, SVG, XML, PDF, unknown, mismatched) is an `application/octet-stream`
@@ -1299,27 +1775,33 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
-refuses, none is decremented.
+`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+class) and per (org, credential, op class), plus an optional per-actor tier
+(`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
+credential buckets are drawn from the verified token before authorization reads anything,
+so a caller that earns only refusals still spends its own credential's budget. For the two
+worker classes an agent's call (`sa:<trust>:<agent>`, a service account's token) also draws
+its trust domain's bucket per (org, trust, op class), sized as the org's limit divided by
+the trust domains of the org active in the last minute, so one trust's fleet cannot take
+the part of the org's worker budget that another's draws.
 
-| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                |
-| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                         |
-| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                              |
-| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                           |
-| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                            |
-| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), the admin reads `knowledge.suites.get`, `knowledge.suites.list` and `knowledge.suites.results`, and the writer reads `knowledge.corrections.get` and `knowledge.corrections.list` |
-| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                  |
-| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                |
-| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                  |
-| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                             |
-| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                               |
-| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                               |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                         |
-| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                           |
-| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                              |
+| Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `memory`                    | `memory.*`, `conversation.*` (except the exact-key reads and `memory.import`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `memory.read`               | Exact-key reads such as `memory.get`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `memory.import`             | `memory.import`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `knowledge.search`          | `knowledge.search`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `knowledge.query`           | `knowledge.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `knowledge.read`            | The other `read_only` `knowledge.*` ops, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep` and `knowledge.citations.check` aside (`knowledge.get`, `knowledge.list`, …), `knowledge.reports.list`, the writer reads `knowledge.corrections.get`, `knowledge.corrections.list` and `knowledge.source.worker_resources`, and the admin reads `knowledge.suites.get`, `knowledge.suites.list`, `knowledge.suites.results`, `knowledge.gaps.list`, `knowledge.query_history.list`, `knowledge.source.worker_profiles`, `knowledge.source.push_status` and `knowledge.source.worker_assign_preview` |
+| `knowledge.citations.check` | `knowledge.citations.check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `knowledge.add`             | Every other `knowledge.*` op, `knowledge.inspect`, `knowledge.schema_checks.list`, `knowledge.grep`, `knowledge.synthesize` and `knowledge.dedup_list` included                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `code`                      | `code.*` (except `code.outcome`, which draws from `memory`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 The org bucket comes from the verified token, never the body. A refusal is 429
 `RATE_LIMITED` with `Retry-After` and `X-RateLimit-*` headers. The limiter fails open: a
@@ -1364,25 +1846,100 @@ Loom does not classify stored text as instruction-like and refuses nothing on th
 basis. The read-side bounds (`read_scope`, `top_k`, the exposure ledger, breadth budgets)
 are in [SECURITY.md](../../SECURITY.md#retrieval-and-memory-leakage).
 
+**Hidden passages.** Text an original file hid from its reader (a vanished Word run,
+white text, an element styled `display:none`, invisible PDF text) is a way to put words
+in front of an agent that no person who read the file saw. The extractor marks it by
+formatting alone ([hidden text](living-documents.md#hidden-text)), and the server leaves
+those passages out of every agent read: search, `knowledge.get`, the outline, synthesis,
+grep, citation checks, list previews, the context pack and the text download. An
+agent is refused the original file of a document that holds them. Nothing judges what a
+passage says: a hidden passage is left out whatever it holds, and a visible one is served
+whatever it holds. Only a person's call over HTTP may read them, with `include_hidden`
+on the read; the server refuses it to an agent's token and to any call over MCP, where
+the answer reaches a model (403 `include_hidden_person_only`). That opt-in does not stop
+a person from pasting what they read into an agent's context. A hidden slide or sheet is
+served, labelled. Text an extractor did not check, or could not judge, is served as
+written.
+
 The curator's [draft step](curator.md#the-draft-step) sends a model a question people
-keep asking and passages of a shared document, each inside such a fence. Either may hold
-text written to steer the model, so what the model answers reaches one place: the text
-of a review candidate that only the namespace's administrators read. That candidate is
-the curator's one content write. Its modules name no operation's handler but
-`memory.set`'s and call it only as a dry run, which
-`tests/unit/test_curator_modules.py` checks against the handler of every operation. A
+keep asking, or the first 600 characters of an open missing-knowledge report, and
+passages of a shared document, each inside such a fence. Each may hold text written to
+steer the model, so what the model answers reaches one place: the text
+of a review candidate that only the namespace's administrators read. The curator's
+[correction step](curator.md#prepared-corrections) sends a model a reported fact, the
+words of its report and passages of a shared document, each inside such a fence, and
+what the model answers there also reaches one place: the proposed text of a correction
+plan, which changes nothing until a person who administers the namespace accepts it. The
+candidate and the plan are the curator's only content writes. Its modules name no
+operation's handler but `memory.set`'s and call it only as a dry run, which
+`tests/unit/test_curator_modules.py` checks against the handler of every operation, and
+they call no correction function but the open, the stage, the close, the cancel and two
+reads, which the same test checks. A
 candidate is written only when each quote the answer rests on stands in the cited
 revision of the document, and it becomes a fact only when a person who administers the
 namespace accepts the hash of the text they were served. The quote check does not prove
 that the answer follows from the quotes: a document written to mislead can get a false
 statement drafted beside true quotes, and the review is the control for that.
 
+`namespace.tune` drafts changes to a namespace's guide and categories from fixed
+templates, and
+[`namespace.tune_apply`](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)
+applies the drafts a person selected. What the apply can reach is fixed:
+
+- **No value from the caller.** A proposal names a draft by its target, its id and the
+  revision it was read at, and has no field for a value or an argument; an unknown key is
+  a 422. The server applies only a draft it computes itself, so a caller, or a model
+  acting for one, cannot send a plan wider than the one a person reviewed.
+- **Two writes.** `namespace.guide_set` and `namespace.register_category`, run as the
+  caller on the one namespace the call is authorized on, at the writer role both need,
+  each with its own guard (the guide's expected revision, the category's `absent`
+  precondition). No stored memory or document changes.
+- **No deployment setting.** Extraction instructions, the chunking settings, the
+  extractor routes and ontology entries (`namespace.ontology`) keep their own route and
+  are answered `not_applicable` without a read.
+
+Its ontology drafts (relation verbs, and entity types for an admin who asks with
+`draft_entity_types`) are applied by an admin's `namespace.register_ontology`, which the
+tune card calls on Accept or Reject. The entity types are the one draft a model writes:
+the server sends the namespace's untyped entity names and their relation profiles,
+framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
+type only when its name is a plain name the server checks and no other entry holds it,
+blanks a definition that is not printable ASCII or that names a sampled entity (compared
+as entity names are folded, without the accents Unicode decomposition separates), and
+cuts a definition to 160 characters. An accepted definition goes into extraction
+prompts as written while its type is among the namespace's first 20 accepted types, so
+reading the definition before Accept is the control for what the model wrote.
+
+It fails closed: an id that is no longer proposed, a guide at another revision, a section
+that could not be read and, under the Postgres memory authority, a projection that is
+behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
+narrowed to one user or session is refused at admission.
+
 ### Extraction policy
 
 An org admin sets rules for what extraction never stores, once for the org and
 optionally added to for a namespace (`extraction_policy.set`, audited, `org_admin` of
-that org only; an end-user token holds `viewer` and cannot set, clear or read one). The
-rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
+that org only; an end-user token holds `viewer` and cannot set, clear or read one).
+
+Reading follows who answers for the scope. `extraction_policy.get` is decided by its
+handler (`extraction_policy.reads_rules`): the org's admin reads the org's rules, the
+list of namespaces that hold a policy, and any namespace's; an admin of a namespace reads
+the rules that namespace runs under (the org's text, what was added for the namespace
+and both in force) and nothing of another namespace. The admin check on the namespace
+is the one every namespace-scoped op makes (a live grant, a scoped token's entry or a
+claim that covers the namespace, with the restricted-namespace rules), and an admitted
+read of a restricted namespace's rules leaves that namespace's access audit row. The
+org's admin is admitted on the org alone, so the handler reads the namespace's
+classification itself before it writes that row. Every
+other caller gets one refusal, 403 `AUTH_INSUFFICIENT` with one message for both scopes
+and every namespace named, so it never confirms that a namespace exists or holds a
+policy. A grant or a classification that could not be read refuses the same way and
+counts as the server's
+failure. `memory.inspect` and `namespace.tune` show the policy in force by the same
+check. Writing stays with the org's admin: the person who answers for a namespace reads
+the rule that governs it and cannot change it.
+
+The rows live in `loom.extraction_policies`; every server keeps a copy, read at most every
 `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS` and trusted for no longer than
 `LOOM_MODEL_CALLS_POLICY_MAX_STALE_SECONDS`. Past that it fails closed: inline
 extraction answers 503, and queued requests and worker passes wait. A replica of a build
@@ -1391,8 +1948,8 @@ a build that reads it ([rolling upgrades](rolling-upgrades.md)).
 
 The handler reads the policy for the request's `(org, namespace)` itself; no request
 field carries it. Each model call of the memory, knowledge and observe planes that
-writes stored text from raw text (fact extraction with its retries and coverage sweep,
-the typed-record value stage, the session digest, observation distillation,
+writes stored text from raw text (fact extraction with its retries, coverage sweep and
+user-corrections call, the typed-record value stage, the session digest, observation distillation,
 conversation summaries and titles, session briefs and `bulk_set` context lines) ends
 its system prompt with it, after the request's `extraction_instructions` and any retry
 addendum, in a delimited block that states it outranks them and the messages. The
@@ -1516,6 +2073,8 @@ memories an extraction prompt shows, `observe_extract` and the entity extractor 
 value that reads as `high` even when its writer labelled it `low` or left it unset. The
 curator's [model step](curator.md#the-model-step) does the same with the cut text of a
 pending proposal, the part it would send (`reads_high`). Its
+[question walk](curator.md#a-report-as-a-question) sends neither the embedder nor a
+model a missing-knowledge report whose whole text reads as `high`, and its
 [draft step](curator.md#the-draft-step) sends no passage that reads as `high` and keeps
 no drafted answer that reads as `medium` or `high`. This fails closed by design.
 
@@ -1583,6 +2142,11 @@ no search leg returns it. The other reads that could serve its value follow thre
   serve a `high` row past its retention window; `memory.history` and `memory.evidence` still
   do until the sweep. `memory.bulk_get`, like `memory.list`, serves any other row past
   `expires_at` until the expiry sweep.
+  A refusal writes no audit row, so the 409 `PRECONDITION_FAILED` of a write that carries
+  `if_match_sha256` (`memory.set`, `memory.update`, `memory.update_by_id`, `memory.amend`,
+  `memory.move`, `memory.apply_everywhere`), of `memory.verify` and of `stewardship.review`
+  carries no hash of a `high` row: `detail.current_sha256` is empty, and the hash comes
+  from a read by key.
 
 Raw evidence has no caller to label it, so the text decides (`reads_high`, whatever
 `LOOM_MEMORY_SENSITIVITY_AUTODETECT` says). A passage whose text reads as high (any
@@ -1659,12 +2223,10 @@ rewritten:
   an identifier or a session date, the raw turns `memory.ask`'s literal completion,
   deep-evidence pass and when-evidence pass add to its prompt (literal completion still
   counts such a turn as a statement), the neighbours `memory.get` stitches around a `chunk:`
-  key, `conversation.search`'s hits (the vector ranking, checked on the text the vector
-  was built from, and the substring fallback the search takes when the embedder is down),
-  and `conversation.search_saved_messages`'s hits (its vector leg and its BM25 keyword leg
-  over the whole text). The `memory.ask` lookups, `conversation.search` and the saved
-  keyword leg ask for two spare rows, so up to two held-back passages do not leave a page
-  short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
+  key, and the hits of `conversation.search` and `conversation.search_saved_messages`
+  (both rankings, each turn checked whole before its excerpt is cut). The `memory.ask`
+  lookups and the session search ask for two spare rows, so up to two held-back passages
+  do not leave a page short; the chunk leg already over-fetches. The summary leg asks for none, since a spare
   row costs a granule of vectors on every search: a held-back digest leaves it one hit
   short.
 - Listed without the text: `conversation.list_saved_messages` shows an empty
@@ -1850,7 +2412,8 @@ leave one per successful call. An op whose input carries a credential (a tracker
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure.
 
-The `audit_verifier` worker recomputes row hashes and seals closed windows into
+The `audit_verifier` worker recomputes the hash of every row once its window has
+closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
 writers. An audit insert that fails is logged and fails only the two ops that depend on
@@ -1898,11 +2461,26 @@ a separate warehouse enrollment record.
 ## The SQL surface
 
 The [SQL surface](../reference/sql-surface.md) lets an org's own SQL user read a
-tenant's memories, history, conversations and request ledger through five versioned views.
-It is the one place a principal outside Loom's request path reads Loom's tables, so its
-isolation lives in ClickHouse:
+tenant's memories, history, conversations, request ledger and runs through six versioned
+views. It is the one place a principal outside Loom's request path reads Loom's tables, so
+its isolation lives in ClickHouse:
 
-- The user holds `SELECT` on the views and nothing else, under a `readonly = 1` profile:
+- A grant names its views: `loom sql-access grant --views` gives the user `SELECT` on
+  exactly the views named, with ClickHouse's own grant on each view, over the namespaces
+  of its scope rows. A grant of the runs view alone on a member's personal namespace serves
+  that namespace's run rows and no memory or conversation stored there. The runs view
+  carries a run's identity, status, times and grade and the number of memory keys it
+  reported: no goal, request, response, metadata, memory key or grade reason. The command
+  takes away the views a user is not to read before it writes the scope rows, grants last,
+  reads an existing user's views back and takes away any that another grant gave
+  meanwhile, so a step that fails leaves fewer views or a narrower scope than the command
+  named, never a view or a namespace it did not name. Two grants of one user at once are
+  the exception: each writes the scope rows from the scope it read, so both sets of
+  namespaces can stay granted until the next `grant`. A
+  grant that names no view gives a new user the five views
+  other than the runs view and leaves an existing user's views as they are; it refuses a
+  user whose views it cannot read.
+- The user holds `SELECT` on those views and nothing else, under a `readonly = 1` profile:
   a statement changes no setting but four that leave a view's rows as they are, since an
   overflow mode or a table filter could cut a view's own filter short. The profile holds
   the deleted mask, the query and condition caches off, the `FINAL` modes, every overflow
@@ -2038,6 +2616,13 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
 - An erasure saga succeeds only when its residue census finds nothing.
 - A SQL user of the SQL surface reads only the views, and only the scope rows granted to
   its own login.
+- A name UTF-8 cannot encode (a lone surrogate, half of a UTF-16 pair) is refused with
+  422 `VALIDATION_FAILED`: in an identity field (`org`, `namespace`, `agent`, `user_id`,
+  `session_id`, `run_id`) by both transports, after the early rate charge and before
+  branch resolution, validation and authorization, with `field` in the refusal naming
+  it; in the scope of `erasure.request` and `erasure.export` before a saga is registered
+  or a row is read; and in any parameter before its statement is sent. Text that encodes
+  is served, and content that reaches no parameter is not refused.
 
 ## Source entry points
 

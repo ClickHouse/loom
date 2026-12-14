@@ -28,7 +28,7 @@ def _own(ch_client: Any, org: str, uid: str) -> set[str]:
 def test_an_original_another_user_still_holds_is_not_the_erased_users(ch_client: Any) -> None:
     org, ns = unique_org("erase-shared"), "docs"
     shared_doc, shared_upload, shared_job, alone = (f"{i:064x}" for i in (1, 2, 3, 4))
-    now = datetime.now(UTC).replace(tzinfo=None)
+    now = datetime.now(UTC)  # aware: the client reads a naive value as local time
     # The erased user uploaded every one of the four originals.
     ch_client.insert(
         "loom.blob_uploads",

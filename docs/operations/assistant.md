@@ -1,14 +1,21 @@
 # Native assistant setup
 
 The assistant runs inside Loom and uses the same dashboard, HTTP, MCP and SDK
-interfaces. Authentication, viewer access and a configured model route are required.
+interfaces. Viewer access to the namespace and a configured model route are required;
+with auth off, the single user asks.
 Changing configuration does not verify a provider or authorize a deployment.
 
 ## Configuration
 
 Set `LOOM_ASSISTANT_ENABLED=true`. Select `LOOM_ASSISTANT_PROVIDER` and
 `LOOM_ASSISTANT_MODEL` explicitly. Paid answers require both settings. The `fake`
-provider defaults to `fake-echo-1` for offline verification.
+provider defaults to `fake-echo-1` for offline verification. Both, and
+`LOOM_LOCAL_LLM_BASE_URL`, are [live settings](runtime-settings.md): `loom settings set`
+or **Admin → Settings** changes them for every process while Loom runs, under the same
+checks as at start, so the `local` provider needs its model set first.
+`LOOM_LOCAL_LLM_BASE_URL` is also the root of every model call with
+`LOOM_LLM_PROVIDER=local` (extraction and the other jobs), so a live change moves those
+calls too.
 
 | Provider    | Credentials and route                                                                                                          |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -16,22 +23,47 @@ provider defaults to `fake-echo-1` for offline verification.
 | `openai`    | Existing OpenAI key or guarded inference gateway; chat-completions streaming tools                                             |
 | `bedrock`   | Standard AWS credential chain, `LOOM_BEDROCK_REGION`, Converse streaming permission and an explicit model or inference profile |
 | `vertex`    | Google Application Default Credentials, `LOOM_VERTEX_PROJECT`, `LOOM_VERTEX_LOCATION` and an explicit Gemini model             |
-| `local`     | Existing `LOOM_LOCAL_LLM_BASE_URL`, explicit model and verified price reference                                                |
+| `local`     | `LOOM_LOCAL_LLM_BASE_URL` (Ollama's by default) and an explicit model it serves; off the gateway its answers cost nothing      |
 | `fake`      | No credentials, no model network; explicit offline verification only                                                           |
 
 For a route alias, set `LOOM_ASSISTANT_PRICE_MODEL` to the model that supplies its
-verified completion rate.
+verified completion rate. A `local` server you run needs none, and the chat calls an
+answer's tools make to it cost nothing either; an embedding service there, or another
+provider sharing its address, is priced as usual. A `local` route that Loom sends a
+credential or a meter to (a workload token, userinfo in `LOOM_LOCAL_LLM_BASE_URL`,
+`LOOM_INFERENCE_CUSTOMER_HEADER`) or at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists may be
+billed, so it needs one like any other route. A credential added outside Loom, such as
+mesh mTLS or an egress proxy that injects a key, is yours to declare: set
+`LOOM_ASSISTANT_PRICE_MODEL` for it.
 When the assistant and the general LLM both use the `openai` provider, their shared
 API root must serve both Chat Completions and Responses.
 With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 `LOOM_ASSISTANT_MODEL=gemini-3.1-flash-lite`. The general LLM provider
-(`LOOM_LLM_PROVIDER`) is independent. A deployment that requires an inference
-gateway refuses the direct Vertex route. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
+(`LOOM_LLM_PROVIDER`) is independent. Bedrock and Vertex answer only over their direct
+route: while `LOOM_INFERENCE_GATEWAY_REQUIRED`, `LOOM_INFERENCE_TOKEN_URL` or
+`LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer` sends model calls through the gateway, the
+`assistant` readiness check reports `bedrock_requires_direct_route` or
+`vertex_requires_direct_route`. To use Bedrock or Vertex directly, unset those three
+settings (and `LOOM_INFERENCE_TOKEN_AUDIENCE` with the token URL); they cover every model
+call, not only the assistant's. To answer through the gateway instead, set
+`LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local` with
+`LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists; readiness reports
+`local_requires_gateway_host` while it is at another host. That local route is billed, so
+it needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
 for workload and local credentials.
-An unknown price or missing credential refuses an answer. A price reference records
-an estimate from the configured rate, not a provider invoice. A zero ceiling refuses
-calls. Model calls never send temperature by default and do not retry a paid 400 to
-learn which fields an endpoint supports. A provider must support the streaming tool
+An unknown price or missing credential refuses an answer. With auth off, so does a
+revocation list or signing keyring this process has not read within
+`LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`: each answer's tool calls present a token
+checked against both. The `assistant` readiness check reports it as
+`revocation_list_unready` or `signing_keyring_unready`, and the refusal is retryable
+(from the chat route; the `assistant.ask` op is not idempotent, so it answers
+`retryable: false`): `revocation_list_unready` clears once the process next reads
+`loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
+`loom.signing_keys`. The required checks stay ready. A price reference
+records an estimate from the configured rate, not a provider invoice.
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness check
+reports `budget_required`. Model calls never send temperature by default and do not retry
+a paid 400 to learn which fields an endpoint supports. A provider must support the streaming tool
 contract; an incompatible endpoint fails closed.
 
 Configure the total deadline, model steps, tool count, context, output, token and

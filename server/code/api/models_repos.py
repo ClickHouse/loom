@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.repo_documents import BodyMarks
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -42,8 +43,8 @@ class CodeReposInput(_CodeIdentity):
     # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
-    # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
-    # returned. Every list operation is projectable.
+    # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
+    # `default_branch` and `documents` are always returned. Every list operation is projectable.
     fields: list[str] | None = None
 
     @field_validator("repos")
@@ -52,6 +53,49 @@ class CodeReposInput(_CodeIdentity):
         if any(len(str(r)) > 256 for r in v):
             raise ValueError("each repos entry is at most 256 characters")
         return v
+
+
+class CodeRepoDocuments(BaseModel):
+    """A repository's Markdown files as documents: the option, where the documents are
+    and what the last ingest pass left."""
+
+    # Whether the ingest pass keeps one document a selected Markdown file.
+    enabled: bool = False
+    # The globs, relative to the repository root, that select the files.
+    paths: list[str] = Field(default_factory=list)
+    # The template of each document's link; '' writes documents with no link.
+    link_template: str = ""
+    # The namespace the documents are in: the repository's trunk code namespace.
+    # `knowledge.search` reads them with this namespace in `namespaces`.
+    namespace: str = ""
+    # How many file documents the last pass that brought the tree over left.
+    count: int = 0
+    # The commit the documents were brought to; '' before the first such pass, and
+    # while the option is off.
+    head: str = ""
+    # Selected files that are not documents because the repository selects more than
+    # the deployment's bound on one source's documents, counted from the end of the
+    # path order.
+    left_out: int = 0
+    # Whether names written as code in the documents this repository scopes become
+    # anchors (automatic anchors).
+    auto_anchors: bool = True
+    # The globs of the documents whose names written as code never become anchors, matched
+    # against a repository file's path, else the document's address.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last.
+    body_marks: BodyMarks = "demote"
+    # The id in the addresses of the repository's documents (`repo-doc:<repo_id>:<path>`).
+    repo_id: str = ""
+    # Whether code.repo.set_documents admits you on the trunk (admin there by a grant or
+    # your token, or a server with auth off).
+    can_enable: bool = False
+    # While the option is off: what turning it on does and who can, worded for the person
+    # (show it as it is); '' while it is on, and with no `repo_id` (it cannot be turned on).
+    notice: str = ""
+    # What turning the option on does, worded for the person who decides.
+    enable_effects: str = ""
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -65,6 +109,11 @@ class CodeRepoSummary(ProjectedRow):
     # host. Empty on a row the caller may not read.
     repo_key: str = ""
     branch: str
+    # The repository's default branch as its remote names it (the mirror's HEAD); '' when
+    # this host keeps no mirror of it, and on a row the caller may not read. The same on
+    # every branch row of one repository. The code hook falls back to this branch's index
+    # for a checkout branch that has none of its own.
+    default_branch: str = ""
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch
@@ -83,8 +132,9 @@ class CodeRepoSummary(ProjectedRow):
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is read
-    # from the caller's own rows (a delegated token's creator's): `member` when a live
-    # grant exists there, `pending` when a request is on file, else `none`.
+    # from the caller's own rows (a delegated token's own too, not its creator's: what a
+    # leave or a withdraw ends): `member` when a live grant exists there, `pending` when a
+    # request is on file, else `none`.
     join_policy: str = "approval"
     # The access class for this row: "restricted" where its entry (a registry
     # access row winning over the configuration), the classification snapshot or
@@ -93,9 +143,10 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer): its own grant's (a delegated
-    # token's creator's), else, for a service account that inherits its creator's grants,
-    # the creator's on an entry that is not restricted, so the card knows who may add a
+    # The caller's role on the entry (`admin` = maintainer): its own grant's, else, for a
+    # service account that inherits its creator's grants, the creator's on an entry that
+    # is not restricted; a delegated token's, its creator's within the token's own claim,
+    # as its gate admits it (`authz.delegated_role`). So the card knows who may add a
     # branch; where the entry came from (`config` = the operator's JSON, `registry` =
     # added from the page); and a registry entry's first-index progress: queued →
     # cloning → indexing → embedding → ready | error, with a JSON detail
@@ -104,9 +155,15 @@ class CodeRepoSummary(ProjectedRow):
     # for an entry the operator indexed. `embedding` is the index built but the vector
     # leg still filling; `ready` is only written at LOOM_CODE_READY_EMBED_COVERAGE.
     my_role: str = ""
+    # The repository groups holding this namespace (code.repo_group.list), in name order;
+    # [] on a row the caller may not read.
+    groups: list[str] = Field(default_factory=list)
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
+    # Who builds the index: `local` (this deployment) or `external` (another Loom instance
+    # ships it; this deployment keeps no mirror of the repository).
+    indexer: str = "local"
     # The same coverage triple as code.index_status.
     chunks_total: int = 0
     chunks_embedded: int = 0
@@ -123,7 +180,7 @@ class CodeRepoSummary(ProjectedRow):
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
     # token does not name the namespace — re-sign-in with a token that does),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
-    # readable row.
+    # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
@@ -138,6 +195,10 @@ class CodeRepoSummary(ProjectedRow):
     # caller maintains; None (absent) otherwise — a restricted tracker's name is not
     # said to a reader.
     bound_trackers: list[str] | None = None
+    # The repository's Markdown files as documents (`code.repo.set_documents`), the same
+    # on every branch row; None (absent) on a row the caller may not read, and on a
+    # branch row whose trunk the caller may not read.
+    documents: CodeRepoDocuments | None = None
     # Set only when the call named `repos` candidates. `candidate` = the row's
     # repository is one of them; `fork_of` = a candidate is a GitHub fork of the row's
     # repository. `checkout_slug` is the candidate (lower-case owner/name) that led to
@@ -163,10 +224,12 @@ class CodeRepoAddInput(BaseModel):
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
-    # request. A `restricted` repository is always registered as `approval`.
+    # request. A `restricted` repository is registered as `approval`, or `closed` when
+    # its name is taken back from a closed one.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace).
+    # names the namespace). A name taken back from a soft-deleted restricted row stays
+    # `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "", description="Token for a private HTTPS remote; stored encrypted, never returned."
@@ -351,6 +414,67 @@ class CodeRepoSetSourceOutput(BaseModel):
     warning: str = ""
 
 
+class CodeRepoSetDocumentsInput(BaseModel):
+    """A maintainer turns a repository's Markdown files into documents, or off again.
+    `namespace` is the repository's trunk code namespace, where the documents are
+    written; `code.repos` names it in `documents.namespace`. The ingest pass then keeps
+    one document a selected file, with the date of the commit that last changed it,
+    and retires the document of a file that left the tree or the selection. Off
+    retires the documents the pass wrote."""
+
+    org: str
+    namespace: str
+    # True keeps one document for each selected Markdown file; false retires the
+    # documents the pass wrote.
+    enabled: bool
+    # Globs relative to the repository root, at most 20; [] (the default) selects every
+    # file whose name ends in `.md`. That default is the glob `**/*.md`: `**/` matches any run
+    # of directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
+    # `.markdown`) become documents.
+    paths: list[str] = Field(default_factory=list, max_length=20)
+    # The template of each document's link to the code host, an https URL with
+    # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
+    # `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link.
+    link_template: str = Field(default="", max_length=2048)
+    # Whether names written as code in the documents this repository scopes become
+    # anchors, in its own documents and in every namespace's; None keeps the stored value.
+    auto_anchors: bool | None = None
+    # Globs, at most 20, of documents whose names written as code never become anchors,
+    # matched against a repository file's path, else the document's address (such as
+    # `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. None keeps the
+    # stored list; [] excludes none.
+    auto_anchor_exclude: list[str] | None = Field(default=None, max_length=20)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last. None keeps the stored value.
+    body_marks: BodyMarks | None = None
+
+
+class CodeRepoSetDocumentsOutput(BaseModel):
+    org: str
+    namespace: str
+    # The option as written.
+    enabled: bool
+    # The globs as stored.
+    paths: list[str] = Field(default_factory=list)
+    # The link template as stored; '' for none.
+    link_template: str = ""
+    # The option before this call; the defaults when it was never set.
+    previous_enabled: bool = False
+    # The globs before this call; the default when the option was never set.
+    previous_paths: list[str] = Field(default_factory=list)
+    # The link template before this call; '' when the option was never set.
+    previous_link_template: str = ""
+    # The automatic-anchor switch as stored, and before this call.
+    auto_anchors: bool = True
+    previous_auto_anchors: bool = True
+    # The exclusion globs as stored, and before this call.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    previous_auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change marks a section, as stored and before this call.
+    body_marks: BodyMarks = "demote"
+    previous_body_marks: BodyMarks = "demote"
+
+
 class CodeRepoRemoveOutput(BaseModel):
     org: str
     namespace: str
@@ -383,14 +507,15 @@ class CodeRepoAddOutput(BaseModel):
     provider: str = "git"
     # The branch the new index follows.
     branch: str
-    # The join policy as registered (`approval` for a restricted repository).
+    # The join policy as registered (`approval` for a restricted repository, `closed` for
+    # a branch of a closed one or a name taken back from a closed one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str
     # queued at creation; the worker moves it (see CodeRepoSummary.stage)
     index_stage: str = ""
-    # `admin` when the caller became the index's first maintainer; '' for a caller with no
-    # subject.
+    # `admin` when the caller became the index's first maintainer (a delegated token: the
+    # account that created it did); '' for a caller with no subject.
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""

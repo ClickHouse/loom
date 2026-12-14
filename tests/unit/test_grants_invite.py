@@ -49,6 +49,7 @@ from server.identity.store import invites as invites_repo
 from server.observability.budget_shape import current_budget_shape
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit import org_connection_fake
 from tests.unit.schema_ddl import column_names
 
 
@@ -1028,20 +1029,21 @@ async def test_a_namespace_scoped_token_is_refused_at_the_gate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_list_past_its_cap_says_it_was_cut(world: World) -> None:
+async def test_a_list_past_its_page_says_more_follow(world: World) -> None:
     made = datetime.now(UTC)
-    for n in range(mod._LISTED + 1):
+    for n in range(3):
         world.invites[f"i{n}"] = domain.Invite(
             org="o", namespace="ns", invite_id=f"i{n}", email=f"p{n}@example.com",
             role="writer", created_by="admin-ann", created_at=made,
             expires_at=int(time.time()) + 3600,
         )  # fmt: skip
-    scope = GrantsListInvitesInput(org="o", namespace="ns")
+    scope = GrantsListInvitesInput(org="o", namespace="ns", limit=2)
     listed = await mod.handle_grants_list_invites(scope)
-    assert (len(listed.rows), listed.truncated) == (mod._LISTED, True)
+    assert (len(listed.rows), listed.truncated) == (2, True)
+    assert listed.next_cursor is not None
     del world.invites["i0"]
     listed = await mod.handle_grants_list_invites(scope)
-    assert (len(listed.rows), listed.truncated) == (mod._LISTED, False)
+    assert (len(listed.rows), listed.truncated, listed.next_cursor) == (2, False, None)
 
 
 @pytest.mark.parametrize("ended", ["lowered", "disabled", "revoked"])
@@ -1157,6 +1159,19 @@ async def test_where_sign_in_is_single_sign_on_only_an_email_is_granted_as_typed
     with pytest.raises(ValidationError, match="not an email address"):
         await invite("alice@corp")
     assert len(world.grants) == 1
+
+
+@pytest.mark.asyncio
+async def test_in_an_org_with_its_own_connection_an_email_is_granted_as_typed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("o"))
+    out = await invite("New@Example.com")
+    assert (out.outcome, out.subject, out.link_path) == ("granted", "New@Example.com", "")
+    assert world.invites == {} and world.mail == []
+    # Another org's connection leaves this org's invitations as they were.
+    org_connection_fake.serve(monkeypatch, org_connection_fake.connection("beta"))
+    assert (await invite("robin@example.com")).link_path
 
 
 def test_a_state_this_build_does_not_know_is_closed() -> None:

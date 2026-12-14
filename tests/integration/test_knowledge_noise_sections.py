@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
 from server.core.hashing import sha256_document_text  # noqa: E402
-from server.knowledge.app.writes import _chunk_text  # noqa: E402
+from server.knowledge.app.writes import chunk_text  # noqa: E402
 from server.knowledge.domain.chunking import chunk_context, embedding_text  # noqa: E402
 from server.knowledge.domain.live_chunks import live_chunk_sql  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
@@ -65,7 +65,7 @@ async def test_a_notes_section_is_stored_and_served_as_noise(control_plane_url, 
     # metadata and provenance, and the chunker's section metadata with the first revision,
     # the format and the label on the attendee list alone.
     labels = [{"noise": True}, {}]
-    chunks = _chunk_text(NOTES)
+    chunks = chunk_text(NOTES)
     expected = [
         (
             c.idx,

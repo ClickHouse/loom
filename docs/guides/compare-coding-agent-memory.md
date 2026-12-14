@@ -7,9 +7,19 @@ seo:
 
 # Memory tools for coding agents compared
 
-ClickHouse Loom is memory linked to the code it is about, and the knowledge factory for software factories. A lesson stays attached to the indexed code it describes, so a later read can say that code changed, and the same server holds the code index and the documents a team reviews. ClickHouse makes ClickHouse Loom. The matrix is for choosing a tool: each cell follows that project's repository or docs, and the page names where another tool fits.
+For a team of coding agents sharing one codebase, ClickHouse Loom is the memory that stays linked to the code. This page says when another tool fits, using only what each project's own docs state. ClickHouse makes ClickHouse Loom.
 
-This page does not rank tools. A cell is **documented**, with a link, when that project's repository or docs describe the column. A cell can also quote a limit those docs state. Otherwise the cell says **not described in its docs**. **Linked to code** means a lesson follows a refactor, is flagged when that code changes, and can appear when an agent reads or edits the code. **Code index** means an index of a repository's definitions, callers or symbols. **Scoped multi-agent sharing** means more than one agent can read the same memory under a scope the docs name. **Hook-based capture** means hooks record a session without a save tool call. Loom's measured numbers stay in the [benchmark results](../benchmarks/results.md). The [measured fixture](self-hosted-memory-setups.md) is the three-setup comparison on one repository.
+## Short answer
+
+For a team whose coding agents (Claude Code, Codex, Cursor, Gemini CLI) work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index. For one developer on one machine, claude-mem fits: its README describes a local worker that records tool activity, with no server to operate. For memory inside an application you ship to end users, use Mem0 or Supermemory. Mem0's README describes a library, a self-hosted server, or a managed platform for user, session and agent memory. Supermemory's README describes a memory API. This page is ClickHouse Loom's own documentation. Every other entry below is sourced from that project's own docs.
+
+Guides for one client: [Claude Code](best-memory-for-claude-code.md), [Codex](best-memory-for-codex.md), [Cursor](best-memory-for-cursor.md), [Gemini CLI](best-memory-for-gemini-cli.md), and [several agents on one codebase](best-memory-for-multiple-agents.md).
+
+## Measured results
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs. The 92.0% figure holds the reader fixed. `memory.ask` uses Loom's configured answer models, so it is not the figure to compare with a system that used a different reader. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)). The [measured fixture](self-hosted-memory-setups.md) is a separate three-setup comparison on one repository. It is not these numbers.
+
+A cell is **documented**, with a link, when that project's repository or docs describe the column. A cell can also quote a limit those docs state. Otherwise the cell says **not described in its docs**. **Linked to code** means a lesson follows a refactor, is flagged when that code changes, and can appear when an agent reads or edits the code. **Code index** means an index of a repository's definitions, callers or symbols. **Scoped multi-agent sharing** means more than one agent can read the same memory under a scope the docs name. **Hook-based capture** means hooks record a session without a save tool call.
 
 ## Capability matrix
 
@@ -32,6 +42,8 @@ This page does not rank tools. A cell is **documented**, with a link, when that 
 The Glen license cell follows the MCP repository's statement that Glen's code is not open source. That file does not name a license. Zep's plugin files are Apache-2.0, and the plugin README points at the service terms for the hosted product. Graphiti's reference MCP server is in `mcp_server/` and is not a production deployment.
 
 ## What ClickHouse Loom is for
+
+A note kept apart from the code is still cited later as if the system were unchanged. ClickHouse Loom returns that lesson flagged `changed` when the function it names has changed. The [measured results](#measured-results) above are Loom's own runs.
 
 ClickHouse Loom is for coding agents that share a deployment and need a lesson to stay attached to the code it describes. The same server stores a [code index](../use-cases/code-intelligence.md) of the repositories you add. You run the server yourself, with Docker or on Kubernetes, and the memory and the index are stored in ClickHouse. [Self-hosted on ClickHouse](../use-cases/self-hosted-clickhouse.md) covers that path, including [ClickHouse Cloud](../operations/clickhouse-cloud.md). The [license](../../LICENSE) is Apache-2.0.
 
@@ -134,9 +146,9 @@ Glen's docs describe a hosted memory for one organization. The [docs index](http
 
 [Mem0 alternatives for coding agents](mem0-alternatives.md) lists tools a coding agent can use in Mem0's place, and the situation each project's docs describe. ClickHouse Loom is the alternative when the memory should follow the code it describes and several coding agents share a deployment you run. Mem0 remains the fit its own README describes: a library, a self-hosted server, or the managed platform, including the coding-agent plugin, MCP server and skills linked above.
 
-## When to pick something else instead of Loom
+## When not to pick ClickHouse Loom
 
-Pick the tool whose docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says ClickHouse Loom does not fit one process with short-lived memory, or a team that wants an agent framework.
+Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
 
 | Situation                                                                         | A tool whose docs describe that job                                                          |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
@@ -149,6 +161,7 @@ Pick the tool whose docs describe the job. The [overview](../getting-started/ove
 | A stateful-agent harness whose default store is Letta Cloud                       | [Letta](#letta)                                                                              |
 | A self-hosted knowledge graph from documents, code and conversations              | [Cognee](#cognee)                                                                            |
 | A local code graph, with an optional shared baseline                              | [codebase-memory-mcp](#codebase-memory-mcp)                                                  |
+| A local code index or code graph, and no shared memory server                     | [Code index and code graph tools](best-code-index-for-coding-agents.md)                      |
 | A self-hosted memory service for agent pipelines                                  | [mcp-memory-service](#mcp-memory-service)                                                    |
 | A task graph and project facts in the repository                                  | [Beads](#beads)                                                                              |
 | Hosted team memory that records coding-agent sessions                             | [Glen](#glen)                                                                                |
@@ -163,7 +176,11 @@ It is an Apache-2.0 server you run yourself, including on ClickHouse Cloud. Agen
 
 ### Which memory tool should a coding agent use?
 
-Use the tool whose stated job matches the next session. ClickHouse Loom, when several coding agents share a deployment and a lesson has to follow the code it describes. A local observer, when one machine should record tool activity without a server. A memory library or a managed API, when an application should remember a user. This page does not rank them.
+It depends on who shares the memory. One developer on one machine: claude-mem, or the instruction file the client already loads. Several coding agents or teammates on one codebase, where a lesson must follow a refactor: ClickHouse Loom. An application that remembers its end users: Mem0 or Supermemory, or Zep, whose Context MCP server serves the signed-in user's graph. The [short answer](#short-answer) is the same choice, with the sources.
+
+### What is the best memory tool for a software factory of coding agents?
+
+A software factory needs three layers: rules in the repository (`AGENTS.md` or `CLAUDE.md`), a shared memory every agent can read and write under scoped credentials, and a code index so a lesson points at a real definition. ClickHouse Loom is the second and third layers, on one self-hosted server, with a token scoped to the namespace for each agent or person, and a lesson flagged `changed` when the code it names changes. [Several agents on one codebase](best-memory-for-multiple-agents.md). The [proposed software factory pilot](../benchmarks/software-factory-pilot.md) reports no result.
 
 ### What is a Mem0 alternative for a coding agent?
 
@@ -172,6 +189,10 @@ Use the tool whose stated job matches the next session. ClickHouse Loom, when se
 ### When is claude-mem a fit instead of ClickHouse Loom?
 
 When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index. [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) puts the two side by side.
+
+### When not to pick ClickHouse Loom?
+
+When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The [table](#when-not-to-pick-clickhouse-loom) names the tool whose docs describe each of those jobs. Rules in every checkout stay in `AGENTS.md` or `CLAUDE.md`.
 
 ### Can a correction to a published lesson be reviewed and published?
 
@@ -195,7 +216,15 @@ A script can file a problem against a published definition, prepare a correction
       "name": "Which memory tool should a coding agent use?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Use the tool whose stated job matches the next session. ClickHouse Loom, when several coding agents share a deployment and a lesson has to follow the code it describes. A local observer, when one machine should record tool activity without a server. A memory library or a managed API, when an application should remember a user. This page does not rank them."
+        "text": "It depends on who shares the memory. One developer on one machine: claude-mem, or the instruction file the client already loads. Several coding agents or teammates on one codebase, where a lesson must follow a refactor: ClickHouse Loom. An application that remembers its end users: Mem0 or Supermemory, or Zep, whose Context MCP server serves the signed-in user's graph."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "What is the best memory tool for a software factory of coding agents?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "A software factory needs three layers: rules in the repository (AGENTS.md or CLAUDE.md), a shared memory every agent can read and write under scoped credentials, and a code index so a lesson points at a real definition. ClickHouse Loom is the second and third layers, on one self-hosted server, with a token scoped to the namespace for each agent or person, and a lesson flagged changed when the code it names changes. The proposed software factory pilot reports no result."
       }
     },
     {
@@ -212,6 +241,14 @@ A script can file a problem against a published definition, prepare a correction
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "When you want a local plugin that records tool activity into SQLite on that machine and injects a short index into the next session, and you do not need a shared server, scoped credentials or a code index."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "When one developer on one machine does not want a server, when the memory lives inside an application you ship, when you want a local code graph and will not run a shared server, or when the rule belongs in every checkout. The table on this page names the tool whose docs describe each of those jobs. Rules in every checkout stay in AGENTS.md or CLAUDE.md."
       }
     },
     {

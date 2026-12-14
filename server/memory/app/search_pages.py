@@ -71,15 +71,30 @@ def split_tail(pool: list[Any], final: list[Any]) -> tuple[int, list[Any]]:
     return len(seen | served), tail
 
 
+# The hit fields a page derives on every read and never parks.
+_DERIVED = frozenset(
+    {
+        "use_guidance",
+        "said_by",
+        "stage",
+        "fact_scope",
+        "fact_branch",
+        "fact_scope_label",
+        "fact_scope_ended",
+    }
+)
+
+
 def _parked(hit: Any) -> dict[str, Any]:
     """A hit as a page stores it, with what a later page's checks read, off the wire: the
     row's identity, which tells a shared definition, its tags, which shape its body and
     kind, and under the Postgres authority what its check reads (`row_chunk`,
     `row_version`, `chunk_typed`). `code_state` holds a link state or none: a build that
-    serves the page may not know another value."""
+    serves the page may not know another value. What a later page derives again (the use
+    guidance, `said_by`, `stage` and the scope) is not stored."""
     if not hasattr(hit, "model_dump"):
-        return {key: value for key, value in dict(hit).items() if key != "use_guidance"}
-    out: dict[str, Any] = hit.model_dump(exclude={"use_guidance"})
+        return {key: value for key, value in dict(hit).items() if key not in _DERIVED}
+    out: dict[str, Any] = hit.model_dump(exclude=set(_DERIVED))
     if out["code_state"] == UNLINKED:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
@@ -91,7 +106,9 @@ def _parked(hit: Any) -> dict[str, Any]:
     if getattr(hit, "_row_version", 0):
         out["row_version"] = int(hit._row_version)
     # The head read may have timed out, so the digest the search row served stands in: a
-    # continuation tells a body replaced at the same revision from the one served.
+    # continuation tells a body replaced at the same revision from the one served. Under
+    # the Postgres authority it is the hash `pg_validation.doc_sha256` sends for the first
+    # page, so a later page's head read drops the document of a commit the authority lost.
     served = hit._guidance_content_sha256
     if not served and hit._row_chunk is None and not hit._chunk_typed:
         served = hit._row_content_sha256
@@ -145,9 +162,11 @@ def encode_page(
     namespaces_skipped: list[str],
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
+    reviewed_only: bool = False,
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
-    heads, which each page names."""
+    heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
+    every page of it checks its rows again; the key is written only then."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -167,6 +186,8 @@ def encode_page(
     ]
     if degraded:
         page["degraded"] = list(degraded)
+    if reviewed_only:
+        page["reviewed_only"] = True
     return json.dumps(
         page,
         ensure_ascii=False,

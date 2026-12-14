@@ -115,7 +115,11 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
-verified for a token: the first thing to check when a call is refused.
+verified for a token: the first thing to check when a call is refused. Its `roles` are
+the claim as minted, and its `wielded_roles` the flat roles the checks count: a
+`platform_admin` the token does not
+[wield](../architecture/security.md#who-wields-platform_admin) counts as `writer` there,
+and a token with `ns_roles` acts by those.
 
 > **Warning: wildcards are wide.** `org="*"` or `namespaces=["*"]` reads everything below
 > it. Mint them only for operator tooling. They never count for a
@@ -195,9 +199,10 @@ covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
-no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …) and ops
-addressed by a row id: those pass on the token's best namespace role, inside the token's
-own org only. A scoped token's `namespaces` order is the search order across tiers.
+no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
+addressed by a row id, and the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
+token's own org only. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 
@@ -290,11 +295,30 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
+- **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
+  their own kind again only for a caller the gate admits there at admin, as
+  `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
+  as its data keeps that kind's rules. On a restricted name that is a token that names it,
+  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
+  restricted namespace only where the person holds a live direct `admin` grant there, so
+  the sign-in of an org admin or platform admin who administers it takes it back; a
+  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  The name comes back live, registered as the add asks, with the retention, review rule,
+  cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
+  join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
+  a tracker source is refused a standard namespace there (`BAD_NAMESPACE`), since a tracker
+  namespace's restriction also decides what its source reads. Its grants come back with
+  it, as they stay with a live namespace that is narrowed: an admin who takes a standard
+  name back restricted lists its members with `grants.list` and revokes those it no
+  longer wants.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
   exception. Tokens minted since delegation landed do this through their `creator` claim
-  ([delegated tokens](#delegated-tokens)).
+  ([delegated tokens](#delegated-tokens)). Such an account's `namespace.join` for its
+  creator's role or less, off a restricted namespace, changes nothing: a grant of its own
+  would replace the creator's.
 - **Pending grants do nothing** until approved.
 
 ### List every grant
@@ -327,6 +351,11 @@ to `max_pages`.
 - **Every page reads the whole namespace.** A page groups all of the namespace's live grants
   and scans the org's account directory for their ties, so a late page costs what the first
   does.
+
+`grants.list_invites`, `admin.users`, `namespace.list` and `erasure.list` page the same
+way: send `next_cursor` back as `cursor` with the same filters until it is null. A cursor
+issued under other filters is refused with 422. The [operations
+reference](../reference/operations.md) gives each list's order.
 
 ## One token for every use
 
@@ -438,6 +467,35 @@ with an issued-before cutoff judges each ancestor by its own `iat` and the perso
 root's, so a child minted after the cutoff from an older token dies with it; a delegated
 token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
 not a delegation.
+
+A delegated token is admitted by the person's grant, so that is the grant that matters:
+
+- A namespace the token creates (`code.repo.add`, `code.repo.add_branch`,
+  `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+  grant for the person, as if the person had created it. A snapshot restore into a
+  namespace that exists writes that grant again.
+- A collection the token creates keeps the grant for the token. The token reaches a
+  collection only where its claim names it, which no token minted before the collection
+  does.
+- The token's own grant counts on a restricted namespace, beside the person's grant and a
+  claim naming the namespace, and on a collection. Elsewhere a join or request of its own
+  admits nothing, so where the token cannot read, the Repositories page offers it none
+  and says the account that created it joins.
+- `code.repo.add`, `code.repo.add_branch` and `tracker.source.add` register a
+  soft-deleted name again for the token where the token's own admin check passes: the
+  person administers it and the token's claim reaches admin there, and on a restricted
+  name the token also holds an admin grant of its own and a claim naming it.
+
+### Captured credentials
+
+`service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential
+type** of the dashboard's **New token** form) mints a service-account token whose
+writes are stamped as that integration's captures, for the namespace's
+[captured conflict policy](../features/memory/conflicts-and-refusal.md#the-conflict-resolver).
+It names one namespace with the `writer` role, the caller administers that namespace, the
+server requires sign-in, and a captured token cannot issue another; a token it delegates
+carries no origin. A token whose `capture_origin` claim names another integration, or that
+is not a service account's, is refused.
 
 ### Personal-agent reader identity
 
@@ -712,10 +770,10 @@ another org grants nothing there.
 ## Act for a service's end users
 
 A service in front of Loom, whose users have no Loom account, signs a short-lived RS256
-token per request for the user it serves. Register it in
-`LOOM_JWT_END_USER_ISSUERS_JSON`, under its issuer: the orgs it may sign for (exact names
-or `prefix*`, never `*`) and where its keys come from, a `jwks_url` (https, fetched at
-boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
+token per request for the user it serves. Register it in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+under its issuer: the orgs it may sign for (exact names or `prefix*`, never `*`) and where
+its keys come from, a `jwks_url` (https, fetched at first use and again past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
 
 ```bash
 LOOM_JWT_END_USER_ISSUERS_JSON='{"chat-app": {"orgs": ["acme", "team-*"], "jwks_url": "https://chat.example.com/.well-known/jwks.json"}}'
@@ -759,14 +817,37 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
   every collection the user reaches. A document's `agent`, `session_id` and
   `source_class` come back on each hit.
 - To cut off one user, revoke their tokens and grants and take them out of their groups,
-  or erase them (`erasure.request` with `scope_type: user_id`, and `purge: true` to take
-  the rows off disk). An end user's tokens are revoked by subject under their org,
+  or erase them (`erasure.request` with `scope_type: user_id`, which deletes their
+  rows). An end user's tokens are revoked by subject under their org,
   `loom revoke-token --subject <org>/user:<id>`, since `user:<id>` names one person per
   org. Collections, their tree and the read cost are in
   [Sharing knowledge](../architecture/sharing.md).
 - An end-user token reads everything its user reads. When a reply goes to more people
   than the user, name the collections each search may read:
   [Choose retrieval scope from the audience](audience-scoped-retrieval.md).
+
+### An org's own issuer
+
+Under the Postgres memory authority an org's admin registers the org's own end-user issuer
+with `org.issuers.set`, with no deployment setting: its `issuer`, the https `jwks_url` its
+keys are fetched from, the `audiences` its tokens may carry (`LOOM_JWT_AUDIENCE` when it
+names none) and whether it is `enabled`. Its tokens are the end-user tokens above, for that
+org alone, and every replica takes a change within `LOOM_ORG_IDENTITY_CACHE_S`. A later
+`org.issuers.set` of the same issuer changes only the fields it names; `org.issuers.get`
+lists the org's issuers and `org.issuers.delete` removes one.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example \
+  jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
+```
+
+An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
+an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
+https at a public address; each key fetch is vetted again. With ClickHouse alone the ops
+answer 409, and end-user issuers are the deployment's alone. Behind a router, an end user's
+token goes to the cell of the org it names, so one issuer serves orgs on every cell
+([cells](../architecture/cells.md#the-router)). The rules are in
+[security](../architecture/security.md#an-orgs-own-end-user-issuers).
 
 ## Revoke and rotate
 

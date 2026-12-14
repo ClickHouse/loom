@@ -6,8 +6,63 @@ import type { Coverage, Identity, RequestOpts, SearchScope } from "../api";
 
 // ===== memory.search =====
 
+/** Another live definition that holds a name of a served definition. Its `version` is
+ *  not read here: a number above 2^53 would be rounded. */
+export interface OtherClaim {
+  memory_key: string;
+  memory_id: string;
+  content_sha256: string;
+  /** The writer of the definition's current text. */
+  actor: string;
+  /** As the definition writes it. */
+  term: string;
+  /** What the definition declares it applies to. */
+  applies_to?: Record<string, string>;
+  /** The definition's text; null when the server did not serve it. */
+  body: string | null;
+}
+
+/** The other live definitions of a served definition's names, as `memory.search` serves them. */
+export interface DefinitionDisputeDetail {
+  /** `suspected`, `confirmed`, `alternatives` or `allowed`; a string, so a state a newer
+   *  server adds still reads. */
+  state: string;
+  /** The names both hold, folded. */
+  names: string[];
+  /** What the served definition declares it applies to. */
+  applies_to?: Record<string, string>;
+  others: OtherClaim[];
+  /** More definitions hold the name than `others` lists, or a text was cut or left out. */
+  incomplete?: boolean;
+}
+
+/** What makes a served memory out of date: a PR or issue that merged or closed after the
+ *  memory called it unfinished, or a branch that merged (the fields of
+ *  `server/memory/domain/event_refs.py::EventFlag` the dashboard reads). */
+export interface EventFlag {
+  /** "#4127", or a branch name. */
+  ref: string;
+  kind: "pr" | "issue" | "branch";
+  state: "merged" | "closed";
+  /** "not_planned" for an issue closed as not planned. */
+  state_reason?: string;
+  /** When the item merged or closed. */
+  at: string;
+  /** For a branch: the PR that merged it; 0 otherwise. */
+  pr?: number;
+}
+
 export interface SearchHit {
-  use_guidance?: { next_step: string; reasons: string[] } | null;
+  use_guidance?: {
+    next_step: string;
+    reasons: string[];
+    /** `unresolved`, `none` or `unknown` (the dispute was not read). */
+    dispute?: string;
+    definition_dispute?: DefinitionDisputeDetail | null;
+  } | null;
+  /** The event that makes the served text out of date; absent when none does, and from a
+   *  server a release behind. */
+  event?: EventFlag | null;
   memory_key: string;
   memory_type: string;
   content_excerpt: string;
@@ -43,12 +98,16 @@ export interface SearchHit {
   /** When the version served was recorded, and who wrote it. */
   recorded_at?: string | null;
   actor?: string | null;
-  /** `current` while the key still holds that text, else `changed`. */
-  since?: "current" | "changed" | null;
+  /** `current` while the key still holds that text, else `changed`; `deleted` on a shared
+   *  copy demoted since. */
+  since?: "current" | "changed" | "deleted" | null;
   /** When the next version replaced the one served. */
   superseded_at?: string | null;
   /** `refused` on a hit whose text a later deletion withholds: `content_excerpt` is "". */
   withheld?: "refused" | null;
+  /** On a hit of `taken_up_results`: the recorded writer of its row, "" when the row
+   *  names none. */
+  author?: string | null;
 }
 
 /** POST /v1/memory.search. `explain: true` adds each hit's ranking terms. */
@@ -64,7 +123,8 @@ export async function searchMemory(
     hyde?: boolean;
     entity_filter?: string[];
     tags?: string[];
-    namespace_scope?: SearchScope;
+    // "taken_up" answers this namespace as "this" does and adds `taken_up_results`.
+    namespace_scope?: SearchScope | "taken_up";
     agent?: string;
     // How much of each hit's body to carry: "excerpt" is the first ~200
     // chars, a decision or constraint as stored (the Graph panel clamps to two
@@ -83,9 +143,30 @@ export async function searchMemory(
     known_as_of?: string;
     as_of?: string;
     stated_dates_only?: boolean;
+    // Only rows a person other than their writer attested at their current content. Sent
+    // only when true; a server that does not know the field answers unfiltered hits and
+    // names it in `ignored_args`.
+    reviewed_only?: boolean;
+    // Hears the answer's `X-Request-Id` ("" without the header), which a report of this
+    // search names.
+    onRequestId?: (id: string) => void;
   } & RequestOpts = {},
 ): Promise<{
   results: SearchHit[];
+  /** The request fields the server did not know and left out of the search. */
+  ignored_args?: string[];
+  /** `namespace_scope: "taken_up"` only: up to three hits of the namespaces the caller
+   *  took up, each with its `namespace` and `author`. A server one release behind refuses
+   *  the scope, so it sends none. */
+  taken_up_results?: SearchHit[];
+  /** The namespaces read: the addressed one, then each other one whose read completed. */
+  namespaces_searched?: string[];
+  /** The caller's namespaces the search did not read. */
+  namespaces_skipped?: string[];
+  /** What the answer left out or fell back on, one note each. */
+  degraded?: string[];
+  /** Counters of the work done; `taken_up_namespaces` is there when the taken-up read ran. */
+  retrieval_work?: Record<string, unknown>;
   /** What the answer covers; present exactly when a time field was read. */
   coverage?: Coverage | null;
   embedding_model: string;
@@ -96,7 +177,11 @@ export async function searchMemory(
   // threshold — surface it so weak hits aren't shown as confident answers.
   abstain?: boolean;
   abstain_reason?: string;
+  /** Why the search abstained, as a code; "" when it did not. */
+  abstain_code?: string;
   retrieval_risk?: string;
+  /** What the term leg did. */
+  term_leg?: string;
 }> {
   const body: Record<string, unknown> = {
     // Operator browse: span every agent's memories by default (an explicit
@@ -128,7 +213,10 @@ export async function searchMemory(
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
   if (opts.as_of) body["as_of"] = opts.as_of;
   if (opts.stated_dates_only) body["stated_dates_only"] = true;
-  return post("/v1/memory.search", body, opts.signal);
+  if (opts.reviewed_only) body["reviewed_only"] = true;
+  return opts.onRequestId
+    ? post("/v1/memory.search", body, opts.signal, { onRequestId: opts.onRequestId })
+    : post("/v1/memory.search", body, opts.signal);
 }
 
 /** One past search, as recorded in `loom.search_trace_log`. */

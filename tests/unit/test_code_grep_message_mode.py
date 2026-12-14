@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 
 from server.code.app import message_grep as mg
-from server.code.app.ttl_cache import clear_all
 from server.core.errors import ValidationError
+from server.core.ttl_cache import clear_all
 from server.settings import settings
 
 # --------------------------------------------------------------- fixtures

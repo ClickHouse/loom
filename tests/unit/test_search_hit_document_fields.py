@@ -166,7 +166,9 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql
     assert "org = {org:String}" in sql and "superseded_at IS NULL" in sql
-    selected = sql.split(" FROM ")[0]
+    selected = {c.strip() for c in sql.split(" FROM ")[0].removeprefix("SELECT ").split(",")}
+    # the text's hash decides whether the parse record is current; the text is not read
+    assert "content_sha256" in selected
     assert "content" not in selected and "embedding" not in selected
     by_uri = {h.source_uri: h for h in out.results}
     assert by_uri[COPY].title == "Page one"
@@ -269,8 +271,8 @@ def _lines(hit: _SearchHit, **arguments: Any) -> list[str]:
 def test_the_loom_search_line_carries_title_link_and_date() -> None:
     """Fails when the tool's line for a knowledge hit lacks the title, the link or the
     source's day, prints an empty part, lets a stored title start a line of its own, or
-    when the tool's description, on any toolset that lists it, does not say which of the
-    link and the address to cite."""
+    when the answer does not say, above the hits, which of the link and the address to
+    cite, or a listing says it."""
     from tests.unit.loom_op_marks import synthetic_descriptors
 
     hit = _SearchHit(
@@ -304,8 +306,11 @@ def test_the_loom_search_line_carries_title_link_and_date() -> None:
     assert sum(line.startswith("  - [") for line in lines) == 1
     assert "x" * 200 not in lines[-1]
 
-    said = "Cite a knowledge hit by its link when it has one, else by its `source_uri`."
-    # The coding toolset is the one the coding-agent plugins list.
+    # The rule heads the section in the answer, which no schema profile cuts.
+    header = "Knowledge hits: cite a hit by its link when it has one, else by its [source_uri]."
+    assert _lines(hit)[-2] == header
+    assert _lines(hit, bodies="none")[-2] == header
+    assert _lines(hit.model_copy(update={"source_link": None}))[-2] == header
     for toolset in ("core", "coding"):
         (tool,) = [t for t in synthetic_descriptors(toolset) if t["name"] == "loom_search"]
-        assert said in tool["description"], toolset
+        assert "Cite a knowledge hit" not in tool["description"], toolset

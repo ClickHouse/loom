@@ -29,21 +29,30 @@ EXEMPT: dict[str, str] = {
     "loom.namespace_invites": "made only on an active name, whose registry row keeps it",
     "loom.analysis_canary": "the analysis probe's one row, at org '' and namespace '', a scope no tenant uses",
     "loom.instance_transfers": "a platform admin's transfer ledger, keyed by id; its namespaces name what an export copies",
+    "loom.document_rules": "the name's document rules (a repository id and a switch); no content, and the namespace erasure deletes them",
     # derived
     "loom.chunk_supersessions": _DERIVED,
     "loom.chunk_vector_state": (
-        "the method, reset requests and build state of the name's document vector index; "
-        "no content, and an index is built only from the name's own chunks"
+        "the method, reset requests and build state of the name's document vector index, "
+        "and the state of its postings; no content, and both are built only from the "
+        "name's own chunks"
+    ),
+    "loom.memory_vector_state": (
+        "the method, size, reset and purge requests and build state of the name's memory "
+        "vector index; no memory text, and it is built only from the name's own "
+        "memory_embeddings rows"
     ),
     "loom.chunk_term_freq": _DERIVED,
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
+    "loom.session_term_freq": _DERIVED,
     "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
     "loom.namespace_finding_counts": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
     "loom.memory_code_links": _DERIVED,
     "loom.memory_code_link_queue": _DERIVED,
+    "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
@@ -57,6 +66,8 @@ EXEMPT: dict[str, str] = {
     "loom.qa_test_daily": _TRACKER,
     "loom.code_backport_gaps": _CODE,
     "loom.erasure_reversals": "records an erasure; holds no content",
+    "loom.retention_restamps": "a TTL recalculation's progress per table; holds no content",
+    "loom.retention_backfills": "a retention backfill's progress per table; holds no content",
     "loom.machine_identities": "a bot's roles, written only for a registered name, whose row stays",
     "loom.service_accounts": "its authority on a name is its creator's or its own live grant",
     "loom.oauth_state": "flows, clients and refresh tokens for names a registered row holds",
@@ -65,6 +76,7 @@ EXEMPT: dict[str, str] = {
     "loom.agent_cost_rollup_daily": _REQUEST,
     "loom.agent_events": _REQUEST,
     "loom.agent_events_private": _REQUEST,
+    "loom.agent_spend_hourly": _REQUEST,
     "loom.agent_turn_usage": _REQUEST,
     "loom.audit_log": _REQUEST,
     "loom.policy_decisions": _REQUEST,
@@ -102,8 +114,9 @@ EXEMPT: dict[str, str] = {
         f"loom.{t}": _CODE
         for t in (
             "code_call_sites_unresolved code_caller_guards code_chunks_prefix "
-            "code_context_packs code_coverage_files code_coverage_watches code_doc_stats "
-            "code_edges code_files code_gh_items code_index_state code_pr_history "
+            "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
+            "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
+            "code_index_state code_pr_history "
             "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
             "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
             "code_symbols code_term_df code_term_freq code_test_facets code_test_map "
@@ -115,12 +128,23 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_journal": "each row beside its revision, which the in-use check reads",
+    "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
+    "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
+    "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
+    "loom.content_keys": "a memory's content key; beside its rows",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
     "loom.audit_outbox": _REQUEST,
     "loom.scope_generations": "a counter per scope; no content",
+    "loom.namespace_write_stamps": "a namespace's last write time; no content",
+    "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
+    "loom.graph_writes": "a graph-write counter per namespace; no content",
+    "loom.suite_sends": "written by no build; tokens and deadlines, no content",
+    "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
+    "loom.job_memories": "which memories a job names; its job's own namespace is read",
 }
 
 
@@ -131,7 +155,8 @@ def _names_a_namespace(column: str) -> bool:
 def _keyed_by_name(sql: str) -> set[str]:
     out: set[str] = set()
     for m in _CREATE.finditer(sql):
-        body = sql[m.end() :].split("\n);", 1)[0].split("\n)\n", 1)[0]
+        # The column list ends at the first line that starts with `)`.
+        body = sql[m.end() :].split("\n)", 1)[0]
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
     added = [c for c in _ADD_COLUMN.findall(sql) if _names_a_namespace(c)]

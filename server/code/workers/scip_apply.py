@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 import pydantic
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError, caller_text
 from server.workers import pass_context
@@ -47,6 +48,15 @@ def watermark_key_for(producer: str) -> str:
     return "scip_commit"
 
 
+def tier_for(producer: str) -> str:
+    """The compiler tier an upload's producer applies for: the one whose watermark it
+    moves (`watermark_key_for`)."""
+    from server.code.domain.index.compiler_tiers import TIERS
+
+    key = watermark_key_for(producer)
+    return next(t.producer for t in TIERS if t.watermark_key == key)
+
+
 async def run_pass() -> CodeScipApplyResult:
     result = CodeScipApplyResult()
     with record_pass("code_scip_apply") as rec:
@@ -62,7 +72,7 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, apply_delta
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -70,9 +80,14 @@ async def _run(result: CodeScipApplyResult) -> None:
     # the upload was already gated by a writer token on that namespace, and a
     # namespace indexed by the CLI alone has no other way to receive its
     # compiler tier. One statement for all of them.
-    batches = await repo.pending_scip_batches(per_namespace=3)
+    refused = await org_registry.work_refused()
+    batches = []
+    if refused is not None:  # None: a shut cell gate, nothing may be taken
+        batches = await repo.pending_scip_batches(per_namespace=3, refused=refused)
     for batch in batches:
         org, ns = str(batch["org"]), str(batch["namespace"])
+        if not org_registry.takes_work(org, refused):
+            continue  # its org is not active on this cell: the batch waits
         batch_id = str(batch["batch_id"])
         commit = _fixed_str(batch.get("commit_sha"))
         try:
@@ -89,9 +104,11 @@ async def _run(result: CodeScipApplyResult) -> None:
                 # The uploader reads `code.scip_status`: the first bad field, not its value.
                 where = ".".join(str(x) for x in e.errors()[0]["loc"]) or "the top"
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
-            if delta.delta_version != 1:
+            if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            stats = await apply_delta(repo, org, ns, delta)
+            stats = await apply_delta(
+                repo, org, ns, delta, tier=tier_for(str(batch.get("producer") or ""))
+            )
             await repo.upsert_scip_batch(
                 org,
                 ns,

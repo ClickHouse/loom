@@ -100,10 +100,15 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     t = _Table(
         rows={
             T_OWN: {"namespace": "a", "key": "deploy_day", "conflict_with": [P_OWN, P_OWN2]},
-            P_OWN: {"namespace": "a", "key": "deploy_day_2", "conflict_with": [T_OWN]},
+            # A peer names each target it is flagged against: T_MIXED's peers name it too.
+            P_OWN: {"namespace": "a", "key": "deploy_day_2", "conflict_with": [T_OWN, T_MIXED]},
             P_OWN2: {"namespace": "a", "key": "deploy_day_3", "conflict_with": [T_OWN]},
             T_FOREIGN: {"namespace": "b", "key": "payroll", "conflict_with": [P_FOREIGN]},
-            P_FOREIGN: {"namespace": "b", "key": "payroll_2", "conflict_with": [T_FOREIGN]},
+            P_FOREIGN: {
+                "namespace": "b",
+                "key": "payroll_2",
+                "conflict_with": [T_FOREIGN, T_MIXED],
+            },
             # A target in the caller's namespace whose conflict set reaches into b.
             T_MIXED: {"namespace": "a", "key": "salary", "conflict_with": [P_OWN, P_FOREIGN]},
             D_EARLY: _definition(D_EARLY, "definition/zz-active-user", THIRTY),
@@ -173,6 +178,11 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     monkeypatch.setattr(repo, "allowlist_insert", _allow)
     monkeypatch.setattr(repo, "allowlist_pairs", _pairs)
     monkeypatch.setattr(repo, "count_review", _count)
+
+    async def backlog(org: str, namespace: str, **_: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(repo, "count_conflict_backlog", backlog)
     h.reset_conflicts_count_cache()
     return t
 
@@ -483,7 +493,7 @@ async def test_allow_refuses_two_definitions_whose_texts_agree(
 
 
 @pytest.mark.parametrize("decision", ["revise", "contract"])
-async def test_only_an_allow_decides_on_two_unmarked_definitions(
+async def test_a_revise_or_a_contract_decides_nothing_on_two_unmarked_definitions(
     table: _Table, admin_of_a: None, decision: str
 ) -> None:
     """Fails when a revise or a contract of two unmarked definitions writes anything."""

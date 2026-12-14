@@ -15,10 +15,16 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from server.auth.answer_tokens import is_answer_token
 from server.auth.context import delegated_reach, named_claims, readable_named_claims
+from server.auth.gateway import is_end_user
 from server.auth.personal_namespace import derive_personal_slug
 from server.auth.sharing import is_collection
-from server.core.errors import BACKEND_NOT_NOW, WrongCellError
+from server.core.errors import (
+    BACKEND_NOT_NOW,
+    ORG_REFUSED,
+    WrongCellError,
+)
 from server.identity.app import caller_defaults
 from server.operations.base import Role
 
@@ -98,23 +104,6 @@ async def _kinds_or_empty(org: str) -> dict[str, str]:
         return {}
 
 
-def caller_org(auth: Any) -> str | None:
-    """The org a caller acts in by default: its token's (the self-signup org for
-    a `*` token), or the single-user org with no auth; None when no caller can
-    be identified."""
-    from server.settings import settings
-
-    if auth is not None:
-        if not auth.subject:
-            return None
-        if auth.org and auth.org != "*":
-            return str(auth.org)
-        return settings.self_signup_org
-    if settings.effective_identity_provider() == "single-user":
-        return settings.self_signup_org
-    return None
-
-
 async def default_namespace(auth: Any, org: str) -> str:
     """The namespace a call from `auth` that names none lands in
     (`default_and_readable`)."""
@@ -134,9 +123,9 @@ async def default_and_readable(
     was minted for, and the assistant writes nothing, so the first namespace the token
     may write is not where it reads.
 
-    Single-user mode serves exactly ONE namespace (LOOM_DEFAULT_NAMESPACE): the
-    SPA pins its identity to it and the boot-time bootstrap provisions only it,
-    so the default is that name, unless the token claims one. Any other mode
+    Single-user mode lands such a call in LOOM_DEFAULT_NAMESPACE, the one the
+    boot-time bootstrap provisions, unless the token claims one: the dashboard's
+    namespace pick stays in its browser and steers no agent call. Any other mode
     takes the first memory namespace the gate lets the token WRITE, else the
     first it lets it READ, else "" (its calls must name a namespace), looking
     at a list token's recorded `saves_to` and its list alone; for any other
@@ -144,7 +133,7 @@ async def default_and_readable(
     subject's saved pick in the namespace picker, then the token's claims, then the home's
     grants, ranked (`_pick_default`). The gate is asked without platform reach
     (`_gate_view`), so a platform admin's calls land where their own claims and grants
-    reach, as anyone else's do.
+    reach, as anyone else's do. No step picks or lists a soft-deleted namespace.
 
     Fails closed: a read the gate answers with a retry (`BACKEND_NOT_NOW`: a cached
     grant map ClickHouse cannot read, a collection tree the cluster sheds) reaches the
@@ -154,10 +143,18 @@ async def default_and_readable(
 
     home = home_subject(auth) or "you"
     try:
+        from server.identity.app import namespace_kinds
+
+        deleted = await namespace_kinds.deleted(org)  # none when the directory is unreadable
         if settings.effective_identity_provider() == "single-user":
-            claimed = await readable_named_claims(auth, org)
-            return (claimed[0] if claimed else settings.default_namespace), claimed
-        admits, extra = await _gate_view(auth, org, home)
+            claimed = [ns for ns in await readable_named_claims(auth, org) if ns not in deleted]
+            fallback = "" if settings.default_namespace in deleted else settings.default_namespace
+            return (claimed[0] if claimed else fallback), claimed
+        gate, extra = await _gate_view(auth, org, home)
+
+        async def admits(ns: str, role: Role) -> bool:
+            return ns not in deleted and await gate(ns, role)
+
         named = [] if auth is None else named_claims(auth, org)
 
         async def readable() -> list[str]:  # asked at most once: first on the assistant
@@ -172,9 +169,10 @@ async def default_and_readable(
         return "", await readable() if reads is None else reads
     except BACKEND_NOT_NOW:  # a retry, as the gate raises it
         raise
-    except WrongCellError:
-        # The token's org is placed in another cell: it has no default here, and a call
-        # in it answers WRONG_CELL before reaching this (`mcp_call._another_cells_org`).
+    except (WrongCellError, *ORG_REFUSED):
+        # The token's org is placed in another cell, or refused by the org registry: it has
+        # no default here, and a call in it is refused before reaching this
+        # (`mcp_call._another_cells_org`).
         return "", []
     except Exception:  # a bug, logged: no default, so the call names its namespace
         log.warning("no default namespace for %s in %s", home, org, exc_info=True)
@@ -312,8 +310,12 @@ async def _provisioned(auth: Any, org: str) -> str:
     (`personal_candidates`; a person who owns one, their grant there revoked, is
     given nothing), and only while this process has not already resolved the person,
     which it does once (`provisioning_pending`); "" otherwise. A delegated token
-    counts it only when its creator is that person, whose grants the gate reads."""
+    counts it only when its creator is that person, whose grants the gate reads. An
+    answer token, the single user's included, and an end user (`is_end_user`) count
+    nothing: `gates.authorize` provisions nothing for either."""
     if auth.is_service_account or auth.org != org:
+        return ""
+    if is_answer_token(auth) or is_end_user(auth):
         return ""
     if auth.creator and auth.creator.lower() != auth.subject.lower():
         return ""
@@ -340,7 +342,6 @@ async def _provisioned(auth: Any, org: str) -> str:
 
 
 __all__ = [
-    "caller_org",
     "default_and_readable",
     "default_namespace",
     "home_namespace",

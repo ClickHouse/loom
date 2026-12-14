@@ -214,9 +214,24 @@ TABLES: tuple[Table, ...] = (
             _c("expires_at", "Nullable(DateTime)", "when it expires, NULL for never"),
             _c("valid_at", "Nullable(DateTime)", "when the fact became true"),
             _c("invalid_at", "Nullable(DateTime)", "when the fact stopped being true"),
-            _c("evidence_count", "UInt32", "how many writes supported it"),
-            _c("recall_count", "UInt32", "how many reads returned it"),
-            _c("last_recalled_at", "Nullable(DateTime)", "the last read that returned it"),
+            _c(
+                "evidence_count",
+                "UInt32",
+                "the count stored with the row; reads serve the greater of this and "
+                "1 + its memory_usage_totals sum",
+            ),
+            _c(
+                "recall_count",
+                "UInt32",
+                "the count stored with the row; reads serve the greater of this and "
+                "its memory_usage_totals sum",
+            ),
+            _c(
+                "last_recalled_at",
+                "Nullable(DateTime)",
+                "the time stored with the row; reads serve the later of this and "
+                "its memory_usage_totals max",
+            ),
             _c("reinforcement_count", "UInt32", "how many times it was reinforced"),
             _c("conflict_with", "Array(UUID)", "memory_ids it contradicts"),
             _c("tags", "Array(String)", "the writer's tags"),

@@ -97,6 +97,8 @@ def _vectors(data: dict[str, Any], count: int, width: int) -> list[list[float]]:
 
 
 class BedrockEmbedder:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.embedding.bedrock"
     max_input_tokens: ClassVar[int] = 128000
 
     def __init__(self, *, model: str, dim: int) -> None:

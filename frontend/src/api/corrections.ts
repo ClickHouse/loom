@@ -1,5 +1,6 @@
 // The correction clients, imported from here rather than through the `api.ts` barrel: only
-// the Review queue's Corrections tab calls them.
+// the Review queue's Corrections tab, the worklist card's read and the opened report's list
+// of its corrections call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 
@@ -133,6 +134,10 @@ export interface CorrectionOutcome {
   /** stale: why. */
   reason?: string;
   under_test?: boolean;
+  /** applied, a definition: the shared layer serves it to every reader. */
+  promoted?: boolean;
+  /** applied, a procedure: the revision that serves the graph. */
+  revision?: number;
 }
 
 /** What an accept did with one report the plan resolves: `resolved`, `dismissed` or `open`. */
@@ -148,6 +153,14 @@ export interface CorrectionReportLine {
 export interface CorrectionDetail extends CorrectionRow {
   /** Who cancelled it, or accepted or rejected its plan; "" while nobody has. */
   decided_by?: string;
+  /** Why the plan was rejected, in the rejecter's words; "" unless the plan is rejected,
+   *  and once a redaction or the rejecter's erasure removed it. */
+  decision_reason?: string;
+  /** Why it was closed or cancelled, in the host's or the canceller's words; "" while it
+   *  is open. */
+  reason?: string;
+  /** The run it was made in; "" for none. */
+  run_id?: string;
   /** The change plan, one entry per change; empty with no plan. */
   plan?: CorrectionPlanItem[];
   /** The hash of the stored plan: what an accept approves. */
@@ -169,11 +182,13 @@ export interface CorrectionList {
   next_cursor?: string;
 }
 
-/** The filters of `knowledge.corrections.list` the tab sends. */
+/** The filters of `knowledge.corrections.list` the dashboard sends. */
 export interface CorrectionAsk {
   states?: string[];
   plan_states?: string[];
   interrupted?: boolean;
+  /** Only the corrections opened on this report. */
+  report_id?: string;
 }
 
 /** POST /v1/knowledge.corrections.list (writer): the namespace's corrections for an

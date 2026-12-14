@@ -17,11 +17,12 @@ merge, duplicate, conflict or rejected. The verdicts and conflict policies are i
 | Save a standing fact that later writes cannot replace | `memory.pin`                    | Same input as `memory.set`.                                                     |
 | Correct a fact you found through search or ask        | `memory.update`                 | Resolves the key namespace-wide; keeps a pin.                                   |
 | Correct one exact row by id                           | `memory.update_by_id`           | Addressed by `(org, memory_id)`.                                                |
+| Correct what a fact says about a past period          | `memory.amend`                  | Keeps the current text; see [amend or update](#amend-or-update).                |
 | Change only the expiry                                | `memory.touch`                  | One key or up to 1,000 `memory_keys`; value untouched.                          |
 | Retire a fact                                         | `memory.delete`                 | Tombstone and permanent refusal of the removed value.                           |
 | Rename a key and keep the old one readable            | `memory.move`                   | `keep_redirect` (default true) leaves a redirect.                               |
 | Guard a row against edits or deletion                 | `memory.lock` / `memory.unlock` | Unlock is admin.                                                                |
-| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; marks pinned and verified rows.                             |
+| Apply one change to many existing rows                | `memory.apply`                  | Dry run by default; the write names the previewed rows.                         |
 | Clear an agent's or a user's rows                     | `memory.clear`                  | Admin; needs `confirm_subject`.                                                 |
 | Import a curated Markdown file section by section     | `memory.import_curated`         | One memory per heading at `heading_level` (default 2).                          |
 | Import facts another memory system already distilled  | `memory.import`                 | Up to 200 `entries`; see [importing](#importing-from-another-memory-system).    |
@@ -78,15 +79,15 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 
 `memory.set` returns `memory_id`, `version`, `content_sha256` and `status`, plus:
 
-| Field              | Meaning                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                        |
-| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                  |
-| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                      |
-| `noop`             | True when nothing was written: a merge or a dry run.                                                                                        |
-| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                     |
-| `advisories`       | Value-shape advice.                                                                                                                         |
-| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`; absent when nothing was noted. |
+| Field              | Meaning                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `conflict_verdict` | The verdict ([table](./conflicts-and-refusal.md#verdicts)). Empty when no check ran.                                                                                                                                                                                                                    |
+| `peers`            | Rows the verdict was reached against, closest first, at most five: key, 200-character excerpt, similarity.                                                                                                                                                                                              |
+| `next`             | A hint naming the call to make, such as `memory.update(memory_key=...)` on a conflict.                                                                                                                                                                                                                  |
+| `noop`             | True when nothing was written: a merge or a dry run.                                                                                                                                                                                                                                                    |
+| `merged_into_key`  | On a merge, the key that already holds the fact. Your key holds no row.                                                                                                                                                                                                                                 |
+| `advisories`       | What the writer should know about the write, one line each: value-shape advice, and `review_required: ...` when [the review rule](#the-review-rule) stored the write as a proposal.                                                                                                                     |
+| `degraded`         | What this write fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, or the advisory `memory.search: namespace_over_scan_ceiling` ([search cost per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)); absent when nothing was noted. |
 
 - `dry_run=true` runs the full check and writes nothing: no row, embedding or audit hash.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
@@ -94,7 +95,9 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
   `duplicates`, `conflicted`, `rejected_pinned`, `skipped_pinned` and `skipped_locked`.
   A blacklisted entry is skipped. Entries past `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES`
-  (200) are written unchecked and counted in `unchecked`.
+  (200) are written unchecked and counted in `unchecked`. A batch that stored a row carries
+  the `degraded` advisory `memory.search: namespace_over_scan_ceiling` when its namespace is
+  past the scan ceiling, as `memory.set` does.
 - An entry whose text a
   [required regression suite](../../architecture/regression-suites.md#a-batch-write) holds
   is left out and the rest of the batch is written: its result has `version: 0` and
@@ -104,6 +107,10 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   passing results for that hash with `knowledge.suites.submit_results`, the same entry is
   written. A pinned or locked key is reported as such first. `memory.append_batch`
   leaves nothing out: it answers 409 `CHECKS_REQUIRED` for the whole call.
+- Under [the review rule](#the-review-rule), a batch from a writer who is not a person
+  answers each entry on its own: `proposed` lists the keys stored as a proposal and
+  `skipped_review_required` the keys that hold a fact, whose results have `version: 0`
+  and `conflict_verdict: review_required`.
 
 ## The checks, in order
 
@@ -118,7 +125,12 @@ The first refusal ends the call.
    `BLACKLISTED`, see [refusal](./conflicts-and-refusal.md#refusal-the-blacklist)).
 4. **Content-hash precondition.** `if_match_sha256` (409 `PRECONDITION_FAILED`).
 5. **Conflict verdict** against active peers of the same type.
-6. **Required regression suite**, at the commit. New text under a key a
+6. **Independent review**, in a namespace whose `review_policy` is `independent`
+   ([the review rule](#the-review-rule)), for a writer who is not a person. After the
+   precondition, a `memory.set` over a key that holds a fact answers 409
+   `KEY_HOLDS_FACT`; a new key is stored as a proposal. At the commit, new shared text
+   on any other route answers 403 `AUTH_INSUFFICIENT` with `reason: "review_required"`.
+7. **Required regression suite**, at the commit. New text under a key a
    [required suite](../regression-suites.md#require-passing-results) covers needs
    satisfied checks for that exact text (409 `CHECKS_REQUIRED`); a write that stores no
    new text (a pin of the same value, a tag, a delete) is not held. When the suites
@@ -136,6 +148,114 @@ message. There are two ways through:
 Every write that creates or changes memory leaves one hash-only row in the audit log (key,
 id, content hash, actor, source class, verdict; never the value). See
 [audit](../observability/audit.md).
+
+### The review rule
+
+A namespace whose `review_policy` is `independent`
+([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
+new shared memory only once a person wrote or accepted it. The rule is off by default,
+and with it off no write is changed or refused by it.
+
+- **Who is covered.** The writer of the request: a service account, a pipeline, a
+  `loom` command and a call with no identity are not a person. A job a person's request
+  queued writes as that person; one a service account queued, and a worker's own pass,
+  are covered. The `actor` stored on a row never decides: it names the row's first
+  writer.
+- **What is covered.** A row the whole namespace is served: no `user_id`, no
+  `session_id`, status `active` or `conflicted`, not deleted. A write under a `user_id`
+  or a `session_id` is stored as before, and so is a proposal (`proposed: true`), which
+  serves nothing until a person accepts it.
+- **What `memory.set` answers.** A covered write is stored as a proposal, as a write
+  that sends `proposed: true` is:
+  - A key that holds no accepted fact: the row is stored with `status: "proposed"` and
+    is served once an admin accepts it ([proposals](#proposals)). The answer's
+    `advisories` begin with the line "review_required: This namespace requires
+    independent review: the write is stored as a proposal and is served after an admin
+    accepts it." A client matches the line by its code, the text before the first
+    colon. A second write of the key revises the same proposal.
+  - A key that holds an accepted fact under any identity of the namespace: 409
+    `KEY_HOLDS_FACT` with the message "The key holds an accepted fact and this
+    namespace requires independent review. Prepare a correction
+    (`knowledge.corrections.open`) for an admin to accept." The fact is unchanged. A
+    lock, a pin and a failed `if_match_sha256` are answered first.
+  - A restatement of the value the key serves, or of a row marked a duplicate of
+    another, is stored as with the rule off, with no advisory. A restatement of a
+    pending proposal stays a proposal.
+  - A `merge` or a `duplicate` verdict answers as with the rule off, with no advisory:
+    neither adds served text.
+  - `dry_run=true` answers the same and stores nothing: the 409 over a fact, else the
+    verdict with the advisory line and an empty `status`.
+  - `citations` go with a write that sends `proposed: true` itself, as in any
+    namespace.
+- **What `memory.bulk_set` answers.** Each entry on its own, after the checks every
+  batch runs first (an unchanged restatement, a pinned or locked key, the blacklist):
+  - An entry over a key that holds an accepted fact is not written: its result has
+    `version: 0` and `conflict_verdict: review_required`, and
+    `skipped_review_required` lists the key.
+  - Every other entry is stored as a proposal and its key is listed in `proposed`. The
+    conflict check runs for it: a `merge` stores nothing, a `duplicate` is stored as a
+    duplicate and is not in `proposed`, and a contradiction is recorded on the proposal
+    alone, for the admin who accepts it. The entry answers `conflict` and its key is
+    also in `conflicted`, in a `newest_wins` namespace too: a proposal replaces no
+    fact.
+  - A [required regression suite](../regression-suites.md#require-passing-results)
+    holds no entry of the batch: a proposal is not served, and the suite is met when an
+    admin accepts it ([proposals](#proposals)).
+  - The batch changes no row but its own: it retires, supersedes and flags no other
+    row, links no value update (`value_updates_linked` is 0), and its proposals are
+    not announced to webhooks.
+  - `dry_run=true` answers the same lists and stores nothing.
+- **What an extraction and an import answer.** Both write through the bulk write:
+  [extraction](./extraction.md#under-the-review-rule) lists the proposals in `proposed` and
+  the skipped keys in `refused`, and an
+  [import](#importing-from-another-memory-system) answers `written` with the reason
+  `proposed`, or `refused` with the reason `review_required`.
+- **What is refused whole.** New served text on any other route:
+  `memory.update_by_id` that changes the value, `memory.restore`, `memory.move`, whose
+  old key would serve nothing while its new key waited as a proposal, and
+  `memory.append_batch`, which never splits a request. The call answers 403
+  `AUTH_INSUFFICIENT` with `reason: "review_required"` and this message, and stores
+  nothing of its batch: "This namespace requires independent review: a service account
+  or a pipeline cannot change shared memory here. Prepare a correction for an admin to
+  accept, or have a person make the change."
+- **What is refused before any write.** An op that decides what the shared scope serves
+  answers the same 403 to a writer who is not a person and writes nothing:
+  `memory.promote`, `learnings.review` with `decision: "promote"`, `conflicts.resolve`
+  when the row or a peer it settles is shared, `namespace.guide_set`,
+  `namespace.rollback`, `namespace.restore` into a namespace that exists, and
+  `memory.consolidate` with no `user_id`, whatever its `session_id`: a merge reads every
+  session and writes its summary under none. A dry run of `namespace.rollback` and of
+  `memory.consolidate` is refused too.
+- **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
+  expiry, a lock, a `conflicted` mark, a supersession, a delete. A demotion and a
+  delete stay allowed: they remove shared content and add none. Documents, skills and
+  rows under a `user_id` or a `session_id` are outside the rule.
+
+Every route that can add content to the shared scope, and what it answers a writer who
+is not a person where the rule is on:
+
+| Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `decision.outcome`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`             | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.user_corrections.accept`                                                                                                                                                                                                                                   | Stored as a proposal and answered 200 `proposed`; a held team key or a refused write answers 200 with its code in `reason`.            |
+| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
+| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
+| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
+| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                       | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
+| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                    | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
+| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` with no `user_id`                                                                                                                                                     | 403 `review_required`; a dry run is refused too.                                                                                       |
+
+A background pass that the rule refuses counts the refusal as `review_required` in its
+result and goes on to its next row: the code-link pass that follows a rename.
+
+The rule is read at every write by a writer who is not a person and is never cached, so
+a write that begins after the rule was turned on is not served through any replica. When
+the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
+and stores nothing, whether the rule is on or off; a person's write is stored. A
+`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
+place of the 503: the pair with a reason that says to
+[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
+`code: "OVERLOADED"` and the 503's message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
@@ -167,6 +287,11 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
     except PreconditionFailed:
         ...  # re-read (the error carries current_sha256), decide, retry
 ```
+
+The 409 of a row graded `high` carries an empty `current_sha256`, whichever op took the
+precondition: read the row by key (`memory.get` or `memory.get_by_id`, an audited read)
+and retry with the hash that read returns; an empty `if_match_sha256` checks nothing, so
+never resend the empty hash.
 
 `memory.update`, `memory.update_by_id` and `memory.move` (source row) accept the same
 precondition. [`memory.verify`](./history-and-provenance.md#attestation-memoryverify)
@@ -205,14 +330,14 @@ key then answers `conflict_verdict: "conflict"`, `peers[0].memory_key:
 
 ## Changing and retiring facts
 
-| Op                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.update`       | Resolves `memory_key` across the namespace when no identity is given (`"-"` counts as none, and `"*"` for `agent`). One live row: updated. None: `updated=false, reason="not_found"`. Several: 409 `AMBIGUOUS_KEY` with `candidates`. Runs the conflict check and keeps a pin. An expired row answers 409 `EXPIRED` unless `revive=true`.                                                                                                                                                           |
-| `memory.update_by_id` | One row by `(org, memory_id)`. The namespace is resolved and checked before the read; a refusal answers `updated=false`, not 403.                                                                                                                                                                                                                                                                                                                                                                   |
-| `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content. |
-| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. See [optimize a namespace](../../guides/optimize-namespace.md).                                                                                                                                                                                                                                           |
-| `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                               |
-| `memory.apply`        | A `target` (keys, a filter or a search; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default. Each row goes through the single-row path; refusals come back as `refused` rows. Refuses `agent="*"`, and an unknown key inside `target` or an action block with 422 `VALIDATION_FAILED` naming its path ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)). Marks: see below.           |
+| Op                    | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.update`       | Resolves `memory_key` across the namespace when no identity is given (`"-"` counts as none, and `"*"` for `agent`). One live row: updated. None: `updated=false, reason="not_found"`. Several: 409 `AMBIGUOUS_KEY` with `candidates`. Runs the conflict check and keeps a pin. An expired row answers 409 `EXPIRED` unless `revive=true`.                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.update_by_id` | One row by `(org, memory_id)`. The namespace is resolved and checked before the read; a refusal answers `updated=false`, not 403.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `memory.delete`       | Writes a tombstone, looking past the caller's identity for the key (`found=false` when no live row exists). `memory.delete_version` instead reads only the caller's exact identity (a concrete agent) and, under the key's write lock, deletes only the version it names, else `tombstoned=false, reason="version_changed"`. Consolidated summaries lose the row: retired when no source survives, else `conflicted`. Permanent refusal blocks restoration and later intake of the removed content.                                                                                                                                                                                                                                                                   |
+| `memory.move`         | Renames a key, carrying value, type, tags, entities, validity and provenance. The source becomes a redirect (`canonical_key`, `follow=true`) or, with `keep_redirect=false`, a tombstone. The new row is not checked for duplicates or conflicts against the fact it renames. The `depends_on` and `derived_from` edges out of the old key are copied to the new key with their write times and authors, and leave the old key with its last live row; edges into the old key stay and are followed to the new row, so a move without a `value` neither raises nor settles an upstream note (`edges_carried`, `old_edges_kept`); a write that merges into a row the store already held moves no edge. See [optimize a namespace](../../guides/optimize-namespace.md). |
+| `memory.lock`         | `read_only` refuses value, expiry and deletion changes; `no_delete` refuses tombstone, redact, clear and consolidation. Both refuse `memory.reject` (423 `LOCKED`); a negative-outcome quarantine leaves a locked row as it is, while its negatives keep counting. A writer may lock or tighten (`until`, `ttl_seconds`); `memory.unlock` is admin. `locked=false, reason="not_found"` is not a lock.                                                                                                                                                                                                                                                                                                                                                                 |
+| `memory.apply`        | A `target` (keys, a filter, a search or previewed `rows`; filter and search need `limit` ≤ 1,000), an `action` (`delete`, `expire`, `lock`, `label`, `demote`), a `reason`, `dry_run` on by default; a write takes `rows` alone. Each row goes through the single-row path; refusals come back as `refused` rows. Idempotent. Refuses `agent="*"`, and an unknown key inside `target` or an action block with a 422 ([unknown fields](../../reference/http-api.md#unknown-and-removed-fields)).                                                                                                                                                                                                                                                                       |
 
 Each row of a `memory.apply` answer says whether it is `pinned`, `verified` (its
 attestation binds its current content) or `has_files` (it carries file rules), whatever
@@ -222,6 +347,79 @@ rows; `false`: none of them) and select nothing alone: a filter of only these is
 with 422 `VALIDATION_FAILED`. A `keys` or `search` target carries the marks and takes no
 predicate. [Writer-set expiry](./retention-and-erasure.md#writer-set-expiry) shows a bulk
 expire that leaves pinned and verified rows out.
+
+A `memory.apply` write changes the rows a preview showed, at the versions it showed. Every
+row of an answer carries `version` and `version_text`, the same number as decimal text (a
+version is above 2^53, which a JSON number in JavaScript rounds): the version written for
+an `applied` row, and for any other row the version of the head the call read. A call with
+`dry_run: false` names `target.rows`, each `{memory_key, version}` with the row's
+`version_text` from the preview; with `keys`, a filter or a search it is refused with 422
+`VALIDATION_FAILED`. The server keeps nothing between the two calls. The rows are read
+under the call's exact org, namespace, agent, user and session (`user_id` or `session_id`
+of `*` is refused with `rows`), and the answer lists every row named, in the order sent:
+
+| A row named in `rows`                                          | Answer                                                                 |
+| -------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Its key has no live memory under the call's identity           | `refused`, `NOT_FOUND: no live memory of this key under this identity` |
+| Its head carries another version than the one named            | `refused`, `PRECONDITION_FAILED: the row changed since the preview`    |
+| Its head changes while the call writes it                      | `refused`, `PRECONDITION_FAILED: the row changed during the call`      |
+| It is locked against the action                                | `refused`, `locked <mode>: <reason>`                                   |
+| It is already as asked (a `label` or `demote` changes nothing) | `noop`                                                                 |
+| Otherwise                                                      | `applied`, or `would_apply` on a dry run                               |
+
+A key never written, a deleted one and one held by another agent, user, session or
+namespace all answer the same `NOT_FOUND` row, with no id and no version. An edit, a pin,
+an attestation, a lock or a label each write a new version, so a row a person changed
+after the preview is refused and the write that changed it stays. Under Postgres a `delete`
+is decided by its commit, which checks the head: when a write lands after that commit, above
+the tombstone, the row answers `applied`; on ClickHouse, when a write lands while the delete
+checks the key, the row answers `refused`. In both the write stays. `matched` counts the
+named rows that have a live memory; one refused row never stops the next, and nothing is
+rolled back.
+
+The call is idempotent. Sent again with the same `Idempotency-Key` and body, it returns
+the stored answer and runs nothing; sent again without a key, it finds each row changed,
+gone or already as asked and writes nothing. A preview repeated under one key also
+returns the stored preview, so a preview takes a new key each time, or none.
+
+### Amend or update
+
+`memory.update` replaces the current text: the correction holds from now on, and the
+text it replaced answers only reads of the past. Use it when the fact changed or was
+wrong all along.
+
+A save of the text drops a fact's citation. On a fact that
+[cites a document](#citing-a-document-on-a-proposal), `memory.update` or
+`memory.update_by_id` with a `value`, changed or not, writes the new version without the
+stored references and without `source_resource_id`: the person who saves the text stands
+behind it without the old source. An edit that names only tags, concepts or relations
+keeps the citation.
+
+`memory.amend` corrects a period that is over and leaves the current text alone. "The
+on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
+the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
+and a read with no time field answers as before. A read about a date inside the span
+answers the corrected text ([past-time reads](./past-time-reads.md#corrections-of-a-past-period)).
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.amend" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","memory_key":"oncall/owner",
+       "value":"the on-call owner was B",
+       "valid_from":"<YYYY-MM-DD>T00:00:00Z","valid_to":"<YYYY-MM-DD>T00:00:00Z",
+       "reason":"roster fix"}'
+```
+
+The key is resolved as `memory.update` resolves it. The span must not be empty, end in
+the future or end after the current text's own `valid_to` (422 `VALIDATION_FAILED`
+naming the rule). The call writes nothing `memory.set` would refuse for the caller and
+the key: another member's row answers 403, a locked key 423 `LOCKED`, a refused value
+422 `BLACKLISTED`, and a deleted key `amended: false, reason: "not_found"`. An expired
+key answers 409 `EXPIRED`; revive it with `memory.update` first. `if_match_sha256`
+amends only while the current text carries that hash. The audit row holds the key, the
+span, `reason`, both versions written and the hash, never the text. A repeated call
+writes a second correction, which changes no answer. `loom history amend` and the
+memory drawer's History section send the same call.
 
 ## Provenance fields
 
@@ -236,10 +434,12 @@ source (a path, document id or URL). The values are in
 ## Validity time: `valid_at` and `valid_to`
 
 `created_at` is when Loom recorded the row, `valid_at` when the fact became true, and
-`valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
+`valid_to` when it stopped. A search and the context served to a session drop a row past
+its `valid_to`. `memory.get` and `memory.list` still return it. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
-`memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
+`memory.timeline` orders by `coalesce(valid_at, created_at)`, or by `valid_to` for a row
+with no `valid_at` that ended before it was written. `memory.get`,
 `memory.get_by_id`, `memory.bulk_get`, `memory.list`, `memory.search`, `search.query` and
 `memory.ask` answer `as_of` (what held on that date) and `known_as_of` (what was
 recorded by then) from the version history, with what the answer covers
@@ -252,7 +452,9 @@ recorded by then) from the version history, with what the answer covers
   `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
-  fills them later.
+  fills them later. A `memory.set` that sends none and repeats the value the row holds
+  keeps the row's entities, so the worker reads only changed text; the one case that
+  keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit. Unset, files are detected from the value. The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
@@ -270,6 +472,36 @@ A row expires only when its writer or the namespace owner asks: `ttl_seconds`,
 `demote` or `anonymize`. `clear_expiry=true` overrides type and namespace defaults. An
 edit to other fields keeps a live expiry. See
 [retention and erasure](./retention-and-erasure.md#writer-set-expiry).
+
+## Short-lived facts
+
+A fact that is true only until a date should say so on the write. Two fields do
+different jobs.
+
+`valid_to` is the date the fact stops. A search and the context a session is given drop
+a row past that date. A key read does not. `memory.get` still returns the row, and
+`memory.list` includes it. Use `valid_to` when later searches should stop offering the
+fact and a direct read should still show it.
+
+`ttl_seconds` with `on_expire` `demote` hides the row once the clock passes, until
+`memory.sweep_expired` (admin) applies the demotion. On one write with `ttl_seconds` 2,
+`on_expire` `demote` and an `expire_reason`, `memory.get` returned the row with
+`confidence` 1.0 and `on_expire` `demote` before the deadline. After the deadline, and
+before the sweep, `memory.get` returned `found: false`. The sweep answered `demoted: 1`.
+The next `memory.get` returned the same value at `confidence` 0.5
+(`LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR`), with `expires_at` cleared and `expire_reason`
+prefixed `demoted on expiry:`. `on_expire` `tombstone` and `anonymize` are the other
+two endings; the table is in
+[writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
+
+```console
+$ loom call memory.set org=dev namespace=local agent=coder key=sprint-cache \
+    value='The in-process cache is a stop-gap for this sprint.' \
+    ttl_seconds=1209600 on_expire=demote expire_reason='stop-gap for this sprint'
+```
+
+`memory.touch` changes the expiry of a row that is already stored, without a new value.
+`clear_expiry=true` on `memory.set` drops a live expiry.
 
 ## Importing from another memory system
 
@@ -323,7 +555,7 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
   blocked under another key too; ordinary retirement does not record permanent refusal.
 - **Import does not reverse a tombstone:** explicit deletion and clearing also refuse
   the removed content. `memory.restore` can reverse an automatic tombstone within
-  14 days when no refusal exists. Erasure and purge preserve consent fingerprints,
+  14 days when no refusal exists. Erasure preserves consent fingerprints,
   so removing stored rows does not grant permission to import their content again.
 - **Provenance:** every row is `source_class=imported`, `valid_at` is the source's time
   and `created_at` the import's. An entry with no `source_trace` is traced by its key.
@@ -349,12 +581,12 @@ extraction path (`LOOM_MEMORY_EXTRACT_VALUE_UPDATES`) never runs for an import.
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`:
 
-| `outcome` | `reason`                                                                                                                                                                                                                                                                                                     |
-| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), or `refines`: under `newest_wins` the item retired the live memories it updates.                                                                                                                                     |
-| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                              |
-| `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise). |
-| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory) or `checks_required` (a required regression suite holds the text).                                                                           |
+| `outcome` | `reason`                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `written` | Empty, `duplicate` or `conflicted` (the status the conflict check stored the row with), `refines` (under `newest_wins` the item retired the live memories it updates), or `proposed`: under [the review rule](#the-review-rule) the item is stored as a proposal, whatever its verdict.                                                                                                           |
+| `held`    | `merge` (the same fact after canonicalisation) or `identity_duplicate` (the same text under another key, named in `held_by`); nothing is written or reinforced.                                                                                                                                                                                                                                   |
+| `skipped` | `unchanged`, `sensitivity_kept`, `deleted`, `superseded`, `rejected`, `proposed`, `revised` (the key holds other text: a correction, or an expiry anonymized it), `repeated` (an earlier entry of the request with the same text was written) or `unknown` (logged: a status the import does not recognise).                                                                                      |
+| `refused` | `blacklist`, `pinned` or `locked` (only when the key is pinned or locked between the import's read and its write), `pinned_peer` (too close to a pinned memory), `checks_required` (a required regression suite holds the text) or `review_required` (under [the review rule](#the-review-rule) the key holds an accepted fact, which an import by a writer who is not a person leaves as it is). |
 
 An entry refused as `checks_required` carries `content_sha256`: its key is one a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers,
@@ -390,9 +622,28 @@ proposal names stay out of the fact graph, and accepting it does not add them: s
 again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
-`run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a
+`run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
+proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+
+The counts follow the text. A proposal's floor is the time its current text was first
+written in its present unbroken run of versions, read from the stored content hash of the
+key's history: `graded_passes`, `graded_fails` and `last_graded_at` are of the graded runs
+that started at or after it, and `graded_set_aside` counts the ones that started before
+it, which are neither a pass nor a fail. Proposing the key again with other text moves the
+floor to that write, and so does text that returns: a key that held A, then B, then A
+counts from the second A. A version that keeps the text (a pin, a tag, a lock) moves
+nothing, and a key that never held other text has no floor, so every graded run that named
+it counts. A version's write time holds whole seconds, and a run that started in the
+floor's second counts. When several pending proposals share a key, the latest floor among
+them decides for the key. The policy's rejection reads the same counts: a rewritten
+proposal is not rejected for the failed runs of the text it replaced. A grade whose keys
+hold more pending proposals than `LOOM_MEMORY_PROPOSALS_SCAN_CAP` judges only the keys
+whose pending proposal it read, and leaves the others to a later grade. A history that
+cannot be read fails the listing and rejects nothing. A server a release behind counts
+every graded run that named the key and answers no `graded_set_aside`; a client tells the
+two apart by that field.
 
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
@@ -405,6 +656,20 @@ is the source namespace stored on the row and `copy_rule` is `<rule_id>@<revisio
 are empty for every other proposal. A proposal rewritten at the key of a run's proposal
 names neither: text that a writer proposed there again, or revised, is the writer's and
 not the rule's. A server a release behind answers neither field.
+
+Each listed proposal names the other keys under which a pending proposal holds the same
+text: `same_text_keys` lists up to five of them in key order, and `same_text_total` counts
+all of them, also past the five listed. Equal text means an equal stored `content_sha256`:
+the listing reads no text for it and groups nothing by meaning, so two wordings of one
+fact do not name each other. Only pending proposals are compared, across the whole
+namespace, whatever `prefix`, `tags`, `memory_keys` or `limit` the listing was sent with.
+Two pending rows under one key are one key. A `high` row is left out: it names no key and
+no row names it. A token narrowed below the namespace is named only the keys of rows
+inside its read scope, and its total counts only those rows. When the comparison cannot be
+read, both fields stay empty, the answer's `degraded` names `same_text_unread`, and the
+listing still answers. Accepting both proposals stays possible: `memory.proposal_decide`
+reads neither field. `count_only` compares nothing. A server a release behind answers
+neither field.
 
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
@@ -427,12 +692,24 @@ The listing starts from the newest proposal. `order="oldest"`
 (`loom call memory.proposals order=oldest`) starts it from the proposal that waited longest,
 so `limit` and the scan cap (`memory_proposals_scan_cap`) keep the oldest rows in place of
 the newest. Both orders go by when each proposal was first written, to the second. Within
-one second they go by each row's last write, in the direction of the order, then by id, in
-one id order for both, so the same rows list in the same order every time. A later write
-moves a row among those of its second, and it can be Loom's own: entity extraction rewrites
-a batch of rows at one version, and those rows then go by id. `total` and `count_only`
+one second they go by id, in the direction of the order, so the same rows list in the same
+order every time and a later write to a row does not move it. `total` and `count_only`
 answer the same number in either order. A server a release behind lists the newest first,
-with no set order within one second, and names `order` in `ignored_args`.
+with another order within one second, and names `order` in `ignored_args`.
+
+An answer that leaves proposals carries `next_cursor`. Sent back as `cursor`, it reads the
+page after the last proposal of that answer, so a queue of any length is read a page at a
+time (`loom proposals list --all` does it). A cursor stands at a proposal, not at a count:
+a proposal decided or filed between two pages repeats no row and skips none. It is bound
+to the request it was issued for: the namespace, `order`, `only`, `prefix`, `tags`,
+`memory_keys` and the caller's read scope. Sent with another of these, edited, or issued
+by another deployment, it is refused with a 422; `limit` may change from page to page.
+With a cursor, `total` counts the proposals from the cursor's position on, up to the scan
+cap. Each call reads up to the scan cap from its position, so an answer under `only` can
+hold no proposal and still carry a cursor: the ready ones lie further on, and the client
+pages on until an answer carries none. `count_only` takes no cursor. A server a release
+behind names `cursor` in `ignored_args`, answers its first page again and carries no
+`next_cursor`: a client that sent a cursor appends nothing of that answer and stops.
 
 Each listed proposal carries `advice` and `advice_reasons`. `advice` is `ready` with
 `accept` emptied by a blocker; `reject` comes only from the policy's fail limit, and no
@@ -441,18 +718,21 @@ blocker removes it. `advice_reasons` is never empty: its entries, each a `code` 
 acceptance, then what informs. A client shows the server's `title`, also for a code it
 does not know.
 
-| Code               | Title                         | When                                                           | Effect           |
-| ------------------ | ----------------------------- | -------------------------------------------------------------- | ---------------- |
-| `policy_ready`     | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
-| `policy_reject`    | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
-| `contradicts_fact` | A conflict is recorded        | `conflict_with` is not empty                                   | blocks `accept`  |
-| `harm_reported`    | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
-| `usage_unread`     | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
-| `sensitive`        | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
-| `checks_required`  | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
-| `policy_unmet`     | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`         | No graded run relied on it    | no graded pass or fail                                         | none             |
-| `stale`            | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| Code                 | Title                         | When                                                           | Effect           |
+| -------------------- | ----------------------------- | -------------------------------------------------------------- | ---------------- |
+| `policy_ready`       | Meets the evidence thresholds | `ready` is `accept`                                            | advises `accept` |
+| `policy_reject`      | At the failed-run limit       | `ready` is `reject`                                            | advises `reject` |
+| `contradicts_fact`   | A conflict is recorded        | `flagged_total` is above 0                                     | blocks `accept`  |
+| `harm_reported`      | A harm report is recorded     | `harm_count` is above 0                                        | blocks `accept`  |
+| `usage_unread`       | Usage counters unread         | the usage counters could not be read                           | blocks `accept`  |
+| `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
+| `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
+| `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail of the current text                     | none             |
+| `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `proposal_changed`   | Earlier runs set aside        | `graded_set_aside` is above 0                                  | none             |
+| `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
+| `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -462,8 +742,36 @@ carries `usage_unread`, and it is not called `stale`. `stale` counts from `creat
 date the row under the key was first written: a key proposed again under the same identity,
 also after a rejection, keeps that date, and a key deleted and proposed again starts a new
 one. The reasons come from the fields the answer serves its caller: a token narrowed below
-the namespace reads no `contradicts_fact` for a conflict outside its read scope.
+the namespace reads no `contradicts_fact` for a conflict outside its read scope, and a
+row of `conflict_with` retired since, or one a keep replaces, gives none.
 `count_only` computes no advice.
+
+Each listed proposal carries `source`: where its writer said the text came from, and
+whether the caller can still read that source. It is the writer's statement: Loom stores
+the `source_trace` a write carried and does not verify that the text came from it.
+
+| Field          | Value                                                                                                                               |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `source_class` | The class the server stamped on the row, or "" for a row with none                                                                  |
+| `kind`         | What the trace names, as [`memory.provenance`](history-and-provenance.md#who-wrote-it-actor-and-source-class) answers `source_kind` |
+| `refs`         | At most two ids, in the trace's order; empty unless `state` is `readable`                                                           |
+| `state`        | `readable`, `unavailable`, `none`, `not_recorded`, or "" when the state could not be read                                           |
+
+`not_recorded` is a row with no trace. `none` is a kind with nothing Loom can look up
+(`extracted`, `observed`, `consolidated`, `app`, `other`), or a trace that names no id.
+`readable` means the caller can read every id of `refs`: a conversation with a live
+message in the caller's [session reach](../../architecture/security.md#session-reach), a
+review candidate, a run, both sessions of a contrast, or a document of the
+namespace. `unavailable` means at least one cannot be read. A source that does not
+exist and one the caller may not read are that one state, and it serves no id, so the
+answer confirms neither. A private review candidate is `unavailable` to everyone but the
+namespace's administrators, and a document address that an assigned source's copy holds
+is `unavailable` to every caller. A token narrowed below the namespace is served an id
+only for a document of the namespace. A `high` row lists `source` like any other: an id is
+never content. When a source read fails, the rows of that kind carry the state "" with no
+id, the answer's `degraded` names `sources_unread`, and no advice changes.
+`source_unavailable` blocks nothing: a proposal whose conversation was deleted, or was
+never recorded, keeps its advice. `count_only` reads no source.
 
 Each listed proposal whose key a [regression suite](../regression-suites.md) covers also
 carries `checks`: the suite, its current revision, the state of the row's stored content
@@ -486,9 +794,19 @@ the review queue meet the same condition at their commit
 it for the key its shared row is served under; a write under a key outside the suite's
 selection is not checked.
 
-`memory.proposal_decide` requires an administrator. Acceptance also requires an
-authenticated human whose subject, including linked aliases, differs from the proposer.
-Service accounts and anonymous callers cannot approve. Either decision supplies
+`memory.proposal_decide` takes a writer. An administrator of the namespace decides any
+proposal, and an acceptance also requires an authenticated human whose subject,
+including linked aliases, differs from the proposer: service accounts and anonymous
+callers cannot approve. In a namespace that is the caller's own
+([own](../../architecture/security.md#session-reach)), a writer, a service account
+included, also keeps, drops and reopens the session memories it wrote: proposals
+extracted from one of its sessions (`source_class` `extracted` with a `session_id`).
+Such a keep attests nothing: the kept row has no `verified_by`, so a read that keeps
+only verified memories leaves it out. Any other proposal answers that writer
+`not_writer`, and in a namespace that is not its own a writer's call is refused whole
+with 403. Every keep of a session memory in a namespace that is the decider's own, an
+administrator's included, drops the `decision:proposed` tag and adds the user to the
+row's `source_role` tags, so the row reads as decided. Every decision supplies
 `approved_sha256`, a map from each key to the `content_sha256` of the text the reviewer
 read. A missing hash or changed content leaves that key undecided. The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
@@ -498,27 +816,37 @@ at `/admin/review_queue?tab=proposals` lists each proposal with who proposed it 
 its text, the advice on it and the reasons. A
 proposal's key opens its review, and `&key=<key>` in the address, the key percent-encoded,
 opens the pending proposal under that key. The review shows the key, for a copy the
-namespace it came from with the copy rule and revision that proposed it, the proposer, the
-agent, when the fact was first proposed, its graded runs and the advice above the complete
-text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
-and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
-proposed again.
-A call decides one pending row of a key, and the tab offers no decision for a key
-that more than one listed proposal holds. Accepting a proposal that recorded a
-contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab.
-An administrator can also tick rows and decide them in one call. **Reject…** takes any
-number of the listed rows: its plan shows each row's key, proposer and preview, takes one
-optional reason for all of them, and sends the hashes the list served. **Accept…** takes
-at most 20: its plan reads each text whole, shows it with format and bidirectional
-control characters drawn as code points, says which proposals land in Conflicts, leaves
-out a text it could not read, and sends the hash of each read. Each plan shows, beside
-each key, the hash its decision sends: the first 12 digits, with the whole hash in a
-tooltip and behind a copy control. A row with no hash is left out of the call and says
-why. A `high` row and a key
-that more than one listed proposal holds have no checkbox and are decided from their own
-review. The result counts the proposals decided and gives one line for each one left
-pending, worded from its `code`, or with its `reason` sentence when the dashboard does
-not know the code or the server sends none.
+namespace it came from with the copy rule and revision that proposed it, the source its
+writer stated and whether it can still be read, the proposer, the
+agent, when the fact was first proposed, its graded runs, which are the runs that started
+after this text was written, with the number of earlier runs set aside, and the advice above the complete
+text, and holds both decisions: the tab sends the hash of the text it shows with either
+decision, and a rejection can carry a reason. The tab does not undo a rejection:
+`memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
+the proposal back in the queue, waiting again from that moment.
+A call decides one pending row of a key, and the tab decides each of several pending
+proposals of one key from its own row. While another proposal holds the key, a review whose
+hash would name another proposal, or none ([deciding proposals from a
+script](#deciding-proposals-from-a-script)), offers no decision and says why. The check
+compares the hashes the list served for the key, also for a writer, whose decision the
+server makes among their own session memories alone. Accepting a proposal that recorded a
+contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
+unless every row it contradicted has been retired since.
+An administrator, and a writer in a namespace that is their own, can also tick rows and
+decide them in one call. **Reject…** takes any number of the listed rows: its plan shows
+each row's key, proposer and preview, takes one optional reason for all of them, leaves out
+a row whose hash another listed proposal of its key lists, and sends the hashes the list
+served. **Accept…** takes at most 20: its plan reads each text whole, shows it with format
+and bidirectional control characters drawn as code points, says which proposals land in
+Conflicts, leaves out a text it could not read or whose hash would name another proposal of
+its key, or none, and sends the hash of each read. Each plan shows, beside each key, the
+hash its decision sends: the first 12 digits, with the whole hash in a tooltip and behind a
+copy control. A row with no hash is left out of the call and says why. A `high` row has no
+checkbox and is decided from its own review. A batch takes one row of a key: while one
+proposal of a key is selected, the checkbox of another proposal of that key is unavailable.
+The result counts the proposals decided and gives one line for each one left pending, worded
+from its `code`, or with its `reason` sentence when the dashboard does not know the code or
+the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 
@@ -530,7 +858,57 @@ answer (`curator_draft`, [drafted answers](../../architecture/curator.md#drafted
 A drafted answer is not a proposal: `memory.proposals` does not list it and no read
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
-becomes a fact with that reviewer as its `actor`.
+becomes a fact with that reviewer as its `actor`. With `decision: "rewrite"` and
+`value` the same person stores their own text in place of the draft's: the fact is
+`asserted` by the reviewer, cites the draft's document, and the draft is closed
+without its text being served ([the review](../../architecture/curator.md#the-review)).
+
+### Have your coding agent ask before it saves
+
+A project instruction can tell the agent to propose a fact instead of storing it.
+`memory.set` with `proposed` true writes `status` `proposed`. A search that does not
+pass `include_proposed` does not return it. `memory.get` by key does, with that status,
+so the writer can read the text it proposed.
+
+Put this in the instruction file the coding agent reads:
+
+```text
+When you learn a fact that should outlast this task, call memory.set with proposed
+set to true, and with an agent name. Do not call memory.set without proposed for a
+new fact. A person reviews the proposal before it is served. A one-off instruction
+for this task is not a fact: do not store it.
+```
+
+A token is required to name `agent`. The stock server with sign-in off fills `agent`
+`http` only when the call has no token.
+
+Review is the three calls in
+[deciding proposals from a script](#deciding-proposals-from-a-script): `memory.proposals`,
+a full read, then `memory.proposal_decide` with `approved_sha256` set to the
+`content_sha256` of that read. A decision without the hash does not bind. The caller
+is an administrator, or, for the session memories it wrote, a writer in a namespace that
+is its own.
+
+The accepter is not the proposer. A token for the same person who proposed the row
+answers `code` `not_independent`, `reason` `the reviewer proposed it; another
+administrator accepts it`, and leaves `status` `proposed`. On a server with sign-in
+off, a call that carries no token is the one user of that server, and that call can
+decide the proposal. The result codes are in the table under
+[deciding proposals from a script](#deciding-proposals-from-a-script).
+
+A citation on the proposal is a quote from a stored document, checked at write time.
+It is not a copy of the chat turn. See
+[citing a document on a proposal](#citing-a-document-on-a-proposal).
+
+The coding-agent plugins do not follow this instruction for their own capture. They
+send the session to `memory.set_from_messages`, which writes extracted facts directly.
+With [capture review](../integrations/claude-code.md#capture-review) on, the plugin
+sends `proposed: true` with the session, and in a namespace that is the person's own
+the server holds each extracted fact as a proposal until the person keeps it, through
+the agent ("review Loom memories") or on the dashboard. The instruction covers the
+agent's own `memory.set` calls, which capture review does not hold. To constrain what
+extraction keeps, see
+[when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
 
@@ -649,9 +1027,55 @@ two of them share decides neither. Among several pending proposals of one key a 
 named by the hash `memory.proposals` lists, so a value whose listed and full-read hashes
 differ, such as an object with a null field, is rejected with the listed hash, answers
 `changed` to an acceptance, and is accepted once it is the key's only pending proposal.
+A full-read hash that another pending proposal of the key lists names that proposal, or
+neither when this one lists it too, so compare it with the key's listed hashes before
+sending it.
 A call whose keys hold more pending proposals than `memory_proposals_scan_cap` is refused
 with a 422 and decides nothing: send fewer keys. The owner's automatic policy names no
 text, so it rejects a key only while one pending proposal holds it.
+
+`memory.proposals` with `mine` lists only the session memories waiting for the caller's
+review: those extracted from its sessions under its token and, where the namespace is
+its own and it administers it as a person, or for the one user of a server without
+sign-in, every session memory there. Each proposal of a `mine` page carries
+`kept_tags`, the tags a keep writes, so a script that edits a memory instead of keeping
+it as it is sends them with its `memory.set`. A cursor of a `mine` listing pages only
+for the caller that asked for it.
+
+A `mine` listing also says what the expiry rule drops soon
+([expiry and the cap](./extraction.md#expiry-and-the-cap)). Send `offered_before`, the
+time the caller was last offered a review: with `count_only` the answer adds
+`expiring_3d`, the memories it counts that were last written before then and are dropped
+within 3 days, and on a page each of those proposals carries `expiring`. With `count_only`
+and `corrected`, the answer adds `corrected_7d`, the session memories it covers that were
+deleted in the last 7 days. Every `mine` answer carries `capture_ttl_days`, the
+deployment's `memory_capture_proposal_ttl_days`.
+
+A session memory waits for its own writer's review. In a namespace that is not the
+caller's own, the listing, its `count_only` total, its `same_text_keys` and the
+**Review queue** badge leave out the session memories another writer's token wrote; a
+caller to whom the namespace is its own sees every one, as an agent sign-up's claiming
+person sees its agent's. Each listed proposal carries `seen_count`: 1, plus each time a
+later extraction by the same identity found its exact text again, which is folded into
+it ([held for the writer's review](./extraction.md#held-for-the-writers-review)); 0
+when the usage counts could not be read.
+
+Each listed proposal also carries `said_by` and `stage`, read as `memory.get` reads them
+([stage and speaker](./extraction.md#stage-and-speaker)), and `label`, the one
+parenthetical a printed line puts before its text: `(undecided)`, `(undecided, said=assistant)`
+or `""`. The answer's `legend` is one line explaining the labels its page carries, `""`
+when none carries one.
+
+On every page in a namespace that is the caller's own, `mine` or not, a session memory
+names the rows its keep replaces: its writer's live rows at the key it was captured over
+and its sibling keys ([held for the writer's review](./extraction.md#held-for-the-writers-review)).
+`replaces` holds at most 5, each with its id, hash and the first 400 characters of its text
+(neither for a `high` row), its `kept_tags`, and `by_edit` for a pinned, locked or
+definition row, which the keep flags and only an edit replaces; `replaces_total` counts
+them all. `flagged_total` counts the other peers a keep flags as conflicting beside it.
+Every other row's `flagged_total` counts the rows of its `conflict_with` still live or
+waiting, which an accept flags, and its `replaces` is empty. A row outside the caller's
+read scope is left out of both.
 
 ```console
 $ loom call memory.proposals memory_keys:='["deploy_window"]'
@@ -699,16 +1123,24 @@ scheduled job:
 
 ```console
 $ loom proposals list --namespace platform-team
-deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  satisfied  <listed hash>
-standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       missing    <listed hash>
-2 pending
+deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  -            <listed hash>
+deploy_day     process:release-bot      3d  0 pass, 0 fail  -       -                     -          -            <listed hash>
+standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    unavailable  <listed hash>
+3 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
-  graded runs     2 pass, 0 fail
+  source          run <run id> (readable); class extracted
+  same text       also proposed under deploy_day
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          accept
     Meets the evidence thresholds
+    Same text also proposed
+  citations       2 found, 1 unchecked (superseded 1)
+    runbooks/deploys.md @4  found
+    runbooks/freeze.md @2  unchecked (superseded)
+  note            <the quote check's note>
   checks          refunds revision 3: satisfied; 4 passed, 0 failed, 0 unavailable; required
   content_sha256  <hash of the read>
 
@@ -720,26 +1152,93 @@ accept: 1 of 1 decided
 ```
 
 `list` prints each pending proposal's key, proposer, age, graded runs, `advice`, the
-`state` of its `checks` and listed hash, and takes `--key` (repeatable), `--order`,
-`--limit` and `--json`. The advice column is `-` for an empty `advice`, and the checks
-column is `-` where `checks` is null. `show` prints each pending proposal under the key
-whole, with the `content_sha256` that `memory.get_by_id` answered for that read: the
-command computes no hash. Above the hash it prints the `advice` with the `title` of each
-entry of `advice_reasons`, and the `checks`: the suite, its revision, the state, the
-cases by outcome, and `required` where the suite is required. For a proposal that
-recorded a contradiction while on trial it also prints how many rows `conflict_with`
-names, the first five ids and the command that reads one:
+`verdict_counts` of its `citation_check`, the `state` of its `checks`, a source column and
+the listed hash, and takes `--key` (repeatable), `--mine`, `--order`, `--limit`,
+`--cursor`, `--all` and `--json`. A listing that leaves proposals ends, after its count, with the line
+`More: --cursor <value> lists the next page, --all lists every page.`; `--cursor <value>`
+lists that page, with the same `--key` and `--order`. `--all` reads page after page until
+the queue ends and prints one listing that ends `<n> pending`; `--limit` is then the size
+of a page, 500 without it, and `--all --json` prints each page's answer on one line as it
+arrives. When a server a release behind ignores the cursor, the command prints nothing of
+that answer, writes `the list is cut after <n> proposals` to standard error and exits 1.
+The
+advice column is `-` for an empty `advice`, and the checks column is `-` where `checks`
+is null. The source column is `unavailable` where `source.state` is, and `-` otherwise.
+The
+citations column leaves out a verdict at 0, is `-` for a proposal with no
+`citation_check` and `not checked` for one the page's check did not read. `show` prints
+each pending proposal under the key whole, with the `content_sha256` that
+`memory.get_by_id` answered for that read: the command computes no hash. Under the
+`proposed` line it prints the proposal's `label` when it carries one
+(`label           (undecided, said=assistant)`), and the answer's `legend` once above
+the proposals when any of them carries a label. Then it prints the `source`: the
+`kind`, the `refs` when there are any, the `state` in brackets (`not checked` for an
+empty state) and the `source_class`; a proposal with no trace prints `not recorded` in
+place of the kind and the state. Under the source, for a proposal whose
+`same_text_total` is above 0, it prints the `same_text_keys`
+(`same text       also proposed under <key>, <key>`), then the total in brackets
+(`(7 keys)`) when the server counted more keys than it listed. The graded
+line says which runs it counts: `(runs that started after this text was written)` for
+an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
+`set aside       <n> graded runs that started before this text` (`1 graded run` for
+one); for an answer without the field it says
+`(runs that relied on this key, not on this exact text)`. Above
+the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
+`checks`: the suite, its revision, the state, the cases by outcome, and `required` where
+the suite is required. Under the advice it prints the citations of a proposal that has a
+`citation_check`: the verdict counts with each entry of `reason_counts`, one line for
+each entry of `documents` and the `note`. A document's line holds its key, revision,
+`verdict` and `reason`, then its `missed` when above 0, the quotes not found at the write
+(`found, 1 not_in_cited_revision`), and names the document's namespace when that is not
+the proposal's (`returns.md @3 in namespace handbook`). `show` lists the proposal by its
+key, so the counts are that proposal's own. For a session memory whose keep replaces
+rows, in a namespace that is the caller's own, it prints `replaces` under the line
+`keeping         <n> rows under its base key` (`replaces_total`): one line per named
+row, `replaces` or, for a `by_edit` row, `leaves`, then its id and quoted text, or
+`a sensitive memory` for a row whose text is not served, a `by_edit` row followed by
+`beside it, flagged: pinned, locked or a definition`, and `and <n> more` for the rows
+it does not name. For a proposal whose acceptance flags rows as contradicted it prints
+how many (`flagged_total`; for an answer without it, the ids it names). It names the
+first five and prints the command that reads one only when the ids it can name are as
+many as that count: the ids of `conflict_with` a keep does not replace, with the
+`by_edit` rows. `conflict_with` keeps every id recorded on trial, so a row retired
+since, or a replaced row `replaces` does not name, leaves the count alone
+(`contradicts     1 row`). A row a keep replaces is never printed as a contradiction:
+
+```console
+$ loom proposals show deploy_day_r4f1c2a --namespace alice-notes
+undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.
+
+deploy_day_r4f1c2a
+  proposer        human:alice@example.com
+  proposed        2027-01-15 07:30:00.000 (4h ago)
+  label           (undecided, said=assistant)
+  source          conversation <conversation id> (readable); class extracted
+  graded runs     0 pass, 0 fail (runs that started after this text was written)
+  advice          -
+    No graded run relied on it
+  keeping         1 row under its base key
+    replaces <id> "Deploys run on Tuesdays."
+  checks          -
+  content_sha256  <hash of the read>
+
+Deploys run on Wednesdays.
+```
+
+For a proposal that recorded a contradiction while on trial:
 
 ```console
 $ loom proposals show standup_time --namespace platform-team
 standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
-  graded runs     2 pass, 0 fail
+  source          conversation (unavailable); class extracted
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          -
     Meets the evidence thresholds
     A conflict is recorded
     Required checks not satisfied
+    Source cannot be read
   contradicts     7 rows: <id>, <id>, <id>, <id>, <id> and 2 more
     read one with: loom call memory.get_by_id memory_id=<id>
   checks          refunds revision 3: missing; 0 passed, 0 failed, 0 unavailable; required
@@ -748,9 +1247,10 @@ standup_time
 Standup starts at half past nine
 ```
 
-The advice, its reasons and the checks are the ones `memory.proposals` answered: the
-command derives none from the graded runs, and prints `-` for an advice or checks the
-server did not send. `accept` and `reject` send the key with the hash given in `--sha256`
+The advice, its reasons, the citation counts and the checks are the ones
+`memory.proposals` answered: the command derives none of them, and prints `-` for an
+advice, a citation check or checks the server did not send, no source line for an
+answer with no `source`, and no same-text line for an answer with no `same_text_total`. `accept` and `reject` send the key with the hash given in `--sha256`
 and fill none from a read, so a key with no hash is not sent.
 Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
 the operation's arguments, and sends nothing. `--from <file>` (`-` for standard
@@ -763,8 +1263,9 @@ takes `--reason`.
 A decision prints one line per key, the status of a decided key or the `code` and
 `reason` of one left pending, and `--json` prints `decided` and `results`. The command
 exits 0 when every key named was decided, 1 when a key stays undecided, when no pending
-proposal holds the key `show` names or when the server refuses the call, and 2 when a
-key has no hash or the batch file cannot be read.
+proposal holds the key `show` names, when a server ignored the cursor `list` sent or when
+the server refuses the call, and 2 when a key has no hash or the batch file cannot be
+read.
 
 ```python
 from loom import Agent
@@ -816,18 +1317,20 @@ row that was decided or judged (empty when the key named none), and for an undec
 a `code` with its `reason` sentence. A client shows a code it does not know by its
 `reason`.
 
-| `code`             | When                                         | `reason`                                                                            |
-| ------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `""`               | The key is decided                           | `""`                                                                                |
-| `not_found`        | No live row holds the key                    | `no memory holds this key`                                                          |
-| `not_proposed`     | The key's newest row is not pending          | `not a proposal (status <status>)`                                                  |
-| `hash_required`    | The call sent no hash for the key            | `send the content hash of the text you read for this key`                           |
-| `changed`          | The hash names no pending row of the key     | `the text changed since it was read; read it again`                                 |
-| `ambiguous`        | Several pending rows of the key match        | `several pending proposals of this key match`                                       |
-| `not_independent`  | The reviewer, or a linked alias, proposed it | `the reviewer proposed it; another administrator accepts it`                        |
-| `proposer_unknown` | The stored proposer is not a valid actor     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again` |
-| `value_refused`    | An earlier deletion refuses the row's text   | `the value is refused by an earlier deletion; delete the proposal`                  |
-| `checks_required`  | A required suite's checks are not satisfied  | `suite <suite> (revision <n>) is required: <what its results say>`                  |
+| `code`             | When                                                                                         | `reason`                                                                                      |
+| ------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `""`               | The key is decided                                                                           | `""`                                                                                          |
+| `not_found`        | No live row holds the key                                                                    | `no memory holds this key`                                                                    |
+| `not_proposed`     | The key's newest row is not pending                                                          | `not a proposal (status <status>)`                                                            |
+| `hash_required`    | The call sent no hash for the key                                                            | `send the content hash of the text you read for this key`                                     |
+| `changed`          | The hash names no pending row of the key                                                     | `the text changed since it was read; read it again`                                           |
+| `ambiguous`        | Several pending rows of the key match                                                        | `several pending proposals of this key match`                                                 |
+| `not_independent`  | The reviewer, or a linked alias, proposed it                                                 | `the reviewer proposed it; another administrator accepts it`                                  |
+| `proposer_unknown` | The stored proposer is not a valid actor                                                     | `no proposer is recorded, so it cannot be accepted; reject it and propose it again`           |
+| `value_refused`    | An earlier deletion refuses the row's text                                                   | `the value is refused by an earlier deletion; delete the proposal`                            |
+| `checks_required`  | A required suite's checks are not satisfied                                                  | `suite <suite> (revision <n>) is required: <what its results say>`                            |
+| `not_writer`       | A writer decides a row that is not a session memory it wrote, in a namespace that is its own | `here a writer decides only the session memories it wrote; an administrator decides the rest` |
+| `not_rejected`     | A reopen names a key with no rejected row                                                    | `no rejected proposal holds this key`                                                         |
 
 A decision never writes text an earlier deletion refuses: neither an acceptance nor a
 rejection. The key of such a proposal answers `value_refused` and stays pending, the
@@ -840,9 +1343,10 @@ nothing; a decided key that still holds a pending proposal of other text answers
 `changed`, because the hash names none of what is left. When a row of the batch changes
 between the call's read and its write, the call answers 503 `ADMISSION_CONTENDED` and
 writes no row of the batch; the retry answers each key. A decision sent while another
-call decides the same row can also answer `changed` for its key and writes nothing for
-it; the row then reads as decided, and the same decision sent again answers
-`not_proposed`. One call's decisions are one insert into the audit log.
+call decides the same row writes nothing for its key and answers as the same decision
+sent after that call does: `not_proposed` with the status the row now holds
+(`not_rejected` for a reopen), or that 503. One call's decisions are one insert into
+the audit log.
 
 ### The labelled proposal set
 
@@ -853,8 +1357,9 @@ script sends for it, and the code of that call, of the same call sent again and 
 call after a correction. The cases are a plan made before the writer proposes other
 text, a rejection sent with the hash of another text, two pending proposals of one key
 with one text and with two, a text that gains a zero-width space after the plan, an
-acceptance by the proposer and one by a service account (refused whole with 403
-`AUTH_INSUFFICIENT`), a value an earlier deletion refuses, a `high` row decided from the
+acceptance by the proposer and one by a service account on a server without sign-in,
+where every namespace is the caller's own, a reopen of a proposal that is still
+pending, a value an earlier deletion refuses, a `high` row decided from the
 list and from its full read, a proposal written with no token on a server that
 requires none, an acceptance of a key a required suite covers with no results for
 its text, a proposal two graded runs relied on, a proposal filed under one user, of a
@@ -869,17 +1374,22 @@ and once one key per call. It fails when an answer differs from its label, when 
 key does not hold the status of its decision, or when the batches take as many calls,
 and it prints the calls each route made, the keys each decide call decided and the
 undecided keys by code. Against a server that requires a token it leaves out the case
-written with no token and prints which case it left out. It counts calls and undecided
+written with no token and the service account's acceptance, and prints which cases it
+left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+no case. The set also checks, with a scripted model, four cases of a recommendation that
+follows its inputs: an opinion is withheld once the proposal's text or the namespace's
+guide changes, an unchanged proposal costs no second model call, and a reader who cannot
+read a proposal's stated source is served only that it is unavailable.
+[Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
 holds the figures of a run.
 
 The same run checks the listings it decides from. Every advice reason of every
 `memory.proposals` answer the set reads is backed by a field of the same answer, by the
 rules in `tests/fixtures/proposal_triage_rules.py`: `policy_ready` by `ready` and the
 graded counts against the `policy` the answer carries, `contradicts_fact` by
-`conflict_with`, `usage_unread` by a `degraded` note, and so on for each code. A token
+`flagged_total`, `usage_unread` by a `degraded` note, and so on for each code. A token
 narrowed to one user lists its own proposal with no graded count, no contradiction and
 no suite state from outside its scope, and its answer names the contradicting fact
 nowhere: not by id, key or value. A change that adds a reason code adds its rule, or the
@@ -889,9 +1399,14 @@ does not run under the Postgres memory authority; the run prints it as not run.
 ## Facts that need a second look
 
 `curator.status` tells a namespace admin what waits for a person: how many proposals are
-pending and how long the oldest has waited, the accepted facts with a harm report or a
-failed graded run (`flagged`), the served facts whose linked code or source document
+pending and how long the oldest has waited, the accepted facts with an open report that
+they are incorrect or outdated, a harm report or a failed graded run (`flagged`), the
+served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
+The `stale` list includes a fact whose
+[cited document](../../architecture/curator.md#a-cited-document) holds another title or
+text (`source_changed`) or was deleted (`source_gone`); saving the fact's text takes it
+off the list.
 It answers with counts, ids and keys, never a value, and changes nothing.
 
 Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,
@@ -900,15 +1415,33 @@ the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after 
 report. A high-sensitivity fact is listed with no write, because a report cites no hash
 of one.
 
+A fact somebody reported with
+[`knowledge.reports.submit`](../../architecture/knowledge-reports.md#filing-a-report) as
+`incorrect` or `outdated` leads the `flagged` list as `problem_reported` while a report
+on it is open, with its open reports as the count and the newest one's id as `ref`. The
+fact listed is the accepted row the report names: its agent, user, session and key.
+`flagged.reports` holds the namespace's open reports of each kind, when the oldest was
+filed, and the reported documents the namespace holds, each with its address, its count
+and its newest report's id. A document has no write to run: open its report and correct
+the document at its source. `not_listed` counts the reported items the answer does not
+list, such as a report on a deleted fact or on a mirrored copy. Reports that could not be
+read answer `unavailable: "unreadable"` with every count 0, which is not a count of none,
+and the command prints `reports: not computed (unreadable)`. Resolving or dismissing a
+report takes its fact or document off the list
+([the `flagged` section](../../architecture/curator.md#flagged)).
+
 ```console
 $ loom curator status --namespace support
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
-flagged: 1
+flagged: 2
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
+  Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
+reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1
-  Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: nothing waits
@@ -924,7 +1457,9 @@ all pins share. The same report lists the candidates:
 - `primer` gives the tokens the namespace's guide and its pinned facts spend against
   their startup budgets, and says when either is over.
 - `pin` lists the served facts that are not pinned and were served on at least 3 of the
-  last 7 days. Its finding names `memory.pin` with the fact's key, the identity that
+  last 7 days, or to at least 3 readers in them, each with its days, readers and
+  sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
+  finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
   new version records you as its writer.
@@ -944,25 +1479,71 @@ proposal: whether the fact fits the namespace's guide (`fits`, `does_not_fit` or
 revision of the guide, and `curator.status` serves the answers in its `opinions`
 section, with how many pending proposals have one in `proposals.with_opinion`.
 
+A verdict is served only for the text the proposal holds now, under the guide's current
+revision. An opinion on a proposal edited since, or given under an earlier revision of
+the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
+with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
+it in `proposals.opinion_withheld`. The next pass asks about it again.
+
+A namespace admin asks for opinions on chosen proposals without waiting for the next
+pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in
+the dashboard the **Proposals** tab's **Get opinions…** takes the selected rows and a
+review's **Get an opinion** the proposal under review. Each shows the plan first: the
+proposals the model would be asked about, the ones passed over with why, and the
+estimated cost. Nothing is sent to a model before `--apply` or **Ask the model**, and a
+sent request cannot be withdrawn.
+
+```console
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
+```
+
+The curator's worker serves the request at its next check. `loom curator status` prints
+the namespace's newest request on one line, and the **Proposals** tab shows its state
+until it ends ([a request for opinions](../../architecture/curator.md#a-request-for-opinions)):
+
+| State          | What it means                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`       | The request is filed and no worker took it yet.                                                                                         |
+| `running`      | A worker took it and asks the model about each proposal.                                                                                |
+| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why.                                    |
+| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                                                          |
+| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again.                                    |
+| `mode_changed` | The namespace left `assist` mode before a worker took the request or between two of its calls. Opinions are asked for in `assist` mode. |
+
+A request that expires or is abandoned twice points at the curator's worker, which an
+administrator of the deployment checks. A namespace holds one open request at a time.
+
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope
 that is not marked `high`, cut to 2,000 characters, the questions people keep asking
-that no search answered, and the passages of its shared documents that answer them. A
-namespace with no guide gets no opinion.
+that no search answered, the text of open missing-knowledge reports, cut to 600
+characters, the passages of its shared documents that answer them, and each reported
+fact of its shared scope that is not marked `high`, with the words of the report about
+it and the passages of its shared documents on the subject. A namespace with
+no guide gets no opinion.
 
 An opinion is for the person who reviews the proposal. It accepts and rejects nothing,
-and the `advice` of `memory.proposals` does not read it. An opinion on a proposal that
-was edited since is not served.
+and the `advice` of `memory.proposals` does not read it.
 
 ```console
 $ loom curator status --namespace support
 curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z
-last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 2
-model: ok; the model answered; 2 calls, $0.0004
-proposals: 2 pending, oldest 3 days; 2 filed and 0 decided in the last 7 days
+last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; counted proposals 3
+model: ok; the model answered; 3 calls, $0.0006
+proposals: 3 pending, oldest 3 days; 3 filed and 0 decided in the last 7 days
 opinions: 2
   Fits the guide (The guide covers it): refund-window
   Does not fit the guide (True for a moment, a task or one person only): lunch-order
+needs a new opinion: 1
+  Text changed since opinion: standup-time
 ```
 
 The calls are the namespace's spend, under the operation `worker.curator`, and stop at
@@ -985,6 +1566,15 @@ memories serves it. It waits in the
 candidate of `source_kind` `curator_draft`, which only the namespace's administrators
 read, until a person accepts it by its hash or rejects it
 ([drafted answers](../../architecture/curator.md#drafted-answers)).
+
+The pass drafts an answer to an open
+[missing-knowledge report](../../architecture/knowledge-reports.md) the same way, from a
+shared document of the namespace the report was filed in, and one person's report is
+enough: it needs no repeated question, no recorded miss and no kept query text. The draft
+names the report and holds none of its words, and its review shows the report beside the
+answer. A pass reads at most 10 open reports, another 10 the next day when the namespace
+holds more ([a report as a question](../../architecture/curator.md#a-report-as-a-question)).
+File a missing-knowledge report in the namespace that should hold the knowledge.
 
 A pass makes at most 5 drafting calls, and none while 20 drafts wait for review in the
 namespace. `curator.status` says how each question ended in the `questions` of its

@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, get_args
@@ -87,6 +88,14 @@ FIELD_NAMES = {
     ("ProfileReplaceInput", "new"): "new_value",
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
+
+# Enums a newer server adds values to that a client still reads: a value this build
+# does not know reads as `Unknown` instead of failing the whole response.
+OPEN_ENUMS = frozenset({"UseGuidanceReasonsItem"})
+
+# A setter takes `self` and one value and returns Self, the shape of these std operator
+# methods; clippy's should_implement_trait refuses a setter of a field named after one.
+OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
 
 KEYWORDS = set(
     "as async await break const continue crate dyn else enum extern false fn for if impl in "
@@ -395,7 +404,7 @@ class Emitter:
         if schema.get("type") != "string" or not all(isinstance(v, str) for v in values):
             raise ValueError(f"{hint}: only string enums are supported")
         if self.claim(hint, schema):
-            names = [pascal(v) if v else "Empty" for v in values]
+            names = [variant(v) for v in values]
             names = [("V" + n if n[0].isdigit() or n in KEYWORDS else n) for n in names]
             if len(set(names)) != len(names):
                 raise ValueError(f"{hint}: enum variant collision")
@@ -405,6 +414,10 @@ class Emitter:
                 f"#[serde(rename = {rust_string(v)})]\n{n},"
                 for n, v in zip(names, values, strict=True)
             ]
+            if hint in OPEN_ENUMS:
+                if "Unknown" in names:
+                    raise ValueError(f"{hint}: an open enum needs the Unknown variant free")
+                variants.append("#[serde(other)]\nUnknown,")
             self.declarations[hint] = (
                 "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\n"
                 f"#[non_exhaustive]\npub enum {hint} {{\n" + "\n".join(variants) + "\n}"
@@ -491,8 +504,9 @@ class Emitter:
         assignment = f"Some({convert})"
         if field.nullable:
             assignment = f"Some({assignment})"
+        allow = "#[allow(clippy::should_implement_trait)] " if name in OPERATOR_METHODS else ""
         methods.append(
-            f"pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
+            f"{allow}pub fn {name}(mut self, {name}: {arg_type}) -> Self {{ "
             f"self.{name} = {assignment}; self }}"
         )
         if field.nullable:
@@ -632,6 +646,16 @@ class Emitter:
         return ty, field
 
 
+def variant(value: str) -> str:
+    """The Rust variant of a string enum value: its words in PascalCase, or, for a value of
+    symbols alone, its characters' Unicode names (`/` is `Solidus`)."""
+    if not value:
+        return "Empty"
+    if not any(c.isalnum() for c in value):
+        value = " ".join(unicodedata.name(c, "") for c in value).lower()
+    return pascal(value)
+
+
 def rustfmt(text: str) -> str:
     return subprocess.run(
         ["rustfmt", "--edition", "2021", "--emit", "stdout"],
@@ -686,6 +710,7 @@ def operation_identity_fields(op: Any) -> tuple[set[str], set[str]]:
         "observe.record",
         "conversation.create",
         "conversation.append",
+        "conversation.import",
     }:
         identity |= keys & {"run_id"}
     if op.name.startswith(("namespace.", "collection.")):

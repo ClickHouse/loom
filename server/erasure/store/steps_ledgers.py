@@ -12,8 +12,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
 
-from server.core import lease_writes, leases, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core import lease_writes, leases, pg, rmt_carry
+from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -26,13 +26,14 @@ from server.erasure.store.mutations import (
     delete_scoped,
     namespaces_of,
     ns_list_predicate,
-    tombstone_scoped,
 )
 from server.erasure.store.predicates import (
+    CODE_CALLER,
     COPY_RULE_NS_EQ,
     CORRECTION_DECIDED,
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
+    DECISION_REVOKER,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -52,6 +53,7 @@ from server.erasure.store.predicates import (
     SUPPORTED_LEARNINGS,
     UID,
     label_actors,
+    session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
 from server.identity.domain.instance_map import DELETED_VERSION
@@ -63,6 +65,7 @@ from server.knowledge.domain.schema_checks import (
     writer_lease_name as schema_check_writer_lease_name,
 )
 from server.knowledge.domain.source_push import writer_lease_name as push_writer_lease_name
+from server.knowledge.domain.suites import PG_TABLES
 from server.observability import events_stream
 from server.observability.budget_notifications import writer_lease_name
 from server.settings import settings
@@ -98,53 +101,61 @@ async def delete_source_push_by_namespace(
 # (org, namespace) and reach the user axis where the table carries one.
 # ---------------------------------------------------------------------------
 
-# Raw turns: a plain MergeTree with `tombstoned_at` (no FINAL); the thread and
-# embedding tables are RMTs.
-_CONVERSATION_TOMBSTONE = (
-    ("loom.conversations", False),
-    ("loom.conversation_threads", True),
-    ("loom.conversation_embeddings", True),
+# Raw turns, their threads and their embeddings.
+_CONVERSATION_TABLES = (
+    "loom.conversations",
+    "loom.conversation_threads",
+    "loom.conversation_embeddings",
 )
 
 
-async def _conversations_scoped(
-    org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
-) -> int:
-    total = 0
-    for table, final in _CONVERSATION_TOMBSTONE:
-        total += await tombstone_scoped(
-            table, org=org, scope_where=scope_where, params=params, ch=ch, final=final
-        )
-    return total
-
-
-async def tombstone_conversations_by_namespace(
+async def delete_conversations_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _conversations_scoped(org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_CONVERSATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
-async def tombstone_conversations_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+async def delete_conversations_by_user(
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await _conversations_scoped(org, UID, {"uid": user_id}, ch)
+    return await _delete_many(
+        _CONVERSATION_TABLES, org, UID, {"uid": user_id}, ch, tombstoned_by=tombstoned_by
+    )
 
 
-async def tombstone_context_blobs_by_namespace(
+async def delete_conversations_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """One session's turns, thread and embeddings."""
+    return await _delete_many(
+        _CONVERSATION_TABLES,
+        org,
+        session_pred("thread_id"),
+        {"ns": namespace, "sid": session_id},
+        ch,
+    )
+
+
+async def delete_context_blobs_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Parked context (context.offload): the caller's own text under its
-    identity, RMT with `tombstoned_at`; expires on its own TTL otherwise."""
-    return await tombstone_scoped(
+    identity; expires on its own TTL otherwise."""
+    return await delete_scoped(
         "loom.context_blobs", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
-async def tombstone_context_blobs_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+async def delete_context_blobs_by_user(
+    org: str, user_id: str, *, tombstoned_by: datetime | None = None, ch: _CHClient | None = None
 ) -> int:
-    return await tombstone_scoped(
-        "loom.context_blobs", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    return await delete_scoped(
+        "loom.context_blobs",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
@@ -178,11 +189,24 @@ async def delete_session_briefs_by_user(
 
 
 async def _delete_many(
-    tables: Sequence[str], org: str, scope_where: str, params: dict[str, Any], ch: _CHClient | None
+    tables: Sequence[str],
+    org: str,
+    scope_where: str,
+    params: dict[str, Any],
+    ch: _CHClient | None,
+    *,
+    tombstoned_by: datetime | None = None,
 ) -> int:
     total = 0
     for table in tables:
-        total += await delete_scoped(table, org=org, scope_where=scope_where, params=params, ch=ch)
+        total += await delete_scoped(
+            table,
+            org=org,
+            scope_where=scope_where,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
+        )
     return total
 
 
@@ -233,7 +257,6 @@ async def drop_instance_transfers(
                 mutation_where=named,
                 params=params,
                 final=False,
-                lightweight=True,
                 ch=ch,
             )
             await ch.execute(
@@ -262,7 +285,6 @@ async def drop_instance_transfers(
                 mutation_where=older,
                 params=params,
                 final=False,
-                lightweight=True,
                 ch=ch,
             )
             total += await delete_scoped(
@@ -358,7 +380,7 @@ async def delete_read_receipts_by_namespace(
 ) -> int:
     where, params = _namespace_receipts(namespace, before)
     return await delete_scoped(
-        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+        "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
     )
 
 
@@ -380,7 +402,7 @@ async def delete_read_receipts_by_user(
     # scope sets nothing and the read deadline stands.
     with statement_timeout(class_timeout_s("ddl")):
         return await delete_scoped(
-            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch, lightweight=True
+            "loom.read_receipts", org=org, scope_where=where, params=params, ch=ch
         )
 
 
@@ -463,22 +485,29 @@ async def scrub_usage_labels_by_user(
     )
 
 
-_CODE_TRACE_TABLES_NS = ("loom.code_search_trace", "loom.code_search_outcome")
+# A code call's trace and outcome rows, and a code hook's events. The two MergeTree tables
+# take `ALTER TABLE … DELETE`; the events, a wide ReplacingMergeTree with no projection,
+# a lightweight `DELETE FROM` (`LIGHTWEIGHT_PURGE_TABLES`).
+_CODE_TRACE_TABLES = (
+    "loom.code_search_trace",
+    "loom.code_search_outcome",
+    "loom.code_hook_events",
+)
 
 
 async def delete_code_search_trace_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    return await _delete_many(_CODE_TRACE_TABLES_NS, org, NS_EQ, {"ns": namespace}, ch)
+    return await _delete_many(_CODE_TRACE_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_code_search_trace_by_user(
-    org: str, user_id: str, *, ch: _CHClient | None = None
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    # code_search_outcome has no user axis; the trace row does.
-    return await delete_scoped(
-        "loom.code_search_trace", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-    )
+    """The user's code traces, outcome rows and hook events: those filed under the user id
+    and those made with a token of any of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_CODE_TRACE_TABLES, org, CODE_CALLER, params, ch)
 
 
 # Knowledge gaps: a miss keeps the asker and the normalised query; a gap keeps counts.
@@ -754,36 +783,41 @@ async def delete_group_members_by_namespace(
     )
 
 
-async def delete_chunk_vector_state_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+async def delete_index_state_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> int:
-    """The state of the namespace's document vector index: its method, its reset
-    requests and its build row (names, a method word, counters and a cursor that is a
-    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
-    once, so no process reads the method of an erased namespace after the step."""
+    """The state of the namespace's vector index in `table` (the document index's, or
+    `loom.memory_vector_state`): its method, its reset and purge requests, its size and
+    its build row (names, a method word, counters and a cursor that is a copy of a
+    source key). A lightweight delete: the rows leave every read at once, so no process
+    reads the method of an erased namespace after the step."""
     ch = ch or _default_client()
     one = isinstance(namespace, str)
     where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
     params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
-    row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
-    )
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params=params)
     n = int(row["n"]) if row else 0
     if n:
-        await erasure_mutations.run_lightweight_delete(
-            "loom.chunk_vector_state", where=where, params=params, ch=ch
-        )
+        await erasure_mutations.run_lightweight_delete(table, where=where, params=params, ch=ch)
     return n
 
 
-async def delete_chunk_vector_build_row(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+async def delete_index_build_row(
+    org: str,
+    namespace: str,
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone (a status word, counters and a cursor that is a
-    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
-    `reset` row written while the delete runs stays."""
+    """The namespace's `build` row alone in `table` (a status word, counters and a
+    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
+    or a `reset` row written while the delete runs stays."""
     await erasure_mutations.run_lightweight_delete(
-        "loom.chunk_vector_state",
+        table,
         where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
         params={"org": org, "ns": namespace},
         ch=ch,
@@ -898,6 +932,36 @@ async def scrub_schema_checks_by_user(
         return count
 
 
+# The user leaves the identity decisions they made or revoked; every decision stays as it
+# is in force. Each principal takes the sentinel and its words are emptied. A mutation
+# reads every assignment from the row before it, so `reason` is tested on the actor it
+# had; no assignment touches `version` or `revoked_at`, which decide what is in force.
+ENTITY_DECISIONS_SCRUB = (
+    f"UPDATE reason = if({LABEL_ACTOR}, '', reason), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"revoke_reason = if({DECISION_REVOKER}, '', revoke_reason), "
+    f"revoked_by = if({DECISION_REVOKER}, '{ERASED}', revoked_by)"
+)
+
+
+async def scrub_entity_decisions_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the identity decisions the user made or revoked under any of
+    their spellings, in every namespace of the org: rewritten in place, so a revoke the
+    user made stays the newest version and an erased admin's `different` still binds."""
+    where = f"org = {{org:String}} AND ({LABEL_ACTOR} OR {DECISION_REVOKER})"
+    return await erasure_mutations.count_then_mutate(
+        "loom.entity_decisions",
+        count_where=where,
+        mutation=ENTITY_DECISIONS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_skills_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -908,23 +972,63 @@ async def delete_skills_by_namespace(
     )
 
 
+# Each ClickHouse suite table and the Postgres table that holds its rows under the
+# Postgres authority.
+_SUITE_TABLES = tuple(PG_TABLES.items())
+
+
 async def delete_knowledge_suites_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every revision of the namespace's regression suites, whose cases hold the expected
+    """Erase the namespace's regression suites: every revision, with the cases and
     answers its administrators wrote, every result set recorded for them and every draft
     case filed for them, dismissed ones included. Mutations, whose rewrite costs each
     table's size: a suite is a few rows, a result set is one row a run, and a draft is
-    one row and one more when dismissed."""
+    one row and one more when dismissed. Under the Postgres authority, Postgres's rows
+    too, under the namespaces' suite locks (`_erase_suites_locked`)."""
+    names = sorted({namespace} if isinstance(namespace, str) else set(namespace))
+    # A name Postgres cannot store has no Postgres row.
+    storable = (
+        [] if not pg.enabled() or pg.unstorable(org) else [n for n in names if not pg.unstorable(n)]
+    )
     total = 0
-    for table in (
-        "loom.knowledge_suites",
-        "loom.knowledge_suite_results",
-        "loom.knowledge_suite_drafts",
-    ):
-        total += await delete_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-        )
+    if rest := [n for n in names if n not in storable]:
+        # With none storable, `namespace` as given: the ClickHouse authority's statements.
+        ns = rest if storable else namespace
+        for table, _ in _SUITE_TABLES:
+            total += await delete_scoped(
+                table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch
+            )
+    if not storable:
+        return total
+    return total + await _erase_suites_locked(org, storable, ch)
+
+
+async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
+    """Under the namespaces' suite locks, the three tables' ClickHouse rows (those a
+    ClickHouse-only deployment wrote before the copy into Postgres), then their Postgres
+    rows, committed. The boot's copy reads and inserts a page under the same lock, so it
+    never brings back a row this deleted."""
+    # The saga's reserved long session: no statement timeout. The transaction sends
+    # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
+    # one after another, so its idle timeout covers all three waits.
+    idle_ms = int((len(_SUITE_TABLES) * erasure_mutations.scoped_delete_bound_s() + 10) * 1000)
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        await conn.execute(f"SET LOCAL idle_in_transaction_session_timeout = {idle_ms}")
+        await pg.lock_suites(conn, org, names, exclusive=True)
+        total = 0
+        with statement_timeout(write_limit_s()):
+            for ch_table, _ in _SUITE_TABLES:
+                total += await delete_scoped(
+                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
+                )
+        for _, pg_table in _SUITE_TABLES:
+            status = await conn.execute(
+                f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                names,
+            )
+            total += int(status.split()[-1])
     return total
 
 
@@ -1041,11 +1145,14 @@ async def delete_learnings_queue_by_user(
     org: str, user_id: str, *, ch: _CHClient | None = None
 ) -> int:
     """The user's supporter rows, which hold every word of theirs the learnings queue
-    keeps; then the bot-rule candidates left with no supporter
-    (`predicates.ORPHAN_LEARNINGS`). A pending one is deleted. A decided one keeps
-    its decision on a status row with the rule blanked, so a rejected rule never
-    comes back as pending; its rows that still hold the rule are deleted after the
-    blank row is written, so a retry finds whatever a failed step left.
+    keeps; then the candidates left without what they rest on
+    (`predicates.ORPHAN_LEARNINGS`): a bot rule with no supporter, and a curator's
+    draft that answers a missing-knowledge report the org no longer holds, which the
+    reports' step deleted before this one runs. A pending one is deleted. A decided
+    one keeps its decision on a status row with the text blanked, so a rejected rule
+    or draft never comes back as pending; its rows that still hold the text are
+    deleted after the blank row is written, so a retry finds whatever a failed step
+    left.
 
     Each delete is bounded to what was read, so a review landing after the read
     survives (holding the rule) and the census's residue reopens this step to blank
@@ -1059,11 +1166,14 @@ async def delete_learnings_queue_by_user(
     n = await delete_scoped(
         "loom.learnings_supporters", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
-    rows = await ch.query_all(
-        "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
-        f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
-        params={"org": org},
-    )
+    # In sequence: on a replica behind an acknowledged report, the draft that answers it
+    # would read as an orphan and be deleted with its report still there.
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT candidate_id FROM loom.learnings_queue "
+            f"WHERE org = {{org:String}} AND {ORPHAN_LEARNINGS}",
+            params={"org": org},
+        )
     cids = [str(r["candidate_id"]) for r in rows]
     if not cids:
         return n
@@ -1152,24 +1262,18 @@ async def delete_agent_runs_by_user(org: str, user_id: str, *, ch: _CHClient | N
 
 
 # Curation tables name the namespace's memory keys (and, for operator edges,
-# an explanation and evidence text); admin-authored, no user axis; all three
-# are tombstoned through `tombstoned_at`.
-_CURATION_TOMBSTONE = (
+# an explanation and evidence text); admin-authored, no user axis.
+_CURATION_TABLES = (
     "loom.operator_edges",
     "loom.conflict_allowlist",
     "loom.memory_categories",
 )
 
 
-async def tombstone_curation_by_namespace(
+async def delete_curation_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    total = 0
-    for table in _CURATION_TOMBSTONE:
-        total += await tombstone_scoped(
-            table, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-        )
-    return total
+    return await _delete_many(_CURATION_TABLES, org, NS_EQ, {"ns": namespace}, ch)
 
 
 async def delete_consolidation_runs_by_namespace(
@@ -1222,6 +1326,4 @@ async def delete_embedding_cache_for_org(org: str, *, ch: _CHClient | None = Non
     so any erasure in the org clears them all, as it clears the search trace's
     query text (a cache: the cost is misses). Rows a build before `org` wrote
     carry '', which this build's reads never find; the 30-day TTL takes them."""
-    return await delete_scoped(
-        "loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch, lightweight=True
-    )
+    return await delete_scoped("loom.embedding_cache", org=org, scope_where="1", params={}, ch=ch)

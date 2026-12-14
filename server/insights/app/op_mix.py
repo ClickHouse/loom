@@ -79,10 +79,13 @@ _READ = {
     # The facts on trial and their graded counts
     "memory.proposals",
     "memory.copy_rule.list",
+    # A proposed edit to a repository's instruction file; it writes nothing
+    "memory.instructions_plan",
 }
 _UPDATE = {
     "memory.update",
     "memory.update_by_id",
+    "memory.amend",
     "memory.apply",
     "memory.restore",
     "memory.assign_category",
@@ -91,6 +94,8 @@ _UPDATE = {
     "memory.move",
     # Accepting or rejecting a proposal revises its lifecycle
     "memory.proposal_decide",
+    # A new version without the scope tags, or with them back
+    "memory.apply_everywhere",
 }
 _ANNOTATE = {
     "memory.link",
@@ -105,6 +110,10 @@ _ANNOTATE = {
     "memory.outcome_run",
     "memory.lock",
     "memory.unlock",
+    # Records which memories a repository's instruction files carry; writes no memory row
+    "memory.instructions_sync",
+    # Pins a correction the user gave in two sessions, writing its row when none states it
+    "memory.user_corrections.accept",
 }
 _DELETE = {
     "memory.delete",
@@ -118,6 +127,7 @@ _DELETE = {
 }
 _MAINTAIN = {
     "memory.consolidate",
+    "memory.consolidate_apply",
     "memory.dedup_list",
     "memory.dedup_resolve",
     "memory.dedup_collapse",
@@ -128,6 +138,10 @@ _MAINTAIN = {
     "memory.extraction_status",
     "memory.extraction_status_mine",
     "memory.extraction_retry_mine",
+    "memory.user_corrections.list",
+    "memory.user_corrections.dismiss",
+    "memory.user_corrections.decline",
+    "memory.user_corrections.undecline",
     "memory.search_trace",
     "memory.search_trace_log",
     "memory.agents_list",

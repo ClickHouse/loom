@@ -4,9 +4,11 @@
 // changes nothing. Nothing here writes to Loom.
 import {
   auditNamespace,
+  FINDINGS_HISTORY_WINDOWS,
   inspectKnowledge,
   inspectMemories,
   mentorBrief,
+  namespaceFindingsHistory,
   namespaceInventory,
   namespaceWorklist,
   storedToken,
@@ -24,9 +26,12 @@ import { humanizeError } from "../../../lib/errorWords";
 import { useNamespaceRoleRead } from "../../../lib/namespaceRole";
 import { isOpAbsent } from "../../../lib/opAbsent";
 import { useStore } from "../../../lib/state";
+import { PART_MISSING } from "../../../lib/worklistWords";
 import { ask, cardReads, save, useChat } from "../chatStore";
 import { randomId } from "../conversations";
-import { tokenReadScope } from "../tokenScope";
+import { narrowedToken, tokenReadScope } from "../tokenScope";
+import type { LastCorrectionRead } from "./lastCorrection";
+import { type OverTimeRead, overTime } from "./overTime";
 import { starterOf, starterQuestion } from "./starterCatalog";
 import type { CardArgs, CardOp, TurnCard } from "./types";
 
@@ -82,13 +87,71 @@ export function useCardGate(namespace: string): (op: CardOp) => string | null {
   };
 }
 
+/** The Over time window a card's arguments name, in days: one of the windows the card
+ *  offers, else none, which is the op's default. */
+export const overTimeDaysOf = (args: CardArgs): number | undefined =>
+  FINDINGS_HISTORY_WINDOWS.find((days) => days === args.overTimeDays);
+
+/** The stored finding counts beside an audit, as the card keeps them, over `days` days or,
+ *  with none chosen, the op's default window, which the request then does not name. The
+ *  server refuses them to a token narrowed to one user or session, so such a token is not
+ *  asked. A server that does not serve the op adds nothing; any other failure is said in
+ *  the card and never fails it. */
+function readOverTime(
+  scope: { org: string; namespace: string },
+  days: number | undefined,
+  signal: AbortSignal,
+): Promise<OverTimeRead> {
+  if (narrowedToken(storedToken())) return Promise.resolve({ over_time_unread: "narrowed" });
+  return namespaceFindingsHistory(scope, { days, signal })
+    .then((history): OverTimeRead => ({ over_time: overTime(history) }))
+    .catch((e: unknown): OverTimeRead => (isOpAbsent(e) ? {} : { over_time_unread: "failed" }));
+}
+
+/** The audit and the stored counts, read together under one signal. The audit decides the
+ *  card: its failure is the card's, whatever the counts answered. The audit's window does
+ *  not reach the counts, which are stored at each report's default inputs and read over
+ *  their own window, `overTimeDays`. */
+async function readAudit(
+  scope: { org: string; namespace: string },
+  windowSeconds: number | undefined,
+  overTimeDays: number | undefined,
+  signal: AbortSignal,
+): Promise<NamespaceAuditResult & OverTimeRead> {
+  const stored = readOverTime(scope, overTimeDays, signal);
+  const audit = await auditNamespace(scope, { windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+  return { ...audit, ...(await stored) };
+}
+
+/** The worklist, and with it the newest correction the caller may read where the answer
+ *  lists the `correction` kind for the caller: the server's list is the namespace's for an
+ *  admin and the caller's own for anyone else. The card keeps the row, so a card restored
+ *  from a stored conversation shows the correction it was read with and reads nothing. An
+ *  answer that withholds the kind, or does not hold it, makes no second read. A failed
+ *  second read is said on the card and never fails it. The correction client is loaded
+ *  with the read: it is no part of the first paint. */
+async function readWorklist(
+  scope: { org: string; namespace: string },
+  signal: AbortSignal,
+): Promise<NamespaceWorklist & LastCorrectionRead> {
+  const worklist = await namespaceWorklist(scope, { signal });
+  if (!worklist.kinds.some((k) => k.kind === "correction")) return worklist;
+  try {
+    const { listCorrections } = await import("../../../api/corrections");
+    const page = await listCorrections(scope, { ask: {}, limit: 1, signal });
+    return { ...worklist, last_correction: page.items?.[0] ?? null };
+  } catch {
+    return { ...worklist, last_correction_unread: true };
+  }
+}
+
 function read(card: TurnCard, scope: { org: string; namespace: string }, signal: AbortSignal): Promise<unknown> {
   const a = card.args;
   switch (card.op) {
     case "namespace.inventory":
       return namespaceInventory(scope, { signal });
     case "namespace.audit":
-      return auditNamespace(scope, { windowSeconds: a.windowSeconds, sampleLimit: SAMPLE_LIMIT, signal });
+      return readAudit(scope, a.windowSeconds, overTimeDaysOf(a), signal);
     case "mentor.brief":
       return mentorBrief(scope, { agent: a.agent || undefined, windowSeconds: a.windowSeconds, signal });
     case "memory.inspect":
@@ -96,9 +159,9 @@ function read(card: TurnCard, scope: { org: string; namespace: string }, signal:
     case "knowledge.inspect":
       return inspectKnowledge(scope, { signal });
     case "namespace.tune":
-      return tuneNamespace(scope, { signal });
+      return tuneNamespace(scope, { draftEntityTypes: a.draftEntityTypes, signal });
     case "namespace.worklist":
-      return namespaceWorklist(scope, { signal });
+      return readWorklist(scope, signal);
     case "graph":
       return Promise.resolve(null);
   }
@@ -141,7 +204,9 @@ function lineOf(op: CardOp, data: unknown): string {
           ? `Worklist: ${floor}${waiting} waiting`
           : `Worklist: nothing waiting${causes.size > 0 ? " in the kinds you can list" : ""}`;
       const role = causes.has("role") ? "; some kinds are not shown to your role" : "";
-      const unread = causes.has("unavailable") ? "; some kinds could not be read" : "";
+      // A note says part of the answer is missing; an unread kind's line already does.
+      const noted = Array.isArray(worklist.degraded) && worklist.degraded.length > 0;
+      const unread = causes.has("unavailable") ? "; some kinds could not be read" : noted ? `; ${PART_MISSING}` : "";
       return `${said}${role}${unread}.`;
     }
     case "graph":
@@ -171,7 +236,10 @@ export function readCard(turnId: string, gate: string | null, args?: CardArgs): 
   const org = useStore.getState().identity?.org ?? "";
   const namespace = st.namespace ?? "";
   if (!turn?.card || !org || !namespace) return;
+  // The read in flight is stopped and is the turn's no more. A read of two requests can
+  // still resolve, when its second request catches the stop; `settle` drops what it lands.
   cardReads.get(turnId)?.abort();
+  cardReads.delete(turnId);
   const { again: _again, absent: _absent, ...was } = turn.card;
   const card = { ...was, ...(args ? { args: { ...was.args, ...args } } : {}) };
   if (gate) {

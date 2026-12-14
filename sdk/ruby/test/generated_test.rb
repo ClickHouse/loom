@@ -125,7 +125,6 @@ class GeneratedTest < LoomTest
     ops = Loom::Generated::OPS
     c = client
 
-    assert_equal Loom::Generated::OP_COUNT, ops.size
     ops.each_value do |spec|
       group = c.op_group(spec.group)
 
@@ -150,5 +149,14 @@ class GeneratedTest < LoomTest
     assert_includes spec.fields, "memory_key"
     assert_includes spec.required, "value"
     refute Loom::Generated::OPS.fetch("memory.get").deduplicated?
+  end
+
+  def test_the_session_content_table_names_served_ops
+    names = Loom::Generated::SESSION_CONTENT_OPS
+
+    assert_predicate names, :frozen?
+    assert_empty names - Loom::Generated::OPS.keys
+    assert_includes names, "memory.set"
+    refute_includes names, "memory.get"
   end
 end

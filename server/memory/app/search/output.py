@@ -6,15 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from server.core.ch import get_client, sequential_reads
+from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.search import pg_validation, term_leg
+from server.memory.app.search import pg_validation, taken_up, term_leg
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.evidence import _decorate_hits
 from server.memory.app.search.guidance import attach_search_guidance, hit_in_read_scope
@@ -28,6 +30,7 @@ from server.memory.app.search.payload import (
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
+from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -42,10 +45,12 @@ from server.memory.app.search.tiers import (
     _prepend_recent,
 )
 from server.memory.app.search_tag_filter import tagged_row_hit
+from server.memory.app.upstream import RowRef, notes_for_rows, upstream_flag
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
+from server.memory.domain.search_types import is_shared_row
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -97,6 +102,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # A page marked `replay` holds today's rows filtered by a date, which no search serves.
     if payload is None or "first_page_scope" not in payload or payload.get("replay"):
         return empty
+    if input.reviewed_only and not payload.get("reviewed_only"):
+        # The parked tail was ranked from unreviewed rows too: it cannot be filtered now.
+        raise ValidationError(
+            "reviewed_only cannot be combined with page: this page was searched without it"
+        )
     # The ranking's notes, and the note of a failed head read for the tail.
     _degradations.restore(payload.get("degraded"))
     readable = await _readable_namespaces(input.org, input.namespace, payload)
@@ -222,6 +232,8 @@ async def _parked_slice(
 
     rows = list(payload.get("hits") or [])
     top_k = int(input.top_k)
+    # The page's own key decides, whatever this call sends: a filtered search stays filtered.
+    reviewed_only = bool(payload.get("reviewed_only"))
     hits: list[_MemorySearchHit] = []
     dropped = 0
     j = offset
@@ -241,7 +253,7 @@ async def _parked_slice(
             j += 1
         window_hits = [h for _, h in window]
         # A source relabelled or gone since page one withholds its definition here too.
-        stale, definitions_withheld, refreshed = await asyncio.gather(
+        stale, definitions_withheld, refreshed, _ = await asyncio.gather(
             pg_validation.stale_flags(input.org, input.namespace, window_hits),
             _parked_shared_flags(input.org, input.namespace, window_hits),
             term_leg.refresh_parked(
@@ -250,8 +262,17 @@ async def _parked_slice(
                 str(payload.get("query") or ""),
                 window_hits,
                 whole=input.bodies in ("unit", "source"),
+                reviewed_only=reviewed_only,
             ),
+            _review_window(input, window_hits, reviewed_only),
         )
+        if reviewed_only:
+            # A row whose review is gone since the page before is dropped as a stale one.
+            stale = [
+                gone or not hit._reviewed for hit, gone in zip(window_hits, stale, strict=True)
+            ]
+        # A parked page flags its rows as they are now and keeps their order.
+        await flag_upstream(input, [h for h in refreshed if h is not None], move=False)
         current = await attach_search_guidance(
             input,
             [
@@ -263,6 +284,7 @@ async def _parked_slice(
             ],
             parked=True,
             same_parked_scope=same_scope,
+            reviewed_only=reviewed_only,
         )
         current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(
@@ -276,6 +298,15 @@ async def _parked_slice(
             elif not is_withheld and hit is not None:
                 hits.append(hit)
     return hits, (j if j < len(rows) else -1), dropped
+
+
+async def _review_window(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], reviewed_only: bool
+) -> None:
+    """Under `reviewed_only`, stamp the rows of a parked window that pass the review
+    check now. A governed definition is judged by its source (`term_leg.refresh_parked`)."""
+    if reviewed_only:
+        await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
 async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]) -> set[str]:
@@ -303,11 +334,45 @@ async def _readable_namespaces(org: str, namespace: str, payload: dict[str, Any]
     return (named & set(mine)) | authorized
 
 
+async def flag_upstream(
+    input: MemorySearchInput, hits: list[_MemorySearchHit], *, move: bool
+) -> None:
+    """Set each served row's upstream state (`upstream.notes_for_rows`), which its use
+    guidance reads, and on a row a memory it rests on changed, `upstream_changed` and its
+    newest change. With `move` such a row nobody holds is marked to move down as a row
+    whose code changed is (`code_change.rank_down`). Rows of other namespaces are checked
+    in their own namespace. A read for another time carries no note."""
+    if input.as_of is not None or input.known_as_of is not None:
+        return
+    refs = {
+        id(h): RowRef(h.namespace or input.namespace, *h._row_identity, h.memory_key)
+        for h in hits
+        if h.source in ("fact", "anchor") and h._row_identity is not None and not is_shared_row(h)
+    }
+    if not refs:
+        return
+    found = await notes_for_rows(input.org, list(refs.values()), scope=request_scope())
+    for h in hits:
+        notes = found.get(refs[id(h)]) if id(h) in refs else None
+        if notes is None:
+            continue
+        h._upstream_flag = notes.state
+        flag = upstream_flag(notes)
+        h.upstream_changed = True if flag else None
+        h.upstream_change = flag
+        h._upstream_ranked_down = move and flag is not None and not notes.held
+
+
 def move_stale(hits: list[Any], input: Any) -> list[Any]:
-    """`hits` with each one whose linked code changed moved down (`code_change.rank_down`),
-    its explanation rewritten with the score it is served with."""
+    """`hits` with each one whose linked code or upstream changed moved down
+    (`code_change.rank_down`), its explanation rewritten with the score it is served with."""
     out = code_change.rank_down(hits, settings.memory_search_code_changed_places)
-    moved = [h for h in out if h.score_components.get("code_changed_places")]
+    moved = [
+        h
+        for h in out
+        if h.score_components.get("code_changed_places")
+        or h.score_components.get("upstream_changed_places")
+    ]
     for h in moved:
         # only fact rows are marked, and their explanation is `_decorate_hits`' own:
         # cleared here, it is written again with the score the row is served with
@@ -335,16 +400,22 @@ async def _select_served_hits(
     """Select and authorize the served rows while their retrieval excerpts are intact."""
     input = ctx.input
     _decorate_hits(final_hits, input=input)
-    recent, stale_recent = await _prepend_recent(final_hits, input, ctx.stale_versions)
-    anchored, stale_anchor = await _prepend_anchor(recent, input, ctx.stale_versions)
+    recent, stale_recent = await _prepend_recent(
+        final_hits, input, ctx.stale_versions, work=ctx.actual_work
+    )
+    anchored, stale_anchor = await _prepend_anchor(
+        recent, input, ctx.stale_versions, work=ctx.actual_work
+    )
     ctx.stale_dropped += stale_recent + stale_anchor
     final_hits = _apply_min_body_chars(anchored, input)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
-    # rows: a memory whose code changed is served lower, never left out. A pass another
-    # search merges leaves the move, marks and all, to that search, whatever it reads the
-    # query as. Under chronological intent the search does not move a row whose code
-    # changed: it spends the mark, so no merge moves it either (rows merged in from another
-    # search are its own to move).
+    # rows: a memory whose code or upstream changed is served lower, never left out. Every
+    # pass reads its rows' upstream notes, which their guidance below reads, and marks
+    # them as it marks a row whose code changed. A pass another search merges leaves the
+    # move, marks and all, to that search, whatever it reads the query as. Under
+    # chronological intent the search does not move such a row: it spends the mark, so no
+    # merge moves it either (rows merged in from another search are its own to move).
+    await flag_upstream(input, final_hits, move=True)
     if not getattr(input, "_merged_into_parent", False):
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
@@ -474,21 +545,31 @@ def _build_search_output(
         term_leg=ctx.term_leg_status,
     )
     if getattr(input, "render", "") == "reader":
-        from server.memory.app.ask.reader_render import (
-            READER_EXCERPT_CHARS,
-            reader_instructions,
-            render_reader_block,
-        )
+        from server.memory.app.ask.reader_render import reader_instructions
 
-        # in memory.ask's order, not `kinds_first`'s; a row served short ends with the call
-        # that reads the rest
-        rows = ctx.reader_order or final_hits
-        _output.reader_block = render_reader_block(
-            [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query
-        )
+        # in memory.ask's order, not `kinds_first`'s
+        _output._reader_rows = tuple(ctx.reader_order or final_hits)
+        _output.reader_block = _reader_block(_output._reader_rows, input)
         _output.reader_instructions = reader_instructions()
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
+
+
+def _reader_block(rows: Sequence[_MemorySearchHit], input: MemorySearchInput) -> str:
+    """The reader block of `rows` for the search `input` settled; a row served short ends
+    with the call that reads the rest."""
+    from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
+
+    return render_reader_block(
+        [marked(h, READER_EXCERPT_CHARS) for h in rows], input.query, namespace=input.namespace
+    )
+
+
+def render_reader_block_again(out: MemorySearchOutput) -> None:
+    """`out.reader_block`, when the search rendered one, rendered again from its rows as
+    their labels read now: a label set after the search is in the block too."""
+    if out.reader_block and out._settled_input is not None:
+        out.reader_block = _reader_block(out._reader_rows, out._settled_input)
 
 
 async def _finish_search_output(
@@ -528,6 +609,7 @@ async def _finish_search_output(
                 namespaces_searched=_output.namespaces_searched,
                 namespaces_skipped=_output.namespaces_skipped,
                 degraded=[*ctx.pool_degraded, *tail_degraded],
+                reviewed_only=input.reviewed_only,
             )
             _blob_key = await _pages.store_page(
                 get_client(),
@@ -562,6 +644,7 @@ async def _finish_search_output(
     )
     _record_gap_miss(input, _output)
     _disclose_and_expose(ctx, _output)
+    await taken_up.finish(ctx, _output)
     if _output.results:
         from server.memory.api.models_common import run_next_hint
 
@@ -584,6 +667,7 @@ _HARD_FILTERS = (
     "tags",
     "scope",
     "legs",
+    "reviewed_only",
 )
 
 

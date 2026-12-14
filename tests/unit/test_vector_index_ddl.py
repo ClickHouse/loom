@@ -58,7 +58,7 @@ def test_the_migration_declares_the_index_the_module_renders() -> None:
     assert _declared(_create()) == vid.index_type(3072)
     assert vid.rewrite_statement(_create(), 3072) == _create()
     assert f"GRANULARITY {vid.GRANULARITY}" in _create()
-    assert vid.INDEX_TABLE not in CODED_TABLES  # the codec rewrite leaves the table alone
+    assert not set(vid.INDEX_TABLES) & set(CODED_TABLES)  # the codec rewrite leaves them alone
 
 
 @pytest.mark.parametrize("width", [256, 1024, 1536, 3072, 4096])
@@ -118,7 +118,7 @@ def test_only_the_index_tables_create_is_rewritten() -> None:
 
 
 def test_the_index_is_declared_again_by_two_idempotent_statements() -> None:
-    drop, add = vid.redeclare_statements(1024)
+    drop, add = vid.redeclare_statements("chunk_vectors", 1024)
     assert drop == "ALTER TABLE loom.chunk_vectors DROP INDEX IF EXISTS embedding_hnsw"
     assert add == (
         "ALTER TABLE loom.chunk_vectors ADD INDEX IF NOT EXISTS embedding_hnsw embedding "
@@ -128,3 +128,5 @@ def test_the_index_is_declared_again_by_two_idempotent_statements() -> None:
     # the line ClickHouse prints for it is the one the dump keeps
     assert vid.is_declared_index("chunk_vectors", "    INDEX " + add.split(" EXISTS ", 1)[1])
     assert not vid.is_declared_index("chunks", "    INDEX " + add.split(" EXISTS ", 1)[1])
+    with pytest.raises(ValueError):
+        vid.redeclare_statements("chunks", 1024)  # a table that holds no index

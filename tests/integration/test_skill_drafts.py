@@ -26,7 +26,9 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
+from tests.integration._skills import draft_no_publisher
 
 SKILL_MD = "---\nname: {name}\ndescription: How this team deploys.\n---\n\n{body}\n"
 REFERENCE = "# Reference\n\nCall `memory.search` first, then `loom_search`.\n"
@@ -112,6 +114,8 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
         "findings": saved["findings"],
         "operations": saved["operations"],
         "current": None,
+        # The namespace holds no admin grant.
+        "no_publisher": draft_no_publisher(),
     }
     assert [(o["name"], o["kind"], o["known"]) for o in saved["operations"]] == [
         ("memory.search", "op", True),
@@ -187,6 +191,15 @@ def test_a_save_is_read_back(space: _Space, ch_client: Any) -> None:
                 "note": "first cut",
             }
         ],
+        # A draft, read by a writer, in a namespace that holds no admin grant.
+        "no_publisher": draft_no_publisher(),
+        # A save is no fork.
+        "forked": False,
+        "forked_from": None,
+        # Filled by a read that asks for evidence alone.
+        "evidence_count": 0,
+        "evidence": [],
+        "evidence_withheld": False,
         # Filled by a read at a record time alone.
         "recorded_at": None,
         "since": "",
@@ -264,7 +277,13 @@ def test_a_stale_save_conflicts_and_a_retry_writes_nothing(space: _Space, ch_cli
 
     # The audit rows hold names, numbers and hashes: no file text and no note.
     admin = space.token("admin", "sa:skill-admin")
-    audit = space.ok("audit.list", admin, limit=100)
+
+    def saved() -> dict[str, Any] | None:
+        audit = space.ok("audit.list", admin, limit=100)
+        return audit if sum(r["event_type"] == "skill.save" for r in audit["rows"]) >= 5 else None
+
+    # The transport's row lands after the call answers.
+    audit = wait_until(saved, description="the five saves' audit rows")
     saves = [r for r in audit["rows"] if r["event_type"] == "skill.save"]
     assert len(saves) == 5
     assert "Roll back with the last tag" not in str(audit) and "zq7" not in str(audit)

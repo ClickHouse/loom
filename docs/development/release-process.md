@@ -1,6 +1,6 @@
 # Release process
 
-Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, the root skills (`loom`, `loom-memory`, `loom-code`, `loom-status`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 2).
+Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, the root skills (`loom`, `loom-memory`, `loom-code`, `loom-status`), the Cursor plugin and the Agent Plugins package that ship them, and the Gemini CLI extension share one version `X.Y.Z`. The Claude Code and Codex plugins share their own version, bumped on a behaviour change to any file the plugin ships (`hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`): installed clients pick up a hook change only through a new plugin version. `MIN_SERVER_VERSION` in the plugins' `lib/server-version.mjs` names the oldest server their hooks support: when the server's `GET /v1/health` reports an older `version`, SessionStart prints one `loom:` line asking for a server upgrade, and says nothing when the version cannot be read. It rises with a release ([cutting the release](#cutting-the-release), step 3).
 
 ## Where the version lives
 
@@ -10,11 +10,12 @@ Loom follows SemVer: the server, the Python and TypeScript SDKs, the web app, th
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Server                        | `server/__init__.py` (`__version__`), `pyproject.toml`, `uv.lock` and `server.json`                                                                                                                                                                                                     |
 | Python SDK                    | `sdk/python/pyproject.toml` and `sdk/python/loom/_version.py`                                                                                                                                                                                                                           |
+| Loom Lite                     | `lite/pyproject.toml`: its `version` and the `clickhouse-loom-server` release it installs                                                                                                                                                                                               |
 | TypeScript SDK                | `sdk/typescript/package.json`, `sdk/typescript/package-lock.json`, `sdk/typescript/src/version.ts`                                                                                                                                                                                      |
 | Web app                       | `frontend/package.json` and `frontend/package-lock.json`                                                                                                                                                                                                                                |
 | Root skills                   | `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `plugin.json` and the `metadata.version` of `skills/loom/SKILL.md`, `skills/loom-memory/SKILL.md`, `skills/loom-code/SKILL.md` and `skills/loom-status/SKILL.md`; the last three also state it under the title              |
 | Gemini CLI extension          | `gemini-extension.json`                                                                                                                                                                                                                                                                 |
-| Install commands in the docs  | every `clickhouse-loom==`, `clickhouse-loom[<extras>]==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md`                                                                           |
+| Install commands in the docs  | every `clickhouse-loom==`, `clickhouse-loom[<extras>]==` and `@clickhouse/loom@` install in `docs/features/integrations/frameworks.md`, and the `--ref vX.Y.Z` in `docs/features/integrations/mcp-clients.md` and `docs/features/integrations/gemini-cli.md`                            |
 | Helm chart                    | `deploy/helm/loom/Chart.yaml`: `appVersion` (the default tag of the server and extractor images, and the chart's `app.kubernetes.io/version` label) and the chart's own `version`: a minor for a major or minor release, a patch for a patch release                                    |
 | Rust SDK                      | `sdk/rust/Cargo.toml` (its own version; bump it by hand when `sdk/rust/` has changed since the last published crate, and check it with `scripts/release/rust_sdk.py check-version`)                                                                                                     |
 | Claude Code and Codex plugins | `integrations/claude-code-plugin/.claude-plugin/plugin.json`, `integrations/codex-plugin/.codex-plugin/plugin.json` (their own version; bump it on a behaviour change to any file the plugin ships: `hooks/`, `lib/`, `bin/`, `skills/`, `.mcp.json`, the Codex `plugin-defaults.json`) |
@@ -54,7 +55,8 @@ published nothing, from the commit that should ship ([what the release workflow
 does](#what-the-release-workflow-does)). Preparation branches carry the version bump and notes
 through their pull request; they do not become maintained lines. Keep published tags fixed. Select
 backports according to the [supported release
-lines](../operations/supported-versions.md#release-lines).
+lines](../operations/supported-versions.md#release-lines). A backport carries no migration
+([numbering](migrations.md#numbering)); a fix that needs one ships in the next minor release.
 
 ## Release notes
 
@@ -120,7 +122,15 @@ final's run reads it there.
    base-image digest, or a lock file) on `main` first. The base image's own packages move only with
    a new base-image digest; a package an `apt-get install` layer adds moves with any uncached build.
 
-2. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
+2. Run the [web CPU check](../benchmarks/running.md#web-cpu-a-call) on the target's build,
+   on stores of your own with the fake providers: once on ClickHouse alone, then under the
+   Postgres authority. An exit 1 (a main-thread CPU p99 over its budget, or a CPU exponent
+   under 0.95) is a regression to fix on the target first; an exit 2 is no verdict: run it
+   again once the cause it prints is gone. The harness measures the web tier of its own
+   checkout, so the step applies to a target that has `bench/web_cpu_per_op.py`, such as a
+   major or minor from `main`; a patch on a release line without it skips the step.
+
+3. On `prep/release-X.Y.Z` from `origin/main`, run `.venv/bin/python scripts/release/prepare.py bump X.Y.Z`, and open a
    pull request with its changes and the [release notes](#release-notes) section, written from
    `release-notes.md`, in its description; edit the notes where an entry needs it. CI must pass, including
    `make schema-check` and the strict migration dry run.
@@ -131,7 +141,7 @@ final's run reads it there.
    Merge it with `gh pr merge <n> -R ClickHouse/loom --squash --subject "Release X.Y.Z (#<n>)"`:
    a one-commit pull request's squash title is otherwise its commit's subject, and only the
    release title makes the merge commit's docker-smoke run gate.
-3. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
+4. After the release pull request merges, tag only a commit a gating docker-smoke run passed on,
    created within the six hours before the tag (a re-run keeps its creation time): that run builds
    and scans the commit the tag will name, as the tag run does with a newer vulnerability database,
    and a pushed `vX.Y.Z` tag is never moved or deleted. A gating run
@@ -171,7 +181,7 @@ final's run reads it there.
    git push origin vX.Y.Z
    ```
 
-4. Follow the tag run. It publishes both images and the signed GitHub Release with the notes
+5. Follow the tag run. It publishes both images and the signed GitHub Release with the notes
    from the merged release pull request. After the outside installer and signature checks
    pass, the same run publishes PyPI, npm, crates.io and the MCP Registry, with no approval
    step: each registry environment deploys only from a `v*` tag. Watch the SDK install checks
@@ -234,10 +244,11 @@ in seconds, before any build, and names the fix for each one it finds missing:
 | `ghcr.io/clickhouse/loom` and `loom-extractor` give this repository Write access                                                                              | `preflight` (an upload session it opens and cancels) |
 | Both packages are public, since an install pulls without signing in                                                                                           | `preflight` (an anonymous pull token)                |
 | A `pypi` environment and a PyPI trusted publisher for `release.yml`                                                                                           | the `pypi` job                                       |
+| A `pypi-lite` environment and a PyPI trusted publisher for `release.yml` on `clickhouse-loom-server` and `clickhouse-loom-lite`                               | the `pypi-lite` job                                  |
 | An `npm` environment and an npm trusted publisher for `release.yml`                                                                                           | the `npm` job                                        |
 | A `crates-io` environment and a [crates.io trusted publisher](https://crates.io/docs/trusted-publishing) for `ClickHouse/loom`, `release.yml` and `crates-io` | the `crates-io` job                                  |
 | An `mcp-registry` environment                                                                                                                                 | the `mcp-registry` job                               |
-| The `pypi`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                                          | nothing                                              |
+| The `pypi`, `pypi-lite`, `npm`, `crates-io` and `mcp-registry` environments deploy only from `v*` tags, with no required reviewer                             | nothing                                              |
 | The `npm-n8n` environment deploys only from `v*` and `n8n-v*` tags, with no required reviewer                                                                 | nothing                                              |
 | The repository's artifact retention is at least 30 days (Settings > Actions)                                                                                  | nothing                                              |
 | `release/**` branches take changes only through pull requests and cannot be deleted or force-pushed                                                           | nothing                                              |
@@ -369,12 +380,13 @@ shown on the release page never points at a missing image.
 After `release-check` verifies the signed files and rehearses a clean install and upgrade,
 the same tag run publishes:
 
-| Publisher      | Publishes                         | How                                                                                                                                                               |
-| -------------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pypi`         | `clickhouse-loom` to PyPI         | Publishes the verified wheel and sdist with OIDC. Skips files already accepted.                                                                                   |
-| `npm`          | `@clickhouse/loom` to npm         | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch. |
-| `crates-io`    | `clickhouse-loom` to crates.io    | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.  |
-| `mcp-registry` | `server.json` to the MCP Registry | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                           |
+| Publisher      | Publishes                                                   | How                                                                                                                                                                                                                             |
+| -------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pypi`         | `clickhouse-loom` to PyPI                                   | Publishes the verified wheel and sdist with OIDC once `pypi-lite` published a final's Lite, since a final's SDK runs it, or at once while PyPI says the chdb-core release Lite pins is not there. Skips files already accepted. |
+| `pypi-lite`    | `clickhouse-loom-server` and `clickhouse-loom-lite` to PyPI | Publishes the wheels `lite` (`lite.yml`, called at the tag) built, scanned and smoke-tested, with OIDC. Runs only on finals, and only once the chdb-core release Lite pins is on PyPI.                                          |
+| `npm`          | `@clickhouse/loom` to npm                                   | Publishes the verified tarball with OIDC and provenance. Uses `latest` for the highest final, `next` for a candidate and `release-X.Y` for an older line's patch.                                                               |
+| `crates-io`    | `clickhouse-loom` to crates.io                              | Publishes the independent version in `sdk/rust/Cargo.toml` with OIDC and the verified dependency lock. Skips versions already published and runs only on finals.                                                                |
+| `mcp-registry` | `server.json` to the MCP Registry                           | Uses GitHub OIDC and a pinned publisher. Skips listed versions and runs only on finals.                                                                                                                                         |
 
 The `sdk-check` job installs the SDKs from their registries. A manual dispatch on a tag
 runs the same workflow for recovery.
@@ -406,7 +418,7 @@ signature](#a-failed-tag-or-signature) recovers.
 
 **Why publish the verified files.** A job that rebuilt its own artifact could ship unchecked bytes. Publishing what `verify` passed means the GitHub Release and the registries carry the same bytes. The crate is the exception: `cargo publish` packs it again from the tag's source and the lockfile `rust-package` resolved, and a crate version crates.io already has is skipped, so a change under `sdk/rust/` reaches crates.io only with a new crate version.
 
-**Why the server is not on PyPI.** The server is deployed against ClickHouse, not imported as a library; it ships as the image. The root `pyproject.toml` is marked `Private :: Do Not Upload`, and PyPI carries only the SDK. The `pypi` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
+**Why the server wheel is on PyPI.** A team runs the server from the image. One user runs the same wheel as Loom Lite (`clickhouse-loom-lite`, which pins it), so a final release publishes both from `pypi-lite`, after `release-check` as the SDK and once the chdb-core release Lite pins is on PyPI, and a tag whose run fails before then publishes neither. When PyPI does not answer `lite`'s check for that chdb-core release, the job fails and the Python SDK waits with it: re-running the run's failed jobs asks again. The `pypi`, `pypi-lite` and `npm` jobs need trusted publishers registered for this repository (their GitHub environments).
 
 ### A failed tag or signature
 

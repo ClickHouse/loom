@@ -7,28 +7,52 @@ failed graded run is flagged, and the write its finding names runs with the pers
 new value and is refused once the fact changed; a high-sensitivity fact is listed with
 no write. A fact whose linked code changed, or that carries the source-changed tag, is
 stale. A fact served on three of the last seven days is a pin candidate, and the write
-its finding names pins it; a pinned fact with no `used` label in thirty days is an unpin
-candidate once some fact of the namespace has one. A namespace with no rows answers
-zeros.
+its finding names pins it; so is a fact three readers were served in those days, by the
+read record, and each candidate carries its days, readers and sessions. A pinned fact
+with no `used` label in thirty days is an unpin candidate once some fact of the namespace
+has one. A namespace with no rows answers zeros. The proposals accepted and rejected
+are counted over 7 and 30 days, and the drafted answers accepted, rejected and
+rewritten over 30; `loom curator status` prints both.
 
 The stale-link case runs the handler in-process against the same ClickHouse, since a
-code link needs a registered repository; the rest go over HTTP. Served days and usage
-labels of earlier days are planted in their tables: a read today is one day.
+code link needs a registered repository; the rest go over HTTP. Served days, receipts
+and usage labels of earlier days are planted in their tables: a read today is one day.
+So are a month of decisions and a namespace of decided candidates: no op writes that
+many in a test's time.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import os
+import random
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+from loom import cli_curator
 
+from server.memory.app.curator_opinions import hash_prefix
+from server.memory.domain import curator as codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from server.settings import settings
+from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.tasks.domain.session_runs import (
+    PASS_AGENT,
+    PASS_GOAL,
+    PASS_VERSION_BASE,
+    REQUEST_GOAL,
+    pass_run_id,
+    request_run_id,
+)
 from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.test_curator_draft_candidate import _seed
 
 pytestmark = pytest.mark.asyncio
 
@@ -41,8 +65,36 @@ NO_PROPOSALS = {
     "unavailable": "",
     # No pending proposal has a model's opinion: the namespace's mode is not `assist`.
     "with_opinion": 0,
+    "opinion_withheld": 0,
+    # No proposal was decided in 30 days, and no row holds an opinion a decision
+    # could go against.
+    "accepted_7d": 0,
+    "rejected_7d": 0,
+    "accepted_30d": 0,
+    "rejected_30d": 0,
+    "overridden_30d": 0,
+    "overridden_since": None,
+    "overridden_unavailable": "",
 }
-NO_FINDINGS: dict[str, Any] = {"items": [], "unavailable": ""}
+# A section with no finding. Only `stale` ever sets `citing_unavailable`.
+NO_FINDINGS: dict[str, Any] = {
+    "items": [],
+    "unavailable": "",
+    "partial": None,
+    "citing_unavailable": "",
+}
+# No report is open: the counts were read, and each is zero.
+NO_REPORTS: dict[str, Any] = {
+    "missing": 0,
+    "incorrect": 0,
+    "outdated": 0,
+    "oldest_at": None,
+    "documents": [],
+    "not_listed": 0,
+    "unavailable": "",
+}
+# The `flagged` section with no finding, which also carries the open reports.
+NO_FLAGGED: dict[str, Any] = {**NO_FINDINGS, "reports": NO_REPORTS}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,
@@ -61,8 +113,17 @@ NO_STEWARDSHIP = {
     "last_reminder": None,
     "unavailable": "",
 }
-# No drafted answer waits for review; 20 is the most that may wait.
-NO_DRAFTS: dict[str, Any] = {"open": 0, "cap": 20, "items": [], "unavailable": ""}
+# No drafted answer waits for review, 20 is the most that may wait, and none was
+# decided in 30 days.
+NO_DRAFTS: dict[str, Any] = {
+    "open": 0,
+    "cap": 20,
+    "items": [],
+    "unavailable": "",
+    "accepted_30d": 0,
+    "rejected_30d": 0,
+    "rewritten_30d": 0,
+}
 
 
 def _ago(days: int) -> datetime:
@@ -86,8 +147,7 @@ class _Namespace:
             org=self.org,
             namespaces=[namespace or self.ns],
             roles=[role],
-            subject=f"curator-{role}",
-            **claims,
+            **{"subject": f"curator-{role}", **claims},
         )
 
     async def call(
@@ -141,6 +201,73 @@ class _Namespace:
             column_names=["org", "namespace", "memory_id", "agent", "day", "served", "last_at"],
         )
 
+    def read(
+        self,
+        ch: Any,
+        key: str,
+        reader: str,
+        *days_ago: int,
+        user: str = "-",
+        session: str = "-",
+        operation: str = "memory.search",
+        consumer: str = "",
+    ) -> None:
+        """Plant one receipt of a read of `key` for each of the days: made under the token
+        subject `reader`, as `user` in `session`, through `operation`, by the client
+        `consumer`."""
+        ch.insert(
+            "loom.read_receipts",
+            [
+                [
+                    datetime.now(UTC) - timedelta(days=d),
+                    self.org,
+                    self.ns,
+                    "memory",
+                    key,
+                    operation,
+                    reader,
+                    user,
+                    session,
+                    consumer,
+                ]
+                for d in days_ago
+            ],
+            column_names=[
+                "ts",
+                "org",
+                "namespace",
+                "kind",
+                "item_key",
+                "operation",
+                "actor",
+                "user_id",
+                "session_id",
+                "consumer",
+            ],
+        )
+
+    def receipts(self, ch: Any, key: str, **equals: str) -> set[str]:
+        """The token subjects the read record holds a receipt of `key` for, narrowed by
+        column equality."""
+        where = "".join(f" AND {column} = {{{column}:String}}" for column in equals)
+        rows = ch.query(
+            "SELECT DISTINCT actor FROM loom.read_receipts"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND kind = 'memory'"
+            f" AND item_key = {{key:String}}{where}",
+            parameters={"org": self.org, "ns": self.ns, "key": key, **equals},
+        ).result_rows
+        return {str(actor) for (actor,) in rows}
+
+    async def pinnable(self) -> list[tuple[str, int, int | None, int | None]]:
+        """The pin candidates of a section that leaves none out: each one's key with its
+        days, readers and sessions."""
+        section = (await self.status("pin"))["pin"]
+        assert (section["unavailable"], section["partial"]) == ("", None), section
+        assert {i["code"] for i in section["items"]} <= {"served_often"}
+        return [
+            (i["memory_key"], i["count"], i["readers"], i["sessions"]) for i in section["items"]
+        ]
+
     def label_used(self, ch: Any, fact: dict[str, Any], days_ago: int) -> None:
         """Plant one `used` label of `fact`, written `days_ago` days ago."""
         ch.insert(
@@ -164,7 +291,7 @@ async def test_status_needs_admin_and_a_whole_namespace_scope(space: _Namespace)
     out = await space.call("curator.status")
     assert (out["proposals"], out["flagged"], out["stale"]) == (
         NO_PROPOSALS,
-        NO_FINDINGS,
+        NO_FLAGGED,
         NO_FINDINGS,
     )
     below = await space.call("curator.status", token=space.writer, expect=403)
@@ -205,7 +332,14 @@ async def test_proposal_counts_follow_the_queue(space: _Namespace) -> None:
 
     async def counted() -> bool:
         # A rejected proposal was still filed this week; the audit row lands after the write.
-        want = {**NO_PROPOSALS, "pending": 1, "filed_7d": 2, "decided_7d": 1}
+        want = {
+            **NO_PROPOSALS,
+            "pending": 1,
+            "filed_7d": 2,
+            "decided_7d": 1,
+            "rejected_7d": 1,
+            "rejected_30d": 1,
+        }
         return (await space.status("proposals"))["proposals"] == want
 
     await eventually(counted, description="one pending, two filed, one decided")
@@ -289,6 +423,8 @@ async def test_a_harmed_fact_is_flagged_and_its_apply_runs(
         # The state leads: this namespace set no curator mode.
         "curator: off; no scheduled pass reads this namespace, and the findings are computed on every call",
         "proposals: 0 pending, oldest 0 days; 0 filed and 0 decided in the last 7 days",
+        # No decision in 30 days, and no stored opinion a decision could go against.
+        "  decided: 0 accepted, 0 rejected in the last 7 days; 0 accepted, 0 rejected in the last 30 days",
         "flagged: 4",
         "  Reported harmful (3): door-code  no guarded write",
         "  Reported harmful (2): refund-window  fix with memory.update_by_id",
@@ -532,6 +668,187 @@ async def test_many_agents_on_one_day_do_not_make_a_candidate(
     assert _listed((await space.status("pin"))["pin"]) == [("standup-time", "served_often", 3)]
 
 
+READERS = ("ann", "ben", "cho", "dee")
+
+
+async def test_a_fact_one_user_read_on_three_days_is_a_candidate_with_one_reader(
+    space: _Namespace, ch_client: Any
+) -> None:
+    fact = await space.remember("deploy-checklist", "Run the smoke test before every deploy.")
+    space.serve(ch_client, fact, 0, 1, 2)
+    space.read(ch_client, "deploy-checklist", "sa:helper", 0, 1, 2, user="ann", session="s-1")
+    assert await space.pinnable() == [("deploy-checklist", 3, 1, 1)]
+
+
+async def test_a_fact_four_users_read_once_on_one_day_is_a_candidate_with_four_readers(
+    space: _Namespace,
+) -> None:
+    """Four people who each needed the fact once make it a candidate on the day they
+    read it, through the reads themselves: no row is planted. Each asks for a context
+    pack, the recall read that names the session it reads for; a search's `session_id`
+    is a filter, which a fact filed under no session does not pass."""
+    value = "The release train leaves on Tuesday at noon."
+    fact = await space.remember("release-train", value)
+    for who in READERS:
+        token = space.token("viewer", subject=who)
+        body = {"agent": "bot", "session_id": f"session-of-{who}", "query": value}
+
+        async def found(token: str = token, body: dict[str, Any] = body) -> bool:
+            return value in (await space.call("context.pack", body, token=token))["rendered"]
+
+        await eventually(found, description=f"{who}'s pack prints the fact")
+
+    async def counted() -> bool:
+        # A receipt and a served day are written after the answer.
+        return await space.pinnable() == [("release-train", 1, 4, 4)]
+
+    await eventually(counted, description="the four readers and their day are counted")
+    (item,) = (await space.status("pin"))["pin"]["items"]
+    apply = item["apply"]
+    assert apply["op"] == "memory.pin"
+    assert apply["args"] == {
+        **space.row("release-train"),
+        "if_match_sha256": fact["content_sha256"],
+    }
+    done = await space.call("memory.pin", {**apply["args"], "value": value}, token=space.writer)
+    assert done["pinned"] is True and done["memory_id"] == fact["memory_id"]
+    assert await space.pinnable() == []
+
+
+async def test_a_fact_one_user_read_once_is_not_listed(space: _Namespace, ch_client: Any) -> None:
+    fact = await space.remember("lunch-menu", "The canteen serves soup on Mondays.")
+    space.serve(ch_client, fact, 0)
+    space.read(ch_client, "lunch-menu", "ann", 0, session="s-1")
+    # Two readers on two days reach neither rule.
+    other = await space.remember("parking", "Visitors park behind the building.")
+    space.serve(ch_client, other, 0, 1)
+    space.read(ch_client, "parking", "ann", 0)
+    space.read(ch_client, "parking", "ben", 1)
+    assert await space.pinnable() == []
+
+
+async def test_a_key_held_by_several_users_rows_does_not_qualify_by_breadth(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """A receipt names a key, and each user who wrote under it holds a fact of their
+    own: four readers of the key are not four readers of either."""
+    for user in ("ann", "ben"):
+        await space.remember("editor", f"{user} edits in a terminal.", user_id=user)
+    await space.remember("build-cache", "The build cache is cleared on Sundays.")
+    for who in READERS:
+        space.read(ch_client, "editor", who, 0, session=f"s-{who}")
+        space.read(ch_client, "build-cache", who, 0, session=f"s-{who}")
+    # The key one row holds is listed, so the readers were counted.
+    assert await space.pinnable() == [("build-cache", 0, 4, 4)]
+
+
+async def test_a_day_candidate_on_a_key_several_rows_hold_has_null_readers(
+    space: _Namespace, ch_client: Any
+) -> None:
+    served = await space.remember("editor", "ann edits in a terminal.", user_id="ann")
+    await space.remember("editor", "ben edits in a terminal.", user_id="ben")
+    space.serve(ch_client, served, 0, 1, 2)
+    for who in READERS:
+        space.read(ch_client, "editor", who, 0, session=f"s-{who}")
+    assert await space.pinnable() == [("editor", 3, None, None)]
+    # The one row of the key that was served on three days, and not the other.
+    section = (await space.status("pin"))["pin"]
+    assert [i["memory_id"] for i in section["items"]] == [served["memory_id"]]
+
+
+async def test_a_pinned_fact_is_no_candidate_by_breadth(space: _Namespace, ch_client: Any) -> None:
+    await space.pin("on-call", "The on-call engineer carries the pager.")
+    await space.remember("draft-rule", "Deploys wait for a second review.", proposed=True)
+    await space.remember("handover", "The handover is written before five.")
+    for who in READERS:
+        for key in ("on-call", "draft-rule", "handover"):
+            space.read(ch_client, key, who, 0)
+    # A pin and a proposal have the readers the candidate has.
+    assert await space.pinnable() == [("handover", 0, 4, 0)]
+
+
+async def test_three_people_who_open_a_fact_by_key_do_not_make_it_a_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    await space.remember("door-hours", "The side door is open from eight to six.")
+    people = READERS[:3]
+    for who in people:
+        got = await space.call(
+            "memory.get",
+            {"agent": "bot", "memory_key": "door-hours"},
+            token=space.token("viewer", subject=who),
+        )
+        assert got["found"] is True
+
+    async def receipted() -> bool:
+        return space.receipts(ch_client, "door-hours", operation="memory.get") >= set(people)
+
+    await eventually(receipted, description="the three lookups are receipted")
+    assert await space.pinnable() == []
+
+
+async def test_three_people_who_search_from_the_dashboard_do_not_make_it_a_candidate(
+    space: _Namespace, ch_client: Any
+) -> None:
+    value = "Expense reports are due on the fifth."
+    await space.remember("expense-day", value)
+    people = READERS[:3]
+    for who in people:
+        token = space.token("viewer", subject=who)
+        # The dashboard names itself on every op it sends.
+        body = {"agent": "bot", "query": value, "consumer": "loom-ui"}
+
+        async def found(token: str = token, body: dict[str, Any] = body) -> bool:
+            hits = (await space.call("memory.search", body, token=token))["results"]
+            return "expense-day" in {h["memory_key"] for h in hits}
+
+        await eventually(found, description=f"{who}'s search returns the fact")
+
+    async def receipted() -> bool:
+        looked = space.receipts(
+            ch_client, "expense-day", operation="memory.search", consumer="loom-ui"
+        )
+        return looked >= set(people)
+
+    await eventually(receipted, description="the three looks are receipted")
+    assert await space.pinnable() == []
+
+
+@pytest.mark.slow
+async def test_an_erased_readers_receipts_leave_the_count(
+    space: _Namespace, ch_client: Any, mint_test_token: Any
+) -> None:
+    await space.remember("escalation-path", "Escalations go to the duty manager.")
+    users = [f"{who}-{uuid.uuid4().hex[:6]}" for who in READERS[:3]]
+    for user in users:
+        space.read(ch_client, "escalation-path", "sa:desk", 0, user=user, session=f"s-{user}")
+    assert await space.pinnable() == [("escalation-path", 0, 3, 3)]
+
+    org_admin = mint_test_token(
+        org=space.org, namespaces=["*"], roles=["org_admin", "admin", "writer"]
+    )
+
+    async def erased() -> bool:
+        """One run of the user's erasure: whether it completed."""
+        r = await space.client.post(
+            "/v1/erasure.request",
+            json={
+                "org": space.org,
+                "scope_type": "user_id",
+                "scope_value": users[0],
+                "requester": "ops@example.com",
+            },
+            headers={"Authorization": f"Bearer {org_admin}"},
+            timeout=None,
+        )
+        assert r.status_code == 200, r.text[:400]
+        return r.json()["status"] == "completed"
+
+    await eventually(erased, max_wait=60.0, interval=1.0, description="the erasure completes")
+    assert space.receipts(ch_client, "escalation-path", user_id=users[0]) == set()
+    assert await space.pinnable() == []
+
+
 async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
     space: _Namespace, ch_client: Any
 ) -> None:
@@ -541,7 +858,7 @@ async def test_a_pinned_fact_unused_for_thirty_days_is_an_unpin_candidate(
     await space.remember("office-hours", "Support answers from nine to five.")
     # No fact of the namespace has a `used` label: a pin without one is not known unused.
     quiet = await space.status("unpin", "primer")
-    assert quiet["unpin"] == {"items": [], "unavailable": "no_usage_labels"}
+    assert quiet["unpin"] == {**NO_FINDINGS, "unavailable": "no_usage_labels"}
     assert (quiet["primer"]["pinned"], quiet["primer"]["unavailable"]) == (3, "")
 
     space.label_used(ch_client, busy, 3)
@@ -585,6 +902,125 @@ async def test_a_pin_outside_ascii_spends_the_tokens_of_its_text(space: _Namespa
     assert plain in pack["sections"]["memories"] and cyrillic in pack["sections"]["memories"]
 
 
+async def test_a_report_on_a_shared_memory_is_flagged_until_it_is_resolved(
+    space: _Namespace, mint_test_token: Any
+) -> None:
+    """Fails when an accepted fact with an open `incorrect` report is not listed under
+    `flagged` with the report's id and one report, when a report filed in another
+    namespace or another org is counted, or when the fact stays listed, or the report
+    counted, after the report is resolved."""
+    key = "refund-window"
+    fact = await space.remember(key, "Refunds are accepted for 14 days.")
+    report = {
+        "agent": "bot",
+        "kind": "incorrect",
+        "target_kind": "memory",
+        "target_key": key,
+        "problem": "The window is 30 days since March.",
+    }
+    filed = await space.call("knowledge.reports.submit", report, token=space.writer)
+    report_id = filed["report_id"]
+
+    async def flagged() -> dict[str, Any]:
+        return dict((await space.status("flagged"))["flagged"])
+
+    listed = await flagged()
+    (item,) = listed["items"]
+    assert (item["memory_id"], item["memory_key"]) == (fact["memory_id"], key)
+    assert (item["code"], item["title"]) == ("problem_reported", "Reported incorrect or outdated")
+    assert (item["count"], item["ref"]) == (1, report_id)
+    assert item["apply"]["op"] == "memory.update_by_id"
+    assert item["apply"]["args"]["if_match_sha256"] == await space.served_hash(key)
+    filed_at = listed["reports"]["oldest_at"]
+    assert filed_at is not None and filed_at.endswith("Z")
+    assert listed["reports"] == {**NO_REPORTS, "incorrect": 1, "oldest_at": filed_at}
+    assert "30 days" not in str(listed)
+
+    # The same report in a second namespace of the org, and in a second org.
+    elsewhere = {"namespace": f"{space.ns}-other"}
+    there = space.token("admin", namespace=elsewhere["namespace"])
+    await space.call(
+        "memory.set", {**space.row(key), **elsewhere, "value": "14 days."}, token=there
+    )
+    await space.call("knowledge.reports.submit", {**report, **elsewhere}, token=there)
+    abroad = _Namespace(space.client, mint_test_token)
+    await abroad.remember(key, "Refunds are accepted for 14 days.")
+    await abroad.call("knowledge.reports.submit", report)
+    again = await flagged()
+    assert [(i["count"], i["ref"]) for i in again["items"]] == [(1, report_id)]
+    assert (again["reports"]["incorrect"], again["reports"]["oldest_at"]) == (1, filed_at)
+
+    # A person below a namespace admin reads neither the fact's report nor the counts.
+    await space.call("curator.status", token=space.token("viewer"), expect=403)
+
+    # The fact is corrected and the report resolved with the revision that fixed it.
+    await space.remember(key, "Refunds are accepted for 30 days.")
+    corrected = await space.call("memory.get", {"agent": "bot", "memory_key": key})
+    resolved = await space.call(
+        "knowledge.reports.update",
+        {
+            "report_id": report_id,
+            "action": "resolve",
+            "resolution_revision": str(corrected["version"]),
+        },
+    )
+    assert resolved["state"] == "resolved", resolved
+    assert await flagged() == NO_FLAGGED
+
+
+async def test_a_reported_document_is_listed_only_while_the_namespace_holds_it(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a document the namespace holds, deleted or not, is not listed with its
+    open reports, or when the address of a mirrored copy or of a document the namespace
+    never held is in the answer or is not counted as not listed."""
+    held, never_held, mirrored = "wiki://runbook", "wiki://never-held", "drive://plan"
+    await space.call("knowledge.add", {"source_uri": held, "content": "Restart the worker."})
+    copy = f"acl-0123456789abcdef01234567/{uuid.uuid4()}"
+    filed = datetime.now(UTC).replace(tzinfo=None)
+    ch_client.insert(
+        "loom.knowledge_reports",
+        [
+            [space.org, space.ns, report_id, 1, kind, "open", "document", address, at_copy]
+            + ["The steps changed.", reporter, filed + timedelta(seconds=n)]
+            for n, (report_id, kind, address, at_copy, reporter) in enumerate(
+                [
+                    ("rep-own-1", "outdated", held, "", "human:ann"),
+                    ("rep-own-2", "incorrect", held, "", "human:bea"),
+                    ("rep-gone", "incorrect", never_held, "", "human:ann"),
+                    ("rep-copy", "incorrect", mirrored, copy, "human:ann"),
+                ]
+            )
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "report_id",
+            "version",
+            "kind",
+            "state",
+            "target_kind",
+            "target_key",
+            "target_copy",
+            "problem",
+            "reporter",
+            "created_at",
+        ],
+    )
+    for _ in range(2):
+        flagged = (await space.status("flagged"))["flagged"]
+        assert flagged["items"] == []
+        reports = flagged["reports"]
+        assert reports["documents"] == [{"source_uri": held, "count": 2, "ref": "rep-own-2"}]
+        assert (reports["incorrect"], reports["outdated"], reports["not_listed"]) == (3, 1, 2)
+        served = str(flagged)
+        assert not [
+            kept for kept in (never_held, mirrored, copy, "steps changed") if kept in served
+        ]
+        # A deleted document is still one the namespace holds.
+        await space.call("knowledge.delete", {"source_uri": held})
+
+
 async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
     out = await space.status()
     # What the curator needs is listed in every mode, each entry once: the namespace set
@@ -602,17 +1038,19 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "gaps_on",
         "capture_on",
         "shared_documents",
-        "no_mirrored_source",
         "under_draft_cap",
     ]
     assert [setup[code]["met"] for code in ("mode", "guide", "under_cap")] == [False, False, True]
-    # The namespace holds no document, mirrors no source and has no draft waiting.
-    assert [
-        setup[code]["met"] for code in ("shared_documents", "no_mirrored_source", "under_draft_cap")
-    ] == [False, True, True]
+    # The namespace holds no document and has no draft waiting.
+    assert [setup[code]["met"] for code in ("shared_documents", "under_draft_cap")] == [
+        False,
+        True,
+    ]
+    # It mirrors no source, so the answer sends no note on which searches count.
+    assert (out.pop("mirrored_source"), out.pop("mirrored_source_note")) == (False, "")
     assert all(
         entry["title"]
-        and entry["needed_for"] in ("pass", "opinions", "drafts")
+        and entry["needed_for"] in ("pass", "opinions", "drafts", "repeated_questions")
         and entry["changed_by"]
         for entry in setup.values()
     )
@@ -631,20 +1069,483 @@ async def test_an_empty_namespace_answers_zeros(space: _Namespace) -> None:
         "next_due_at": None,
         "last_pass": None,
         "proposals": NO_PROPOSALS,
-        "flagged": NO_FINDINGS,
+        "flagged": NO_FLAGGED,
         "stale": NO_FINDINGS,
         "primer": NO_PRIMER,
         "pin": NO_FINDINGS,
         "unpin": NO_FINDINGS,
-        # The opinions section has the shape of a list section, and is empty here.
-        "opinions": NO_FINDINGS,
+        # No opinion is served, none is withheld and no request for opinions is stored.
+        "opinions": {"items": [], "withheld": [], "unavailable": "", "request": None},
         "stewardship": NO_STEWARDSHIP,
         "drafts": NO_DRAFTS,
     }
     # Two sections at the smallest limit: empty lists, and no proposal count.
     one = await space.status("flagged", "stale", limit=1)
-    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FINDINGS, NO_FINDINGS)
+    assert (one["proposals"], one["flagged"], one["stale"]) == (None, NO_FLAGGED, NO_FINDINGS)
     assert (one["primer"], one["pin"], one["unpin"]) == (None, None, None)
     # The budget is a section, left out like any other; the list of what the curator
     # needs comes with every answer.
     assert one["budget"] is None and len(one["setup"]) == len(setup)
+
+
+# ---- decisions: the proposals and the drafted answers decided in 7 and 30 days -------
+
+COMMAND = "loom curator status"
+
+
+def _person(space: _Namespace, name: str) -> str:
+    """The token of a person who administers the namespace."""
+    return space.token("admin", subject=name, is_service_account=False)
+
+
+def _decision_counts(section: dict[str, Any]) -> tuple[int, int, int, int]:
+    return (
+        section["accepted_7d"],
+        section["rejected_7d"],
+        section["accepted_30d"],
+        section["rejected_30d"],
+    )
+
+
+async def test_two_accepts_and_three_rejects_read_2_3_and_5(space: _Namespace) -> None:
+    """Fails when the answer does not read two accepted, three rejected and five
+    decided over 7 days with the same two counts over 30, or when `loom curator status`
+    does not print them."""
+    await space.call("namespace.register", {"owner_email": "owner@example.com"})
+    hashes: dict[str, str] = {}
+    for i in range(5):
+        filed = await space.remember(
+            f"lesson-{i}", f"A lesson a run drew, the one numbered {i}.", proposed=True
+        )
+        hashes[f"lesson-{i}"] = filed["content_sha256"]
+    # A person who administers the namespace and proposed none of the five.
+    rita = _person(space, "rita")
+    for decision, keys in (
+        ("accept", ["lesson-0", "lesson-1"]),
+        ("reject", ["lesson-2", "lesson-3", "lesson-4"]),
+    ):
+        decided = await space.call(
+            "memory.proposal_decide",
+            {
+                "decision": decision,
+                "memory_keys": keys,
+                "approved_sha256": {key: hashes[key] for key in keys},
+                "reason": "read against the handbook",
+            },
+            token=rita,
+        )
+        assert decided["decided"] == len(keys), decided
+
+    want = {
+        **NO_PROPOSALS,
+        "filed_7d": 5,
+        "decided_7d": 5,
+        "accepted_7d": 2,
+        "rejected_7d": 3,
+        "accepted_30d": 2,
+        "rejected_30d": 3,
+    }
+
+    async def counted() -> dict[str, Any] | None:
+        # The audit rows land after the decision's write.
+        answer = await space.status("proposals")
+        return answer if answer["proposals"] == want else None
+
+    answer = await eventually(counted, description="two accepted and three rejected")
+    printed = cli_curator.render(answer, COMMAND, space.ns).splitlines()
+    assert (
+        "  decided: 2 accepted, 3 rejected in the last 7 days; "
+        "2 accepted, 3 rejected in the last 30 days"
+    ) in printed, printed
+
+
+_DECISIONS = 10_000
+_RANGE_ROWS = 100
+_ROW_OPINIONS = 20
+_TIMED_CALLS = 20
+
+
+def _stored_opinions(ids: list[str], first: int) -> str:
+    """The metadata of a pass row or a request row that holds one opinion on each of
+    `ids`, the proposals numbered from `first`: an even one does not fit, an odd one
+    fits. Each proposal's content hash is its number."""
+    return json.dumps(
+        {
+            "mode": "assist",
+            "outcome": "ok",
+            "prompt_version": 1,
+            "opinions": [
+                {
+                    "memory_id": memory_id,
+                    "hash_prefix": hash_prefix(f"{n:064x}"),
+                    "verdict": "fits" if n % 2 else "does_not_fit",
+                    "reason": "in_scope" if n % 2 else "not_durable",
+                    "guide_revision": 1,
+                }
+                for n, memory_id in enumerate(ids, start=first)
+            ],
+        }
+    )
+
+
+def _plant_lookback(ch: Any, space: _Namespace, ids: list[str], newest_s: int) -> None:
+    """Plant as many pass rows and request rows as each range of the lookback reads,
+    a second apart and the passes a day after the requests, the newest pass at
+    `newest_s`. Together they hold one opinion on each of `ids`."""
+    rows = []
+    for k in range(2 * _RANGE_ROWS):
+        requested, at = k >= _RANGE_ROWS, newest_s - k % _RANGE_ROWS
+        at -= 86400 if requested else 0
+        rows.append(
+            [
+                space.org,
+                space.ns,
+                PASS_AGENT,
+                request_run_id(at) if requested else pass_run_id(at),
+                REQUEST_GOAL if requested else PASS_GOAL,
+                "completed",
+                datetime.fromtimestamp(at, UTC),
+                _stored_opinions(
+                    ids[k * _ROW_OPINIONS : (k + 1) * _ROW_OPINIONS], k * _ROW_OPINIONS
+                ),
+                PASS_VERSION_BASE,
+            ]
+        )
+    ch.insert(
+        "loom.agent_runs",
+        rows,
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "run_id",
+            "goal",
+            "status",
+            "started_at",
+            "metadata",
+            "version",
+        ],
+    )
+
+
+async def test_a_month_of_10_000_decisions_is_counted_inside_the_budget(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """10,000 decisions of the last 30 days in a namespace whose lookback holds 100
+    rows in each range, 4,000 of them by people on proposals a row holds an opinion on.
+    Fails when a count is wrong: a decision by the review policy or a service account
+    counted against an opinion, a decision of the earlier weeks in a 7-day count. Fails
+    when `curator.status` is over its budget at the 95th percentile of 20 calls."""
+    # The same call while the namespace is empty: what the rows below add to it.
+    empty = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        await space.status("proposals")
+        empty.append(time.perf_counter() - started)
+    judged = [str(uuid.uuid4()) for _ in range(2 * _RANGE_ROWS * _ROW_OPINIONS)]
+    now = int(time.time())
+    newest = now - 40 * 86400
+    _plant_lookback(ch_client, space, judged, newest)
+
+    # Each decision as its event, its actor and the number of the proposal it decides;
+    # -1 is a proposal no row holds an opinion on.
+    decisions: list[tuple[str, str, int]] = []
+    for n in range(len(judged)):
+        # A person accepts the proposals numbered 0 and 1 of every four and rejects 2
+        # and 3: against the opinion on the one numbered 0 (it does not fit) and on the
+        # one numbered 3 (it fits).
+        decisions.append(("accept" if n % 4 < 2 else "reject", "human:rita", n))
+    # The review policy rejects proposals the model said fit.
+    decisions += [("reject", "process:proposal_policy", 2 * (i % 2000) + 1) for i in range(3000)]
+    # A service account accepts proposals the model said do not fit.
+    decisions += [("accept", "process:release-bot", 2 * (i % 2000)) for i in range(2000)]
+    decisions += [("accept", "human:rita", -1) for _ in range(1000)]
+    assert len(decisions) == _DECISIONS
+    random.Random(7).shuffle(decisions)
+    # The first 3,000 are of the last 6 days and the rest of days 8 to 29: none is so
+    # close to the edge of a window that the time of the call decides it.
+    recent = 3000
+    ages = [3600 + i * (5 * 86400 // recent) for i in range(recent)] + [
+        8 * 86400 + i * (21 * 86400 // (_DECISIONS - recent)) for i in range(_DECISIONS - recent)
+    ]
+    ch_client.insert(
+        "loom.audit_log",
+        [
+            [
+                datetime.fromtimestamp(now - age, UTC),
+                f"memory.proposal_{event}",
+                space.org,
+                space.ns,
+                actor,
+                json.dumps(
+                    {
+                        "memory_key": f"lesson-{n}",
+                        "memory_id": judged[n] if n >= 0 else str(uuid.uuid4()),
+                        "content_sha256": f"{max(n, 0):064x}",
+                        "reason": "",
+                    },
+                    sort_keys=True,
+                ),
+                "",
+            ]
+            for (event, actor, n), age in zip(decisions, ages, strict=True)
+        ],
+        column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
+    )
+
+    def of(event: str, rows: list[tuple[str, str, int]]) -> int:
+        return sum(e == event for e, _, _ in rows)
+
+    want = (
+        of("accept", decisions[:recent]),
+        of("reject", decisions[:recent]),
+        of("accept", decisions),
+        of("reject", decisions),
+    )
+    assert want[2:] == (5000, 5000) and 0 < want[0] < recent
+    took = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        section = (await space.status("proposals"))["proposals"]
+        took.append(time.perf_counter() - started)
+        assert _decision_counts(section) == want
+        assert section["decided_7d"] == recent
+        # A quarter of the people's 4,000 decisions accept what does not fit, a quarter
+        # reject what fits; the policy's and the service account's are none.
+        assert (section["overridden_30d"], section["overridden_unavailable"]) == (2000, "")
+        # Both ranges are at their bound: the count is whole from the later of the two
+        # oldest rows, the oldest pass.
+        since = datetime.fromtimestamp(newest - _RANGE_ROWS + 1, UTC)
+        assert section["overridden_since"] == since.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_DECISIONS} decisions and {2 * _RANGE_ROWS} lookback rows,"
+        f" {_TIMED_CALLS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms;"
+        f" an empty namespace p50 {sorted(empty)[len(empty) // 2] * 1000:.0f} ms"
+    )
+    assert p95 <= budget, f"p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+
+
+async def _review(space: _Namespace, token: str, cid: str, **body: Any) -> httpx.Response:
+    """One `learnings.review` of the pending draft `cid` with the hash the list serves
+    for it, past the pace of the test's calls."""
+    listed = await space.call("learnings.list", {"status": "pending"}, token=token)
+    (entry,) = [r for r in listed["rows"] if r["candidate_id"] == cid]
+    review = {
+        **space.scope,
+        "candidate_id": cid,
+        "approved_sha256": entry["content_sha256"],
+        **body,
+    }
+    return await past_rate_limit(
+        lambda: space.client.post(
+            "/v1/learnings.review", json=review, headers={"Authorization": f"Bearer {token}"}
+        )
+    )
+
+
+def _draft_counts(section: dict[str, Any]) -> tuple[int, int, int]:
+    return section["accepted_30d"], section["rejected_30d"], section["rewritten_30d"]
+
+
+async def _drafts_read(space: _Namespace, want: tuple[int, int, int]) -> dict[str, Any]:
+    """The answer once its `drafts` section counts `want` accepted, rejected and
+    rewritten."""
+
+    async def counted() -> dict[str, Any] | None:
+        answer = await space.status("drafts")
+        return answer if _draft_counts(answer["drafts"]) == want else None
+
+    return await eventually(counted, max_wait=120.0, description=f"draft decisions {want}")
+
+
+def _draft(ch: Any, space: _Namespace, name: str) -> str:
+    """One pending draft of the namespace, with a key and a text of its own."""
+    return _seed(
+        ch,
+        space.org,
+        space.ns,
+        key=f"curator/gap/{name}",
+        value=f"Returns of {name} items are accepted within 30 days of delivery.",
+    )
+
+
+REWRITE = "A return is accepted for thirty days after the day of delivery."
+
+
+async def test_one_accepted_one_rejected_and_one_rewritten_draft_read_1_1_and_1(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a draft a person accepted, one they rejected and one they rewrote do
+    not read 1, 1 and 1, or when `loom curator status` does not print them."""
+    alice = _person(space, "alice")
+    assert (await space.status("drafts"))["drafts"] == NO_DRAFTS
+    for name, body in (
+        ("boxed", {"decision": "promote"}),
+        ("opened", {"decision": "reject", "reason": "The handbook says otherwise."}),
+        ("worn", {"decision": "rewrite", "value": REWRITE}),
+    ):
+        done = await _review(space, alice, _draft(ch_client, space, name), **body)
+        assert done.status_code == 200, done.text
+
+    answer = await _drafts_read(space, (1, 1, 1))
+    assert answer["drafts"] == {
+        **NO_DRAFTS,
+        "accepted_30d": 1,
+        "rejected_30d": 1,
+        "rewritten_30d": 1,
+    }
+    printed = cli_curator.render(answer, COMMAND, space.ns).splitlines()
+    at = printed.index("drafts: 0 of 20 waiting for review")
+    assert printed[at + 1] == "  decided: 1 accepted, 1 rejected, 1 rewritten in the last 30 days"
+
+
+async def test_a_typed_reason_that_begins_rewritten_counts_as_rejected(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a rejection whose reason a person typed, "rewritten by hand", reads
+    as a rewrite, or when a reason that begins with the marker a rewrite stores is
+    accepted by the review and changes a count."""
+    alice = _person(space, "alice")
+    typed = _draft(ch_client, space, "boxed")
+    done = await _review(space, alice, typed, decision="reject", reason="rewritten by hand")
+    assert done.status_code == 200, done.text
+    assert (await _drafts_read(space, (0, 1, 0)))["drafts"]["open"] == 0
+
+    forged = _draft(ch_client, space, "opened")
+    refused = await _review(
+        space, alice, forged, decision="reject", reason=f"rewritten:{uuid.uuid4()}"
+    )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"]["code"] == "VALIDATION_FAILED"
+    section = (await space.status("drafts"))["drafts"]
+    # The refused draft still waits, and no count moved.
+    assert (section["open"], _draft_counts(section)) == (1, (0, 1, 0))
+
+
+_DRAFT_REASON = (
+    "SELECT decision_reason FROM loom.learnings_queue FINAL "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND candidate_id = {cid:UUID}"
+)
+_FACT_VERSION = (
+    "SELECT max(version) FROM loom.memory_versions "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
+)
+
+
+async def test_a_rewritten_draft_blanked_by_a_redaction_counts_as_rejected(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """Fails when a rewritten draft whose reason a redaction of its fact blanked still
+    reads as rewritten, or leaves the counts: without its reason it names no fact."""
+    alice = _person(space, "alice")
+    cid = _draft(ch_client, space, "boxed")
+    done = await _review(space, alice, cid, decision="rewrite", value=REWRITE)
+    assert done.status_code == 200, done.text
+    memory_id = done.json()["memory_id"]
+    await _drafts_read(space, (0, 0, 1))
+
+    # A redaction names a version that is no longer the live head.
+    scope = {"org": space.org, "ns": space.ns}
+    ((version,),) = ch_client.query(
+        _FACT_VERSION, parameters={**scope, "id": memory_id}
+    ).result_rows
+    await space.call(
+        "memory.delete", {"agent": PASS_AGENT, "memory_key": "curator/gap/boxed"}, token=alice
+    )
+    redacted = await space.call(
+        "memory.redact",
+        {"memory_id": memory_id, "version": str(version), "reason": "wrong"},
+        token=alice,
+    )
+    assert redacted["redacted"], redacted
+
+    # The scrub is a mutation the redaction does not wait for.
+    await _drafts_read(space, (0, 1, 0))
+    ((reason,),) = ch_client.query(_DRAFT_REASON, parameters={**scope, "cid": cid}).result_rows
+    assert reason == ""
+
+
+_CANDIDATES = 5_000
+_DECIDED_COLUMNS = [
+    "candidate_id",
+    "org",
+    "namespace",
+    "memory_key",
+    "memory_type",
+    "proposed_value",
+    "supporter_count",
+    "confidence_avg",
+    "supporters",
+    "status",
+    "proposed_at",
+    "decided_at",
+    "decided_by",
+    "decision_reason",
+    "version",
+    "source_kind",
+]
+
+
+def _decided_candidate(space: _Namespace, n: int, kind: str, status: str, reason: str) -> list[Any]:
+    """A candidate of `kind` under a draft's key, decided `n % 29` days ago."""
+    return [
+        str(uuid.uuid4()),
+        space.org,
+        space.ns,
+        f"curator/gap/question-{n}",
+        "semantic",
+        json.dumps(f"An answer to the question numbered {n}."),
+        3,
+        0.0,
+        [],
+        status,
+        _ago(n % 29 + 1),
+        _ago(n % 29),
+        "human:alice",
+        reason,
+        2,
+        kind,
+    ]
+
+
+async def test_a_namespace_of_5_000_candidates_counts_only_curator_drafts(
+    space: _Namespace, ch_client: Any
+) -> None:
+    """5,000 decided candidates of other kinds beside three decided drafts, a third of
+    them accepted, a third rejected and a third rejected with the reason a rewrite
+    stores. Fails when a candidate of another kind is counted, or when `curator.status`
+    is over its budget at the 95th percentile of 20 calls."""
+    decided = (
+        ("promoted", ""),
+        ("rejected", "Not a lesson."),
+        ("rejected", f"{codes.REWRITTEN_PREFIX}{uuid.uuid4()}"),
+    )
+    rows = [
+        _decided_candidate(
+            space, n, ("memory_supporters", "definition_draft")[n % 2], *decided[n % 3]
+        )
+        for n in range(_CANDIDATES)
+    ]
+    rows += [
+        _decided_candidate(space, _CANDIDATES + n, CURATOR_DRAFT_KIND, status, reason)
+        for n, (status, reason) in enumerate(decided)
+    ]
+    ch_client.insert("loom.learnings_queue", rows, column_names=_DECIDED_COLUMNS)
+
+    took = []
+    for _ in range(_TIMED_CALLS):
+        started = time.perf_counter()
+        section = (await space.status("drafts"))["drafts"]
+        took.append(time.perf_counter() - started)
+        assert section == {**NO_DRAFTS, "accepted_30d": 1, "rejected_30d": 1, "rewritten_30d": 1}
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["curator.status"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\ncurator.status, {_CANDIDATES} decided candidates and 3 decided drafts,"
+        f" {_TIMED_CALLS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
+    )
+    assert p95 <= budget, f"p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"

@@ -117,6 +117,35 @@ async def test_same_org_viewer_sees_both_as_request_only(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_request_only_row_under_a_field_list_answers_no_documents(plane) -> None:
+    """`documents` is serialized on every row of a projected answer. A request-only row
+    holds none: a caller who cannot read the repository learns nothing of its option."""
+    from server.code.api.models_repos import CodeReposInput
+
+    set_current_auth(
+        AuthInfo(
+            subject="v@x",
+            org=ORG,
+            namespaces=("personal",),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+    )
+    out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["readable"]))
+    assert [r.model_dump() for r in out.repos] == [
+        {
+            "namespace": ns,
+            "readable": False,
+            "tier_health": [],
+            "groups": [],
+            "default_branch": "",
+            "documents": None,
+        }
+        for ns in ("code-clickhouse", "code-example-private")
+    ]
+
+
+@pytest.mark.asyncio
 async def test_closed_restricted_entry_is_hidden_even_from_admin(plane) -> None:
     from server.code.api.models_repos import CodeReposInput
 
@@ -511,7 +540,7 @@ async def test_a_request_under_the_callers_verified_email_is_listed_and_joined_a
     for target in ("server.core.ch", "server.identity.app.namespace_membership"):
         monkeypatch.setattr(f"{target}.get_client", lambda: ch)
     monkeypatch.setattr(repos_mod, "_repo_directory_state", _DIRECTORY_STATE)
-    monkeypatch.setattr(aliases, "_CACHE", {})
+    aliases._CACHE.clear()
     monkeypatch.setattr(ns, "grant_change", lambda *_a: nullcontext())
     monkeypatch.setattr(ns, "tell_admins", _no_mail)
     policies.clear()  # the policies are read from the directory row

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
@@ -14,8 +14,11 @@ import {
   type ErasureListRow,
   type ErasureScope,
   type ErasureStatus,
+  type SourceWithoutReader,
 } from "../../api";
 import { useIdentity, useStore } from "../../lib/state";
+import { collectionTitleOf, useSharedCollections } from "../../lib/collectionPlaces";
+import { kindLabel } from "../../lib/knowledgeSources";
 import { hasAdminClaim, hasOrgAdminClaim, hasWriterClaim } from "../../lib/role";
 import { NO_NAMESPACE_PICKED, needsRole, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { ACCESS_LOADING, roleGap, rolesUnseen } from "../../lib/callReason";
@@ -36,6 +39,7 @@ import {
   Loading,
   MetaList,
   MetaRow,
+  SectionHeading,
   TipTarget,
   Unavailable,
   fieldError,
@@ -273,7 +277,6 @@ function ScopeDialog({
   const [sent, setSent] = useState<ErasureScope | null>(null);
   const busy = sent !== null;
   const [userId, setUserId] = useState("");
-  const [purge, setPurge] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Closed by the gate, the dialog dismisses its open confirm, so nothing is sent below it.
   const gone = useRef<AbortController | null>(null);
@@ -295,17 +298,13 @@ function ScopeDialog({
   const ready = !busy && scopes.includes(kind) && scope.scope_value !== "" && !userError;
   const target = kind === "namespace" ? `namespace ${scope.scope_value}` : `user ${scope.scope_value} across the org`;
   const erase = mode === "request";
-  // Only a user's erasure purges; a namespace's tombstones whatever is asked.
-  const purges = erase && kind === "user_id" && purge;
 
   const submit = async () => {
     if (!ready) return;
     if (erase) {
       const ok = await confirmAction({
         title: `Erase everything for ${target}?`,
-        message: purges
-          ? "Every row is hard-deleted, in every table and external backend. Nothing can be restored."
-          : "Memories can be restored for 14 days from Memories → Recently deleted; everything else, external backends included, is gone.",
+        message: "Every row is deleted, in every table and external backend. Nothing can be restored.",
         confirmLabel: "Erase",
         danger: true,
         signal: gone.current?.signal,
@@ -318,7 +317,7 @@ function ScopeDialog({
     const signal = AbortSignal.timeout(LONG_CALL_MS);
     try {
       if (erase) {
-        const r = await requestErasure(identity.org, scope, requester, purges, signal);
+        const r = await requestErasure(identity.org, scope, requester, signal);
         if (r.status === "in_progress") toast(STILL_RUNNING, "info");
         else if (r.status === "failed") toast(`Erasure failed: ${r.failure_reason}`, "error");
         else toast(`Erasure ${r.status}`, "ok");
@@ -394,14 +393,6 @@ function ScopeDialog({
               onChange={setUserId}
               disabled={busy}
               {...fieldError("erasure-user-id-error", userError)}
-            />
-          )}
-          {erase && kind === "user_id" && (
-            <Checkbox
-              label="Purge: hard-delete with no restore window"
-              checked={purge}
-              onCheckedChange={(c) => setPurge(c === true)}
-              disabled={busy}
             />
           )}
           {error && <Alert role="alert" state="danger" text={error} />}
@@ -493,11 +484,78 @@ function ErasureDetails({ erasureId, onClose }: { erasureId: string; onClose: ()
           </MetaRow>
         </MetaList>
       )}
+      {status?.found && <UnreadSources status={status} />}
       <ModalFooter>
         <Button type="secondary" htmlType="button" onClick={onClose}>
           Close
         </Button>
       </ModalFooter>
     </Modal>
+  );
+}
+
+/** What a user erasure leaves for a person to decide: the organization's sources in
+ *  collections no one can read now. Its present state, no part of the receipt. */
+function UnreadSources({ status }: { status: ErasureStatus }) {
+  const sources = status.sources_without_reader;
+  const truncated = status.sources_without_reader_truncated === true;
+  // A server a release behind states no list, and an empty whole one leaves nothing to
+  // decide. An empty list that is cut is not "none": the sources past the bound were not read.
+  if (status.scope_type !== "user_id" || sources === undefined) return null;
+  if (sources?.length === 0 && !truncated) return null;
+  return (
+    <section aria-labelledby="unread-sources-heading" className="mt-4 space-y-2 text-sm">
+      <SectionHeading
+        id="unread-sources-heading"
+        level={3}
+        label="Collections no one can read now, in this organization"
+      />
+      {sources === null ? (
+        <p className="text-text-muted">Could not be read. Open the details again in a moment.</p>
+      ) : sources.length === 0 ? (
+        <p className="text-text-muted">
+          None of the first 1,000 sources is in such a collection. The rest were not examined.
+        </p>
+      ) : (
+        <UnreadSourceList sources={sources} truncated={truncated} />
+      )}
+    </section>
+  );
+}
+
+function UnreadSourceList({ sources, truncated }: { sources: SourceWithoutReader[]; truncated: boolean }) {
+  const { org } = useIdentity();
+  const collections = useSharedCollections(org);
+  const mine = useStore((s) => s.myNamespaces);
+  const navigate = useStore((s) => s.navigate);
+  // Only a collection the viewer reads opens in the Library; any other is its name.
+  const readable = new Set((collections ?? []).map((c) => c.namespace));
+  return (
+    <>
+      <ul className="space-y-1">
+        {sources.map((s) => (
+          <li key={`${s.namespace}/${s.name}`} className="break-words">
+            {readable.has(s.namespace) ? (
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => navigate("knowledge", { query: { collection: s.namespace } })}
+              >
+                {collectionTitleOf(s.namespace, collections, mine)}
+              </Link>
+            ) : (
+              <span className="font-mono text-xs">{s.namespace}</span>
+            )}
+            : {s.name} ({kindLabel(s.kind)})
+          </li>
+        ))}
+      </ul>
+      {truncated && <p className="text-text-muted">More sources than are listed here.</p>}
+      <p className="text-text-muted">
+        Nothing was retired: each source keeps syncing. Erase the collection, or ask a platform administrator to grant a
+        reader.
+      </p>
+    </>
   );
 }

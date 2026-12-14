@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getMemory, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { getMemory, isSingleUser, type MemoryDetail, type MyNamespaceEntry, type WhoAmI } from "../../api";
 import {
   assignStewardship,
   getStewardship,
@@ -41,6 +41,7 @@ vi.mock("../../api", async (importOriginal) => ({
   memoryLineage: vi.fn(async () => ({ steps: [] })),
   getProvenance: vi.fn(async () => ({ found: false })),
   conflictKeys: vi.fn(async (): Promise<string[]> => []),
+  isSingleUser: vi.fn(() => false),
 }));
 vi.mock("../../api/memoryLifecycle", () => ({
   memoryEvidence: vi.fn(async () => ({ found: true, truncated: false, items: [] })),
@@ -1108,6 +1109,29 @@ describe("the review", () => {
     expect(getMemory).not.toHaveBeenCalled();
     // The operator's other controls stay theirs.
     expect(screen.getByRole("menuitem", { name: "Change steward…" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  // Fails when the single user of a server only this machine reaches, whose review the
+  // server takes with sign-in off, is not offered one.
+  it("with sign-in off the single user of a local server reviews", async () => {
+    vi.mocked(isSingleUser).mockReturnValue(true);
+    try {
+      act(() => {
+        useStore.setState({
+          identity,
+          whoami: { authenticated: false, subject: "you" },
+          myNamespaces: [],
+          inspectedMemoryKey: null,
+        });
+      });
+      render(<StewardshipPanel />);
+      await screen.findByRole("table", { name: "Stewardship" });
+      await userEvent.click(screen.getByRole("button", { name: "Actions for refund-window" }));
+      const entry = await screen.findByRole("menuitem", { name: "Review…" });
+      expect(entry).not.toHaveAttribute("aria-disabled");
+    } finally {
+      vi.mocked(isSingleUser).mockReturnValue(false);
+    }
   });
 
   // Fails when a viewer is offered the review, or an unavailable item is offered one.

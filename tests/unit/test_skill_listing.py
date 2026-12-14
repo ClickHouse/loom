@@ -323,6 +323,7 @@ _STORED = (
     "content_sha256",
     "description",
     "listed",
+    "origin",
     "actor",
     "source_class",
     "at",
@@ -381,6 +382,48 @@ async def test_the_listing_statement_serves_what_every_row_of_a_skill_serves(
     }
     stand_in = await table.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING)
     assert _in_order(last) == _in_order(stand_in)
+
+    # With names: the named skills' rows alone, and no other skill's row moves a named
+    # skill's highest `seq`.
+    named = await repo.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, names=_NAMED, ch=ch)
+    assert {row["name"] for row in named} == set(_NAMED)
+    assert _served(named) == {name: _SERVED[name] for name in _NAMED}
+    assert _served(named, "elsewhere") == {name: elsewhere[name] for name in _NAMED}
+    stand_in = await table.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, names=_NAMED)
+    assert _in_order(named) == _in_order(stand_in)
+    assert await repo.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, names=[], ch=ch) == []
+
+    # The rows' `origin`, by name and `seq`: one row a pair, of the namespace asked.
+    pairs = [("all-deleted", 1), ("all-deleted", 3), ("no-such-skill", 1)]
+    origins = await repo.origins(ORG, NAMESPACE, pairs, ch=ch)
+    assert sorted((row["name"], row["seq"], row["origin"]) for row in origins) == [
+        ("all-deleted", 1, "{}"),
+        ("all-deleted", 3, "{}"),
+    ]
+    assert _in_order(origins) == _in_order(await table.origins(ORG, NAMESPACE, pairs))
+    assert await repo.origins(ORG, NAMESPACE, [], ch=ch) == []
+
+
+_NAMED = ["all-deleted", "superseded-deleted"]
+
+
+async def test_last_acts_but_keeps_only_the_named_skills(store: Skills) -> None:
+    """Fails when a read that names skills answers a row of another skill, loses a row
+    of a named one, serves another revision of it than the whole read, or reads every
+    skill when it names none."""
+    _seed(store)
+    _seed(store, mark="e-", namespace="elsewhere")
+    both = [NAMESPACE, "elsewhere"]
+    whole = await store.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING)
+
+    named = await store.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, names=_NAMED)
+
+    assert named == [row for row in whole if row["name"] in _NAMED]
+    assert {(row["namespace"], row["name"]) for row in named} == {
+        (namespace, name) for namespace in both for name in _NAMED
+    }
+    assert _served(named) == {name: _SERVED[name] for name in _NAMED}
+    assert await store.last_acts_but(ORG, both, NEVER_DECIDE, every=VOIDING, names=[]) == []
 
 
 async def test_the_listing_takes_a_round_of_each_namespace_in_the_order_given(

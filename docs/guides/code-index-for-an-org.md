@@ -84,14 +84,17 @@ plugin asks `code.repos` about the checkout's git remotes and prints one line th
 with one of the sentences below (a session with the memory plane on adds the repository's
 memory tag to the same line). The sentences are the Claude Code plugin's.
 
-| State                                                                            | The line starts with                                                                                                                            |
-| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Not indexed                                                                      | `# Loom code index: <owner>/<name> is not in this Loom's code index.`                                                                           |
-| Indexed and readable                                                             | `# Loom code index: <repo> @ <branch>; pass namespace "<namespace>" on loom_code_* calls.`                                                      |
-| Indexed, not readable: the namespace is open to join                             | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).` |
-| Indexed, not readable: a maintainer approves each reader                         | the same sentence, with `(a maintainer approves readers).`                                                                                      |
-| Indexed, not readable: the member's request is waiting                           | the same sentence, with `(a request to join is pending).`                                                                                       |
-| Indexed, restricted: the member holds a grant, the token names no such namespace | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                              |
+| State                                                                                            | The line starts with                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Not indexed                                                                                      | `# Loom code index: <owner>/<name> is not in this Loom's code index.`                                                                                                |
+| Indexed and readable                                                                             | `# Loom code index: <repo> @ <branch>; pass namespace "<namespace>" on loom_code_* calls.`                                                                           |
+| Indexed, not readable: the namespace is open to join                                             | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal is not a reader of it (the namespace is open to join).`                      |
+| Indexed, not readable: a maintainer approves each reader                                         | the same sentence, with `(a maintainer approves readers).`                                                                                                           |
+| Indexed, not readable: the member's request is waiting                                           | the same sentence, with `(a request to join is pending).`                                                                                                            |
+| Indexed, not readable, closed: a token whose own role is `admin`, with no grant or request there | the same sentence, with `(the namespace is closed: a maintainer adds readers).`                                                                                      |
+| Indexed, restricted: the member holds a grant, the token names no such namespace                 | `# Loom code index: <repo> is indexed here as <namespace>, and this session's token does not name that namespace.`                                                   |
+| Indexed, not readable, with a token from Settings → Tokens whose account is not a reader         | `# Loom code index: <repo> is indexed here as <namespace>, and the account that created this session's token is not a reader of it (<how the namespace is joined>).` |
+| Indexed, not readable for another reason, or the server could not read the grants                | `# Loom code index: <repo> is indexed here as <namespace>, and this session's principal may not read it.`                                                            |
 
 - A session whose MCP connection already carries the checkout's namespace prints no line
   for a readable index: the server applies the namespace to its `loom_code_*` calls.
@@ -156,8 +159,25 @@ as `viewer`). With `approval`, a maintainer answers each request (`grants.approv
 route; its row is stored in ClickHouse and holds after a restart. It does not make an
 index org-readable.
 
+## Group the repositories that call each other
+
+A repository group names the indexed repositories of the org that belong together, such
+as the services that call each other. A maintainer of every member creates it on the
+Repositories page (**New group** under the repositories), or from a terminal:
+
+```bash
+loom repo-group set checkout --member code-orders --member code-billing
+```
+
+What a group holds, who sees and edits one, and its limits are in
+[repository groups](../features/code-index/repository-groups.md). With a group,
+`code.callers` and `code.impact` also list the call sites in its other repositories:
+[find callers in other repositories](find-callers-across-repositories.md).
+
 ## Related
 
+- [Repository groups](../features/code-index/repository-groups.md)
+- [Find who calls this across our repositories](find-callers-across-repositories.md)
 - [Adding repositories](../features/code-index/repositories.md) and
   [who can read](../features/code-index/repositories.md#who-can-read)
 - [Tokens and grants](tokens-and-grants.md)

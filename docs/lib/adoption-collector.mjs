@@ -74,10 +74,10 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 
 function hasValidDatabaseMetadata(report) {
-  const isHosting = (name) => !Object.hasOwn(report, name) || ["cloud", "oss"].includes(report[name]);
+  const isHosting = (name, hostings) => !Object.hasOwn(report, name) || hostings.includes(report[name]);
   return (
-    isHosting("clickhouse_hosting") &&
-    isHosting("postgres_hosting") &&
+    isHosting("clickhouse_hosting", ["cloud", "oss", "chdb"]) &&
+    isHosting("postgres_hosting", ["cloud", "oss"]) &&
     (!Object.hasOwn(report, "postgres_version") ||
       (matches(versionPattern, report.postgres_version) && matches(postgresVersionPattern, report.postgres_version)))
   );

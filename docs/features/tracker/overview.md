@@ -153,8 +153,8 @@ stored logistic fit:
 
 `none` means "no calibrated evidence of a duplicate", not "not reported"; read the
 `related` list anyway. Addressed to a code namespace, the check reads every tracker the
-caller may read, the bound one first, up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
-(default 4), and names each item's namespace.
+caller may read, the bound one first and no other soft-deleted one, up to
+`LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES` (default 4), and names each item's namespace.
 
 ### Bisect
 
@@ -311,9 +311,10 @@ page, while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on (default) and the org hold
 than `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` (10). The flow shows the contract first, then
 the connection (or a proposed mapping from `tracker.source.inspect`), then a
 `dry_run: true` check that returns a `CREATE OR REPLACE VIEW` draft per failing table.
-_Add_ stays disabled until the checked form is the one it sends. The registrant becomes
-the first admin. The steps as ops, the read-only user's SQL and the operator's form are in
-[adding a tracker source](record-contract.md#adding-a-tracker-source).
+_Add_ stays disabled until the checked form is the one it sends. The registrant (through a
+[delegated token](../../guides/tokens-and-grants.md#delegated-tokens), the account that
+created it) becomes the first admin. The steps as ops, the read-only user's SQL and the
+operator's form are in [adding a tracker source](record-contract.md#adding-a-tracker-source).
 
 ## Settings that change it
 
@@ -350,6 +351,8 @@ Thresholds, legs, judge, rerank, bisect scope and test-signal settings are in th
 
 - [GitHub feed](github-feed.md): maintain a team-owned record with a scheduled CLI job
 - [Linear feed](linear-feed.md): copy a Linear team into the same kind of record
+- [Post task results to GitHub or Linear](../../guides/post-task-results.md): results go
+  back through the team's own receiver; Loom reads trackers only
 - [Record contract](record-contract.md): tables, columns, aliases, mapping mode, sources
 - [History and PRs](../code-index/history-and-prs.md): the code-plane ops that read a tracker
 - [Adding repositories](../code-index/repositories.md)

@@ -25,6 +25,13 @@ async def shielded[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     return await asyncio.shield(_running.spawn(write, name=name))
 
 
+def held[T](write: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
+    """Start `write` as a task held here until it is done, which the drain waits for, and
+    return it: the caller bounds its own wait for it and may cancel it without waiting
+    for it to unwind."""
+    return _running.spawn(write, name=name)
+
+
 async def to_its_end[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     """`shielded`, and the caller waits for the end too: a cancellation, however often it
     comes, is raised only once `write` has finished (from its error, when it failed), so

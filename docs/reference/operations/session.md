@@ -113,7 +113,7 @@ Revise (or start) one brief.
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run the session works under, in this namespace: the done items and dead ends this save adds to the brief join its change summary, unless run.complete sent that summary. |
 | `brief_key` | `str` | `''` | The brief's address in the namespace. |
 | `project` | `str` | `''` | Project the work belongs to; with `branch` it forms the automatic key. |
 | `repo` | `str` | `''` | Repository the work is in, stored on the brief; empty keeps the stored value. |
@@ -122,9 +122,9 @@ Revise (or start) one brief.
 | `checkout` | `BriefCheckout \| None` | `None` | Local Git observations for this save. |
 | `trigger` | `Literal['precompact', 'session_end', 'stop', 'manual', 'model']` | `'manual'` | What prompted the save: `manual` and `model` always save; the automatic `precompact`, `session_end` and `stop` store nothing while the namespace's recording is off. |
 | `events` | `list[BriefEvent]` | *(computed)* | What happened since the last save (at most 4000 events), condensed into the revision. |
-| `sections` | `BriefSections \| None` | `None` | A brief the calling agent wrote from its own context: the filled sections replace the stored ones (decisions / dead ends append). |
+| `sections` | `BriefSections \| None` | `None` | A brief the calling agent wrote from its own context: filled sections replace the stored ones, constraints and pointers merge into them, and decisions, dead ends and done items append. |
 | `event_cursor` | `str` | `''` | Opaque client position the events end at (a transcript line index). |
-| `if_revision` | `int \| None` | `None` | Compare-and-set: refuse (409) unless the stored revision is this one. |
+| `if_revision` | `int \| None` | `None` | Refuse (409) unless the stored revision is this one; no lock is held up to the insert, so two saves that read the same revision can both pass. |
 | `use_llm` | `bool \| None` | `None` | Force the deterministic builder (False) or the model (True); None = the deployment setting. |
 
 | Output field | Type | Meaning |

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -75,6 +75,23 @@ def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tupl
     split = next((i for i, p in enumerate(paths) if not p.endswith(HEADER_EXTS)), len(paths))
     cuts = {*range(0, split, size), *range(split, len(paths), size), start, len(paths)}
     return [(a, paths[a:b]) for a, b in itertools.pairwise(sorted(c for c in cuts if c >= start))]
+
+
+async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
+    """The provider's refusal of the credentials (`refused_credentials`) to one call
+    made as the run's are, or '' when it answered or failed any other way, which the
+    run's per-batch handling covers. A local model has no credential to check."""
+    from server.clients._http_errors import refused_credentials
+    from server.embedding.embedder import provider_for
+
+    if provider_for(embedder.model_name) == "local":
+        return ""
+    try:
+        with customer.for_org(org, namespace=ns):
+            await embedder.embed("loom code backfill: credential check")
+    except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
+        return refused_credentials(e)
+    return ""
 
 
 def index_counters() -> dict[str, int]:
@@ -293,7 +310,7 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
@@ -385,7 +402,7 @@ async def _index_phase(
     failed), "" once all are written. A batch written beside that one is counted and
     the cursor stays, so the next run resumes there."""
     held = ""
-    paths_file = bool(getattr(run.args, "paths_file", ""))
+    repair = _is_repair(run.args)
     async with contextlib.aclosing(_index_batches(run, batches, workers)) as done:
         async for b_start, chunk_paths, part, why in done:
             add_counters(counters, part)
@@ -395,7 +412,7 @@ async def _index_phase(
                 held = why
                 print(f"backfill stopped at {b_start}/{len(paths)}: {held}", file=sys.stderr)
                 continue
-            if not paths_file:
+            if not repair:
                 await run.repo.set_state(
                     run.org, run.ns, cursor_key, str(b_start + len(chunk_paths))
                 )
@@ -418,8 +435,13 @@ async def _backfill(args: argparse.Namespace) -> int:
 
 async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitStack) -> int:
     from server.code.store.index import CodeRepo
-    from server.core.ch import get_client
+    from server.core.ch import get_client, set_query_tag
 
+    if refused := _repair_refusal(args):
+        print(refused, file=sys.stderr)
+        return 2
+    if getattr(args, "contract_facets", False):
+        set_query_tag("code.contract_facets.backfill")
     if args.phase == "embed":
         if (args.workers or 1) > 1:
             print("--workers applies to --phase index", file=sys.stderr)
@@ -429,7 +451,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
@@ -441,8 +463,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
 
     head = await _backfill_head(git_dir, cfg, args)
     prefixes = cfg.path_prefixes
-    paths_file = getattr(args, "paths_file", "")
-    paths, tree = await _backfill_paths(cfg, args, head, paths_file)
+    repair = _is_repair(args)
+    paths, tree = await _backfill_paths(cfg, args, head)
     print(
         f"backfill: {cfg.org}/{cfg.namespace} branch={cfg.git_branch} "
         f"{len(paths)} files at {head[:12]} (prefixes {prefixes}"
@@ -463,6 +485,14 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
                 file=sys.stderr,
             )
             return 2
+        if refused := await _refused_credential(embedder, org, ns):
+            print(
+                f"the embedding provider refused the credentials for {embedder.model_name!r} "
+                f"({refused}): every chunk would be stored as a stub. Fix the key, or run "
+                "without --embed and fill the stubs with --phase embed after.",
+                file=sys.stderr,
+            )
+            return 2
         print(f"embedding inline with {embedder.model_name}")
     else:
         model = get_embedder().model_name
@@ -471,9 +501,9 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     suffix = str(getattr(args, "embedding_model_suffix", "") or "")
     cursor_key = f"backfill_cursor:index{suffix}"
     owed_key = f"backfill_edges_owed:index{suffix}"
-    mode = "repair" if paths_file else "twin" if suffix else "backfill"
-    done_upto = "" if paths_file else await repo.get_state(org, ns, cursor_key)
-    recorded = "" if paths_file else await repo.get_state(org, ns, owed_key)
+    mode = "repair" if repair else "twin" if suffix else "backfill"
+    done_upto = "" if repair else await repo.get_state(org, ns, cursor_key)
+    recorded = "" if repair else await repo.get_state(org, ns, owed_key)
     owed_in_one_process = _edge_pass(args, done_upto, recorded, side_by_side=False)
     # A chunk with a live row under the run's label is not embedded again.
     indexed = not suffix and await repo.get_state(org, ns, "git_head")
@@ -493,7 +523,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     batches = _cursor_batches(paths, start_idx, size=size)
     side_by_side = args.workers > 1 and code_backfill_workers.side_by_side(batches)
     owed = _edge_pass(args, done_upto, recorded, side_by_side=side_by_side)
-    if not paths_file and owed != recorded:
+    if not repair and owed != recorded:
         # Before the first batch: a run interrupted from here on leaves the pass owed.
         await repo.set_state(org, ns, owed_key, owed)
     started = time.monotonic()
@@ -510,6 +540,8 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # Before the edge pass, so that it binds against this commit's files only: a
         # call to a function that moved out of a gone file otherwise keeps no edge.
         await _retire_gone(run, tree, counters)
+    if getattr(args, "contract_facets", False) and not held:
+        await _retire_orphan_contracts(run, counters)
     if owed and not held:
         if recorded:
             print(f"edge second pass owed by an earlier run of this backfill ({recorded})")
@@ -533,7 +565,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         await _close_index(repo, counters, org, ns, model_name, started, head, mode)
         _say_unwritten(head, lost)
         return 1
-    if second is not None and not paths_file:
+    if second is not None and not repair:
         # The pass ran to its end and every write landed. A file that failed in it is
         # counted and named, and does not keep the pass owed, whatever raised (its own
         # content, or a read that timed out) and whatever the exit code: a file that
@@ -546,7 +578,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     # A targeted repair proves nothing about the rest of the tree, and a twin label
     # nothing about the live label's coverage: the per-merge watermark keeps walking
     # every commit it has not seen, from where the live backfill left it.
-    if not paths_file and not suffix:
+    if not repair and not suffix:
         await repo.set_state(org, ns, "git_head", head, detail="backfill")
         from server.code.app.index import history_bound
         from server.code.app.index.bootstrap import record_backfill_stamps
@@ -556,10 +588,10 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         # commit is not ranked or linked by changes merged after it.
         await history_bound.publish(cfg, repo)
     await _close_index(repo, counters, org, ns, model_name, started, head, mode)
-    if not paths_file:
+    if not repair:
         # Cleared once the phase has published: an interrupted run resumes at the end.
         await repo.set_state(org, ns, cursor_key, "")
-    if paths_file:
+    if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])
     if suffix:
@@ -641,21 +673,134 @@ async def _retire_gone(run: _Run, tree: list[str], counters: dict[str, int]) -> 
         )
 
 
+def lane_languages(text: str) -> tuple[str, ...]:
+    """The argparse type of `--languages`: its comma-separated lane ids, each a lane of
+    `LANE_EXTENSIONS` this build parses (`FAST_TIER_LANGS`)."""
+    from server.code.app.index.ingest_parse import FAST_TIER_LANGS
+    from server.code.domain.extract.lang_text import LANE_EXTENSIONS
+
+    langs = tuple(dict.fromkeys(s.strip().lower() for s in text.split(",") if s.strip()))
+    if not langs:
+        raise argparse.ArgumentTypeError("name at least one language, such as csharp")
+    lanes = tuple(dict.fromkeys(lane for lane, _name in LANE_EXTENSIONS.values()))
+    for lang in langs:
+        if lang not in lanes:
+            raise argparse.ArgumentTypeError(
+                f"{lang}: not a lane that replaced a text reading ({', '.join(lanes)})"
+            )
+        if lang not in FAST_TIER_LANGS:
+            raise argparse.ArgumentTypeError(
+                f"{lang}: this build has no parser for it; nothing to re-read"
+            )
+    return langs
+
+
+async def _retire_orphan_contracts(run: _Run, counters: dict[str, int]) -> None:
+    """The orphan sweep of `--contract-facets`: tombstone the live contract facts of the
+    paths the index no longer holds, 100 paths at a time, each path counted in
+    `contracts_retired`. Those are the rows of files deleted or renamed while a build
+    that did not retire them served, which the re-read of the tip cannot see. A path's
+    rows younger than two ingest passes are kept (`orphan_contract_paths`): the sweep
+    holds no ingest lease, and a file being ingested writes them before its file row.
+    A failed read or write is named on stderr and counted in `errors`, and the run
+    still closes its index phase; the next run retires what is left."""
+    from server.code.store.index import CodeRepo
+    from server.settings import settings
+
+    grace_s = 2 * int(settings.code_ingest_max_pass_seconds)
+    try:
+        orphans = await run.repo.orphan_contract_paths(run.org, run.ns, grace_s)
+    except Exception as e:  # noqa: BLE001 — the index phase must still close
+        counters["errors"] += 1
+        print(f"  ! read the orphan contract paths: {type(e).__name__}: {e}", file=sys.stderr)
+        return
+    retired = 0
+    for start in range(0, len(orphans), 100):
+        batch = orphans[start : start + 100]
+        try:
+            live = await run.repo.live_contracts_for_paths(run.org, run.ns, batch)
+            rows = [
+                CodeRepo.tombstone_of("code_contract_facets", r) for rs in live.values() for r in rs
+            ]
+            if rows:
+                await run.repo.insert_rows("code_contract_facets", rows)
+        except Exception as e:  # noqa: BLE001 — the index phase must still close
+            counters["errors"] += 1
+            print(
+                f"  ! retire the contract facts of {len(batch)} paths from {batch[0]}: "
+                f"{type(e).__name__}: {e}",
+                file=sys.stderr,
+            )
+            continue
+        retired += sum(1 for rs in live.values() if rs)
+    counters["contracts_retired"] = retired
+    print(f"retired the contract facts of {retired} files the index no longer holds")
+
+
+def _repair_refusal(args: argparse.Namespace) -> str:
+    """Why the run refuses its flags, or "": `--languages` and `--contract-facets` each
+    re-read every file of a set at the tip, which a path list, a sample or the other
+    set would cut."""
+    languages = getattr(args, "languages", ())
+    contracts = getattr(args, "contract_facets", False)
+    cut = getattr(args, "paths_file", "") or getattr(args, "limit", 0)
+    if languages and contracts:
+        return (
+            "--languages and --contract-facets each choose the files to re-read: "
+            "run them one at a time"
+        )
+    if languages and cut:
+        return "--languages re-reads every file of its languages: drop --paths-file and --limit"
+    if contracts and cut:
+        return (
+            "--contract-facets re-reads every file that can state a contract fact: "
+            "drop --paths-file and --limit"
+        )
+    return ""
+
+
+def _is_repair(args: argparse.Namespace) -> bool:
+    """Whether the run re-reads chosen files (`--paths-file`, `--languages`,
+    `--contract-facets`) and leaves the watermark, the cursor and the rest of the tree
+    alone."""
+    return bool(
+        getattr(args, "paths_file", "")
+        or getattr(args, "languages", ())
+        or getattr(args, "contract_facets", False)
+    )
+
+
 async def _backfill_paths(
-    cfg: Any, args: argparse.Namespace, head: str, paths_file: str
+    cfg: Any, args: argparse.Namespace, head: str
 ) -> tuple[list[str], list[str] | None]:
     """The paths the run indexes, headers first, and the commit's whole listing when
-    the run walks all of it: None for a `--paths-file` repair and a `--limit` sample,
-    which say nothing about the files they leave out."""
+    the run walks all of it: None for a `--paths-file`, `--languages` or
+    `--contract-facets` repair and a `--limit` sample, which say nothing about the files
+    they leave out."""
     from server.code.app.index.ingest_headers import headers_first
+    from server.code.domain.extract.lang_text import lane_for_path
 
     tree = None
     prefixes = cfg.path_prefixes
-    if paths_file:
+    if paths_file := getattr(args, "paths_file", ""):
         listed = await asyncio.to_thread(pathlib.Path(paths_file).read_text, "utf-8")
         wanted = [ln.strip() for ln in listed.splitlines() if ln.strip()]
         paths = [p for p in wanted if p.startswith(prefixes)]
         print(f"repair mode: {len(paths)} of {len(wanted)} listed paths are inside {prefixes}")
+    elif languages := getattr(args, "languages", ()):
+        indexed, _ = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+        paths = [p for p in indexed if lane_for_path(p) in languages]
+        print(f"repair mode: {len(paths)} files of {', '.join(languages)} at the tip")
+    elif getattr(args, "contract_facets", False):
+        from server.code.domain.contracts import is_contract_path
+        from server.code.domain.extract.lang_detect import detect_by_extension
+        from server.code.domain.extract.treesitter import lang_for_path
+
+        indexed, _ = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
+        paths = [
+            p for p in indexed if is_contract_path(p, lang_for_path(p) or detect_by_extension(p))
+        ]
+        print(f"repair mode: {len(paths)} files that can state a contract fact at the tip")
     else:
         paths, tree = await _tree_paths_with_coverage(cfg.git_dir, head, prefixes)
     if args.limit:
@@ -667,11 +812,15 @@ def _edge_pass(
     args: argparse.Namespace, done_upto: str, recorded: str, *, side_by_side: bool
 ) -> str:
     """Why this run of `args` owes the edge pass (`edge_pass_owed`), given why an earlier
-    run recorded it owed; a `--paths-file` repair reads and records nothing."""
+    run recorded it owed; a repair reads and records nothing. A `--languages` run asks for
+    the pass unless declined: a call between two of its files binds only once the name
+    table holds both."""
+    declined = bool(getattr(args, "no_edges_second_pass", False))
+    implied = bool(getattr(args, "languages", ())) and not declined
     return edge_pass_owed(
-        explicit=bool(getattr(args, "edges_second_pass", False)),
-        declined=bool(getattr(args, "no_edges_second_pass", False)),
-        paths_file=bool(getattr(args, "paths_file", "")),
+        explicit=bool(getattr(args, "edges_second_pass", False) or implied),
+        declined=declined,
+        repair=_is_repair(args),
         done_upto=done_upto,
         recorded=recorded,
         side_by_side=side_by_side,
@@ -682,7 +831,7 @@ def edge_pass_owed(
     *,
     explicit: bool,
     declined: bool,
-    paths_file: bool,
+    repair: bool,
     done_upto: str,
     recorded: str,
     side_by_side: bool,
@@ -696,12 +845,13 @@ def edge_pass_owed(
     declines it. A cursor run records the reason before its first batch and
     clears it once the pass is done (`recorded`), so a resumed run, or a rerun
     after an interrupted pass, still runs it. A resumed run with nothing
-    recorded, and a `--paths-file` repair, imply nothing.
+    recorded, and a repair (`--paths-file`, `--languages`, `--contract-facets`), imply
+    nothing; `_edge_pass` asks for the pass on a `--languages` run.
 
     A run whose workers wrote batches side by side (`side_by_side`) owes it
     whatever the flags say: a file there resolved against a name table the other
     workers were still filling, where one process would have bound it, so a
-    `--paths-file` repair runs it too and `--no-edges-second-pass` does not
+    repair runs it too and `--no-edges-second-pass` does not
     decline it. A run sized from the host starts no worker unless it owes the pass
     in one process (`_worker_count`), so a run that declines the pass writes side by
     side only under a count the operator set. The pass such a run recorded
@@ -712,7 +862,7 @@ def edge_pass_owed(
         return "workers"
     if explicit:
         return "requested"
-    if declined or paths_file:
+    if declined or repair:
         return ""
     if recorded:
         return recorded
@@ -731,22 +881,22 @@ async def _second_edge_pass(
     index as it now stands (`forget_index_reads`), not what the index phase cached
     of it. Across `workers` its batches run in any order: names resolve against the
     finished symbols, but a Python class's inherited members are read from the edges
-    the pass has rewritten so far, which one process reads in tree order. `size` is
-    the run's files per cursor batch, the one its workers were counted by."""
+    the pass has rewritten so far, in tree order or in no order, so the files below a
+    class whose bases the pass wrote are resolved again once it ends
+    (`_rebind_subclasses`). `size` is the run's files per cursor batch, the one its
+    workers were counted by."""
     from server.code.app.index.ingest_resolve import forget_index_reads
+    from server.code.store.index import version_now
 
     forget_index_reads()
     started = time.monotonic()
+    since = version_now()
     counters = run.edges
     batches = _cursor_batches(paths, size=size)
     print(f"second edge pass: {len(paths)} files against the finished name table")
-    if workers is None:
-        for _b, chunk in batches:
-            if await run.edge_batch(chunk):
-                break
-    else:
-        for part in await workers.edge_batches(batches):
-            add_counters(counters, part)
+    if not await _edge_round(run, workers, batches, counters):
+        again = await _rebind_subclasses(run, workers, set(paths), since, size=size)
+        add_counters(counters, again | {"files": 0})  # each file counts once in `files`
     why = write_failed(counters)
     ended = f"stopped: {why}" if why else "complete"
     print(
@@ -754,6 +904,127 @@ async def _second_edge_pass(
         f"errors={counters['errors']} in {time.monotonic() - started:.0f}s"
     )
     return counters
+
+
+# not a setting: rounds of the second resolution; a file the pass failed can write its
+# bases in one, whose subclasses the next takes, and another writer can add more
+_REBIND_ROUNDS = 3
+
+
+async def _rebind_subclasses(
+    run: _Run,
+    workers: code_backfill_workers.Workers | None,
+    covered: set[str],
+    since: int,
+    *,
+    size: int,
+) -> dict[str, int]:
+    """A second resolution, across `workers` as the pass ran, of the pass's Python files
+    (`covered`) below a class whose `inherits` rows were written from `since` on.
+
+    A subclass resolved before its base's edge landed left the calls it makes through that
+    base (`super().m()`, an inherited `self.m()`) unbound. An `inherits` edge binds against
+    the finished name table alone, so after the pass the hierarchy is final but for the
+    files that failed in it. One round binds the subclasses; a file the pass failed that
+    it resolves writes its own classes' bases, and the next round takes the files below
+    those. Its reads are sequential: the pass's rows came from other connections. A file
+    outside the pass stays as the revision that indexed it left it. Counted apart from the
+    pass, where each file counts once."""
+    from server.code.store.index import version_now
+
+    counters = edge_counters()
+    python = covered & set(await run.repo.live_paths_for_lang(run.org, run.ns, "python"))
+    if not python:
+        return counters
+    for _ in range(_REBIND_ROUNDS):
+        stamp = version_now()
+        paths = await _below_rewritten_classes(run, python, since)
+        if not paths:
+            break
+        since = stamp
+        print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
+        batches = _cursor_batches(paths, size=size)
+        if await _edge_round(run, workers, batches, counters, sequential=True):
+            break
+    if counters["files"] or counters["errors"]:
+        print(
+            f"second edge pass, files resolved again: files={counters['files']} "
+            f"edges=+{counters['edges']} errors={counters['errors']}"
+        )
+    return counters
+
+
+async def _edge_round(
+    run: _Run,
+    workers: code_backfill_workers.Workers | None,
+    batches: list[tuple[int, list[str]]],
+    counters: dict[str, int],
+    *,
+    sequential: bool = False,
+) -> str:
+    """Edges-only batches into `counters`, across `workers` when the run has them, their
+    reads sequential if asked: "" once written, else why the run stops."""
+    from server.core.ch import sequential_reads
+
+    if workers is not None:
+        for part in await workers.edge_batches(batches, sequential=sequential):
+            add_counters(counters, part)
+        return write_failed(counters)
+    kept, run.edges = run.edges, counters
+    try:
+        with sequential_reads() if sequential else contextlib.nullcontext():
+            for _b, chunk in batches:
+                if await run.edge_batch(chunk):
+                    break
+    finally:
+        run.edges = kept
+    return write_failed(counters)
+
+
+async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
+    """The `python` files holding a class up to `PY_BASES_DEPTH` levels below a class of
+    a `python` file whose `inherits` rows were written from `since` on: the levels a
+    file's hierarchy read climbs; the walk passes through classes of other files. A row
+    to a base declared in the subclass's own file does not add that file: the file takes
+    that base's bases from its parse, not from the base's rows. The walk still passes
+    through the subclass. Read sequentially, right after other connections' inserts: a
+    replica that lags them would miss a class."""
+    from server.code.app.index.ingest_edges import PY_BASES_DEPTH
+    from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
+    from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
+    from server.core.ch import sequential_reads
+
+    repo, org, ns = run.repo, run.org, run.ns
+    paths: set[str] = set()
+    with sequential_reads():
+        after = ""
+        file_of: dict[str, str] = {}  # each walked class's declaring file
+        while page := await repo.inherits_written_since(org, ns, since, after=after):
+            file_of |= {cls: path for cls, path in page if path in python}
+            if len(page) < INHERITS_WRITTEN_PAGE:
+                break
+            after = page[-1][0]
+        ids = list(file_of)
+        for _ in range(PY_BASES_DEPTH):
+            below = []
+            for i in range(0, len(ids), cap):
+                rows = await repo.edges_for_symbols(
+                    org,
+                    ns,
+                    ids[i : i + cap],
+                    direction="callers",
+                    edge_kinds=["inherits"],
+                    limit=100_000,
+                )
+                for r in rows:
+                    frm, path = str(r["from_symbol_id"]), str(r["path"])
+                    if file_of[str(r["to_symbol_id"])] != path:
+                        paths.add(path)
+                    if frm not in file_of:
+                        file_of[frm] = path
+                        below.append(frm)
+            ids = below
+    return sorted(paths & python)
 
 
 async def _dialect_folder_pass(repo: Any, org: str, ns: str, head: str) -> dict[str, int]:
@@ -1083,6 +1354,7 @@ async def _record_manual_pass(
 
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
@@ -1099,6 +1371,8 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             reused=result.reused,
             failed=result.failed,
             poisoned=result.poisoned,
+            switched_off=result.switched_off,
+            credentials_refused=result.credentials_refused,
         )
         await _compact_after_bulk(total, embedder.model_name)
         if declared:
@@ -1110,12 +1384,13 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             started=started,
             done=total,
             rows_written=total,
-            errors=result.failed,
+            errors=result.failed + result.credentials_refused,
             counters={
                 "embedded": total,
                 "embed_reused": result.reused,
                 "failed": result.failed,
                 "poisoned": result.poisoned,
+                "credentials_refused": result.credentials_refused,
             },
             phase="embed",
         )
@@ -1145,6 +1420,11 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
 
         await connect_code_plane(get_client(), args)  # declares the org it now writes
     while rows:
+        # Read per page: an org suspended mid-run stops the command, as it stops a worker.
+        refused = await org_registry.work_refused()
+        if refused is None or not org_registry.takes_work(org, refused):
+            print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
+            return await _finish(1)
         n = await _embed_rows(
             repo,
             "code_chunks",
@@ -1153,6 +1433,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            refused=refused,
         )
         total += n
         print(
@@ -1162,6 +1443,15 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
         if result.switched_off:
             # Its rows stay as they are, so the next page would be the same one.
             print(f"  {org}'s model calls are switched off — stopping", file=sys.stderr)
+            return await _finish(1)
+        if result.credentials_refused:
+            # Its rows stay as they are, so the next page would be the same one.
+            print(
+                f"  the embedding provider refused the credentials "
+                f"({result.key_refused.get(org, '')}) — "
+                "stopping; fix the key and re-run",
+                file=sys.stderr,
+            )
             return await _finish(1)
         if n == 0 and result.failed:
             print("  stalling on failures — stopping; re-run to retry", file=sys.stderr)

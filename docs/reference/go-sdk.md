@@ -5,7 +5,7 @@ description: Connect a Go service to self-hosted Loom to save, retrieve, search,
 
 # Go SDK for AI agent memory
 
-The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.22 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
+The Go SDK stores and retrieves agent memory from a running Loom server over HTTP. Use it to persist facts and decisions from a Go service and recall them in another session. It needs Go 1.26 or later and uses `github.com/google/uuid` to generate request IDs and idempotency keys.
 
 This page describes the SDK in this source checkout. The module selected by `go get` can have fewer methods and retry options.
 
@@ -77,16 +77,38 @@ func main() {
 
 Set `LOOM_BASE_URL` to the server URL and load the bearer token into `LOOM_API_KEY` from your secret store. Set `Org`, `Namespace`, and `Agent` for your application in `loom.Config`. Access comes from the token's [grants](../guides/tokens-and-grants.md). Use a writer grant on that namespace for the example's `Set` call.
 
-| `loom.Config` field         | When empty                                                                        |
-| --------------------------- | --------------------------------------------------------------------------------- |
-| `BaseURL`                   | Reads `LOOM_BASE_URL`, then uses `http://localhost:7777`.                         |
-| `APIKey`                    | Reads `LOOM_API_KEY`. With both empty, the request has no `Authorization` header. |
-| `Org`, `Namespace`, `Agent` | The request omits the empty fields and Loom applies its defaults.                 |
-| `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                              |
-| `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                 |
-| `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                      |
+| `loom.Config` field         | When empty                                                                                                                            |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `BaseURL`                   | Reads `LOOM_BASE_URL`, then uses `http://localhost:7777`.                                                                             |
+| `APIKey`                    | Reads `LOOM_API_KEY`. With both empty, selects a matching stored session, otherwise sends no `Authorization` header.                  |
+| `Profile`                   | Reads `LOOM_PROFILE`, then selects `default`. An explicit profile requires a stored session and takes precedence over `LOOM_API_KEY`. |
+| `Org`, `Namespace`, `Agent` | The request omits the empty fields and Loom applies its defaults.                                                                     |
+| `HTTPClient`                | Uses a copy of `http.DefaultClient`.                                                                                                  |
+| `Retry`                     | Uses `loom.DefaultRetryPolicy()`.                                                                                                     |
+| `DisablePacing`             | Proactive pacing and automatic HTTP 429 waiting are enabled.                                                                          |
+| `SessionProtection`         | No store: the client observes nothing.                                                                                                |
+| `DeclareSessionProtection`  | No header is sent.                                                                                                                    |
 
 The SDK returns a redirect as `*loom.Error` when the HTTP client has no custom `CheckRedirect` policy. Use the server's final URL for a request carrying a token or memory body.
+
+## Use a CLI session
+
+Run `loom login` for the server, then select its profile:
+
+```go
+client := loom.New(loom.Config{Profile: "work"})
+memory, err := client.Get(ctx, "release_window")
+```
+
+The SDK reads `~/.loom/credentials`. An explicit `Profile` uses the saved server and rejects a conflicting `APIKey` or `BaseURL`. Without an explicit profile, `APIKey` or `LOOM_API_KEY` takes precedence; otherwise the profile from `LOOM_PROFILE` or `default` is selected only when its server matches the effective `BaseURL`. Matching compares origin and base path, ignoring query strings and trailing slashes. Stored sessions send requests without the server URL's query string.
+
+A missing or mismatched implicit profile leaves the client anonymous. An unavailable home directory also permits anonymous or explicit-key requests, but an explicit profile fails. Malformed credentials fail rather than silently selecting another identity. The SDK never reads `~/.loom/token`; to use that legacy token, load it yourself and pass it as `APIKey`.
+
+Sessions refresh when their access token has less than 60 seconds remaining or a request receives HTTP 401. JSON calls, uploads, downloads, and clients returned by `WithRun` use the same credential handling. Concurrent refreshes take the credentials-file lock and reread the selected profile. Credential replacements preserve other profiles, unknown fields, and restrictive file permissions.
+
+Before sending a refresh, the SDK clears the stored refresh token. A valid response replaces both tokens. A connection failure proven to occur before sending, a marked HTTP 503 session response with `temporarily_unavailable`, or a previous build's refusal restores the old refresh token. Once a session has received `Loom-Sessions`, a later HTTP 4xx refresh response without that header identifies a previous build and permits retry. A lost, incomplete, invalid, or ambiguous response leaves the profile requiring `loom login`; later calls cannot reuse the old refresh token or access token. This protects against process exit after sending; file replacement does not guarantee durability across a host power failure. A marked `invalid_grant` removes only the selected profile.
+
+Caller cancellation returns promptly. An exchange already started continues with a bounded deadline so it can save rotated credentials. A request retried after HTTP 401 retains its caller-supplied request ID.
 
 ## Handle errors and deadlines
 
@@ -111,6 +133,88 @@ Both fields are needed to disable ordinary retries and automatic 429 waiting. Pr
 A timeout does not tell you whether a write took effect. To recover across separate calls, supply and reuse a key with `loom.WithIdempotencyKey(ctx, key)` on an operation covered by the [HTTP idempotency contract](http-api.md#idempotency). When a call with an automatically generated key returns `*loom.Error` after an uncertain write result, that error has `Retryable: false`: another call would generate a different key and might repeat the write. Context cancellation and deadline errors wrap `context.Canceled` or `context.DeadlineExceeded` and have no SDK retry metadata. `Retryable` describes whether another call can recover; it does not mean the SDK has more attempts left.
 
 The client also exposes grouped methods for the operation registry, such as `client.Context.Pack` and `client.Code.Repos`. See the [Go source](https://github.com/ClickHouse/loom/tree/main/sdk/go) for method signatures, request types, and tests.
+
+## Declare session protection
+
+A deployment with mirrored sources on answers a session-content operation, such as `memory.set`, `memory.search` or `context.pack`, and the worker source methods only to a client that sends one `X-Loom-Session-Protection: v1` header. The header is a promise: text of a private source reaches nothing the client sends later on its own ([the session rule](../architecture/document-sources.md#the-session-rule)). The Go client makes the promise when the application gives it a store that keeps it:
+
+```go
+client := loom.New(loom.Config{
+	Org: "acme", Namespace: "support", Agent: "assistant",
+	SessionProtection:        store,
+	DeclareSessionProtection: true,
+})
+```
+
+`SessionProtection` is a `loom.SessionProtectionStore`, the durable state of one logical conversation:
+
+```go
+type SessionProtectionStore interface {
+	Read() (SessionProtectionState, error)
+	Mark() error
+}
+```
+
+- The application owns the store and shares one store among every client of the conversation.
+- `Read` returns `loom.SessionClean` or `loom.SessionProtected`. It returns an error for a missing, damaged or unreadable state and never reads such a state as clean.
+- `Mark` returns only after the protected state is durably stored.
+- The state only moves from clean to protected. The interface has no reset.
+- Neither method calls a client that holds the store: the client holds a lock while it calls the store, so such a call never returns.
+
+This store keeps the state in the application's own database. The application inserts the row when the conversation starts, and a missing row is an error:
+
+```go
+type conversationStore struct {
+	db *sql.DB
+	id string
+}
+
+func (s conversationStore) Read() (loom.SessionProtectionState, error) {
+	var protected bool
+	// A missing row returns sql.ErrNoRows: it is never read as clean.
+	err := s.db.QueryRow(`SELECT protected FROM conversations WHERE id = $1`, s.id).Scan(&protected)
+	if err != nil {
+		return "", err
+	}
+	if protected {
+		return loom.SessionProtected, nil
+	}
+	return loom.SessionClean, nil
+}
+
+func (s conversationStore) Mark() error {
+	result, err := s.db.Exec(`UPDATE conversations SET protected = TRUE WHERE id = $1`, s.id)
+	if err != nil {
+		return err
+	}
+	// A missing row is an error here too: nothing was stored.
+	if rows, err := result.RowsAffected(); err != nil || rows == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+```
+
+What the client does with a store:
+
+- **The header.** With `DeclareSessionProtection` also set, each attempt of every operation call, upload and download carries the header. A store alone sends no header.
+- **Marked answers.** The client checks each answer for `"mirrored": true` before it returns it. A marked answer is returned only after `Mark` returned and `Read` then answered `loom.SessionProtected`. The bytes that `Knowledge.Download` saves and `Knowledge.DownloadBytes` returns are a document, not an answer: they carry no mark, the client does not check them and the store stays as it was.
+- **Answers it cannot check.** A body that is not one JSON object (a proxy's page, a body cut short) or a mark that is not a Boolean is withheld. The client marks the store and does not retry the call.
+- **Calls the application sends on its own.** `loom.WithAutomaticCapture(ctx)` marks the calls made with the returned context as sent by the application on its own (a hook, a callback, a background flush), not chosen by an agent. Before each attempt of such a call of a session-content operation or a file route the client reads the store, and it refuses the send once the store reads anything but clean, and always on a client with no store. A call without the mark is sent whatever the store reads, and its answer is still checked.
+
+```go
+automatic := loom.WithAutomaticCapture(ctx)
+_, err := client.Set(automatic, "last_topic", topic, nil)
+if errors.Is(err, loom.ErrAutomaticCaptureSuppressed) {
+	// The conversation is protected: nothing was sent.
+}
+```
+
+The two errors are `loom.ErrSessionProtectionUnavailable`, for an answer that was withheld and for a marked call on a client with no store, and `loom.ErrAutomaticCaptureSuppressed`, for a marked call that was not sent. Match them with `errors.Is`. They are not `*loom.Error`: they carry no status, code or response text, and the SDK does not retry them.
+
+`DeclareSessionProtection` without a store fails every call of the client, and of the clients `WithRun` returns from it, before a request is sent.
+
+The store is bound when the client is built. A service that serves several conversations builds one client for each, with that conversation's store; clients built with one `HTTPClient` share its connections.
 
 ## Label calls with a run
 

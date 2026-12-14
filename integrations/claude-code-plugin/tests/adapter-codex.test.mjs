@@ -1,0 +1,141 @@
+// Codex's adapter: its shell tool, whose input may be an argv array and may
+// name the directory the command runs in, as the policy's call; Claude Code's
+// output shapes for the verdict; and the entry, started with `codex` after the
+// event as the Codex plugin's hooks.json starts it.
+import "./temp-home.mjs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { ALLOW_BY_CLIENT } from "../lib/allow-output.mjs";
+import {
+  ALLOW_OUTPUT,
+  CLIENT,
+  READ_CAPS,
+  SHELL_PREFIX,
+  mcpTool,
+  parse,
+  reply,
+  sessionOf,
+} from "../lib/adapters/codex.mjs";
+import { MAX_REFUSAL_CHARS, readAnswer, refusalText } from "../lib/code-shunt.mjs";
+import { reply as claudeReply } from "../lib/adapters/claude-code.mjs";
+import { CLIENT_IDS } from "../lib/code-contract.mjs";
+import { DENYING_POLICY, payload, pluginCopy, runEntry } from "./code-hook-entry.mjs";
+import { withEnv } from "./host-env.mjs";
+
+const CWD = path.resolve("/work/repo");
+
+test("a Codex shell call is the policy's call, run in its workdir, with the turn as its prompt", () => {
+  const src = path.join(CWD, "src");
+  assert.deepEqual(parse(payload("codex", "shell-argv", CWD)), {
+    client: "codex",
+    session_id: "019a-cx01",
+    tool_use_id: "call_01shell",
+    prompt_id: "turn-7",
+    cwd: src,
+    tool: "shell",
+    kind: "shell",
+    // The `bash -lc` wrapper is stripped.
+    shell: { command: "cat a.cpp", cwd: src },
+    enforce: true,
+  });
+  const exec = parse(payload("codex", "exec-command", CWD));
+  assert.deepEqual(
+    [exec.tool, path.resolve(exec.cwd), exec.shell.command],
+    ["exec_command", CWD, "grep -n renameTempPartAndAdd src/a.h"],
+  );
+  // An absolute workdir is the directory; the other shell tool names are shell calls too.
+  for (const tool_name of ["Bash", "local_shell"]) {
+    const call = parse({ tool_name, cwd: CWD, tool_input: { command: "ls", workdir: "/elsewhere" } });
+    assert.equal(call.shell.cwd, path.resolve("/elsewhere"), tool_name);
+  }
+});
+
+test("Codex has no Read or Grep tool: a payload that names another tool is not judged", () => {
+  for (const tool_name of ["Read", "Grep", "apply_patch", ""]) {
+    assert.equal(parse({ tool_name, cwd: CWD, tool_input: { file_path: "a" } }), null, tool_name);
+  }
+});
+
+test("a Codex call of the Loom tool an answer names is a tool_call; another Loom tool is not judged", () => {
+  const base = { cwd: CWD, session_id: "019a-cx01", turn_id: "turn-7", tool_input: { name: "f" } };
+  for (const [tool_name, op] of [
+    ["mcp__loom__loom_code_symbol", "code.symbol"],
+    ["mcp__plugin_loom_loom__loom_code_callers", "code.callers"],
+  ]) {
+    const call = parse({ ...base, tool_name });
+    assert.deepEqual(
+      [call.client, call.session_id, call.prompt_id, call.cwd, call.tool, call.kind, call.tool_call, call.enforce],
+      ["codex", "019a-cx01", "turn-7", CWD, mcpTool(op), "tool_call", { op }, true],
+      tool_name,
+    );
+  }
+  for (const tool_name of ["mcp__loom__loom_code_read", "mcp__loom__loom_memory_get", "loom_code_symbols"]) {
+    assert.equal(parse({ ...base, tool_name }), null, tool_name);
+  }
+  // Codex documents no cap on what one call shows the model.
+  assert.deepEqual(READ_CAPS, {});
+});
+
+test("Codex reads Claude Code's output, with its own allow output", () => {
+  assert.equal(CLIENT, "codex");
+  assert.ok(CLIENT_IDS.includes(CLIENT));
+  assert.equal(ALLOW_OUTPUT, ALLOW_BY_CLIENT[CLIENT]);
+  assert.equal(SHELL_PREFIX, "Bash");
+  assert.equal(sessionOf(payload("codex", "shell-argv", CWD)), "019a-cx01");
+  assert.deepEqual(reply({ action: "allow", events: [] }), { stdout: ALLOW_OUTPUT, exitCode: 0 });
+  const deny = { action: "deny", text: "no", events: [] };
+  assert.deepEqual(reply(deny), claudeReply(deny));
+  const rewrite = { action: "rewrite", input: { pattern: "x", output_mode: "content" }, events: [] };
+  assert.deepEqual(reply(rewrite), claudeReply(rewrite));
+});
+
+test("a refusal of the maximum size reaches Codex whole, naming its MCP tools", () => {
+  // Codex runs the same scripts, CLAUDE_PLUGIN_ROOT or not: its model sees the tool as the server lists it.
+  withEnv({ CLAUDE_PLUGIN_ROOT: "/plugin" }, () => assert.equal(mcpTool("code.outline"), "loom_code_outline"));
+  const declarations = Array.from({ length: 400 }, (_, i) => ({
+    qualified_name: `pkg.module.Class.method_${i}`,
+    signature: `def method_${i}(self, context, limit)`,
+    start_line: i * 10 + 1,
+    end_line: i * 10 + 9,
+  }));
+  const answer = readAnswer({ path: "a.py", lineCount: 4000, sha: "abc", namespace: "n", declarations, mcpTool });
+  const text = refusalText({ sha: "abc", tool: "cat", path: "a.py", answer });
+  assert.ok(text.length <= MAX_REFUSAL_CHARS, String(text.length));
+  assert.match(text, /more declarations omitted; call loom_code_outline path="a\.py" namespace="n" for all\n/);
+  const { stdout } = reply({ action: "deny", text, events: [] });
+  assert.equal(JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason, text);
+});
+
+test("the entry started with `codex` judges a shell call and lets a Read payload run", async () => {
+  const copy = pluginCopy({ "lib/code-policy.mjs": DENYING_POLICY });
+  try {
+    const shell = await runEntry(copy.entry, ["PreToolUse", "codex"], payload("codex", "shell-argv", CWD));
+    assert.equal(shell.status, 0);
+    assert.equal(
+      shell.stdout,
+      '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"judged codex shell"}}\n',
+    );
+    const read = await runEntry(copy.entry, ["PreToolUse", "codex"], payload("claude-code", "read", CWD));
+    assert.deepEqual([read.status, read.stdout], [0, ALLOW_BY_CLIENT.codex]);
+    // LOOM_CLIENT names the client when the arguments do not, or name one hookClient rejects.
+    for (const args of [["PreToolUse"], ["PreToolUse", "x"]]) {
+      const named = await runEntry(copy.entry, args, payload("claude-code", "read", CWD), {
+        env: { LOOM_CLIENT: "codex" },
+      });
+      assert.deepEqual([named.status, named.stdout], [0, ALLOW_BY_CLIENT.codex], args.join(" "));
+    }
+  } finally {
+    copy.cleanup();
+  }
+});
+
+test("a Codex adapter that fails to load gives Codex's allow output and exit 0", async () => {
+  const copy = pluginCopy({ "lib/adapters/codex.mjs": "throw new Error('adapter failed to load');\n" });
+  try {
+    const r = await runEntry(copy.entry, ["PreToolUse", "codex"], payload("codex", "shell-argv", CWD));
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, ALLOW_BY_CLIENT.codex, ""]);
+  } finally {
+    copy.cleanup();
+  }
+});

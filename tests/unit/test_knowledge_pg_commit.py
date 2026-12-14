@@ -33,7 +33,14 @@ class _Conn:
         # The heads of the sources asked for, in the namespace asked for.
         org, namespace, uris = args
         assert (org, namespace) == ("o", "n")
-        return [{"source_uri": u, "version": v} for u, v in sorted(self.held.items()) if u in uris]
+        held = sorted(self.held.items())
+        return [{"source_uri": u, "version": v, "deleted": False} for u, v in held if u in uris]
+
+    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+        # The org usage counter's statement: an org never counted, its change applied.
+        self.statements.append(sql)
+        self.calls.append((sql, args))
+        return {"n": 0, "counted_at": None, "applied": True}
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         self.statements.append(sql)

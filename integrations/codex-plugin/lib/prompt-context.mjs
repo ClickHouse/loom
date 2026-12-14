@@ -1,19 +1,39 @@
 import { realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { CLIENT_IDS, ID_RE } from "./code-contract.mjs";
+import { hookClient } from "./hook-client.mjs";
 
-const ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
-const valid = (value) => typeof value === "string" && ID.test(value);
+const valid = (value) => typeof value === "string" && ID_RE.test(value);
 // Every hook request declares its origin, even when the host supplies no prompt identity.
 const HOOK_CALL = { "x-loom-call-origin": "hook", "x-loom-caller-type": "plugin" };
 
+/** The prompt a hook payload belongs to: `prompt_id`, else `turn_id`; "" when
+ *  the two disagree or neither is set. */
+export function promptIdOf(payload) {
+  const { prompt_id: prompt, turn_id: turn } = payload;
+  return prompt && turn && prompt !== turn ? "" : prompt || turn || "";
+}
+
+/** The client a hook request names: the payload's `client` (the code hook's
+ *  call) when the server knows it, else the hook's own (hookClient) when it
+ *  does; "" for neither. */
+export function clientOf(payload) {
+  if (CLIENT_IDS.includes(payload.client)) return payload.client;
+  const own = hookClient();
+  return CLIENT_IDS.includes(own) ? own : "";
+}
+
+/** The headers a hook request declares for `payload`: its origin, client,
+ *  session, prompt, tool call and hook event, each only when the server
+ *  stores it. */
 export function promptHeaders(payload = {}) {
   const headers = { ...HOOK_CALL };
-  const { session_id: session, prompt_id: prompt, turn_id: turn } = payload;
-  if (valid(session)) headers["x-loom-conversation-id"] = session;
-  const conflicting = prompt && turn && prompt !== turn;
-  if (!conflicting && valid(prompt || turn)) {
-    headers["x-loom-prompt-id"] = prompt || turn;
-  }
+  const client = clientOf(payload);
+  // Spelled as repoHeader spells it, so the one request's two never add up to a list.
+  if (client) headers["X-Loom-Client"] = client;
+  const prompt = promptIdOf(payload);
+  if (valid(payload.session_id)) headers["x-loom-conversation-id"] = payload.session_id;
+  if (valid(prompt)) headers["x-loom-prompt-id"] = prompt;
   if (valid(payload.tool_use_id)) headers["x-loom-tool-call-id"] = payload.tool_use_id;
   if (valid(payload.hook_event_name)) headers["x-loom-hook-event"] = payload.hook_event_name;
   return headers;

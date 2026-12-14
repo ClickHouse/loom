@@ -31,6 +31,22 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_current": "copied, scope unit",
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
+    "memory_journal": "empty by design",
+    "memory_journal_floor": "empty by design",
+    "memory_vector_stage": "empty by design",
+    "memory_redactions": "empty by design",
+    "content_keys": "empty by design",
+    "memory_usage_counters": "empty by design",
+    "namespace_write_stamps": "empty by design",
+    "graph_inflight": "empty by design",
+    "graph_writes": "empty by design",
+    "org_scan_slots": "empty by design",
+    "leases": "empty by design",
+    "suite_revisions": "empty by design",
+    "suite_result_sets": "empty by design",
+    "suite_drafts": "empty by design",
+    "suites_backfill": "empty by design",
+    "suite_sends": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",
@@ -40,6 +56,9 @@ TABLE_CLASSES: Mapping[str, str] = {
     "knowledge_deliveries": "empty by design",
     "erased_documents": "empty by design",
     "knowledge_jobs": "drained first",
+    "jobs": "empty by design",
+    "job_users": "empty by design",
+    "job_memories": "empty by design",
     "knowledge_datasets": "copied, org unit",
     "memory_refusals": "copied, scope unit",
     "cell_first": "empty by design",
@@ -47,6 +66,15 @@ TABLE_CLASSES: Mapping[str, str] = {
     "tenancy": "empty by design",
     "cell_self": "empty by design",
     "cell_probe": "empty by design",
+    "orgs": "empty by design",
+    "org_admins": "empty by design",
+    "org_deletions": "empty by design",
+    "org_registry_state": "empty by design",
+    "org_sync_state": "empty by design",
+    "org_usage_counts": "empty by design",
+    "org_oidc_connections": "empty by design",
+    "org_token_issuers": "empty by design",
+    "cell_readers": "empty by design",
     "mcp_worker_enrollment_challenges": "empty by design",
     "mcp_worker_accounts": "empty by design",
     "mcp_worker_approvals": "empty by design",
@@ -169,10 +197,13 @@ async def _copy(copy: Marker, org: str) -> AsyncIterator[Any]:
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
             "so this erasure or redaction removes what it erases from the copy too"
         )
-    async with pg.dedicated() as conn, conn.transaction():
-        await _bound(conn, copy)
-        await lock_org(conn, org)
-        yield conn
+    # Work on the copy with no statement timeout: a long place. Its callers have
+    # committed their own writes, so a request waits for it as background work does.
+    with pg.background_waits():
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            await _bound(conn, copy)
+            await lock_org(conn, org)
+            yield conn
 
 
 async def _forget(conn: Any, org: str, names: list[str]) -> int:

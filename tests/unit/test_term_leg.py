@@ -56,8 +56,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         }
 
     async def source_reasons(
-        org: str, namespace: str, defs: list[Any], *, strong: bool, max_value_chars: int
+        org: str,
+        namespace: str,
+        defs: list[Any],
+        *,
+        strong: bool,
+        max_value_chars: int,
+        reviewed: dict[str, bool] | None,
     ) -> dict[str, Any]:
+        assert reviewed is None  # a search without `reviewed_only` asks for no review fact
         assert strong is False  # the search path reads without sequential consistency
         state["checked"].append(sorted(d.memory_key for d in defs))
         return {d.memory_key: state["lapsed"].get(d.memory_key) for d in defs}

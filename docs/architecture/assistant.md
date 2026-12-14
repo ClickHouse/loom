@@ -35,6 +35,18 @@ or their descendants cannot start an answer. A viewer token is delegated from th
 asker's own subject, for this namespace and answer lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call.
 
+With auth off, a request without a token asks as the server's single user, in the
+org it names (the chat route's is the sign-up org). The user has no token to delegate
+from, so the answer's token is minted for it with the same role, namespace and
+lifetime, and a tool call still cannot write. Admission gates that token, not the
+user: the user reaches every namespace without a token, but the answer's tool calls
+present one, which a restricted namespace or a collection admits only where the user
+holds a grant. An ask is admitted where its answer can read, and refused before any
+model spend elsewhere. A request that presents a token keeps the delegated path. In
+open mode MCP serves a request whose bearer fails verification as one with no token,
+but it refuses an answer token or one delegated from one: served with no token, a tool
+call would reach what the single user reaches.
+
 The namespace's active mirrored-source registrations mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
@@ -98,6 +110,20 @@ Disconnects close and join the model and tool work before final accounting.
 The dashboard's existing namespace starters and draft cards use their existing
 operations. A write remains the person's explicit action under their own role.
 
+What each of the three may change:
+
+- **Inspect** (`memory.inspect`, `knowledge.inspect`): reads; nothing changes.
+- **Tune** (`namespace.tune`): reads; it drafts changes and applies none. Its card
+  accepts or rejects an ontology draft through `namespace.register_ontology`, an admin's
+  write on the person's click, and an assistant call of it drafts no ontology entry.
+- **Apply** (`namespace.tune_apply`): writes the guide and the categories of one
+  namespace, only from drafts the server computes again and a person selected by id,
+  through `namespace.guide_set` and `namespace.register_category` under the caller's
+  writer role. It changes no extraction rule, no deployment setting and no stored memory
+  or document, and it is on no assistant roster: the assistant drafts and explains, and
+  a person applies
+  ([applying drafts](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
 ### Asking again
 
 A retry is the caller's choice. Model requests are sent once per logical turn; an
@@ -110,12 +136,25 @@ bounded initial context before the first model request. Questions about what wai
 for a decision read `namespace.worklist`, and that rule is checked before the count
 rule; one that also asks for a count or a trend reads the analysis catalog after the
 worklist, because the SQL tools are offered only with the catalog and the worklist
-counts conflicts, disputed definitions, stale verifications, reviews, proposals and
-skill drafts alone. Named code questions use a symbol lookup;
+counts conflicts, disputed definitions, changed evidence, open reports, stale
+verifications, reviews, proposals, drafted answers, skill drafts and waiting corrections
+alone. Named code
+questions use a symbol lookup;
 conceptual code questions use code search; Loom usage questions use help search;
 counts use the analysis catalog; other questions use memory and document search.
 Additional calls are adaptive, with a shared total bound and normalized query
 deduplication. The model need not select its initial context.
+
+The host's symbol lookup is sent with `lead: false`, `include_history: false` and
+`include_examples: false`, so the first model request does not wait for the reads of
+the `lead` block. The MCP listing hides `lead`, and the model is not offered it: a
+lookup the model makes without it asks for the block, and a call that names it is
+accepted.
+
+An assistant call of `namespace.tune` is sent with `max_ontology_proposals: 0` and
+`draft_entity_types: false`: five ontology drafts citing five rows each nearly fill the
+bound on one tool result, the tune card reads them itself, and no chat turn waits on the
+entity-type model call.
 
 An assistant call of `namespace.worklist` lists one kind at most, five rows of it, with
 every kind's total, so the widest answer stays under the default bound on one tool result
@@ -132,10 +171,12 @@ it by key and version in plain words, and a memory citation written from a row r
 completion. What an answer says from the op counts as uncited support. A call found
 something when a kind it read has a total above 0, so an answer of totals alone is a find
 where something waits; an answer whose kinds all have a total of 0 is a miss, and a kind
-that was not read is no find. The worklist holds
-decisions that wait, not the curator's findings, so for an admin the instructions end the
-answer with one fixed sentence: "Facts reported as harmful or out of date are on the
-Review queue's Curator tab." The answer reads nothing for it.
+that was not read is no find. The worklist names an open report by its id, kind and
+state and holds no word of it, and it holds decisions that wait, not the curator's
+findings, so for an admin the instructions end the answer with two fixed sentences:
+"Reports that a fact is missing, incorrect or outdated are on the Review queue's Reports
+tab. Facts reported as harmful or out of date are on the Review queue's Curator tab."
+The answer reads nothing for them.
 
 ## Loom's documentation
 
@@ -222,12 +263,12 @@ configuration keeps `SQL_` and the same entities, and the structure digest a ver
 pins is spelled with `SQL_`. On a `custom_` server each Loom process leaves one refused
 `SQL_loom_probe` in the server's logs.
 
-Each policy also carries its table's live predicate, the one the erasure census counts
+Each policy also carries its table's live predicate, the one every read applies
 (`tombstoned_at IS NULL` on `loom.memory`), and the profile holds `final = 1` and
-`apply_row_policy_after_final = 1` `CONST`. A deletion or an erasure tombstones every
-version of a row, and the row stays in the table until a merge or a purge, so `FINAL`
-picks each key's latest version and the policy then drops it when that version is a
-tombstone: a deleted or erased key is absent, and its earlier versions do not come back.
+`apply_row_policy_after_final = 1` `CONST`. A deletion tombstones every version of a row,
+and the row stays in the table until a merge or an erasure, so `FINAL` picks each key's
+latest version and the policy then drops it when that version is a tombstone: a deleted key
+is absent, and its earlier versions do not come back.
 A second policy, `AS PERMISSIVE USING 1 TO ALL EXCEPT loom_analyst`, on every table the
 analyst has a policy on (the canary and a retired table included), lets every other user,
 Loom's own included, read every row of them, whatever the server's
@@ -621,9 +662,15 @@ OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a sign
 Converse stream through that pool. The fake route is explicit and offline. Real
 providers need configured credentials and a known price. `assistant_price_model`
 names a price-table reference for an alias; its operator must verify that rate for
-the selected route. Usage records preserve cache reads and both cache-write TTLs;
-reasoning tokens remain unknown when the provider does not report them. No default
-temperature or speculative 400 negotiation is sent.
+the selected route. A `local` server Loom sends no credential (no workload token, no
+userinfo, no customer header) at a host `LOOM_INFERENCE_GATEWAY_HOSTS` does not list is
+priced at the $0 `local` entry, and so are an answer's tool calls to its Chat
+Completions path that carry no credential; a keyed call there (another provider on a
+shared router) or an embeddings call is priced by its body. Behind the gateway it needs a
+price like any route. A model merely named `local` elsewhere reports as
+`<provider>:local`, which has no price. Usage records preserve cache reads and both
+cache-write TTLs; reasoning tokens remain unknown when the provider does not report
+them. No default temperature or speculative 400 negotiation is sent.
 
 Bounds cover total time, model steps, tool count, context bytes, tool result size,
 answer size, per-turn output tokens, total tokens and model cost. Each model turn
@@ -634,7 +681,8 @@ including failures after usage arrived.
 
 Host context and model-selected tools share the answer's remaining cost allowance.
 The shared model HTTP sender reserves a priced upper bound before every provider
-send, including retries and redirects. Only text inputs use the serialized-byte
+send, including retries and redirects; a redirect the sender follows releases its
+hop's reservation, and the request it leads to is reserved and booked. Only text inputs use the serialized-byte
 input bound; image, audio, document and provider-owned tool payloads refuse.
 Serialized request bytes bound text input tokens;
 the output cap and largest cache-write rate bound completion cost. Unpriced models,
@@ -656,7 +704,8 @@ ceiling. A zero cost ceiling refuses calls.
 
 ## Who can use it
 
-Authentication and viewer access to the namespace are required. A model-call switch
+Viewer access to the namespace is required. With auth off, the single user asks, and
+its answer's token needs a grant in a restricted namespace or a collection. A model-call switch
 or an unreadable budget refuses further work. The analysis user remains a separate
 read-only database boundary; a model never receives database credentials.
 

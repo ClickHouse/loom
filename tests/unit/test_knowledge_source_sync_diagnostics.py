@@ -14,7 +14,7 @@ import pytest
 from server.knowledge.app import extractors
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
-from server.knowledge.domain.sources import MIRRORED_ACCESS
+from server.knowledge.domain.sources import CUT_DOCUMENTS, MIRRORED_ACCESS
 from server.knowledge.workers.source_sync import outcome
 from tests.unit.test_knowledge_source_sync import DOCS, _file, _source
 
@@ -57,7 +57,7 @@ def test_document_figures_stay_in_private_turn(
             documents_seen=count,
             held=count,
         )
-        turn.mark(sync.TurnMark.PASS_BOUND)
+        turn.mark(sync.TurnMark.PASS_BOUND, bound=CUT_DOCUMENTS)
 
         async def run(*args: Any, answer: Any = turn) -> Any:
             return answer

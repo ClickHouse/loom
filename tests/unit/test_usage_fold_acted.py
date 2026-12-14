@@ -21,6 +21,7 @@ from server.memory.workers.usage_fold import (
     ACTED_CREDITS_SQL,
     ACTED_CREDITS_TABLE,
     ACTED_STATEMENT,
+    CUT_STATEMENT,
     UsageFoldConfig,
     UsageFoldResult,
     acted_pass,
@@ -244,6 +245,11 @@ def test_a_new_leader_rereading_the_window_credits_nothing_twice(events) -> None
     assert len(ch.credits) == 2
 
 
+def _is_lookup(params: dict[str, Any] | None) -> bool:
+    """A key→id lookup (`newest_key_ids`): the only read of the pass bound to one org."""
+    return "org" in (params or {})
+
+
 class LookupDown(StubCH):
     """The key→id lookup fails for the orgs named in `down`."""
 
@@ -253,7 +259,7 @@ class LookupDown(StubCH):
         self.lookups: list[str] = []  # the org of each lookup tried
 
     async def query_all(self, sql, params=None):
-        lookup = sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL)
+        lookup = _is_lookup(params)
         if lookup:
             self.lookups.append(params["org"])
         if lookup and params["org"] in self.down:
@@ -357,7 +363,7 @@ def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
 
     class SlowDown(LookupDown):
         async def query_all(self, sql, params=None):
-            if sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL):
+            if _is_lookup(params):
                 clock[0] += 5
             return await super().query_all(sql, params)
 
@@ -365,7 +371,7 @@ def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
     ch = SlowDown(*orgs)
     ch.query_one_returns.append(None)  # acted watermark derivation
     ch.query_all_returns.append([_acted_row("k", org=org) for org in orgs])
-    ch.query_one_returns.append({"hwm": None})  # the fold's probe
+    ch.query_one_returns.append(_NO_CUT)  # the fold's cut: nothing to fold
     ctx = pass_context.begin("usage_fold")
     try:
         res = asyncio.run(run_pass(UsageFoldConfig(pass_time_budget_seconds=60.0), ch=ch))
@@ -374,7 +380,7 @@ def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
     assert ch.lookups == orgs[:3] and clock[0] == 15
     assert res.acted_emitted == 0 and ch.credits == [] and events == []
     assert [what for what, _cls, _msg in ctx.failures] == ["acted lookup budget"]
-    assert [sql for sql, _p in ch.query_one_calls][-1].startswith("SELECT max(bumped_at)")
+    assert [sql for sql, _p in ch.query_one_calls][-1] == CUT_STATEMENT
 
 
 class OverlappingLeader(StubCH):
@@ -385,7 +391,7 @@ class OverlappingLeader(StubCH):
         self.key = key
 
     async def query_all(self, sql, params=None):
-        if sql not in (ACTED_STATEMENT, ACTED_CREDITS_SQL):
+        if _is_lookup(params):
             digest = usage_fold._pair_sha256(("o", "n", "r1", self.key))
             self.credits.append({"pair_sha256": digest, "first_write": T0.replace(tzinfo=None)})
         return await super().query_all(sql, params)
@@ -470,12 +476,16 @@ def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monk
     )
 
 
+# The fold's cut statement over no totals.
+_NO_CUT = {"n": 0, "last": None, "read_at": datetime(2026, 6, 12)}
+
+
 def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, monkeypatch) -> None:
     ch = StubCH()
     ch.query_one_returns.append(None)  # acted watermark derivation
     ch.query_all_returns.append([_acted_row("k1")])
     ch.query_all_returns.append(_id_rows("k1"))
-    ch.query_one_returns.append({"hwm": None})  # fold probe: nothing to fold
+    ch.query_one_returns.append(_NO_CUT)  # the fold's cut: nothing to fold
     res = asyncio.run(run_pass(ch=ch))
     assert res.acted_candidates == 1 and res.acted_emitted == 1
     rec = get_registry().snapshot()["usage_fold"]
@@ -493,7 +503,7 @@ def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, mo
 
     ch2 = Boom()
     ch2.query_one_returns.append(None)
-    ch2.query_one_returns.append({"hwm": None})
+    ch2.query_one_returns.append(_NO_CUT)
     from server.workers import pass_context
 
     ctx = pass_context.begin("usage_fold")
@@ -510,3 +520,19 @@ def test_run_pass_runs_acted_first_and_a_failure_never_stops_the_fold(events, mo
 def test_result_dataclass_carries_the_acted_counters() -> None:
     r = UsageFoldResult()
     assert (r.acted_candidates, r.acted_emitted, r.acted_ms) == (0, 0, 0)
+
+
+def test_a_shut_cell_gate_credits_nothing_and_keeps_the_watermark(events, monkeypatch) -> None:
+    from server.core import org_registry
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    ch = StubCH()
+    ch.query_one_returns.append({"last": None})
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    held = usage_fold.current_acted_watermark()
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(hours=1)))
+    assert ch.query_all_calls == [] and events == []
+    assert usage_fold.current_acted_watermark() == held == T0 - timedelta(days=1)

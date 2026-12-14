@@ -43,7 +43,7 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
     ("loom.assistant_service", "sealed", (), "assistant.service", ""),
     # A live session's identity-provider refresh token. Keeper's sealed copies
     # (a code, a device grant, an approval or link in flight) are not rewritten
-    # here, see `in_flight`; a `family:<id>` key holds only "<generation>:<rid>".
+    # here, see `in_flight`; a `family:<id>` key holds a session's state, nothing sealed.
     (
         "loom.oauth_state",
         "upstream_refresh",
@@ -52,6 +52,18 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
         "record_type = 'session_refresh' AND expires_at > toUnixTimestamp(now())",
     ),
 )
+# Postgres columns holding a sealed value, under the Postgres authority only: (table, its
+# key columns, column, purpose).
+PG_SEALED: tuple[tuple[str, tuple[str, ...], str, str], ...] = (
+    (
+        "loom.org_oidc_connections",
+        ("org", "connection_id"),
+        "client_secret_sealed",
+        "org_oidc_connections.client_secret",
+    ),
+)
+# not a setting: rows per transaction of a one-off operator command
+_PG_BATCH = 500
 # Each table's key, to name a row whose value opens with neither root.
 _KEYS = {
     "loom.signing_keys": ("kid",),
@@ -87,13 +99,30 @@ async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
 
 # The rows a boot writes under a cluster lease, which the reseal takes too.
 _LEASED = {"loom.analysis_secrets": _analysis_lease, "loom.assistant_service": _assistant_lease}
-# A rebuild in these states rewrites its configuration row from one it read
-# earlier, which would put back what the reseal replaced.
-_REBUILDING = ("queued", "rebuilding", "validating")
 
 
 class NotTheRoot(RuntimeError):
     pass
+
+
+async def _refuse_pending_model_change(ch: Any) -> None:
+    """A pending model change, failed included, rewrites its configuration row from one
+    read earlier (a rebuild step, a retry, a discard copying its parent's envelope),
+    which would put back what the reseal replaced. Read in order: a replica that has not
+    seen the pending row would let the reseal through."""
+    from server.core.ch import sequential_reads
+    from server.insights.domain.provider_setup import pending_configuration
+    from server.insights.store.provider_configuration import configurations
+
+    with sequential_reads():
+        pending = pending_configuration(await configurations(ch=ch))
+    if pending is None:
+        return
+    if pending["state"] == "failed":
+        raise RuntimeError(
+            "a failed model change is pending; retry or discard it in Admin > Models, then reseal"
+        )
+    raise RuntimeError("a model change is under way; reseal once it has finished")
 
 
 def _resealed_value(raw: str, path: tuple[str, ...], purpose: str) -> tuple[str | None, bool]:
@@ -148,12 +177,7 @@ async def reseal_all(
     last item says whether the previous root was checked against the recorded
     one; without that, a value neither root opens may mean a wrong previous root."""
     checked = await _check_previous(ch)
-    busy = await ch.query_all(
-        "SELECT config_id FROM loom.provider_configuration FINAL WHERE state IN {s:Array(String)}",
-        params={"s": list(_REBUILDING)},
-    )
-    if busy:
-        raise RuntimeError("a provider rebuild is under way; reseal once it has finished")
+    await _refuse_pending_model_change(ch)
     counts: dict[str, int] = {}
     lost: dict[str, list[str]] = {}
     for table, column, path, purpose, where in SEALED:
@@ -191,6 +215,46 @@ async def reseal_all(
             if out and not dry_run:
                 await ch.insert(table, out, settings={"async_insert": 0})
     return counts, lost, checked
+
+
+async def reseal_postgres(*, dry_run: bool) -> tuple[dict[str, int], dict[str, list[str]]]:
+    """`PG_SEALED`'s values that open only with the previous root, sealed again (unless
+    `dry_run`), up to `_PG_BATCH` rows a transaction: per table and column how many, and
+    the keys of the rows neither root opens. A row is written only while it still holds
+    the value read, so an edit made meanwhile, sealed under the new root, stands. Nothing
+    without the Postgres authority."""
+    from server.core import pg
+
+    counts: dict[str, int] = {}
+    lost: dict[str, list[str]] = {}
+    if not pg.enabled():
+        return counts, lost
+    for table, keys, column, purpose in PG_SEALED:
+        named = ", ".join(f"{k}::text AS {k}" for k in keys)
+        rows = await pg.fetch(
+            f"SELECT {named}, {column} FROM {table} WHERE {column} != '' ORDER BY {', '.join(keys)}"
+        )
+        changes: list[tuple[str, ...]] = []
+        unopened: list[str] = []
+        for row in rows:
+            key = tuple(str(row[k]) for k in keys)
+            new, opens = _resealed_value(str(row[column]), (), purpose)
+            if not opens:
+                unopened.append("/".join(key))
+            if new is not None:
+                changes.append((*key, new, str(row[column])))
+        counts[f"{table}.{column}"] = len(changes)
+        if unopened:
+            lost[f"{table}.{column}"] = unopened
+        if dry_run or not changes:
+            continue
+        where = " AND ".join(f"{k}::text = ${i}" for i, k in enumerate(keys, start=1))
+        n = len(keys)
+        update = f"UPDATE {table} SET {column} = ${n + 1} WHERE {where} AND {column} = ${n + 2}"
+        for start in range(0, len(changes), _PG_BATCH):
+            async with pg.transaction() as conn:
+                await conn.executemany(update, changes[start : start + _PG_BATCH])
+    return counts, lost
 
 
 async def _reseal_registry(
@@ -281,7 +345,7 @@ async def in_flight(ch: Any) -> tuple[int, int]:
         try:
             doc = json.loads(row["value"])
         except ValueError:
-            continue  # a session's "<generation>:<rid>"
+            continue  # a session's state or a used mark: nothing sealed
         if not isinstance(doc, dict) or doc.get("spent"):
             continue  # a spent code or grant has no sign-in left to finish
         # A code's or a device grant's at the top, an approval's or a link's in its data.
@@ -309,9 +373,12 @@ def _cmd_reseal(args: argparse.Namespace) -> int:
         dry = args.dry_run or args.check
         try:
             counts, lost, checked = await reseal_all(ch, dry_run=dry)
+            pg_counts, pg_lost = await reseal_postgres(dry_run=dry)
         except Exception as e:  # noqa: BLE001 — reported with a failing exit
             print(f"✗ reseal failed: {e}", file=sys.stderr)
             return 1
+        counts |= pg_counts
+        lost |= pg_lost
         try:
             pending, until = await in_flight(ch)
         except Exception as e:  # noqa: BLE001 — only the check needs it; a reseal goes on

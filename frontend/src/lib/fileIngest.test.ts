@@ -12,7 +12,7 @@ vi.mock("../api", async (importOriginal) => ({
   knowledgeIngestStatus: vi.fn(),
 }));
 import { ingestKnowledge, type KnowledgeFormats, knowledgeIngestStatus, uploadKnowledgeFile } from "../api";
-import { FollowLost, fileVerdict, ingestClock, ingestFile, ingestStep } from "./fileIngest";
+import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep } from "./fileIngest";
 
 const realSleep = ingestClock.sleep;
 
@@ -90,6 +90,19 @@ describe("ingestStep", () => {
     expect(ingestStep(s("failed", { error_code: "format_mismatch", error_message: "not a PDF" }))).toBe(
       "Failed (format_mismatch): not a PDF",
     );
+  });
+
+  it("a job a suite holds is not worded as a failure", () => {
+    const sentence =
+      "'docs/refunds.md' is held by required regression suite 'finance' (revision 3): an administrator of the " +
+      `namespace records passing results for content hash ${"51".repeat(32)} with ` +
+      "knowledge.suites.submit_results (source_uri), then send the same write again.";
+    const held = s("failed", { error_code: "checks_required", error_message: sentence });
+    expect(ingestStep(held)).toBe(`Held by a required regression suite: ${sentence}`);
+    expect(heldBySuite(held)).toBe(true);
+    // Any other failed job, and a job that has not ended, is not a hold.
+    expect(heldBySuite(s("failed", { error_code: "format_mismatch" }))).toBe(false);
+    expect(heldBySuite(s("pending", { error_code: "checks_required" }))).toBe(false);
   });
 });
 
@@ -211,5 +224,47 @@ describe("ingestFile", () => {
     await expect(lost).rejects.toBeInstanceOf(FollowLost);
     await expect(lost).rejects.toMatchObject({ ingestionId: "job-1" });
     expect(knowledgeIngestStatus).toHaveBeenCalledTimes(3); // since the reset before this run
+  });
+
+  // Fails when a dialog cannot tell that a server a release behind left a field unread, or
+  // is handed no list where the answer names none.
+  it("hands the fields the ingest call ignored to onQueued", async () => {
+    vi.mocked(uploadKnowledgeFile).mockResolvedValue({
+      upload_id: "up-1",
+      sha256: "",
+      size: 1,
+      filename: "a.md",
+      format: "markdown",
+      expires_at: "",
+    });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue({
+      found: true,
+      ingestion_id: "job-1",
+      source_uri: "a",
+      state: "ready",
+      stage: "",
+      error_code: "",
+      error_message: "",
+      format: "markdown",
+      coverage: null,
+      warnings: [],
+      chunks: 1,
+      revision: 1,
+    });
+    ingestClock.sleep = async () => {};
+    const job = { ingestion_id: "job-1", state: "pending", source_uri: "a" };
+    const queued: [string, string[]][] = [];
+    const send = () =>
+      ingestFile({ org: "o", namespace: "n" }, new File(["a"], "a.md"), { source_uri: "a" }, () => {}, {
+        onQueued: (id, ignored) => queued.push([id, ignored]),
+      });
+    vi.mocked(ingestKnowledge).mockResolvedValue({ ...job, ignored_args: ["source_modified_at"] });
+    await send();
+    vi.mocked(ingestKnowledge).mockResolvedValue(job);
+    await send();
+    expect(queued).toEqual([
+      ["job-1", ["source_modified_at"]],
+      ["job-1", []],
+    ]);
   });
 });

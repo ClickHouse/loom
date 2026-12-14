@@ -1,7 +1,7 @@
 """What the combined search tool prints of a knowledge hit's document: its title, link
-and source date on the hit's own line, and under a hit of an imported copy
-(`synced_from`: an assigned source's upload or an MCP worker copy) where the copy came
-from. Pure: no I/O."""
+and source date on the hit's own line, above the hits the rule on which to cite, and
+under a hit of an imported copy (`synced_from`: an assigned source's upload or an MCP
+worker copy) where the copy came from. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -13,6 +13,10 @@ from server.core.datetimes import ago, as_aware_utc
 
 # A name or an id on the line, at most; the structured hit carries it whole.
 _SHOWN_CHARS = 200  # not a setting: the width of one value in the tool's text
+
+# Names the two parts a hit's line prints, the link and the address in brackets; said
+# in the answer because a compact listing keeps only a description's first paragraph.
+HITS_HEADER = "Knowledge hits: cite a hit by its link when it has one, else by its [source_uri]."
 
 
 def _one_line(value: Any) -> str:
@@ -58,4 +62,4 @@ def imported_line(synced: Mapping[str, Any], now: datetime) -> str:
     )
 
 
-__all__ = ["document_part", "imported_line"]
+__all__ = ["HITS_HEADER", "document_part", "imported_line"]

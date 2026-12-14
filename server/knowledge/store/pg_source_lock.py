@@ -9,6 +9,7 @@ one, so a writer waits for the frames already running, never for a stream of new
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
@@ -17,9 +18,8 @@ import asyncpg
 from server.core import pg
 from server.core.background import TaskSet
 from server.core.errors import OverloadedError
-from server.settings import settings
 
-# Connections kept past their block (`Hold.keep_s`), referenced until released.
+# Sessions kept past their block (`Hold.keep_s`), referenced until released.
 _kept = TaskSet()
 
 
@@ -39,44 +39,17 @@ async def _release_after(stack: AsyncExitStack, delay_s: float) -> None:
 
 @asynccontextmanager
 async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator[Hold]:
-    """Hold the lock on a connection of its own for the block, and for `Hold.keep_s`
-    after it when the block sets that: a background task keeps the connection, so
-    cancelling the block cannot end the lock early. The connection is outside the pool,
-    so a write whose body needs pooled connections, or nests a second lease, never
-    waits on a pool its own locks fill. Closing the connection ends the session, and
-    with it the lock. Opening the connection and its first statement are each bounded as a
-    pooled acquire is, on top of `wait_s`."""
-    wait_ms = max(1, int(wait_s * 1000))
+    """Hold the lock for the block, and for `Hold.keep_s` after it when the block sets that:
+    a background task keeps the session, so cancelling the block cannot end the lock early.
+    The session is outside the pool, so a write whose body needs pooled connections, or
+    nests a second lease, never waits on a pool its own locks fill; `pg.lock_session` says
+    how it is reused. On top of `wait_s`, a new session's place wait and connect are each
+    bounded as a pooled acquire is, and every first statement by `first_timeout_s`; a stale
+    reused session is replaced once (`_locked`), with one more place wait and connect."""
     hold = Hold()
     async with AsyncExitStack() as stack:
         try:
-            async with asyncio.timeout(settings.pg_statement_timeout_ms / 1000):
-                conn = await stack.enter_async_context(pg.dedicated())
-        except TimeoutError:
-            raise pg.PostgresUnavailableError("Postgres did not accept a connection") from None
-        try:
-            # A server-side bound just past lock_timeout, so lock_timeout decides.
-            # The session holds the lock while it idles, so keepalives let Postgres drop it
-            # within about a minute if this replica's host disappears.
-            await conn.execute(
-                "SELECT set_config('lock_timeout', $1, false), "
-                "set_config('statement_timeout', $2, false), "
-                "set_config('tcp_keepalives_idle', '30', false), "
-                "set_config('tcp_keepalives_interval', '10', false), "
-                "set_config('tcp_keepalives_count', '3', false)",
-                f"{wait_ms}ms",
-                f"{wait_ms + 1000}ms",
-                # The session has no timeout of its own: a backend that stops answering
-                # here must not hold the source lease for as long as TCP takes to notice.
-                timeout=settings.pg_statement_timeout_ms / 1000,
-            )
-            # The client timeout must outlast lock_timeout as well.
-            await conn.execute(
-                f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",
-                org,
-                namespace,
-                timeout=wait_ms / 1000 + 1,
-            )
+            await stack.enter_async_context(_locked(org, namespace, wait_s))
         except asyncpg.LockNotAvailableError:
             raise OverloadedError(
                 f"another change to the document sources of {namespace!r} is running; retry"
@@ -92,3 +65,47 @@ async def exclusive(org: str, namespace: str, *, wait_s: float) -> AsyncIterator
             if hold.keep_s > 0:
                 kept = stack.pop_all()
                 _kept.spawn(_release_after(kept, hold.keep_s), name="source lock hold")
+
+
+@asynccontextmanager
+async def _locked(org: str, namespace: str, wait_s: float) -> AsyncIterator[None]:
+    """The lock on a lock session, for the block. A reused session from before a failover is
+    replaced once, on what is left of the wait."""
+    started = time.monotonic()
+    for fresh in (False, True):
+        async with pg.lock_session(fresh=fresh) as session:
+            # Dirty until the lock statement returns: a session cut off before then may hold
+            # the lock, so its release terminates it.
+            session.dirty = True
+            left_s = wait_s - (time.monotonic() - started) if fresh else wait_s
+            try:
+                wait_ms = await _set_timeouts(session, left_s)
+            except Exception as e:
+                if fresh or not session.stale(e):
+                    raise
+                continue
+            # The client timeout must outlast lock_timeout as well.
+            await session.conn.execute(
+                f"SELECT pg_advisory_lock({pg.SOURCES_LOCK_KEY})",
+                org,
+                namespace,
+                timeout=wait_ms / 1000 + 1,
+            )
+            session.dirty = False
+            yield
+            return
+
+
+async def _set_timeouts(session: pg.LockSession, wait_s: float) -> int:
+    """Each hold sets both, so nothing an earlier hold left on the session applies."""
+    wait_ms = max(1, int(wait_s * 1000))
+    # A server-side bound just past lock_timeout, so lock_timeout decides.
+    await session.conn.execute(
+        "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
+        f"{wait_ms}ms",
+        f"{wait_ms + 1000}ms",
+        # The session has no timeout of its own: a backend that stops answering here must
+        # not hold the source lease for as long as TCP takes to notice.
+        timeout=session.first_timeout_s,
+    )
+    return wait_ms

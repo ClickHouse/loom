@@ -14,12 +14,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
 from server.core.naming import named
 from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
 from server.memory.api.models_common import run_next_hint
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
+from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
 from server.observability import degradations
 
@@ -200,20 +202,23 @@ async def _ask_clients(
     return llm, llm_cheap, llm_mid, llm_cached, budget_capped, budget_ratio
 
 
-def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
-    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
-    # Precedent reuse: per-request switch, else the server flag; only an ask that would
-    # synthesize can be answered by a precedent.
-    precedent_key = ""
-    precedent_shape = ""
-    _prec_on = input.precedents
-    if _prec_on is None:
-        _prec_on = bool(settings.memory_ask_precedents)
-    if _prec_on and input.precedents is None:
-        _prec_on = _precedents_namespace_allowed(
+def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
+    """Whether a stored answer may serve this ask: the per-request switch, else the server
+    flag for the namespace; only an ask that would synthesize. A namespace whose cost cap
+    leaves no model still counts, as only a budget read would show it."""
+    on = input.precedents
+    if on is None:
+        on = bool(settings.memory_ask_precedents) and _precedents_namespace_allowed(
             input.namespace, str(settings.memory_ask_precedents_namespaces)
         )
-    if _prec_on and input.allow_synthesis and llm is not None:
+    return bool(on) and input.allow_synthesis
+
+
+def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
+    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
+    precedent_key = ""
+    precedent_shape = ""
+    if _precedents_on(input, settings) and llm is not None:
         from server.memory.domain.precedents import precedent_key as _pkey
 
         precedent_shape = ask_shape_sha256(input, settings)
@@ -236,6 +241,13 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
 
         with degradations.unit():
             return await ask_at(input, instants)
+    from server.settings import settings
+
+    corpus = input.allow_synthesis and is_corpus_task(input.query)
+    if not corpus and not _precedents_on(input, settings):
+        # Refused before the knowledge read embeds; a corpus-shaped ask or one a precedent
+        # may answer is judged at its memory search.
+        tenant_slots.check_vector_scan(input.org)
     # One unit of notes: whether the answer becomes a precedent is judged by the notes
     # of the reads that built it, not by those the request made before the handler.
     with degradations.unit():
@@ -243,7 +255,7 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
             input,
             input.query,
             enabled=input.knowledge,
-            corpus=(input.allow_synthesis and is_corpus_task(input.query)),
+            corpus=corpus,
         )
         with prepared.scope():
             return await _handle_prepared_ask(input, prepared)
@@ -337,12 +349,14 @@ async def _handle_prepared_ask(
         _schedule_deferred_consistency(input, res)
 
     _grounding = _grounding_for(res, retrieval_query, input)
-    return MemoryAskOutput(
+    out = MemoryAskOutput(
         answer=res.answer,
         source=res.source,  # type: ignore[arg-type]
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
         memory_keys=res.memory_keys,
+        memory_key_versions=cited_versions(res.memory_keys, res.results, input.namespace),
+        upstream_changed_keys=_upstream_changed_keys(res),
         results=res.results,
         next=run_next_hint(rid) if res.memory_keys else "",
         synth_model=res.synth_model,
@@ -395,6 +409,14 @@ async def _handle_prepared_ask(
         knowledge_hits=int(res.knowledge_hits or 0),
         count_recomputed=bool(res.count_recomputed),
     )
+    out._knowledge_passages = list(res.knowledge_passages)
+    return out
+
+
+def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
+    """The cited keys whose hit rests on a memory that changed (`upstream_changed`)."""
+    flagged = {h.memory_key for h in res.results if getattr(h, "upstream_changed", None)}
+    return [k for k in res.memory_keys if k in flagged]
 
 
 def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskInput) -> Any:

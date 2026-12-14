@@ -39,6 +39,9 @@ class IdentityDirectory:
     def is_restricted_cached(self, org: str, namespace: str) -> bool:
         return namespace_classification.is_restricted_cached(org, namespace)
 
+    def may_be_closed(self, org: str, namespace: str) -> bool:
+        return namespace_classification.may_be_closed(org, namespace)
+
     def config_classification(self, org: str, namespace: str) -> str:
         return namespace_classification.config_classification(org, namespace)
 
@@ -75,10 +78,14 @@ class IdentityDirectory:
         self, org: str, namespaces: list[str], kinds: str | None = None
     ) -> list[str]:
         """Unknown kinds stay: the kind directory can only narrow, never widen."""
-        keep = namespace_kinds.fanout_kinds(kinds)
-        if not namespaces or not keep:
+        if not namespaces:
             return namespaces
-        return namespace_kinds.keep_kinds(namespaces, await namespace_kinds.kind_map(org), keep)
+        gone = await namespace_kinds.deleted(org)
+        live = [ns for ns in namespaces if ns not in gone]
+        keep = namespace_kinds.fanout_kinds(kinds)
+        if not keep:
+            return live
+        return namespace_kinds.keep_kinds(live, await namespace_kinds.kind_map(org), keep)
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         visibility = await namespace_visibility.visibility_map(org, namespaces)
@@ -109,3 +116,9 @@ class IdentityDirectory:
         tables = [t for t in ledger_reads.namespace_tables() if t not in skip]
         with sequential_reads():
             return await namespace_census.in_use(org, namespace, tables, ch=ch)
+
+    async def org_in_use(self, org: str) -> bool:
+        """Whether `org` holds any row of a table with an `org` column but the log tables,
+        read sequentially (`namespace_census.org_in_use`)."""
+        with sequential_reads():
+            return await namespace_census.org_in_use(org)

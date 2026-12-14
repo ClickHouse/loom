@@ -66,7 +66,9 @@ def _admin() -> str:
         refused = (
             "instance transfers need a token that wields platform_admin, on a server with auth on"
         )
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
+        )
     return writer_actor()
 
 

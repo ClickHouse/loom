@@ -124,7 +124,9 @@ async def test_gap_draft_invalidates_evidence_when_live_threshold_increases(
     monkeypatch.setattr(
         gap_drafts.repo, "gap_for_draft", AsyncMock(return_value={"head": "revenue", "samples": []})
     )
-    monkeypatch.setattr(gap_drafts.repo, "draft_queries", AsyncMock(return_value=["revenue"]))
+    monkeypatch.setattr(
+        gap_drafts.repo, "draft_queries", AsyncMock(return_value=[("revenue", 3, 0)])
+    )
 
     async def draft(*args: Any, **kwargs: Any) -> str:
         assert await kwargs["still_valid"]()
@@ -203,7 +205,7 @@ async def test_pass_bounds_source_selection_and_starts_no_work_after_its_deadlin
     monkeypatch.setattr(worker.settings, "knowledge_query_history_max_sources", 2)
     monkeypatch.setattr(worker.settings, "knowledge_query_history_max_pass_seconds", 6.0)
 
-    async def loaded(*args: Any) -> Any:
+    async def loaded(*args: Any, **kwargs: Any) -> Any:
         clock["now"] = 104.0
         return [source]
 
@@ -240,7 +242,7 @@ async def test_the_worker_never_selects_a_check_only_source(
 
     ch = RecordingCH(strict=False)
     monkeypatch.setattr(worker.repo, "_default_client", lambda: ch)
-    await worker.repo.active_after(str(uuid.UUID(int=0)), 5)
+    await worker.repo.active_after(str(uuid.UUID(int=0)), 5, refused=())
     [statement] = ch.calls
     sql, params = statement.sql, statement.params
     where = sql.split(" WHERE ", 1)[1]

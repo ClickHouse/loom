@@ -10,6 +10,7 @@ from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 from server.core.hashing import hash_text
 from server.memory.domain import proposal_review, trust
 from server.memory.domain.definition_disputes import State
+from server.memory.domain.event_refs import EventFreshness
 from server.memory.domain.provenance import SOURCE_CLASSES
 from server.memory.domain.redaction_lineage import is_content_hash
 
@@ -26,6 +27,10 @@ Reason = Literal[
     "dispute_unresolved",
     "source_recheck_needed",
     "code_recheck_needed",
+    # A PR or issue the text calls unfinished merged or closed after it was written.
+    "event_recheck_needed",
+    # A memory the row rests on changed after the row was written or last confirmed.
+    "upstream_recheck_needed",
     "review_pending",
     "review_hash_mismatch",
     "required_evidence_unknown",
@@ -39,14 +44,23 @@ Reason = Literal[
     "code_unchanged",
     "freshness_unknown",
     "dispute_unknown",
+    # The row was put forward and never decided (`memory_stage`): served, never as a rule.
+    "stage_undecided",
+    # A live document replaces this one: read that one instead.
+    "document_replaced",
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
-SourceState = Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]
+# `not_syncing`: a document copy whose source needs a person, failed its last turn or
+# was verified by nobody for more than a day.
+SourceState = Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
 CodeState = Literal[
     "fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"
 ]
 Dispute = Literal["unresolved", "none", "unknown"]
+# Whether a memory the row rests on (`depends_on`, `derived_from`) changed after the row
+# was written or last confirmed; `not_applicable` for a row that rests on none.
+UpstreamState = Literal["changed", "unchanged", "unknown", "not_applicable"]
 ProcedureState = Literal[
     "candidate", "exercised", "authored", "quarantined", "template", "not_applicable", "unknown"
 ]
@@ -61,6 +75,21 @@ class GuidanceLifecycle(BaseModel):
 class GuidanceFreshness(BaseModel):
     source: SourceState
     code: CodeState
+    # `closed` when a PR or issue the text calls unfinished merged or closed after it was
+    # written; left off the wire otherwise.
+    event: EventFreshness = "not_applicable"
+    # `changed` when a memory the row rests on changed after the row was written or last
+    # confirmed; left off the wire for a row that rests on none.
+    upstream: UpstreamState = "not_applicable"
+
+    @model_serializer(mode="wrap")
+    def _omit_not_applicable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event == "not_applicable":
+            data.pop("event", None)
+        if self.upstream == "not_applicable":
+            data.pop("upstream", None)
+        return data
 
 
 class OtherClaim(BaseModel):
@@ -74,8 +103,9 @@ class OtherClaim(BaseModel):
     actor: str  # the writer of the claim's head
     term: str  # as written
     applies_to: dict[str, str]
-    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string
-    # or the response already carries `RESPONSE_BODIES` bodies.
+    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
+    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
+    # keeps reviewed rows only and no person other than the writer attested the text.
     body: str | None
 
 
@@ -86,8 +116,8 @@ class DefinitionDisputeDetail(BaseModel):
     names: list[str]  # folded, sorted, the first `DISPUTE_NAMES`
     applies_to: dict[str, str]  # the scope the served definition declares
     others: list[OtherClaim]  # by key, the first `OTHER_CLAIMS`
-    # A claim or a body was left out or cut, or the namespace's definitions were not all
-    # compared.
+    # A claim or a body was left out or cut, the namespace's definitions were not all
+    # compared, or a definition changed during the read.
     incomplete: bool
 
 
@@ -142,8 +172,16 @@ def guidance_for_row(
     source_state: str = "unknown",
     procedure_status: str = "not_applicable",
     dispute: str = "unknown",
+    stage: str = "",
+    event_state: str = "not_applicable",
+    upstream_state: str = "not_applicable",
 ) -> UseGuidance:
-    """Project facts selected for the served revision. A missing column has unknown coverage."""
+    """Project facts selected for the served revision. A missing column has unknown coverage.
+    `stage` is the row's `memory_stage` value: an undecided row's reasons say so.
+    `event_state` is `closed` when an event makes the revision out of date; an event that
+    could not be read is `not_applicable`, so it never makes the guidance uncertain.
+    `upstream_state` is the row's upstream state (`upstream.notes_for_rows`): `changed`
+    asks for a recheck, `unknown` changes neither the step nor the reasons."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
     source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
@@ -174,19 +212,85 @@ def guidance_for_row(
             SourceState, source_state if source_state in get_args(SourceState) else "unknown"
         ),
         code=cast(CodeState, code_state if code_state in get_args(CodeState) else "unknown"),
+        event=cast(
+            EventFreshness,
+            event_state if event_state in get_args(EventFreshness) else "not_applicable",
+        ),
+        upstream=cast(
+            UpstreamState,
+            upstream_state if upstream_state in get_args(UpstreamState) else "not_applicable",
+        ),
     )
     dispute_state = cast(Dispute, dispute if dispute in get_args(Dispute) else "unknown")
     if status == "conflicted":
         dispute_state = "unresolved"
-    return _decided(source, lifecycle, _review(row), freshness, dispute_state)
+    return _decided(
+        source, lifecycle, _review(row), freshness, dispute_state, undecided=stage == "undecided"
+    )
+
+
+# worst first: the order `worse_source_state` keeps
+_SOURCE_WORST: tuple[SourceState, ...] = (
+    "missing",
+    "changed",
+    "not_syncing",
+    "unknown",
+    "unchanged",
+    "not_applicable",
+)
+
+
+def worse_source_state(a: SourceState, b: SourceState) -> SourceState:
+    """The worse of two source states."""
+    return min(a, b, key=_SOURCE_WORST.index)
+
+
+def document_guidance(
+    source_class: str,
+    source_state: str = "",
+    *,
+    code_state: str = "not_applicable",
+    built_from: SourceState | None = None,
+    replaced: bool = False,
+) -> UseGuidance:
+    """The guidance of a document hit, whose lifecycle and review are not read. With no
+    `source_state` from a sync state, only a writer's own document (`asserted`) is known
+    to have no source. `code_state`: the state of the code the hit's section describes
+    (`not_applicable` for a section that tracks none). `built_from`: the state of the
+    documents it was built from (None: built from none), the worse of it and a sync state
+    when the document has both. `replaced`: a live document replaces it."""
+    state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
+    if built_from is not None:
+        synced = cast(SourceState, state) if state in get_args(SourceState) else "unknown"
+        state = worse_source_state(built_from, synced) if source_state else built_from
+    guidance = guidance_for_row(
+        {"source_class": source_class}, code_state=code_state, source_state=state
+    )
+    if not replaced:
+        return guidance
+    return _decided(
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        guidance.freshness,
+        guidance.dispute,
+        undecided="stage_undecided" in guidance.reasons,
+        replaced=True,
+    )
 
 
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
-    freshness = GuidanceFreshness(source=guidance.freshness.source, code=code_state)
+    freshness = guidance.freshness.model_copy(update={"code": code_state})
     return _decided(
-        guidance.source_class, guidance.lifecycle, guidance.review, freshness, guidance.dispute
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        freshness,
+        guidance.dispute,
+        undecided="stage_undecided" in guidance.reasons,
+        replaced="document_replaced" in guidance.reasons,
     )
 
 
@@ -197,7 +301,13 @@ def with_dispute(
     `dispute`, carrying `detail`. A conflicted row stays unresolved."""
     state: Dispute = "unresolved" if guidance.lifecycle.status == "conflicted" else dispute
     decided = _decided(
-        guidance.source_class, guidance.lifecycle, guidance.review, guidance.freshness, state
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        guidance.freshness,
+        state,
+        undecided="stage_undecided" in guidance.reasons,
+        replaced="document_replaced" in guidance.reasons,
     )
     decided.definition_dispute = detail
     return decided
@@ -209,8 +319,13 @@ def _decided(
     review: Review,
     freshness: GuidanceFreshness,
     dispute_state: Dispute,
+    *,
+    undecided: bool = False,
+    replaced: bool = False,
 ) -> UseGuidance:
-    """The step and its reasons for the projected facts: the first rule that applies decides."""
+    """The step and its reasons for the projected facts: the first rule that applies decides.
+    An `undecided` row adds its reason and leaves the step as the rules decide it; a
+    `replaced` document is to be read again at its replacement."""
     status, proc = lifecycle.status, lifecycle.procedure_status
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
@@ -220,12 +335,21 @@ def _decided(
             "diagnostic_only",
         ),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
-        (freshness.source in {"changed", "missing"}, "recheck_source", "source_recheck_needed"),
+        (replaced, "recheck_source", "document_replaced"),
+        (
+            freshness.source in {"changed", "missing", "not_syncing"},
+            "recheck_source",
+            "source_recheck_needed",
+        ),
         (
             freshness.code in {"changed", "unresolved", "missing"},
             "recheck_source",
             "code_recheck_needed",
         ),
+        # Never in the unknown rules below: a repository with no out-of-date checks keeps
+        # the guidance it had.
+        (freshness.event == "closed", "recheck_source", "event_recheck_needed"),
+        (freshness.upstream == "changed", "recheck_source", "upstream_recheck_needed"),
         (lifecycle.review_requirement == "pending", "obtain_review", "review_pending"),
         (review == "stale", "obtain_review", "review_hash_mismatch"),
         (
@@ -244,6 +368,8 @@ def _decided(
     ]
     matched = [(step, reason) for applies, step, reason in rules if applies]
     reasons = [reason for _, reason in matched]
+    if undecided:
+        reasons.append("stage_undecided")
     if source == "asserted":
         reasons.append("source_asserted")
     if freshness.source == "unchanged":

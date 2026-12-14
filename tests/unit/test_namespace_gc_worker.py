@@ -1,5 +1,5 @@
 """The namespace_gc worker retires registered bench
-namespaces by idleness through the list-scoped purge saga;
+namespaces by idleness through the list-scoped erasure saga;
 its census SQL names the registry, not a prefix."""
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ async def test_a_pass_over_thousands_of_purged_bench_names_reads_no_other_tenant
 
 
 @pytest.mark.asyncio
-async def test_pass_submits_one_purging_loom_only_list_saga_per_batch(
+async def test_pass_submits_one_loom_only_list_saga_per_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     submitted: list[Any] = []
@@ -202,12 +202,8 @@ async def test_pass_submits_one_purging_loom_only_list_saga_per_batch(
     assert res.sagas == 3 and res.erased == 4 and res.stopped_on == ""
     first = submitted[0]
     assert first.org == "dev" and first.scope_type == "namespace_list"
-    assert first.purge is True and first.external is False
-    assert json.loads(first.scope_value) == {
-        "namespaces": ["lme-a", "lme-b"],
-        "purge": True,
-        "external": False,
-    }
+    assert first.external is False
+    assert json.loads(first.scope_value) == {"namespaces": ["lme-a", "lme-b"], "external": False}
     assert first.requester == gc.REQUESTER
     assert {s.org for s in submitted} == {"dev", "clickhouse"}
 
@@ -256,6 +252,23 @@ async def test_a_saga_that_does_not_complete_stops_the_pass(
 
 
 @pytest.mark.asyncio
+async def test_a_busy_long_session_leaves_the_candidates_to_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+
+    async def _busy(inp):
+        raise pg.PgSessionBusyError("every long Postgres session of this process is open")
+
+    import server.erasure.app.handlers as erasure_mod
+
+    monkeypatch.setattr(erasure_mod, "handle_erasure_request", _busy)
+    ch = _CH([_cand("dev", "lme-a"), _cand("dev", "lme-b")])
+    res = await gc.run_pass(gc.GcConfig(batch=1, sagas_per_pass=5), ch=ch)
+    assert res.sagas == 0 and res.erased == 0 and res.stopped_on == "long_session_busy"
+
+
+@pytest.mark.asyncio
 async def test_dry_run_submits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.erasure.app.handlers as erasure_mod
 
@@ -275,7 +288,6 @@ def test_config_reads_the_settings() -> None:
     assert cfg.idle_hours == settings.namespace_gc_idle_hours == 24
     assert cfg.batch == settings.namespace_gc_batch == 200
     assert cfg.external is False
-    assert cfg.purge is True
 
 
 def test_worker_is_registered_under_its_setting(monkeypatch: pytest.MonkeyPatch) -> None:

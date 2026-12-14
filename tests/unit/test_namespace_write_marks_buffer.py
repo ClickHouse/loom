@@ -203,23 +203,66 @@ def test_client_insert_feeds_the_buffer(monkeypatch) -> None:
 
 def test_the_refreshable_rollups_and_the_rollup_reader() -> None:
     """The refreshable views replace the insert-time fan-out; the cost reader
-    moves to the refreshed table; the settle and the watermark are in the
-    view's SELECT."""
+    moves to the refreshed table; each view's SELECT holds its settle and the
+    mark it resumes from. The exposure rollup resumes from `ts`; the cost
+    rollup resumes from `ingested_at`, with one mark per month on a sentinel
+    row."""
     from pathlib import Path
 
     from tests.unit.schema_ddl import column_names, ddl
 
     root = Path(__file__).resolve().parents[2]
-    for view, target in (
-        ("agent_cost_rollup_refresh", "agent_cost_rollup_daily"),
-        ("memory_exposure_breadth_hourly_refresh", "memory_exposure_breadth_hourly"),
+    exposure = ddl("memory_exposure_breadth_hourly_refresh")
+    assert "REFRESH EVERY 1 MINUTE APPEND TO loom.memory_exposure_breadth_hourly\n" in exposure
+    assert (
+        "WHERE (ts > (\n    SELECT max(ts_hwm)\n    FROM loom.memory_exposure_breadth_hourly\n"
+        ")) AND (ts <= (now64(3) - toIntervalSecond(10)))\n"
+    ) in exposure
+    assert "ts_hwm" in column_names("memory_exposure_breadth_hourly")
+
+    cost = ddl("agent_cost_rollup_refresh")
+    assert "REFRESH EVERY 1 MINUTE APPEND TO loom.agent_cost_rollup_daily\n" in cost
+    # The dump repeats the WITH clause in each UNION ALL branch: the data rows
+    # and the sentinels read the same marks and the same settle.
+    for column, days, mark in (
+        ("ingested_hwm", "day = last_month", "last_mark"),
+        ("ingested_hwm", "day = this_month", "this_mark"),
+        ("ts_hwm", "day >= last_month", "since"),
     ):
-        code = ddl(view)
-        assert f"REFRESH EVERY 1 MINUTE APPEND TO loom.{target}\n" in code
-        assert f"SELECT max(ts_hwm)\n    FROM loom.{target}\n" in code
-        assert "(ts <= (now64(3) - toIntervalSecond(10)))" in code
-        assert "ts_hwm" in column_names(target)
-    assert "`ts_hwm` SimpleAggregateFunction(max, DateTime64(3))" in ddl("agent_cost_rollup_daily")
+        read = (
+            f"    ifNull((\n        SELECT max({column})\n"
+            "        FROM loom.agent_cost_rollup_daily\n"
+            "        WHERE (org = '') AND (namespace = '') AND (agent = '')"
+            f" AND ({days}) AND (operation = '')\n"
+            f"    ), toDateTime64(0, 3)) AS {mark},\n"
+        )
+        assert cost.count(read) == 2, mark
+    settle = (
+        "    least(if(first_unfolded > toDateTime64(0, 3), first_unfolded + toIntervalHour(1),"
+        " now64(3)), now64(3) - toIntervalSecond(70)) AS fold_to\nSELECT\n"
+    )
+    assert cost.count(settle) == 2
+    unfolded = (
+        "        WHERE (org != '') AND (ts > since)"
+        " AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark))"
+        " OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))\n"
+        "    ), toDateTime64(0, 3)) AS first_unfolded,\n"
+    )
+    assert cost.count(unfolded) == 2
+    assert (
+        "WHERE (org != '') AND (ts > since) AND (ingested_at <= fold_to)"
+        " AND (((ts >= last_start) AND (ts < this_start) AND (ingested_at > last_mark))"
+        " OR ((ts >= this_start) AND (ts < next_start) AND (ingested_at > this_mark)))\n"
+        "GROUP BY\n"
+    ) in cost
+    assert (
+        "    least(max(ts), now64(3)) AS ts_hwm,\n    toDateTime64(0, 3) AS ingested_hwm\n" in cost
+    )
+    assert "    since AS ts_hwm,\n    fold_to AS ingested_hwm\n" in cost
+    assert "WHERE fold_to > if(month = this_month, this_mark, last_mark)\nGROUP BY month\n" in cost
+    table = ddl("agent_cost_rollup_daily")
+    for column in ("ts_hwm", "ingested_hwm"):
+        assert f"`{column}` SimpleAggregateFunction(max, DateTime64(3))" in table
     src = (root / "server" / "insights" / "store" / "cost.py").read_text()
     assert "FROM loom.agent_cost_rollup_daily" in src
     assert "FROM loom.agent_cost_rollup\n" not in src
@@ -253,11 +296,11 @@ def test_the_timers_flush_is_attributed_to_the_buffer(
 
 def test_the_wiring_registers_the_memory_planes_insert_observer() -> None:
     from server.core import ch as chmod
-    from server.memory.app import recent_writes
+    from server.memory.app import graph_write_marks
 
-    assert recent_writes.observe_insert in chmod._INSERT_OBSERVERS
+    assert graph_write_marks.observe_insert in chmod._INSERT_OBSERVERS
     before = list(chmod._INSERT_OBSERVERS)
-    chmod.add_insert_observer(recent_writes.observe_insert)  # idempotent
+    chmod.add_insert_observer(graph_write_marks.observe_insert)  # idempotent
     assert chmod._INSERT_OBSERVERS == before
 
 

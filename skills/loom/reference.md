@@ -49,6 +49,14 @@ Memory types: `semantic` (default, embedded and searched), `episodic` and
 detected or declared `sensitivity: "high"` is never embedded and is read by
 key only.
 
+Repository rules: call `loom_op` with `op="memory.instructions_plan"`†,
+`namespaces` (the namespace you write), `repo` (the remote URL without
+credentials), `files` (the root instruction files as `{path, text}`, secrets
+removed), `target_path` (the file to edit, if not the default) and `client`.
+If `diff` is empty, change nothing. Otherwise write `new_text` only if the
+file still has the text you sent, show the diff, and never commit. Hiding
+merged rules from later sessions needs the Loom plugin or the CI workflow.
+
 ## Typed records — tables of facts with identity
 
 When the facts are rows (a PR by number, an alert by id, a service by name),
@@ -73,10 +81,11 @@ here and one short claim pointing at it in memory.
 |---|---|
 | `knowledge.upsert`† | Add or replace the document at a `source_uri` (preferred for anything you may update). |
 | `knowledge.add`, `knowledge.bulk_add` | Store one, or up to 500, documents. |
-| `knowledge.search`‡ | Hybrid passage search (vector and keyword). |
+| `knowledge.search` | Hybrid passage search (vector and keyword). |
 | `knowledge.get`, `knowledge.outline`† | The full text; the table of contents or one section. |
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |
+| `knowledge.corrections.open`†, `knowledge.corrections.checkpoint`†, `knowledge.corrections.close`†, `knowledge.corrections.get`† | Investigate a reported or doubtful fact as one bounded record and end it with a change plan that cites its evidence; a person who administers the namespace accepts the plan. |
 
 ## Working memory — state you are told, not state you search for
 
@@ -146,7 +155,7 @@ yourself on any other call that takes one.
 | Op | Use it to |
 |---|---|
 | `conversation.append` | Store a turn of a thread (only when the namespace owner turned logging on; `stored: false` otherwise). Idempotent on `msg_id`. |
-| `conversation.search`†‡, `conversation.threads` | Find past turns; list threads. |
+| `conversation.search`†, `conversation.threads` | Find past turns; list threads. |
 | `session.brief_save`†, `session.brief_get`†, `session.brief_list`† | Save and restore the condensed state of one line of work for a later session or another agent. |
 
 Storing a turn does not create a memory; send the transcript to

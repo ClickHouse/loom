@@ -22,6 +22,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistRemoveInput
+from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app.blacklist_guard import REGEX_MAX_LENGTH, compile_regex
 from server.operations.base import Role
 
@@ -1037,12 +1038,13 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
     monkeypatch.setattr(bulk, "get_embedder", _Embedder)
     monkeypatch.setattr(write, "get_embedder", _Embedder)
     hits: list[Any] = []
+    committed = MemoryBulkSetOutput(written=[])
 
-    async def _pass(*_args: Any, **_kwargs: Any) -> str:
+    async def _pass(*_args: Any, **_kwargs: Any) -> MemoryBulkSetOutput:
         hits.append(await bl.find_match(org=ORG, namespace=NS, value="y" * 1_000))
         if len(hits) < 3:
             raise HeadMoved()
-        return "committed"
+        return committed
 
     async def _request() -> Any:
         bl.begin_request_budget()
@@ -1052,7 +1054,7 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
         monkeypatch.setattr(bulk, "_bulk_set_once", _pass)
         return await bulk.handle_memory_bulk_set(_Input())
 
-    assert asyncio.run(_request()) == "committed"
+    assert asyncio.run(_request()) is committed
     assert hits == [None, None, None]
 
 

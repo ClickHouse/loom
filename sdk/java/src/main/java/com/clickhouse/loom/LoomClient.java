@@ -52,21 +52,30 @@ public final class LoomClient {
   public static final String PAST_TIME_NOT_ANSWERED = "PAST_TIME_NOT_ANSWERED";
 
   /**
-   * Each op whose answer carries the {@code coverage} block, with the request fields that ask it
-   * for another time.
+   * Each op whose answer carries the coverage block, with the request fields that ask it for
+   * another time. The block is {@code coverage}, and {@code history_coverage} on {@code
+   * knowledge.get}, whose {@code coverage} says how much of the text was returned.
    */
   private static final Map<String, List<String>> PAST_TIME_OPS =
-      Map.of(
-          "memory.get", List.of("known_as_of", "as_of", "version"),
-          "memory.get_by_id", List.of("known_as_of", "as_of"),
-          "memory.bulk_get", List.of("known_as_of", "as_of"),
-          "memory.list", List.of("known_as_of", "as_of"),
-          "memory.search", List.of("known_as_of", "as_of"),
-          "memory.ask", List.of("known_as_of", "as_of"),
-          "search.query", List.of("known_as_of", "as_of"),
-          "namespace.history_coverage", List.of("known_as_of", "as_of"),
-          "namespace.guide_get", List.of("known_as_of"),
-          "skill.get", List.of("known_as_of"));
+      Map.ofEntries(
+          Map.entry("memory.get", List.of("known_as_of", "as_of", "version")),
+          Map.entry("memory.get_by_id", List.of("known_as_of", "as_of")),
+          Map.entry("memory.bulk_get", List.of("known_as_of", "as_of")),
+          Map.entry("memory.list", List.of("known_as_of", "as_of")),
+          Map.entry("memory.search", List.of("known_as_of", "as_of")),
+          Map.entry("memory.ask", List.of("known_as_of", "as_of")),
+          Map.entry("search.query", List.of("known_as_of", "as_of")),
+          Map.entry("namespace.history_coverage", List.of("known_as_of", "as_of")),
+          Map.entry("namespace.guide_get", List.of("known_as_of")),
+          Map.entry("skill.get", List.of("known_as_of")),
+          Map.entry("knowledge.get", List.of("known_as_of", "revision")),
+          Map.entry("knowledge.search", List.of("known_as_of")),
+          Map.entry("memory.record.query", List.of("known_as_of", "as_of")),
+          Map.entry("memory.definitions.list", List.of("known_as_of")),
+          Map.entry("facts.list", List.of("as_of")),
+          Map.entry("facts.related", List.of("as_of")),
+          Map.entry("facts.traverse", List.of("as_of")),
+          Map.entry("facts.path", List.of("as_of")));
 
   private final URI baseUrl;
   private final String token;
@@ -275,8 +284,10 @@ public final class LoomClient {
   }
 
   /**
-   * Soft-delete a thread: its messages, its thread row and their embeddings. Needs the {@code
-   * admin} role. The call sends {@code confirm_thread_id} equal to {@code threadId}.
+   * Delete a session for good: every agent's turns, its thread row, their embeddings and the turns
+   * kept for memory extraction; memories learned from it stay. An admin of the namespace may delete
+   * any session, any other writer only one they wrote all of (403 when they wrote part of it, 404
+   * when none). The call sends {@code confirm_thread_id} equal to {@code threadId}.
    */
   public ConversationDeleteResult conversationDelete(String threadId) {
     return conversationDelete(threadId, Map.of());
@@ -388,7 +399,11 @@ public final class LoomClient {
         sent.add(field);
       }
     }
-    if (sent.isEmpty() || answer.hasNonNull("coverage")) {
+    boolean covered =
+        "knowledge.get".equals(op)
+            ? answer.hasNonNull("history_coverage")
+            : answer.hasNonNull("coverage");
+    if (sent.isEmpty() || covered) {
       return;
     }
     String message =

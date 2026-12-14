@@ -19,19 +19,17 @@ declared:
 
 The write is gated: `read_receipts_enabled`, every live replica on the table's migration
 or later (an older one's erasure has no step for it), and a request that read no mirrored
-source. The rows queue for one sender per process, which sends them one insert an
-interval, so receipts hold one ClickHouse connection and a fixed insert rate whatever the
-read rate, and a slow store drops receipts instead of refusing reads. A missing receipt
-reads as "not recorded".
+source. The rows join the process's read batch (`read_batch`), which sends them one insert
+an interval, so receipts hold a fixed insert rate whatever the read rate, and a slow store
+drops receipts instead of refusing reads. A missing receipt reads as "not recorded".
 """
 
 from __future__ import annotations
 
-import asyncio
+import dataclasses
 import functools
 import logging
-import time
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any, Protocol
 
@@ -39,8 +37,9 @@ from server.core import instances, request_work
 from server.core.diagnostics import public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
-from server.memory.app import after_write, recall_credit
-from server.memory.app.served_reads import reader
+from server.core.past_time import Coverage, record_bound_ns
+from server.memory.app import read_batch, recall_credit
+from server.memory.app.served_reads import reader, stack_keys
 from server.memory.domain.read_receipts import (
     DOCUMENT,
     MEMORY,
@@ -64,27 +63,13 @@ log = logging.getLogger(__name__)
 # dict and never sets the variable, so every task the handler starts shares it.
 _notes: ContextVar[Notes | None] = ContextVar("loom_read_receipt_notes", default=None)
 
-# The rows waiting for the process's one sender. Past the bound an answer's rows are
-# dropped and counted: a slow store must not grow the process, and a dropped receipt
-# reads as "not recorded".
-_MAX_QUEUED_ROWS = 10_000  # not a setting: a bound on memory held, not a capacity to tune
-# The sender waits this long before each insert. An insert costs the process about two
-# milliseconds of CPU whatever it carries, so the answers of the interval share one.
-_SEND_INTERVAL_S = 0.5  # not a setting: the insert rate the design page states follows from it
-_queued: list[dict[str, Any]] = []
-_sender: asyncio.Task[Any] | None = None
-# What the process did not record since it started. Only its log lines report these, so
-# each line carries its total and two lines subtract to the loss between them.
+# The table's rows in the process's read batch, which counts and logs those it loses.
+RECEIPTS = read_batch.register(store.TABLE, store.insert)
+# What the process did not record since it started, before the rows reached the batch.
+# Only its log lines report these, so each line carries its total and two lines subtract
+# to the loss between them. Each kind is logged at most once a minute, through the table.
 _unrecorded = 0  # answers, while the replica gate was closed
-_dropped = 0  # rows, past the queue bound
-_failed = 0  # inserts
-# Each kind of loss (closed gate, queue bound, failed insert) is logged at most this
-# often, so an incident shows whenever it starts and a long one does not fill the log.
-_LOG_EVERY_S = 60.0  # not a setting: how often a log line repeats, not what is recorded
-_logged_at: dict[str, float] = {}
-
-# The sender outlives the request that started it; the tag names its inserts.
-SEND_QUERY_TAG = "memory.read_receipts"
+_raised = 0  # answers, whose rows could not be built or queued
 
 # What an answer's items are, from the op's input and output.
 ItemsOf = Callable[[Any, Any], Iterable[Item]]
@@ -246,7 +231,7 @@ def _replicas_can_erase() -> bool:
     if instances.every_live_replica_at(store.MIGRATION):
         return True
     _unrecorded += 1
-    if not _log_due("gate"):
+    if not RECEIPTS.log_due("gate"):
         return False
     if instances.live_rows():
         log.warning(
@@ -256,8 +241,8 @@ def _replicas_can_erase() -> bool:
             _unrecorded,
         )
     else:
-        # The process's own heartbeat reads the list, and waits for a pool slot as a
-        # read does: a read load can close the gate while the store answers.
+        # The process's own heartbeat reads the list, on a connection slot of its own:
+        # the gate closes here when no beat read it inside the live window.
         log.warning(
             "read receipts not written: no recent read of the replica list "
             "(answers not recorded since the process started: %d)",
@@ -266,17 +251,9 @@ def _replicas_can_erase() -> bool:
     return False
 
 
-def _log_due(kind: str) -> bool:
-    """Whether a loss of `kind` is logged now: at most one line a minute for each kind."""
-    now = time.monotonic()
-    if now - _logged_at.get(kind, float("-inf")) < _LOG_EVERY_S:
-        return False
-    _logged_at[kind] = now
-    return True
-
-
 def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: Notes) -> None:
     """Queue the receipts of one answer. Never raises: a receipt must not fail a read."""
+    global _raised
     try:
         # An item that carries its version needs no note, so private work is refused here
         # as well as at each note.
@@ -287,87 +264,75 @@ def _record(name: str, input: Any, out: Any, items_of: ItemsOf | None, notes: No
         # every row of its insert.
         served = [(item, noted) for item, noted in served if not is_reserved_name(item.namespace)]
         if served and _replicas_can_erase():
-            _enqueue(store.build_rows(_request_reader(input), served))
+            reader = dataclasses.replace(_request_reader(input), as_of_ns=as_of_ns(out))
+            RECEIPTS.enqueue(store.build_rows(reader, served))
     except Exception as e:  # noqa: BLE001 — a receipt must not fail the read
-        log.warning("read receipts of %s not recorded (non-fatal): %s", name, e)
-
-
-def _enqueue(rows: list[dict[str, Any]]) -> None:
-    """Hand one answer's rows to the sender, starting it when it is not running."""
-    global _dropped, _sender
-    if len(_queued) + len(rows) > _MAX_QUEUED_ROWS:
-        _dropped += len(rows)
-        if _log_due("queue"):
+        _raised += 1
+        # Every handler shares the minute: an incident is one line, not one for each op.
+        if RECEIPTS.log_due("record"):
             log.warning(
-                "read receipts dropped past the queue bound "
-                "(rows dropped since the process started: %d)",
-                _dropped,
+                "read receipts of %s not recorded (non-fatal; answers lost this way "
+                "since the process started: %d): %s",
+                name,
+                _raised,
+                e,
             )
-        return
-    _queued.extend(rows)
-    # A sender left on a closed loop is never done and never sends.
-    if _sender is None or _sender.done() or _sender.get_loop().is_closed():
-        _sender = after_write.schedule(_send_queued(), name=SEND_QUERY_TAG, detached=True)
 
 
-async def _send_queued() -> None:
-    """Send what has queued, one insert an interval, until nothing is left. The rows that
-    queue meanwhile go in the next insert, so the batch grows with the read rate and the
-    inserts and the connections held do not."""
-    global _failed
-    from server.core.ch import set_query_tag
-
-    set_query_tag(SEND_QUERY_TAG)
-    while _queued:
-        await asyncio.sleep(_SEND_INTERVAL_S)
-        rows = _queued.copy()
-        _queued.clear()
-        try:
-            await store.insert(rows)
-        except Exception as e:  # noqa: BLE001 — a receipt must not fail a read
-            _failed += 1
-            if _log_due("insert"):
-                log.warning(
-                    "read-receipt write failed (non-fatal; inserts failed since the "
-                    "process started: %d, rows lost now: %d): %s",
-                    _failed,
-                    len(rows),
-                    e,
-                )
+def as_of_ns(out: Any) -> int:
+    """The record time an answer was read at, in epoch nanoseconds: that of its coverage
+    block, which only a read that carried a time field has; 0 otherwise. The block is
+    the answer's field typed as `Coverage`: `coverage`, or `history_coverage` on an
+    answer whose `coverage` is another report (a document's extraction)."""
+    for name in ("history_coverage", "coverage"):
+        block = getattr(out, name, None)
+        if isinstance(block, Coverage):
+            return record_bound_ns(block.known_as_of)
+    return 0
 
 
 def _reset_for_tests() -> None:
-    """Drop the queued rows and forget the sender, the counters and when each kind of
-    loss was logged (test seam)."""
-    global _sender, _unrecorded, _dropped, _failed
-    _queued.clear()
-    _logged_at.clear()
-    _sender, _unrecorded, _dropped, _failed = None, 0, 0, 0
+    """Forget the counters (test seam); `read_batch` forgets when each loss was logged."""
+    global _unrecorded, _raised
+    _unrecorded, _raised = 0, 0
+
+
+def _caller_subject() -> str:
+    """The subject of the request's token, '' with authentication off: the `actor` a
+    receipt names, and the caller a request match (`recorded`) is made for."""
+    from server.auth.context import current_auth
+
+    return str(getattr(current_auth(), "subject", "") or "")
+
+
+async def recorded(
+    org: str, namespace: str, request_id: str, items: Sequence[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The `(kind, key)` pairs among `items` that the read record holds now in the
+    namespace, written within the last day under `request_id` for the caller's own
+    subject: another caller's request id matches nothing. With read receipts off it
+    reads nothing and matches nothing. A failed read raises."""
+    if not settings.read_receipts_enabled or not items:
+        return set()
+    return await store.request_items(org, namespace, request_id, _caller_subject(), items)
 
 
 def _request_reader(input: Any) -> store.Reader:
     """Who read, from the request: the token's subject and id, the agent the read counts
-    as, the user and session it read as, the run, the op the caller invoked and the
-    consumer the request named. The user and session are the input's, else the token's
-    read scope, else what the request named to the transport (not every op's input has
-    them: a document op's has neither)."""
+    as, the user and session it read as (`_read_as`), the run, the op the caller invoked
+    and the consumer the request named."""
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
-    from server.identity.app.request_scope import request_scope
     from server.observability.genai import current_operation, request_identity
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    scope = request_scope()
     named_to_transport = request_identity()
-    subject = str(getattr(auth, "subject", "") or "")
-    # A transport traces a request that names no user under the token's subject. That is
-    # `actor` here: a read made as no end user says so. A request that names the token's
-    # own subject as its user, on an op whose input has no `user_id`, is filed under `-`
-    # too: the two are one string when the receipt is built.
-    traced_user = named(named_to_transport.get("user_id"))
-    # The caller names the run, agent, user and session, and JSON can carry a lone
-    # surrogate: an insert cannot encode one, and fails with every row it carries.
+    subject = _caller_subject()
+    user_id, session_id = _read_as(input, subject, named_to_transport)
+    # A token's claim can hold a lone surrogate (a request that names its run, agent,
+    # user or session with one is refused by the transports): an insert cannot encode
+    # one, and fails with every row it carries.
     return store.Reader(
         org=str(input.org),
         operation=current_operation(),
@@ -378,22 +343,46 @@ def _request_reader(input: Any) -> store.Reader:
         actor=subject,
         token_id=str(getattr(auth, "token_id", "") or ""),
         agent=as_valid_unicode(reader(input) or named(named_to_transport.get("agent")) or ""),
-        user_id=as_valid_unicode(
-            named(getattr(input, "user_id", None))
-            or scope.user_id
-            or (traced_user if traced_user != subject else None)
-            or ""
-        ),
-        session_id=as_valid_unicode(
-            named(getattr(input, "session_id", None))
-            or scope.session_id
-            or named(named_to_transport.get("session_id"))
-            or ""
-        ),
+        user_id=as_valid_unicode(user_id),
+        session_id=as_valid_unicode(session_id),
         # The client's name, never the subject-class fallback, so "named none" is one
         # value. A token's claim binds it; otherwise it is the request's own word.
         consumer=as_valid_unicode(recall_credit.current_named_consumer()),
     )
+
+
+def _read_as(input: Any, subject: str, named_to_transport: Mapping[str, Any]) -> tuple[str, str]:
+    """The user and session a read ran as ('' is none): the input's, else the token's
+    read scope, else what the request named to the transport (not every op's input has
+    them: a document op's has neither).
+
+    A read served under a narrowed token whose scope did not resolve ran as neither:
+    nothing validated the user and session its request names, so they are not read, and
+    the receipt names the token's subject alone. Any other failure to read the scope
+    raises, and the answer has no receipt."""
+    from server.core.errors import AuthInsufficientError, IdentityIncompleteError
+    from server.identity.app.request_scope import request_scope
+
+    try:
+        scope = request_scope()
+    except (AuthInsufficientError, IdentityIncompleteError):
+        return "", ""
+    # A transport traces a request that names no user under the token's subject. That is
+    # `actor` on the receipt: a read made as no end user says so. A request that names
+    # the token's own subject as its user, on an op whose input has no `user_id`, is
+    # filed under `-` too: the two are one string when the receipt is built.
+    traced_user = named(named_to_transport.get("user_id"))
+    user_id = (
+        named(getattr(input, "user_id", None))
+        or scope.user_id
+        or (traced_user if traced_user != subject else None)
+    )
+    session_id = (
+        named(getattr(input, "session_id", None))
+        or scope.session_id
+        or named(named_to_transport.get("session_id"))
+    )
+    return user_id or "", session_id or ""
 
 
 # ------------------------------------------------- what each op's answer carried
@@ -429,6 +418,20 @@ def hit_item(hit: Any, namespace: str) -> Item | None:
     return Item(MEMORY, *hit_row(hit, namespace), version or None)
 
 
+def cited_versions(keys: Sequence[str], hits: Iterable[Any], namespace: str) -> list[str]:
+    """For each of `keys`, the memory keys an answer cites, the version the answer's
+    receipt records for that row, as decimal text: that of the first hit `hit_item`
+    reads as a row of `namespace` under the key with a version. "0" for a key with no
+    such hit: one cited from a passage of its row, or from a hit of another namespace.
+    `hits` are the search's own models, as for `hit_item`."""
+    versions: dict[str, int] = {}
+    for hit in hits:
+        item = hit_item(hit, namespace)
+        if item is not None and item.namespace == namespace and item.version:
+            versions.setdefault(item.key, item.version)
+    return [str(versions.get(key, 0)) for key in keys]
+
+
 def other_claims(guidance: Any, namespace: str) -> list[Item]:
     """The other definitions the dispute mark in a hit's `guidance` carries, as rows of
     the hit's `namespace`, each at the version the mark names: an answer that serves
@@ -451,35 +454,44 @@ def _hit_items(hits: Iterable[Any], namespace: str) -> list[Item]:
     return items
 
 
+def document_item(hit: Any, namespace: str) -> Item | None:
+    """The document chunk a knowledge hit is, at the revision the hit carries, under the
+    namespace that holds the document (`namespace` for a hit that names none). None for
+    a hit with no address."""
+    get = _field(hit)
+    uri, idx = get("source_uri"), get("chunk_idx")
+    holder = str(get("namespace") or namespace)
+    if not uri or not holder:
+        return None
+    return Item(
+        DOCUMENT, holder, str(uri), int(get("revision") or 0), -1 if idx is None else int(idx)
+    )
+
+
 def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
-    """The document chunk each knowledge hit is, at the revision the hit carries."""
-    items: list[Item] = []
-    for hit in hits:
-        get = _field(hit)
-        uri, idx = get("source_uri"), get("chunk_idx")
-        if uri:
-            items.append(
-                Item(
-                    DOCUMENT,
-                    str(get("namespace") or namespace),
-                    str(uri),
-                    int(get("revision") or 0),
-                    -1 if idx is None else int(idx),
-                )
-            )
-    return items
+    return [item for hit in hits if (item := document_item(hit, namespace)) is not None]
 
 
 def search_items(input: Any, out: Any) -> list[Item]:
-    """memory.search and memory.ask: the hits the answer returns."""
-    return _hit_items(out.results, input.namespace)
+    """memory.search: the hits the answer returns, its taken-up hits with them, each
+    under the namespace that holds it."""
+    return _hit_items([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
+
+
+def ask_items(input: Any, out: Any) -> list[Item]:
+    """memory.ask: the hits the answer returns, and the document passages of the block
+    the model was given (`_knowledge_passages`): none for an answer no model made."""
+    return search_items(input, out) + _document_items(out._knowledge_passages, input.namespace)
 
 
 def brief_items(input: Any, out: Any) -> list[Item]:
-    """memory.brief: the hits its evidence was made from. Its evidence carries no
-    dispute mark, so the other claims of one are no item of it."""
+    """memory.brief: the hits its evidence was made from, and the document passages its
+    ask gave the model. Its evidence carries no dispute mark, so the other claims of one
+    are no item of it."""
     hits = out._evidence_hits
-    return [item for hit in hits if (item := hit_item(hit, input.namespace)) is not None]
+    return [
+        item for hit in hits if (item := hit_item(hit, input.namespace)) is not None
+    ] + _document_items(out._knowledge_passages, input.namespace)
 
 
 def search_query_items(input: Any, out: Any) -> list[Item]:
@@ -494,7 +506,8 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
 def pack_items(input: Any, out: Any) -> list[Item]:
     """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
     hit was printed from at that hit's version, any other by its key. With them, the
-    other definitions carried by the guidance the pack lists for those rows."""
+    other definitions carried by the guidance the pack lists for those rows, and the
+    document passages its knowledge and stack sections print."""
     return list(out._served_items)
 
 
@@ -511,3 +524,10 @@ def memory_rows(keys_of: Callable[[Any, Any], Iterable[tuple[str, str]]]) -> Ite
         return [Item(MEMORY, namespace, key) for namespace, key in keys_of(input, out)]
 
     return items
+
+
+def stack_items(input: Any, out: Any) -> list[Item]:
+    """memory.stack: the stored rows of its entries, by key, then the document passage
+    of each knowledge entry (`_document`)."""
+    rows = [Item(MEMORY, namespace, key) for namespace, key in stack_keys(input, out)]
+    return rows + [e._document for e in out.entries if e._document is not None]

@@ -40,6 +40,23 @@ test("a run's replay opens and has no WCAG A/AA violations", async ({ page }) =>
   expect(await violations(page)).toEqual([]);
 });
 
+// What one request served is the page's address: the request's panel stands over the list,
+// and removing its chip drops the key.
+test("Runs on a request lists what it served; removing the chip returns focus to the search", async ({ page }) => {
+  await open(page, "/runs?request=req-0123456789");
+  const name = "Served by request req-0123…";
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+  await expect(page.getByRole("table", { name, exact: true })).toBeVisible();
+  // The list of runs stays under the panel.
+  await expect(page.getByRole("table", { name: "Runs", exact: true })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+
+  await page.getByRole("button", { name: "Remove Request req-0123…", exact: true }).click();
+  await expect(page.getByRole("heading", { name, exact: true })).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.has("request")).toBe(false);
+  await expect(page.getByRole("textbox", { name: "Search runs" })).toBeFocused();
+});
+
 // The open run is written into the entry being left, so Back from a document the run read
 // lands on the run, and a reload of that address opens it again.
 test("Back from a document opened from a run restores the run, and so does a reload", async ({ page }) => {
@@ -52,7 +69,8 @@ test("Back from a document opened from a run restores the run, and so does a rel
   const address = new RegExp(`/runs\\?namespace=${NAMESPACE}&run=${run}$`);
   await expect(page).toHaveURL(address);
 
-  await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md" }).click();
+  // By its whole name: the row's "Report a problem…" button is named with the address too.
+  await dialog.getByRole("button", { name: "https://docs.example.com/runbooks/ingest-lag.md", exact: true }).click();
   await expect(page).toHaveURL(new RegExp(`/library\\?namespace=${NAMESPACE}`));
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 

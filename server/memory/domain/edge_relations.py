@@ -11,6 +11,11 @@ not a gate; `related_to` is the honest fallback when nothing sharper fits.
 `contradicts` is special: asserting it opens a conflict between the two
 memories (memory/app/conflicts.mark_peers_conflicted), so an agent-noticed
 contradiction reaches conflicts.list next to the ones loom detects itself.
+
+`depends_on` and `derived_from` are watched (`server.memory.domain.upstream`): a
+change of the memory at `to_key` flags the one at `from_key`. So only verbs that
+say "rests on" fold onto them; the bare `from` is too vague for a verb that raises
+notes and passes through as its own verb.
 """
 
 from __future__ import annotations
@@ -112,7 +117,6 @@ _SYNONYMS: dict[str, str] = {
     "based_on": "derived_from",
     "driven_by": "derived_from",
     "informed_by": "derived_from",
-    "from": "derived_from",
     # precedes (temporal order; the digest chain). "A follows B"
     # and "A after B" say B precedes A, so they flip.
     "precede": "precedes",

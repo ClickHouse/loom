@@ -43,6 +43,26 @@ Revoke an allow decision; the pair will re-flag on future writes.
 | --- | --- | --- |
 | `removed` | `bool` | False when no live allowed pair matched. |
 
+## `conflicts.bulk_accept`
+
+Accept reviewed update suggestions, each on its own.
+
+`POST /v1/conflicts.bulk_accept` · not served over MCP · role `admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `items` | `list[ConflictsResolverAcceptItem]` | required | Bounded so a request cannot monopolize the resolver or audit store. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[_ConflictBulkResult]` |  |
+| `requested` | `int` |  |
+| `resolved` | `int` |  |
+| `stale` | `int` |  |
+| `failed` | `int` |  |
+
 ## `conflicts.list`
 
 List unresolved conflicts: memories flagged as contradicting another, each with its peers' ids in `conflict_with`.
@@ -62,10 +82,11 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first; empty on a `count_only` or `keys_only` call. |
-| `next_before_version` | `int \| None` | Pass as `before_version` for the next page; null on the last page. |
+| `rows` | `list[_ConflictRow]` | Conflicted memories, newest version first, without a row whose listed version was gone before its value was read; empty on a `count_only` or `keys_only` call. |
+| `next_before_version` | `int \| None` | The version of the last row the page listed, in `rows` or left out: pass it as `before_version` for the next page; null on the last page. |
 | `total` | `int \| None` | The live conflicted count for the namespace; set on a count_only call. |
 | `proposals` | `int \| None` | The pending proposals in the same scope, from the same read; set on a count_only call. |
+| `backlog` | `ConflictBacklog \| None` | Row-based backlog split, present on `count_only`; reciprocal links are not pairs. |
 | `keys` | `list[str] \| None` | The conflicted memory keys of the namespace; set on a keys_only call. |
 
 ## `conflicts.propose_revision`
@@ -90,7 +111,7 @@ Return non-destructive revise/contract/allow suggestions.
 
 ## `conflicts.resolve`
 
-Settle a conflict for one `memory_id`: `revise` keeps it and tombstones its peers, `contract` tombstones it and reactivates the peers, `allow` keeps all as distinct facts.
+Settle a conflict for one `memory_id`: `revise` keeps it and tombstones the peers flagged against it, `contract` tombstones it and reactivates them, `allow` keeps it and them as distinct facts.
 
 `POST /v1/conflicts.resolve` · MCP `loom_conflicts_resolve` · role `admin` · idempotent · audited
 
@@ -99,20 +120,20 @@ Settle a conflict for one `memory_id`: `revise` keeps it and tombstones its peer
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_id` | `str` | required | The conflicted memory the decision is about (an org-wide id); it must live in `namespace`. |
-| `decision` | `Literal['revise', 'contract', 'allow']` | required | `revise` keeps it and tombstones the peers; `contract` tombstones it and reactivates the peers; `allow` reactivates all and allowlists each key pair, as an exception for the two texts it read: a later edit of either memory is checked again. |
-| `peer_id` | `str \| None` | `None` | Optional: scope the resolve to one specific peer (revise against just that one), which must be flagged too. |
+| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and tombstones the peers flagged against it; `contract` tombstones it and reactivates them; `allow` reactivates it and them and allowlists each key pair for the two texts it read; `confirm` records that two definitions… |
+| `peer_id` | `str \| None` | `None` | Optional: scope the resolve to one specific peer (revise against just that one), which must be flagged against it too: conflicted and naming it in its own conflict_with. |
 | `reason` | `str` | `''` | Why; appended to tombstoned rows' `source_trace` and stored on allowlist rows (first 512 characters). |
 | `resolved_by` | `str` | `''` | Who resolved it, recorded beside `reason` on a tombstoned row (first 128 characters); not checked against the token. |
-| `approved_sha256` | `str` | `''` | For an allow of two definitions: the `content_sha256` of the definition `memory_id` names, as `memory.definitions.disputes` served it. |
+| `approved_sha256` | `str` | `''` | For an allow of two definitions and for a confirm: the `content_sha256` of the definition `memory_id` names, as `memory.definitions.disputes` served it. |
 | `peer_approved_sha256` | `str` | `''` | The same for the definition `peer_id` names. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `resolved` | `bool` | False when the memory or the peer named in `peer_id` is unknown, is not in `namespace`, or is not one side of an unresolved conflict (a memory that is not flagged, or a proposal awaiting review), also when a row the resolve would write… |
-| `decision` | `Literal['revise', 'contract', 'allow']` | The decision, echoed. |
-| `affected_memory_ids` | `list[str]` | Every memory id this call tombstoned or reactivated; empty for an allow of two definitions, which changes no memory. |
+| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | The decision, echoed. |
+| `affected_memory_ids` | `list[str]` | Every memory id this call tombstoned or reactivated; empty for an allow of two definitions and for a confirm, which change no memory. |
 | `resolved_at` | `datetime \| None` | When the resolve ran (UTC); null when nothing was resolved. |
-| `total` | `int \| None` | The namespace's conflicted count under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions. |
-| `ignored_args` | `list[str]` | The request fields this call did not use: `resolved_by` on an `allow`, and the two approved hashes on a resolve that is not an allow of two definitions. |
+| `total` | `int \| None` | The namespace's conflicted count under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions or a confirm. |
+| `ignored_args` | `list[str]` | The request fields this call did not use: `resolved_by` on an `allow` or a `confirm`, and the two approved hashes on a resolve that is neither an allow of two definitions nor a confirm. |
 
 <!-- prettier-ignore-end -->

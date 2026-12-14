@@ -205,7 +205,7 @@ async def test_invalid_provider_output_cannot_be_published(target, vectors, code
 
 
 @pytest.mark.asyncio
-async def test_provider_failure_is_safe_and_does_not_modify_source(target):
+async def test_provider_failure_is_safe_and_does_not_modify_source(target, caplog):
     target.embed_many.side_effect = RuntimeError("provider body containing a secret")
     row = row_for("chunks")
     before = deepcopy(row)
@@ -213,6 +213,27 @@ async def test_provider_failure_is_safe_and_does_not_modify_source(target):
         await rebuild_batch("chunks", [row], target)
     assert str(error.value) == "embedding_provider_failed"
     assert row == before
+    # The log names the provider error's type for the operator, never its text.
+    assert "rebuild batch (builtins.RuntimeError)" in caplog.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_raw_targets_failure_logs_the_providers_own_type(caplog):
+    import httpx
+
+    from server.insights.app.provider_rebuild_target import RebuildEmbedder
+
+    async def fetch(text):
+        response = httpx.Response(401, text="key sk-secret refused")
+        raise httpx.HTTPStatusError(
+            "401 with sk-secret", request=httpx.Request("POST", "http://p"), response=response
+        )
+
+    with pytest.raises(RebuildBatchError):
+        await rebuild_batch("chunks", [row_for("chunks")], RebuildEmbedder("model", 2, fetch))
+    assert "rebuild batch (httpx.HTTPStatusError)" in caplog.text
+    assert "secret" not in caplog.text
 
 
 @pytest.mark.asyncio

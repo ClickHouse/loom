@@ -53,8 +53,11 @@ TIER_RANK = {"scip": 0, "treesitter": 1, "candidate": 2, "mention": 3}
 _NOISE = re.compile(SYMBOL_NOISE_PATH_RE)
 # A type has no `calls` edges into it: its uses are the lines that name it,
 # read the way the `uses: true` list is (the chunk index, definition spans dropped)
-# and served as `tier: mention` — a lower bound by construction.
-TYPE_KINDS = frozenset({"class", "struct", "enum", "union", "typedef", "alias", "concept", "type"})
+# and served as `tier: mention` — a lower bound by construction. A Swift extension is
+# used where its type is named.
+TYPE_KINDS = frozenset(
+    {"class", "struct", "enum", "union", "typedef", "alias", "concept", "type", "type_extension"}
+)
 MENTION_CONFIDENCE = {"code": 1.0, "comment": 0.3, "include": 0.3}
 # the mention read skips the directories the symbol ranking demotes (a
 # scope takes at most eight globs)
@@ -235,9 +238,11 @@ def build_block(
     seeds: list[dict[str, Any]],
     *,
     floor: float,
+    stale: bool = False,
 ) -> dict[str, Any]:
     """The compact block from the two reads' rows. Pure; the tests hold it
-    to a stub repo."""
+    to a stub repo. `stale`: the namespace holds a file marked stale, which may hold a
+    caller no edge shows."""
     live = prefer_scip_edges(edges)
     edge_sites = {(str(e["path"]), int(e["line"])) for e in live}
     sites = [
@@ -266,7 +271,7 @@ def build_block(
         "files": len({s["path"] for s in sites}),
         "top": top,
         "truncated": len(sites) > len(top),
-        "epistemic": "exact" if compiler_seed and declined == 0 else "lower_bound",
+        "epistemic": "exact" if compiler_seed and declined == 0 and not stale else "lower_bound",
     }
 
 
@@ -295,6 +300,7 @@ async def uses_brief(
     their limit, and skips the stats gate, whose fan-in counts other paths: a read
     capped among the production sites is the hub."""
     from server.code.app import fan_in as code_fan_in
+    from server.code.app.symbol.coverage import _marked_stale
     from server.code.app.symbol.resolve import walk_ids
 
     # every id a walk from the row seeds: a joined row's both tiers (`tier_ids`)
@@ -322,7 +328,7 @@ async def uses_brief(
         return mention_block(lines, truncated=truncated), stats
     names = bare_names(rows)
     try:
-        edges, misses = await asyncio.gather(
+        edges, misses, marked = await asyncio.gather(
             repo.edges_for_symbols(
                 org, ns, ids, direction="callers", limit=READ_CAP, production_only=production_only
             ),
@@ -331,6 +337,7 @@ async def uses_brief(
             )
             if names
             else _none(),
+            _marked_stale(repo, org, ns),
         )
     except Exception as e:  # noqa: BLE001 — additive, never fatal
         degradations.partial("code_index", "uses_leg_dropped", e)
@@ -339,7 +346,7 @@ async def uses_brief(
     if len(edges) >= READ_CAP or len(misses) >= READ_CAP:
         return hub_block(_count_floor(edges, misses, rows)), stats
     floor = float(settings.code_callers_candidate_min_confidence)
-    return build_block(edges, misses, rows, floor=floor), stats
+    return build_block(edges, misses, rows, floor=floor, stale=bool(marked)), stats
 
 
 async def _none() -> list[dict[str, Any]]:

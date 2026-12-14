@@ -76,6 +76,9 @@ class SearchQuery:
     # A `status='proposed'` row (a fact on trial) is served
     # only to a read that asks.
     include_proposed: bool = False
+    # Narrow the legs to rows whose search copy carries a live attestation, a process's
+    # included: a superset of the rows `reviewed_only` serves, which its check decides.
+    reviewed_only: bool = False
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1

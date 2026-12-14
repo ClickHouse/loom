@@ -23,12 +23,12 @@ import asyncio
 import builtins
 import contextvars
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from loom.ops import UseGuidance
+from loom.ops import Citation, EventFlag, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -276,6 +276,7 @@ class _SetCoalescer:
         held_by_key: dict[str, list[dict[str, Any]]] = {}
         for listed in res.get("skipped_checks_required") or []:
             held_by_key.setdefault(str(listed.get("memory_key")), []).append(listed)
+        proposed = {str(key) for key in res.get("proposed") or []}
         unchecked: list[tuple[dict[str, Any], asyncio.Future[dict[str, Any]]]] = []
         checked = 0
         for entry, fut in batch:
@@ -312,6 +313,12 @@ class _SetCoalescer:
                     detail["held"], detail["held_total"] = held, len(held)
                 fut.set_exception(from_response({"detail": detail}, status))
                 continue
+            # The list names a key, so the row decides: one that wrote nothing, and a
+            # duplicate, wait for nobody.
+            waits = row["version"] and row["conflict_verdict"] != "duplicate"
+            if waits and str(row["memory_key"]) in proposed:
+                row["status"] = "proposed"
+                row["advisories"] = [_REVIEW_ADVISORY, *(row.get("advisories") or [])]
             fut.set_result(row)
         return unchecked, checked
 
@@ -392,7 +399,20 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
         "CHECKS_REQUIRED",
         "the value is held by a required regression suite",
     ),
+    "review_required": (
+        409,
+        "KEY_HOLDS_FACT",
+        "the key holds an accepted fact and the namespace requires independent review; "
+        "prepare a correction (knowledge.corrections.open) for an admin to accept",
+    ),
 }
+
+# The line memory.set alone puts first in `advisories` for a write the namespace's review
+# rule stored as a proposal; a coalesced result of such a write carries it too.
+_REVIEW_ADVISORY = (
+    "review_required: This namespace requires independent review: the write is stored as a "
+    "proposal and is served after an admin accepts it."
+)
 
 
 def _refusal_detail(
@@ -459,6 +479,9 @@ class MemorySearchHit:
     # True on a governed definition, served first because the query names its term or
     # an alias; the server sends the key only when set.
     governed: bool = field(default=False, kw_only=True)
+    # On a hit of `taken_up_results`: the recorded writer of the row the hit came
+    # from, "" when the row names none. None on every other hit.
+    author: str | None = field(default=None, kw_only=True)
     # Date metadata from the row; empty when the row had no date dimension.
     temporal_anchor: str = ""
     # How precisely the source pinned temporal_anchor (0..1; 0 = unscored).
@@ -501,12 +524,31 @@ class MemorySearchHit:
     source_resource_id: str = ""
     verified: bool = False
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
+    # The merged or closed PR, issue or branch that makes the served revision out of
+    # date; None when none does.
+    event: EventFlag | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
+    # Who said it (`user`, `assistant`, `mixed`, or "" from the source_role tags), and its
+    # stage: `undecided` for an idea put forward and never decided, `decided` for any other
+    # coding capture or decision, "" otherwise.
+    said_by: str = field(default="", kw_only=True)
+    stage: str = field(default="", kw_only=True)
+    # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
+    # shown to its author, or to everyone once two or more authors made one; "" for none.
+    contradicted_by_user: str = field(default="", kw_only=True)
+    # Where the row applies: `session`, `branch` or `person` for a row kept for one of
+    # them, else `everywhere`; the branch of a branch row; the label a printed line
+    # carries, such as `(this session only)`; and True once the session idled or the
+    # branch merged.
+    fact_scope: str = field(default="everywhere", kw_only=True)
+    fact_branch: str = field(default="", kw_only=True)
+    fact_scope_label: str = field(default="", kw_only=True)
+    fact_scope_ended: bool = field(default=False, kw_only=True)
     entities: tuple[str, ...] = ()
     # Digest hits: the keys the digest compressed.
     derived_from: tuple[str, ...] = ()
@@ -586,12 +628,23 @@ class MemorySearchResult(list[MemorySearchHit]):
         time read, the one namespace searched, ``complete``, the ``gaps`` and
         what is today's (the ranking, the vectors, the access check). None on
         a search with no time field.
+      • ``taken_up_results`` — ``namespace_scope="taken_up"`` only: up to three
+        hits of the namespaces the caller took up, highest similarity first,
+        each with its ``namespace`` and ``author``. They are apart from the
+        list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``namespaces_searched`` — the namespaces in the search's scope, the
+        addressed one first.
+      • ``namespaces_skipped`` — the caller's namespaces the search did not
+        read; address one by name to search it.
+      • ``next_page`` — the handle to send back as ``page`` for the next slice;
+        "" when the search asked for no paging or nothing more remained.
     """
 
     def __init__(
         self,
         hits: list[MemorySearchHit],
         *,
+        taken_up_results: tuple[MemorySearchHit, ...] = (),
         abstain: bool = False,
         abstain_reason: str = "",
         abstain_code: str = "",
@@ -602,8 +655,12 @@ class MemorySearchResult(list[MemorySearchHit]):
         degraded: tuple[str, ...] = (),
         next: str = "",
         coverage: dict[str, Any] | None = None,
+        namespaces_searched: tuple[str, ...] = (),
+        namespaces_skipped: tuple[str, ...] = (),
+        next_page: str = "",
     ) -> None:
         super().__init__(hits)
+        self.taken_up_results = taken_up_results
         self.coverage = coverage
         self.abstain = abstain
         self.abstain_reason = abstain_reason
@@ -614,6 +671,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.pending_extraction = pending_extraction
         self.degraded = degraded
         self.next = next
+        self.namespaces_searched = namespaces_searched
+        self.namespaces_skipped = namespaces_skipped
+        self.next_page = next_page
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -711,6 +771,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         rank_score=float(r.get("rank_score") or 0.0),
         below_threshold=bool(r.get("below_threshold") or False),
         governed=bool(r.get("governed") or False),
+        author=_opt_str(r.get("author")),
         temporal_anchor=str(r.get("temporal_anchor") or ""),
         temporal_confidence=float(r.get("temporal_confidence") or 0.0),
         valid_at=str(r.get("valid_at") or ""),
@@ -735,11 +796,19 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         use_guidance=r.get("use_guidance"),
+        event=r.get("event"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),
         speaker=str(r.get("speaker") or ""),
         about_other=bool(r.get("about_other") or False),
+        said_by=str(r.get("said_by") or ""),
+        stage=str(r.get("stage") or ""),
+        contradicted_by_user=str(r.get("contradicted_by_user") or ""),
+        fact_scope=str(r.get("fact_scope") or "everywhere"),
+        fact_branch=str(r.get("fact_branch") or ""),
+        fact_scope_label=str(r.get("fact_scope_label") or ""),
+        fact_scope_ended=bool(r.get("fact_scope_ended") or False),
         entities=tuple(str(x) for x in (r.get("entities") or [])),
         derived_from=tuple(str(x) for x in (r.get("derived_from") or [])),
         body_truncated=bool(r.get("body_truncated") or False),
@@ -766,6 +835,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
 def _search_result(result: dict[str, Any]) -> MemorySearchResult:
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
+        taken_up_results=tuple(
+            _parse_search_hit(r) for r in (result.get("taken_up_results") or ())
+        ),
         abstain=bool(result.get("abstain", False)),
         abstain_reason=str(result.get("abstain_reason") or ""),
         abstain_code=str(result.get("abstain_code") or ""),
@@ -776,6 +848,9 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
         coverage=result.get("coverage"),
+        namespaces_searched=tuple(str(x) for x in (result.get("namespaces_searched") or ())),
+        namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
+        next_page=str(result.get("next_page") or ""),
     )
 
 
@@ -944,6 +1019,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Write a memory entry.
 
@@ -1003,7 +1080,12 @@ class MemoryClient:
         the `ValidationError` (`BLACKLISTED`, 422); a new value for a pinned
         key, or a close write against a pinned row, the `PreconditionFailed`
         (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
-        with code `LOCKED` (423); coalesced or not.
+        with code `LOCKED` (423); coalesced or not. Where the namespace
+        requires independent review, a service account's set of a new key is
+        stored as a proposal (`status: "proposed"` and a `review_required:`
+        line in `advisories`), and its set over a key that holds a fact
+        raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
+        not.
 
         The response also carries the write-time conflict verdict
         (`conflict_verdict`: clear | merge | duplicate | conflict | refines),
@@ -1015,6 +1097,17 @@ class MemoryClient:
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
+
+        `proposed=True` stores the fact as a proposal (`status: "proposed"`):
+        not served by default, served to a read that passes `include_proposed`,
+        live once a human administrator who is not its proposer accepts it
+        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
+        `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
+        knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
+        words>"}`: read the revision from `page.raw["results"][i]["revision"]`
+        of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
+        set is sent alone, never coalesced.
         """
         payload = self._set_payload(
             memory_key,
@@ -1039,6 +1132,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1167,6 +1262,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1198,6 +1295,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         return await self._agent.transport.post("/v1/memory.pin", payload)
 
@@ -1323,6 +1422,7 @@ class MemoryClient:
         keys: Sequence[str] | None = None,
         filter: dict[str, Any] | None = None,
         search: str | dict[str, Any] | None = None,
+        rows: Sequence[Mapping[str, Any]] | None = None,
         limit: int | None = None,
         dry_run: bool = True,
         expire: dict[str, Any] | None = None,
@@ -1335,10 +1435,13 @@ class MemoryClient:
         """One scope-bounded write over many rows.
 
         Exactly one of `keys`, `filter` (e.g. {"tags_any": ["q3-migration"]},
-        {"created_before": ..., "confidence_lte": 0.3}) or `search` (a query
-        string or {"query", "min_score"}); `limit` is required for filter and
-        search. `dry_run` defaults to True: the first call previews the rows,
-        the second call with dry_run=False writes. Per-row statuses come back
+        {"created_before": ..., "confidence_lte": 0.3}), `search` (a query
+        string or {"query", "min_score"}) or `rows` (previewed rows, each
+        {"memory_key", "version"}); `limit` is required for filter and
+        search. `dry_run` defaults to True, and a write takes `rows`: preview,
+        then `apply(action, reason=..., rows=MemoryClient.rows_of(preview),
+        dry_run=False)` with the same action block. A row written since the
+        preview is refused, not written over. Per-row statuses come back
         in `rows` (would_apply | applied | refused | noop | failed); a lock or
         policy refusal is a row status, never a failed batch.
 
@@ -1354,6 +1457,8 @@ class MemoryClient:
             target["filter"] = filter
         if search is not None:
             target["search"] = {"query": search} if isinstance(search, str) else search
+        if rows is not None:
+            target["rows"] = [dict(row) for row in rows]
         payload.update({"target": target, "action": action, "reason": reason, "dry_run": dry_run})
         if limit is not None:
             payload["limit"] = limit
@@ -1362,6 +1467,24 @@ class MemoryClient:
             if block is not None:
                 payload[name] = block
         return await self._agent.transport.post("/v1/memory.apply", payload)
+
+    @staticmethod
+    def rows_of(preview: Mapping[str, Any]) -> list[dict[str, str]]:
+        """The rows of an `apply` preview that would apply, as `apply(rows=...)` takes
+        them: each {"memory_key", "version"}, the version as the row's `version_text`
+        (the exact decimal text of a number above 2^53). Raises ValueError for a row
+        without `version_text`: that server cannot apply a reviewed preview."""
+        rows: list[dict[str, str]] = []
+        for row in preview.get("rows") or []:
+            if row.get("status") != "would_apply":
+                continue
+            if not row.get("version_text"):
+                raise ValueError(
+                    "the preview's rows carry no `version_text`: this server cannot apply "
+                    "a reviewed preview"
+                )
+            rows.append({"memory_key": row["memory_key"], "version": row["version_text"]})
+        return rows
 
     async def unlock(
         self,
@@ -1870,10 +1993,18 @@ class MemoryClient:
 
         At least one of `query` / `since` / `until` / `thread` is required
         (server refuses an unscoped read with 400 RECALL_REQUIRES_FILTER).
-        `match="all"` needs every query token in a turn; `"any"` admits a
-        turn carrying any of them, ranked by how many. `order="auto"` is
-        relevance with a query and newest-first without one; newest-first
-        pages by `cursor`, relevance by `offset`.
+        The query is matched as lowercased words of 3 or more characters,
+        stop words dropped, so a query of short words alone is unscoped too.
+        `match="all"` needs every query word in a turn; `"any"` admits a
+        turn carrying any of them. Relevance is BM25 over the kept turns.
+        `order="auto"` is relevance with a query and newest-first without
+        one; newest-first pages by `cursor`, relevance by `offset`.
+
+        A turn several extraction windows kept is one row. Only turns inside
+        the namespace's retention window are read, and in a namespace that
+        is not the caller's own and does not record conversations, only the
+        caller's own sessions. Agents on MCP read the same turns through
+        `conversation.search` or `loom_search`; this op is not on MCP.
 
         Returns `{"turns": [...], "total_matched": int, "has_more": bool,
         "next_cursor": str, "next_offset": int, ...}`.
@@ -2204,6 +2335,61 @@ class MemoryClient:
             payload["run_id"] = run_id
         return await self._agent.transport.post("/v1/memory.update", payload)
 
+    async def amend(
+        self,
+        memory_key: str,
+        value: Any,
+        *,
+        valid_from: datetime | str,
+        valid_to: datetime | str,
+        reason: str = "",
+        source_trace: str = "",
+        if_match_sha256: str | None = None,
+        agent: str = "",
+        user_id: str = "",
+        session_id: str = "",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """Correct what a memory says about a past period that is over. `value` is
+        recorded as what the key held in the half-open span `[valid_from, valid_to)`:
+        from `valid_from` up to, not including, `valid_to`. The head keeps its text
+        and stays the newest version, so a read with no time field answers as before;
+        a read about a date inside the span answers `value`. When the span ends after
+        the head's start, or the head has no known start, that start moves to the
+        span's end.
+
+        The key is resolved as `update()` resolves it. `valid_to` may not be in the
+        future or after the head's own end. A time with no zone is UTC.
+
+        Returns `{"amended": True, "memory_id", "memory_key", "correction_version",
+        "head_version", "content_sha256", "head_valid_from"}`, `{"amended": False,
+        "reason": "not_found"}` when no live row carries the key, and raises on 409
+        AMBIGUOUS_KEY, PRECONDITION_FAILED or EXPIRED, 422 for a refused span or
+        value, and 423 LOCKED. A repeated call writes a second correction.
+        """
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": namespace or self._agent.namespace,
+            "memory_key": memory_key,
+            "value": value,
+            "valid_from": valid_from.isoformat()
+            if isinstance(valid_from, datetime)
+            else valid_from,
+            "valid_to": valid_to.isoformat() if isinstance(valid_to, datetime) else valid_to,
+        }
+        for k, v in (
+            ("agent", agent),
+            ("user_id", user_id),
+            ("session_id", session_id),
+            ("reason", reason),
+            ("source_trace", source_trace),
+        ):
+            if v:
+                payload[k] = v
+        if if_match_sha256 is not None:
+            payload["if_match_sha256"] = if_match_sha256
+        return await self._agent.transport.post("/v1/memory.amend", payload)
+
     async def share(
         self,
         memory_key: str,
@@ -2283,7 +2469,10 @@ class MemoryClient:
         `blacklist_unchecked` (too long for this request's blacklist regexes:
         send it in a smaller request), `pinned`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the pinned row for `pinned` and
-        `rejected`) or `checks_required`.
+        `rejected`), `checks_required` or `review_required`. Where the
+        namespace requires independent review, a service account's batch also
+        answers `proposed` (the keys stored as a proposal an admin accepts) and
+        `skipped_review_required` (the keys that hold a fact, not written).
 
         `idempotency_key`: unlike `set` (idempotent on identity+memory_key),
         a bulk insert is replayed verbatim — an app-level retry of a failed
@@ -2568,7 +2757,9 @@ class MemoryClient:
             "bm25_hybrid", "related", "graph", "temporal".
           • `namespace_scope=None` — the deployment default (`this`).
             "all_mine" also reads the caller's own namespaces, up to the
-            fan-out cap; "this" pins the addressed one.
+            fan-out cap; "this" pins the addressed one; "taken_up" reads the
+            addressed one as "this" does and answers up to three hits of the
+            namespaces the caller took up in `taken_up_results`.
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
@@ -2599,8 +2790,9 @@ class MemoryClient:
         stated no date. The result then carries `coverage`, and each hit
         `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
         ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` and the options only
-        today's state answers are refused (422 PAST_TIME_UNSUPPORTED).
+        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
+        the options only today's state answers are refused (422
+        PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or
@@ -2608,7 +2800,9 @@ class MemoryClient:
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
-        `abstain_code`, not the free-text `abstain_reason`.
+        `abstain_code`, not the free-text `abstain_reason`. `paging=True`
+        (through `**extra`) asks for a handle, which the result's `next_page`
+        holds; `page=<handle>` serves the next slice with no retrieval.
         """
         payload = _search_payload(
             org=self._agent.org,
@@ -2758,6 +2952,8 @@ class MemoryClient:
         run_id: str = "",
         weight: float = 1.0,
         tombstone: bool = False,
+        reaffirm: bool = False,
+        successor_key: str | None = None,
     ) -> dict[str, Any]:
         """Author an explicit edge between two memories (or entities).
 
@@ -2773,21 +2969,50 @@ class MemoryClient:
         `evidence` behind it, and `confidence` in the relationship itself.
         `contradicts` between two live memories also opens a conflict
         (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link.
+        rescind a prior link. `from` is its own verb, not a synonym of
+        `derived_from`.
+
+        A `depends_on` or `derived_from` edge raises a note on reads of the
+        `from_key` memory when the memory at `to_key` changes. Writing such an
+        edge again settles its note for every row at `from_key`, and the
+        response lists what it settled in `notes_settled`. The response's
+        `upstream_not_live` names a `to_key` with memory history and no live
+        row, with the `successor_key` that replaced it where there is one: rest
+        on that instead. `upstream_unknown` is true when no memory was ever
+        written at `to_key`: check it for a typo. `reaffirm=True` writes the
+        live edge again with its stored fields and author (only the keys,
+        `relation`, `reaffirm` and `successor_key` are sent; it does not take
+        `tombstone`); `successor_key`, from an `upstream_changes` entry's
+        `successor.key`, moves the edge to the memory that replaced the
+        upstream.
         """
+        if reaffirm and tombstone:
+            raise ValueError(
+                "reaffirm writes a live edge again; pass tombstone without reaffirm to remove it"
+            )
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
             "from_key": from_key,
             "to_key": to_key,
             "relation": relation,
+        }
+        if reaffirm:
+            payload["reaffirm"] = True
+            if successor_key:
+                payload["successor_key"] = successor_key
+            return await self._agent.transport.post("/v1/memory.link", payload)
+        payload |= {
             "label": label,
             "explanation": explanation,
             "evidence": list(evidence or []),
             "confidence": float(confidence),
             "weight": float(weight),
-            "tombstone": bool(tombstone),
         }
+        if tombstone:
+            payload["tombstone"] = True
+        if successor_key:
+            payload["successor_key"] = successor_key
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
         return await self._agent.transport.post("/v1/memory.link", payload)

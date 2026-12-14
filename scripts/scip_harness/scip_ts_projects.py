@@ -35,6 +35,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+_HERE = Path(__file__).resolve().parent
 TS_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 LOCKFILE_NAMES = {
     "package-lock.json",
@@ -211,12 +212,18 @@ def _expand_references(checkout: Path, tsconfig: Path, data: dict, seen: set[Pat
 class ProjectRun(NamedTuple):
     """One scip-typescript process over the project of `config`, named by
     `target`. With `drop_references` the process gets instead a generated config
-    that extends `config` without its references, which `write_plan` creates."""
+    that extends `config` without its references, which `write_plan` creates.
+
+    `own` says the member ran alone in a single process before, so an empty run
+    is still a failure; it is one question. `exclusive` says the run is a
+    member's own project that no other member's merge reads, so a failure takes
+    only that member's rows: another question, asked of the merge's pairs."""
 
     target: str
     config: Path
     drop_references: bool = False
     own: bool = False
+    exclusive: bool = False
 
 
 def _indexer_config(checkout: Path, root: str) -> Path:
@@ -334,6 +341,11 @@ def plan_project_runs(
     left with no pair does not run. `known` is the full member set the merge
     assigns ownership over (default: the targets).
 
+    A run is `exclusive` when it is a member's own project and the pairs name
+    that member alone. A member whose tsconfig references a sibling still runs
+    alone: the generated config drops the reference, and the sibling's documents
+    belong to the sibling's own run, so a failure here is that member's.
+
     `references` is the one tsconfig field `extends` does not inherit, so the
     generated config indexes the same files with the same options. A project
     outside the checkout, or a jsconfig.json (scip-typescript adds compiler
@@ -343,6 +355,7 @@ def plan_project_runs(
     known = targets if known is None else known
     member_of = {_indexer_config(checkout, target): target for target in targets}
     runs: list[ProjectRun] = []
+    own_config: list[bool] = []
     run_of: dict[Path, int] = {}
     merge: list[tuple[int, str]] = []
     for target in targets:
@@ -356,7 +369,16 @@ def plan_project_runs(
                 run = _project_run(checkout, target_of_run, config, has_references)
                 # Only a member without references ran alone before: an empty one failed then too.
                 runs.append(run._replace(own=config in member_of and not run.drop_references))
+                own_config.append(config in member_of)
             merge.append((run_of[config], target))
+    readers: dict[int, set[str]] = {}
+    for index, member in merge:
+        readers.setdefault(index, set()).add(member)
+    # A member's own project read by its own merge alone is nobody else's to lose.
+    for index, own_project in enumerate(own_config):
+        runs[index] = runs[index]._replace(
+            exclusive=own_project and len(readers.get(index, ())) == 1
+        )
     return runs, merge
 
 
@@ -394,15 +416,23 @@ def _write_without_references(config: Path) -> Path:
     return Path(name)
 
 
-def write_plan(checkout: Path, targets: list[str], known: list[str] | None = None) -> list[str]:
-    """Write the generated configs and return the plan as tab-separated lines:
-    `config <path>` for each file written, `index <run> <target> <own>` for each run
-    (own is 1 for a member that ran alone before, whose empty run still fails the
-    pass) and `merge <run> <member>` in merge order."""
+def write_plan(
+    checkout: Path, targets: list[str], known: list[str] | None = None
+) -> list[tuple[str, ...]]:
+    """Write the generated configs and return the plan as records of fields:
+    `("config", path)` for each file written, `("index", run, target, own, exclusive)`
+    for each run (own is 1 for a member that ran alone before, whose empty run still
+    fails the pass; exclusive is 1 for a member's own project no other member's merge
+    reads, whose failure is that member's alone) and `("merge", run, member)` in merge
+    order.
+
+    A field is a path — a member directory or a generated config — so the caller writes
+    them NUL-terminated: a tab or a newline in a directory's name is a byte of the path,
+    not a field break, and a tab-separated plan cut `packages/li<TAB>b` at the tab."""
     checkout = Path(os.path.abspath(checkout))
     runs, merge = plan_project_runs(checkout, targets, known)
-    lines: list[str] = []
-    index: list[str] = []
+    records: list[tuple[str, ...]] = []
+    index: list[tuple[str, ...]] = []
     written: list[Path] = []
     try:
         for i, run in enumerate(runs):
@@ -410,17 +440,17 @@ def write_plan(checkout: Path, targets: list[str], known: list[str] | None = Non
             if run.drop_references:
                 generated = _write_without_references(run.config)
                 written.append(generated)
-                lines.append(f"config\t{generated}")
+                records.append(("config", str(generated)))
                 target = str(generated.relative_to(checkout))
-            index.append(f"index\t{i}\t{target}\t{int(run.own)}")
+            index.append(("index", str(i), target, str(int(run.own)), str(int(run.exclusive))))
     except BaseException:
         # The caller learns of a config only from the returned plan: remove those written so far.
         for path in written:
             path.unlink(missing_ok=True)
         raise
-    lines.extend(index)
-    lines.extend(f"merge\t{i}\t{member}" for i, member in merge)
-    return lines
+    records.extend(index)
+    records.extend(("merge", str(i), member) for i, member in merge)
+    return records
 
 
 def posix_path(path: str) -> str:
@@ -520,13 +550,17 @@ def select_projects_for_delta(projects: list[str], changed_paths: list[str]) -> 
 
 
 def _read_lines(path: Path | None) -> list[str]:
+    """A `git_paths` list: NUL-separated names. A name may hold a newline, so the list is
+    split on NUL only and nothing is stripped. A name that is not UTF-8 is dropped with a
+    warning, as the converter drops it (`utf8_names`): no tier holds a row under one, so
+    it selects no member."""
     if path is None or not path.is_file():
         return []
-    # git_paths prints a name as the tree stores it, which need not be UTF-8.
-    # Decode it as argv is decoded, so it compares equal to a member path
-    # passed on the command line and is printed back unchanged.
-    text = os.fsdecode(path.read_bytes())
-    return [line.strip() for line in text.splitlines() if line.strip()]
+    if str(_HERE) not in sys.path:
+        sys.path.insert(0, str(_HERE))
+    from utf8_paths import utf8_names
+
+    return list(utf8_names(name for name in path.read_bytes().split(b"\0") if name))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -572,7 +606,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "discover":
         projects = discover_umbrella_projects(args.checkout)
     elif args.cmd == "plan":
-        projects = write_plan(args.checkout, list(args.targets), args.known_project or None)
+        # The plan's fields are NUL-terminated: see `write_plan`.
+        for record in write_plan(args.checkout, list(args.targets), args.known_project or None):
+            for field in record:
+                sys.stdout.buffer.write(os.fsencode(field) + b"\0")
+        return 0
     elif args.cmd == "has-shared":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         return 0 if any(is_shared_change(path) for path in changed) else 1
@@ -582,10 +620,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
         projects = select_projects_for_delta(list(args.projects), changed)
-    # One path per line so a member whose path contains a space is not split
-    # by the shell when it loads the list.
+    # One NUL-terminated path per record: a member directory is a path, so a space, a
+    # tab or a newline in it is a byte of the name, not a record break. The shell loads
+    # the list with `mapfile -t -d ''`.
     for project in projects:
-        sys.stdout.buffer.write(os.fsencode(project) + b"\n")
+        sys.stdout.buffer.write(os.fsencode(project) + b"\0")
     return 0
 
 

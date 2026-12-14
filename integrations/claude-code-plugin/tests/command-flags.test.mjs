@@ -376,6 +376,8 @@ test("a refused program is never a run", () => {
     "xargs mytool --pretty",
     "bash run.sh --pretty",
     "pdm run mypy --no-incremental",
+    "uvx --from ruff ruff check",
+    "pnpx --yes mytool --pretty",
     "stdbuf -oL mypy --no-incremental x.py",
     "strace docker run --privileged img",
     "parallel mytool --pretty ::: a b",

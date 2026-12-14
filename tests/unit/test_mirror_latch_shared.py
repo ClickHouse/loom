@@ -1,5 +1,6 @@
 """Requests that wait together share a proof, and each is answered only by a proof that
-started after it arrived.
+started after it arrived. The window is off here (`KEPT_SECONDS` 0), so no call takes a
+kept answer; the window's own tests set it back.
 
 Time is the manual clock of `clock_fake.idle_time`: a wait advances it to the next timer
 at once, so a 3.5-second proof takes no wall time and a deadline expires only while every
@@ -22,6 +23,13 @@ from server.core.traffic_context import traffic_class_var
 from server.knowledge.store import mirror_latch as store
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.mirror_latch_fake import KeeperWorld
+
+WINDOW = store.KEPT_SECONDS
+
+
+@pytest.fixture(autouse=True)
+def no_window(monkeypatch):
+    monkeypatch.setattr(store, "KEPT_SECONDS", 0.0)
 
 
 @pytest.fixture
@@ -520,6 +528,26 @@ async def test_disconnect_cancels_a_running_proof(client):
     # A call on the disconnected client starts nothing.
     assert await _at(0, client) is store.LatchUnavailable
     assert not client.proof_tasks and len(client.channels) == 1
+
+
+async def test_disconnect_forgets_the_kept_answer(client, monkeypatch):
+    """Fails when an answer decided before a disconnect outlives it: `connect` may
+    reach another server or database, which that answer says nothing about."""
+    # A stopped clock: every call is inside the window.
+    monkeypatch.setattr(store, "KEPT_SECONDS", WINDOW)
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
+    world = KeeperWorld()
+    monkeypatch.setattr(client, "query_one", world.query_one)
+    monkeypatch.setattr(client, "execute", world.execute)
+    assert not await store.enabled(ch=client)
+    assert not await store.enabled(ch=client)
+    assert world.counts["head"] == 1 and len(client.channels) == 1
+    await client.disconnect()
+    # What `connect` does for this test: a driver, and sessions allowed again.
+    client._client = _Driver()  # type: ignore[assignment]
+    client._disconnecting = False
+    assert not await store.enabled(ch=client)
+    assert world.counts["head"] == 2 and len(client.channels) == 2
 
 
 async def test_the_proof_task_carries_no_callers_traffic_class(clock):

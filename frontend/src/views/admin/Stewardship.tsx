@@ -15,15 +15,18 @@ import { NamespaceReminderInbox } from "../../flows/NamespaceReminderInbox";
 import { StewardshipReviewDialog } from "../../flows/StewardshipReviewDialog";
 import { AgentBadge } from "../../components/AgentBadge";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { RewrittenSinceMark } from "../../components/RewrittenSinceMark";
 import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { Chip, TipTarget, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { RowMenu } from "../../components/ui/RowMenu";
+import { docsText } from "../../lib/docsText";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
+import { isSingleUser } from "../../api";
 import { STEWARDSHIP_ITEM_KEYS, useIdentity, useStore } from "../../lib/state";
 import {
   ABSENT,
@@ -109,7 +112,9 @@ function countsLine(list: StewardshipList): string {
  * Stewardship: who answers for each shared memory and each document of the namespace, as a
  * register. Each row is an item (a memory by its key, a document by its address), its
  * steward, whether its review is current, its last and next review and what keeps the
- * steward from acting. A writer who is signed in as a person records a review from
+ * steward from acting. A document whose text was stored again since its review under the
+ * same content hash carries a mark beside its state, with a link to the document.
+ * A writer who is signed in as a person records a review from
  * the row's menu; a service account, and anyone on a deployment with sign-in off, is told a
  * review needs a person. An admin changes or removes a steward and ends stewardship there, and
  * names the fallback steward; a first assignment is made from the memory's own menu or the
@@ -135,8 +140,10 @@ export function StewardshipPanel() {
   const assignReason = useOpReason("stewardship.assign", identity.namespace);
   const reviewRole = useOpReason("stewardship.review", identity.namespace);
   // A review is a person's: the server refuses a service account, and with sign-in off a
-  // call carries no principal.
-  const noPerson = useStore((s) => s.whoami?.authenticated === false || s.whoami?.is_service_account === true);
+  // call carries no principal, except the single user's on a server only this machine reaches.
+  const noPerson = useStore(
+    (s) => (s.whoami?.authenticated === false && !isSingleUser()) || s.whoami?.is_service_account === true,
+  );
   const reviewReason = reviewRole ?? (noPerson ? NEEDS_PERSON : null);
   const [mine, setMine] = useState(false);
   const [problemsOnly, setProblemsOnly] = useState(false);
@@ -325,6 +332,13 @@ export function StewardshipPanel() {
                           </Link>
                           {item === selected && <Badge text="Selected" state="neutral" size="sm" />}
                           {isDocument(item) && <Badge text="Document" state="neutral" size="sm" />}
+                          {!!item.open_marks && (
+                            <Badge
+                              text={docsText("ui.stewardship.open_marks", { n: fmtInt(item.open_marks) })}
+                              state="neutral"
+                              size="sm"
+                            />
+                          )}
                           {!!item.agent && item.agent !== "-" && <AgentBadge agent={item.agent} />}
                           {item.state === "missing" && (
                             <TipTarget tip={isDocument(item) ? DOCUMENT_UNAVAILABLE_WHY : UNAVAILABLE_WHY}>
@@ -351,10 +365,14 @@ export function StewardshipPanel() {
                     {
                       label:
                         item.state && item.state !== "missing" ? (
-                          <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
+                            {item.rewritten_since_review && <RewrittenSinceMark uri={item.target_key} />}
+                          </div>
                         ) : (
                           NONE_YET
                         ),
+                      overflowMode: "wrap",
                     },
                     {
                       label: item.last_review ? (

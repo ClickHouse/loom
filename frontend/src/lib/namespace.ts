@@ -1,5 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { isServiceSubject, parseChTime } from "./format";
+import { isServiceSubject } from "./grantSubject";
+import { parseChTime } from "./chTime";
 import { hasPlatformAdminClaim } from "./role";
 import type { View } from "./state";
 
@@ -171,6 +172,13 @@ export function reachableNamespaces(claims: readonly string[], mine: readonly My
   return allowed;
 }
 
+/** The claims a visit may land on once list_mine has answered: the ones it lists. A claim it
+ *  leaves out (a soft-deleted namespace a sign-in names for its take-back, one a revoked grant
+ *  caps) opens by link alone. */
+export function landableClaims(claims: readonly string[], mine: readonly MyNamespaceEntry[]): string[] {
+  return claims.filter((ns) => mine.some((m) => m.namespace === ns));
+}
+
 /** list_mine's `rows` plus the reached rows they do not name (`reachedNamespaces` in the store). */
 export function withReached(rows: MyNamespaceEntry[], reached: readonly MyNamespaceEntry[]): MyNamespaceEntry[] {
   const extra = reached.filter((r) => !rows.some((m) => m.namespace === r.namespace));
@@ -260,6 +268,21 @@ export function referenceNamespaces(claims: readonly string[], mine: readonly My
     .sort((a, b) => rank(a.kind) - rank(b.kind) || a.namespace.localeCompare(b.namespace))
     .map((m) => m.namespace)
     .filter((ns, i, all) => all.indexOf(ns) === i);
+}
+
+/** With auth off, where a boot opens: the link's namespace, else the saved pick, when the
+ *  picker lists it (a list_mine row, or the default the claims name), else the default. One
+ *  the picker does not list is not the single user's, and may have no registry row.
+ *  `view` is "code" for a bare root on a code or tracker namespace. */
+export function authOffLanding(
+  linked: string | null,
+  saved: string | null,
+  claims: readonly string[],
+  mine: readonly MyNamespaceEntry[] | null,
+  fallback: string,
+): { namespace: string; view: "code" | null } {
+  const ns = [linked, saved].find((n) => !!n && !isCollectionName(n) && canReadNamespace(n, claims, mine)) ?? fallback;
+  return { namespace: ns, view: isReferenceKind(kindOf(ns, mine)) ? "code" : null };
 }
 
 /** Where the bare root lands. `view` is null when the default-namespace chain found a memory

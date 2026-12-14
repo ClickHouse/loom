@@ -247,6 +247,49 @@ describe("CopyRuleDialog", () => {
     expect(vi.mocked(setCopyRule).mock.calls[0][1].conditions).toEqual(spaced.conditions);
   });
 
+  const DAILY = { every_hours: 24, revision: 3, consented_at: "2026-03-06T09:00:00", live: true };
+  const SCHEDULED: CopyRule = { ...RUNBOOKS, schedule: DAILY };
+  const ENDS = "Editing the conditions turns the schedule off";
+
+  // Fails if the owner of a scheduled rule revises it without being told the schedule ends,
+  // or a rule with no schedule, or a new one, is told so.
+  it("revising a scheduled rule says the schedule turns off", () => {
+    open(SCHEDULED, [SCHEDULED]);
+    expect(screen.getByText(ENDS)).toBeInTheDocument();
+    cleanup();
+    // A paused rule keeps its schedule, and loses it the same way.
+    const paused: CopyRule = { ...RUNBOOKS, enabled: false, schedule: { ...DAILY, live: false } };
+    open(paused, [paused]);
+    expect(screen.getByText(ENDS)).toBeInTheDocument();
+    cleanup();
+    for (const rule of [RUNBOOKS, { ...RUNBOOKS, schedule: null }, null]) {
+      open(rule, []);
+      expect(screen.queryByText(ENDS)).toBeNull();
+      cleanup();
+    }
+  });
+
+  // Fails if a save from the dialog names a schedule: the server keeps the stored one for a
+  // save that leaves it out, and a consent is given in the preview alone.
+  it("a save from the dialog sends no schedule", async () => {
+    const user = userEvent.setup();
+    open(SCHEDULED, [SCHEDULED]);
+    await save(user, "Save changes");
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    // The keys the body holds, so a schedule sent as undefined is not missed.
+    const keys = () => Object.keys(vi.mocked(setCopyRule).mock.calls[0][1]).sort();
+    expect(keys()).toEqual(["conditions", "enabled", "from_namespace", "rule_id"]);
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ rule_id: "runbooks", enabled: true });
+    cleanup();
+    vi.mocked(setCopyRule).mockClear();
+    // Nor does a save that changes the conditions.
+    open(SCHEDULED, [SCHEDULED]);
+    await user.click(screen.getByRole("checkbox", { name: "Pinned only" }));
+    await save(user, "Save changes");
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(keys()).toEqual(["conditions", "enabled", "from_namespace", "rule_id"]);
+  });
+
   // Fails if a failed read of the caller's namespaces is worded as having none, or the
   // dialog asks for a choice it does not offer.
   it("says a failed read of the namespaces under From", async () => {
@@ -321,6 +364,68 @@ describe("CopyRuleDialog", () => {
     );
     expect(onSaved).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Add copy rule" })).toBeInTheDocument();
+  });
+
+  // Fails if one number alone is sent as no condition (the rule would be saved wider than
+  // its owner typed), or if a number past the server's bounds reaches it.
+  it("served to needs both numbers", async () => {
+    const user = userEvent.setup();
+    open(null);
+    await user.type(screen.getByLabelText("Name"), "from-ops");
+    await pick(user, "From", "ops");
+    await user.click(screen.getByRole("checkbox", { name: "Pinned only" }));
+    const readers = screen.getByLabelText("Served to at least (readers)");
+    const days = screen.getByLabelText("in the last (days)");
+    await user.type(readers, "3");
+    // The other number is still to be typed: nothing is said before the first Save.
+    expect(readers).not.toHaveAttribute("aria-invalid");
+    expect(days).not.toHaveAttribute("aria-invalid");
+    await save(user);
+    expect(readers).toHaveAccessibleDescription("Give both numbers, or leave both empty.");
+    expect(days).toHaveAttribute("aria-invalid", "true");
+    await user.type(days, "91");
+    await save(user);
+    expect(readers).toHaveAccessibleDescription("Enter 1 to 20 readers and 1 to 90 days.");
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+
+    await user.clear(days);
+    await user.type(days, "30");
+    expect(readers).not.toHaveAttribute("aria-invalid");
+    await save(user);
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1].conditions).toEqual({
+      pinned: true,
+      served_to: { readers: 3, within_days: 30 },
+    });
+  });
+
+  // Fails if the refusal of a served-to rule while read receipts are off is said under the
+  // form, away from the two numbers it is about.
+  it("a refusal for receipts off shows on the field", async () => {
+    const user = userEvent.setup();
+    open(null);
+    await user.type(screen.getByLabelText("Name"), "from-ops");
+    await pick(user, "From", "ops");
+    await user.click(screen.getByRole("checkbox", { name: "Pinned only" }));
+    const readers = screen.getByLabelText("Served to at least (readers)");
+    await user.type(readers, "3");
+    await user.type(screen.getByLabelText("in the last (days)"), "30");
+    vi.mocked(setCopyRule).mockRejectedValueOnce(
+      new ApiError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: "a served_to condition needs read receipts, which are turned off on this deployment",
+      }),
+    );
+    await save(user);
+    await waitFor(() => expect(readers).toHaveAttribute("aria-invalid", "true"));
+    expect(readers).toHaveAccessibleDescription(/needs read receipts, which are turned off on this deployment/);
+    expect(screen.getByLabelText("Name")).not.toHaveAttribute("aria-invalid");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(onSaved).not.toHaveBeenCalled();
+    // Changing the condition takes the refusal off the field.
+    await user.clear(readers);
+    expect(readers).not.toHaveAccessibleDescription(/needs read receipts/);
   });
 
   // Fails if the server rewords a refusal the dialog places on a field: it would then be

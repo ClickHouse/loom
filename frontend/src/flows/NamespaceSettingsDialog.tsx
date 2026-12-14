@@ -10,6 +10,7 @@ import {
   deleteNamespace,
   type NamespaceInfo,
   type NamespaceRegisterFields,
+  type RegisterResult,
 } from "../api";
 import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
@@ -20,12 +21,26 @@ import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
 import { oneOf } from "../lib/oneOf";
+import { ApiError } from "../lib/errors";
+import { asSentence, humanizeError } from "../lib/errorWords";
 import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
-import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
+import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
+import { NamespacePolicyControls, type PolicyControlsHandle, type ReviewPolicy } from "./NamespacePolicyControls";
+import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
+import { SqlAccessLine } from "./SqlAccessLine";
+import { NamespaceAnchorSettings } from "../components/docs/NamespaceAnchorSettings";
+import { docsText } from "../lib/docsText";
+import { notApplied } from "../lib/notApplied";
+
+// What a turn-on of the review rule is told while a rollout is under way.
+const ROLLOUT_UNFINISHED = "Not every replica enforces the policy yet. Try again when the rollout is done.";
+// The server's words for a turn-on refused until every replica enforces the rule
+// (server/identity/app/namespace.py).
+const ROLLOUT_REFUSAL = "not every replica enforces the review policy";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -77,12 +92,15 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // for; null (or another namespace's draft) shows the stored cap.
   const [capEdit, setCapEdit] = useState<{ key: string; text: string } | null>(null);
   const capDraft = capEdit?.key === key ? capEdit.text : null;
+  const [captureConfidenceEdit, setCaptureConfidenceEdit] = useState<{ key: string; text: string } | null>(null);
+  const captureConfidenceDraft = captureConfidenceEdit?.key === key ? captureConfidenceEdit.text : null;
 
   useAbortableEffect(
     async (signal, live) => {
       // A draft never outlives the open session it was typed in: a close that delivers no
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
+      setCaptureConfidenceEdit(null);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -124,26 +142,68 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       ? unreadLine(grants.loading || !whoami, name)
       : needsAdmin;
 
-  const save = async (patch: Partial<NamespaceRegisterFields>) => {
-    if (!ns) return;
+  // The answer, or null for a save that failed and was said. A control that saves a field
+  // a server a release behind may not know calls this and says itself that a field named in
+  // `ignored_args` was not saved; every other control saves through `save`.
+  const register = async (patch: Partial<NamespaceRegisterFields>): Promise<RegisterResult | null> => {
+    if (!ns) return null;
     const savedKey = key;
     setSaving(true);
     try {
-      await reregisterNamespace({ org, namespace }, ns, patch);
-      toast("Settings saved", "ok");
+      const answer = await reregisterNamespace({ org, namespace }, ns, patch);
+      // A field the server ignored was not saved: the caller says so.
+      if (!notApplied(answer, Object.keys(patch)).length) toast("Settings saved", "ok");
       const next = await getNamespace({ org, namespace });
       // The dialog moved to another namespace while this save was in flight.
-      if (keyRef.current !== savedKey) return;
+      if (keyRef.current !== savedKey) return answer;
       setLoaded({ key: savedKey, info: next });
       if (patch.description !== undefined) {
         setDescDraft(next?.description || "");
         setDescDirty(false);
       }
+      if (patch.captured_conflict_confidence !== undefined) {
+        setCaptureConfidenceEdit(null);
+      }
+      return answer;
     } catch (e) {
       toastError("Save failed", e);
+      return null;
     } finally {
       setSaving(false);
     }
+  };
+  const save = async (patch: Partial<NamespaceRegisterFields>) => {
+    const answer = await register(patch);
+    const field = answer ? notApplied(answer, Object.keys(patch))[0] : undefined;
+    if (field) toast(docsText("ui.not_saved_write", { field }), "info");
+  };
+
+  // The review rule's own save: a refusal is answered in words for the control to show
+  // beside its Select, and the row is read again either way, so the Select shows what
+  // is stored.
+  const saveReviewPolicy = async (value: ReviewPolicy): Promise<string | null> => {
+    if (!ns) return null;
+    const savedKey = key;
+    setSaving(true);
+    let refused: string | null = null;
+    try {
+      await reregisterNamespace({ org, namespace }, ns, { review_policy: value });
+      toast("Settings saved", "ok");
+    } catch (e) {
+      // A 503 has other causes too (a store that did not answer, a busy pool): only the
+      // rollout refusal is worded here.
+      if (e instanceof ApiError && e.status === 503 && e.serverMessage.startsWith(ROLLOUT_REFUSAL))
+        refused = ROLLOUT_UNFINISHED;
+      else refused = e instanceof ApiError && e.serverMessage ? asSentence(e.serverMessage) : humanizeError(e);
+    }
+    // A read that fails leaves the row as it was, with the rule the server took.
+    const next = await getNamespace({ org, namespace }).catch(() =>
+      refused === null ? { ...ns, review_policy: value } : ns,
+    );
+    setSaving(false);
+    // The dialog moved to another namespace while this save was in flight.
+    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
+    return refused;
   };
 
   // Blur (and Enter, which blurs) commits a finite non-negative cap that differs from the
@@ -155,6 +215,21 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       await save({ daily_cost_cap_usd: v });
     }
     setCapEdit(null);
+  };
+
+  const commitCaptureConfidence = async () => {
+    if (captureConfidenceDraft === null || !ns) return;
+    const value = Number(captureConfidenceDraft);
+    if (
+      captureConfidenceDraft.trim() !== "" &&
+      Number.isFinite(value) &&
+      value >= 0.5 &&
+      value <= 1 &&
+      value !== (ns.captured_conflict_confidence ?? 0.98)
+    ) {
+      await save({ captured_conflict_confidence: value });
+    }
+    setCaptureConfidenceEdit(null);
   };
 
   const onDelete = async () => {
@@ -246,6 +321,52 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             {!isRepo && (
               <>
+                <div>
+                  <Select
+                    label="Captured-memory conflicts"
+                    value={ns.captured_conflict_policy ?? "manual_review"}
+                    disabled={locked}
+                    onSelect={(value) => {
+                      const next = value === "resolver_update" ? "resolver_update" : "manual_review";
+                      if (next !== (ns.captured_conflict_policy ?? "manual_review")) {
+                        save({ captured_conflict_policy: next });
+                      }
+                    }}
+                    options={[
+                      {
+                        value: "manual_review",
+                        label: "Like other memories",
+                        description:
+                          "Captured conflicts settle by the namespace conflict policy; the rest wait for review.",
+                      },
+                      {
+                        value: "resolver_update",
+                        label: "Also accept confident captured updates",
+                        description:
+                          "Also retire the older of two captured memories when the resolver judges an update at the confidence below.",
+                      },
+                    ]}
+                  />
+                  {ns.captured_conflict_policy === "resolver_update" && (
+                    <div className="mt-2 max-w-48">
+                      <NumberField
+                        id="ns-captured-conflict-confidence"
+                        label="Minimum confidence"
+                        step="0.01"
+                        min="0.5"
+                        max="1"
+                        value={captureConfidenceDraft ?? String(ns.captured_conflict_confidence ?? 0.98)}
+                        disabled={locked}
+                        onChange={(value) => setCaptureConfidenceEdit({ key, text: value })}
+                        onBlur={() => void commitCaptureConfidence()}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") event.currentTarget.blur();
+                        }}
+                      />
+                      <p className="mt-1 text-xs text-text-muted">Use a value from 0.50 to 1.00.</p>
+                    </div>
+                  )}
+                </div>
                 {/* A Select, not radios: each pick saves, and arrow keys in a radio group pick. */}
                 <Select
                   label="Visibility"
@@ -387,7 +508,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                   key={`${key}:${open}`}
                   namespace={ns}
                   locked={locked}
+                  lockedReason={canManage ? null : lockedReason}
                   save={save}
+                  saveReviewPolicy={saveReviewPolicy}
                 />
 
                 {/* The server takes a mode on a memory namespace only. */}
@@ -400,8 +523,28 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     save={save}
                   />
                 )}
+
+                {/* Read-only, and only for a caller the dialog judges able to manage the
+                namespace: anyone else would send a read the server refuses. */}
+                {(ns.kind ?? "memory") === "memory" && canManage && (
+                  <NamespaceExtractionRules key={`${key}:${open}`} org={org} namespace={namespace} />
+                )}
+
+                {/* Builds and removes the index with its own calls, never through `save`. */}
+                <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
+
+                <NamespaceAnchorSettings
+                  org={org}
+                  rules={ns.document_rules}
+                  locked={locked}
+                  lockedReason={canManage ? null : lockedReason}
+                  save={register}
+                />
               </>
             )}
+
+            {/* Read-only, for every kind of namespace: who reads it through the SQL views. */}
+            <SqlAccessLine key={`${key}:${open}`} org={org} namespace={namespace} />
 
             <div className="mt-2 border-t border-border pt-4">
               <div className="mb-2 text-xs font-medium text-danger">Danger zone</div>

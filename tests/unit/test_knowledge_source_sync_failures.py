@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -314,11 +315,12 @@ def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
         return await sync_one(src, *args)
 
     monkeypatch.setattr(source_sync, "_sync_one", counted)
-    monkeypatch.setattr(source_sync.Pass, "spent", lambda self: len(ran) >= 2)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", lambda self: "time" if len(ran) >= 2 else "")
 
     result, ctx = asyncio.run(_supervised())
 
     assert ran == ["a", "b"] and result.cut and result.failed == 2
+    assert result.cut_reason == "time"
     assert ctx.failures == []
 
 
@@ -412,6 +414,42 @@ def test_a_worker_copys_failure_counts_with_the_one_mirrored_code(
     assert result.private_work and ctx.private_work
     assert result.errors == [f"{src.org}/{src.namespace}/{src.name}: SYNC_FAILED"]
     assert ctx.failures == _noted("sync", "SYNC_FAILED")
+
+
+def test_a_worker_copy_whose_owner_disconnected_is_no_failure_of_the_worker(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A disconnect is its owner's own act: the copied source's turn fails
+    `owner_unavailable` in its own sync state, on every pass until the source is removed,
+    and the pass leaves it out of the tally and of its errors, as a refused credential."""
+    from server.knowledge.app import source_sync_worker
+    from server.settings import settings
+    from tests.unit import test_worker_source_copies as copies
+
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 900)
+    owner = copies._World(monkeypatch)
+    owner.account_active = False
+    owner.stored = {copies._uri(i) for i in copies._IDS}
+    src = owner.src
+    world.sources = [src]
+    # Each copy's check is due: confirmed more than half the stale window ago.
+    due = copies._detail(datetime.now(UTC) - timedelta(seconds=2000))
+
+    async def turn(src: KnowledgeSource, state: Any, run: Any) -> source_sync.TurnResult:
+        out = source_sync.TurnResult()
+        await source_sync_worker._sync_copies(src, due, run, out)
+        return out
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda src: turn)
+
+    result, ctx = asyncio.run(_supervised())
+
+    assert _detail(world, src.name)["status"] == "owner_unavailable"
+    assert (result.errors, ctx.failures) == ([], [])
+    assert (result.turns.ran, result.refused_orgs) == ({}, {src.org})
+    assert not owner.worker.calls and not owner.retired
 
 
 def test_a_failed_store_read_every_source_shares_notes_once(

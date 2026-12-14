@@ -180,6 +180,52 @@ def test_the_home_is_the_signed_creator_and_a_failure_names_no_default(
     assert reached == ["boom", "down"]
 
 
+def test_a_soft_deleted_namespace_is_never_the_default_nor_read_unasked(
+    _inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token names `alice` and may write it, but `namespace.delete` soft-deleted it:
+    a call that names no namespace lands in `team-x`, and the assistant reads there."""
+    import server.identity.app.namespace_kinds as nk
+
+    async def _anything(ns: str, role: Role) -> bool:
+        return True
+
+    async def _view(auth: Any, org: str, who: str) -> tuple[Any, list[str]]:
+        return _anything, []
+
+    async def _deleted(org: str) -> frozenset[str]:
+        return frozenset({"alice"})
+
+    monkeypatch.setattr(home, "_gate_view", _view)
+    monkeypatch.setattr(nk, "deleted", _deleted)
+    token = AuthInfo(
+        subject="alice",
+        org="o",
+        namespaces=("alice", "team-x"),
+        roles=(Role.WRITER,),
+        is_service_account=False,
+    )
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", [])
+    assert asyncio.run(home.default_and_readable(token, "o", assistant=True)) == ("team-x", [])
+
+    # Single-user mode lands where the token's claims say, the deleted one passed over too.
+    from server.settings import settings
+
+    async def _claims(auth: Any, org: str) -> list[str]:
+        return ["alice", "team-x"]
+
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(home, "readable_named_claims", _claims)
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("team-x", ["team-x"])
+
+    # ... and a soft-deleted LOOM_DEFAULT_NAMESPACE is no fallback: the call names one.
+    async def _gone(org: str) -> frozenset[str]:
+        return frozenset({"alice", "team-x", settings.default_namespace})
+
+    monkeypatch.setattr(nk, "deleted", _gone)
+    assert asyncio.run(home.default_and_readable(token, "o")) == ("", [])
+
+
 def test_the_resolver_asks_the_claims_before_it_ranks_grants() -> None:
     src = inspect.getsource(home._pick_default)
     assert src.index("_owner_first(claimed") < src.index("ranked_grants(")
@@ -777,8 +823,8 @@ def test_a_search_naming_another_cells_org_answers_wrong_cell_not_nothing_to_sea
     rows: list[str] = []
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {"acme": "us-1"})
+    tenancy._not_held.clear()
+    tenancy._elsewhere.put("acme", "us-1")
     monkeypatch.setattr(fanout_mod, "resolve_fanout", _empty)
     monkeypatch.setattr(
         mcp_call,
@@ -1102,7 +1148,7 @@ def test_a_platform_admins_default_places_no_org_its_cell_does_not_hold(
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(tenancy, "_place_once", _place)
     monkeypatch.setattr(cell, "mode", lambda: "enforced")
     monkeypatch.setattr(cell, "is_first", lambda: False)
@@ -1208,7 +1254,7 @@ def test_a_refused_platform_admins_default_records_no_org_on_a_recording_cell(
 
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(cell, "mode", lambda: "recording")
     monkeypatch.setattr(
         cell_router, "directory_answer", AsyncMock(return_value=cell_router.ATTACHING)

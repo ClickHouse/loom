@@ -16,16 +16,33 @@ from contextlib import contextmanager
 from typing import Any, get_args
 
 from server.code.domain.scope import current_code_scope
+from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
-from server.knowledge.domain.synced_from import document_part, imported_line
+from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.domain import hidden_text, mark_notes
+from server.knowledge.domain.session_refs import (
+    CONVERSATIONS_HEADER,
+    MORE_TURNS,
+    reach_note,
+    turn_line_from_wire,
+)
+from server.knowledge.domain.synced_from import HITS_HEADER, document_part, imported_line
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
-from server.memory.domain import code_change
+from server.memory.domain import code_change, served_label
+from server.memory.domain.context_layout import (
+    DISPUTE_UNSHOWN,
+    author_label,
+    dispute_item_line,
+    place_dispute_items,
+    unshown_note,
+    unshown_notes,
+)
 from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -58,13 +75,14 @@ from server.transport.mcp_descriptions import (
 from server.transport.mcp_descriptions import (
     CODING_TOOL_DESCRIPTIONS as _CODING_TOOL_DESCRIPTIONS,
 )
+from server.transport.mcp_descriptions import OP_POINTERS, coding_search_description
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
 )
-from server.transport.mcp_descriptions import coding_search_description
 from server.transport.mcp_op import DESCRIPTOR as LOOM_OP_DESCRIPTOR
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
+    callable_on_listing,
     loom_op_description,
     name_ops_for_listing,
     routes_writes,
@@ -165,22 +183,21 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "scope, also the repository's docs and decisions. This is THE "
                 "search tool: call "
                 "it before answering any 'what do I / what did we decide / "
-                "have we discussed X' question.\n\n"
+                "why did we / have we discussed X' question.\n\n"
                 "**One call per question.** If the answer is in the response, "
-                "use it; if it is empty, fall through to native memory rather "
-                "than declaring 'nothing in Loom'. Re-call on a NEW question, "
-                "never on the same question in the same turn. Cite a knowledge "
-                "hit by its link when it has one, else by its `source_uri`.\n\n"
-                "**Paging.** `memory.candidates_total` is how many memories "
-                "matched; `memory.results` is the top of that list. When "
-                "`memory.next_page` is set AND the answer is not in hand (a "
-                "list, a count), call again with "
-                "`page` = `memory.next_page` to read the next slice. Stop when "
-                "next_page is empty or the answer is complete.\n\n"
-                "Memory namespaces and readable trackers are selected server-side; "
+                "use it; if empty, say Loom had nothing and answer from "
+                "this conversation. Re-call on a NEW question, "
+                "never the same one in a turn.\n\n"
+                "**Paging.** When `memory.next_page` is set AND the answer is "
+                "not in hand (a list, a count), call again with "
+                "it as `page`; stop when it is empty or the "
+                "answer is complete.\n\n"
+                "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
-                "receive a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help."
+                "get a duplicate verdict. Do NOT call for general "
+                "knowledge, arithmetic, or code/syntax help. Documents by line "
+                "(string or regex): knowledge.grep; by date, folder, format, block "
+                "type or every tag: knowledge.search."
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -191,6 +208,12 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
+                    "phrase": {
+                        "type": "string",
+                        "description": (
+                            "Exact phrase past-session turns must hold (an error string, a flag)."
+                        ),
+                    },
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],
                         "default": 5,
@@ -219,25 +242,35 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "page": {
                         "type": "string",
                         "default": "",
-                        "description": (
-                            "`memory.next_page` of a previous response: the next slice of "
-                            "that ranked list. Empty for a new question."
-                        ),
+                        # The tool's description says what a page is.
+                        "description": "`memory.next_page` of a previous response.",
                     },
                     "explain": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Append a `why:` note per memory hit: the ranking terms that "
-                            "placed it and its provenance note."
+                            "A `why:` note per memory hit: its ranking terms and provenance."
                         ),
                     },
                     "live": {
                         "type": "boolean",
                         "default": False,
                         "description": (
-                            "Search the asker's connected sources without storing results; "
-                            "disabled by default."
+                            "Search the asker's connected sources without storing results."
+                        ),
+                    },
+                    # The listing's ceiling has room for these words alone
+                    # (`test_mcp_listing_budget.py`). The answer's text names what the field
+                    # did not search.
+                    "reviewed_only": {
+                        "type": "boolean",
+                        "description": "Only memory another person verified.",
+                    },
+                    "include_scoped": {
+                        "type": "boolean",
+                        "description": (
+                            "Also memories kept for one session, branch or person; true "
+                            "when the user means this task, session or branch."
                         ),
                     },
                     "known_as_of": {
@@ -253,7 +286,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                         "enum": ["full", "excerpt", "none", "unit"],
                         "default": "excerpt",
                         "description": (
-                            "Memory: excerpt (default, 200 chars), full (1,200 chars; a "
+                            "Memory: excerpt (200 chars), full (1,200 chars; a "
                             "summary its head), unit (whole values within "
                             f"{_UNIT_BUDGET_TOKENS:,} tokens), "
                             "or none (keys, scores). More via memory.get."
@@ -603,6 +636,20 @@ def _with_loading_hints(descriptors: list[dict[str, Any]], requested: set[str]) 
             descriptor.setdefault("_meta", {})["anthropic/alwaysLoad"] = True
 
 
+def _with_result_size_hints(descriptors: list[dict[str, Any]]) -> None:
+    """Let a large reply reach the model inline instead of as a saved file.
+
+    Claude Code saves an MCP text result over 50,000 characters to a file unless
+    the tool's entry raises that limit; a capped reply plus its transport note
+    can pass 50,000.
+    """
+    for descriptor in descriptors:
+        if descriptor["name"] in LARGE_REPLY_TOOLS:
+            descriptor.setdefault("_meta", {})["anthropic/maxResultSizeChars"] = (
+                RESULT_SIZE_HINT_CHARS
+            )
+
+
 _COMPACT_CODING_GREP_OMITTED_ARGS = {
     "prioritize_patterns",
     "related_on_miss",
@@ -625,6 +672,11 @@ _CODE_ONLY_GREP_OMITTED_ARGS = _COMPACT_CODING_GREP_OMITTED_ARGS | {
 # A plugin's listing keeps `namespace`: its session start names the checkout's,
 # and a call may name another repository's.
 _PLUGIN_GREP_OMITTED_ARGS = _CODE_ONLY_GREP_OMITTED_ARGS - {"namespace"}
+# The compact listings leave out `repo_group`, which only a read across a repository
+# group's members takes; the call accepts it.
+_REPO_GROUP_TOOLS = frozenset(
+    {"code.search", "code.grep", "code.symbol", "code.callers", "code.impact"}
+)
 
 
 def listing_plane(toolset: str | None, schema_profile: str | None) -> str:
@@ -687,6 +739,15 @@ def tools_follow_loading_header(schema_profile: str | None) -> bool:
     return names_plugin_profile(schema_profile)
 
 
+def _without_dead_pointers(text: str, op_name: str, listed: Set[str], *, writes: bool) -> str:
+    """``text`` without each clause pointing at an op (`OP_POINTERS`) the listing's client
+    cannot call."""
+    for target, clause in OP_POINTERS.get(op_name, ()):
+        if not callable_on_listing(OPERATIONS_BY_NAME[target], listed, writes=writes):
+            text = text.replace(clause, "")
+    return text
+
+
 async def _tools_descriptor(
     *, schema_profile: str | None = None, toolset: str | None = None
 ) -> list[dict[str, Any]]:
@@ -713,7 +774,7 @@ async def _tools_descriptor(
     for op in ops:
         custom = _curated_description(toolset, op.name)
         if custom:
-            desc = custom
+            desc = _without_dead_pointers(custom, op.name, listed, writes=writes)
         else:
             desc = (
                 f"Loom operation `{op.name}` "
@@ -753,6 +814,8 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+        if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
+            input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
             input_schema = _without(
                 input_schema,
@@ -782,6 +845,7 @@ async def _tools_descriptor(
     _with_loading_hints(
         descriptors, _upfront_tools(settings.mcp_always_load_tools, toolset, profile)
     )
+    _with_result_size_hints(descriptors)
     # only the full profile sends output schemas
     schemas = ("inputSchema", "outputSchema") if profile == "full" else ("inputSchema",)
     for d in descriptors:
@@ -846,7 +910,13 @@ _WHY_LABELS: dict[str, str] = {
 }
 # Base scores, not reasons (a reranked row's own fused score among them), and a move
 # printed in places.
-_WHY_SKIP = {"rank_score_raw", "rank_score", "rank_score_pre_rerank", "code_changed_places"}
+_WHY_SKIP = {
+    "rank_score_raw",
+    "rank_score",
+    "rank_score_pre_rerank",
+    "code_changed_places",
+    "upstream_changed_places",
+}
 
 
 def why_note(hit: dict[str, Any]) -> str:
@@ -864,10 +934,14 @@ def why_note(hit: dict[str, Any]) -> str:
         moved = comps.get("rerank_delta")
         if isinstance(moved, int | float) and moved:
             parts.append(f"reranked{int(moved):+d}")
-        # places a memory whose code changed was moved down
-        stale = comps.get("code_changed_places")
-        if isinstance(stale, int | float) and stale:
-            parts.append(f"code_changed{int(stale):+d}")
+        # places a memory whose code or upstream changed was moved down
+        for term, label in (
+            ("code_changed_places", "code_changed"),
+            ("upstream_changed_places", "upstream_changed"),
+        ):
+            stale = comps.get(term)
+            if isinstance(stale, int | float) and stale:
+                parts.append(f"{label}{int(stale):+d}")
         ranked = sorted(
             ((str(k), float(v)) for k, v in comps.items() if isinstance(v, int | float)),
             key=lambda kv: -abs(kv[1]),
@@ -886,34 +960,32 @@ READER_RULE_POINTER = (
     "\nReading rule: as given at this session's first search — the fact row or CURRENT FACTS "
     "line beats a digest, trust the most recent, cite each claim with its [memory_key]."
 )
-_INSTRUCTED_TTL_S = 12 * 3600
-_INSTRUCTED_CAP = 5000
-_INSTRUCTED: dict[str, float] = {}
+# The MCP sessions that received the reading rule in the last 12 hours.
+_INSTRUCTED: TtlCache[str, bool] = TtlCache(
+    12 * 3600.0, name="transport.mcp_instructed", maxsize=5000, fresh_s=RECENT_USE_S
+)
 
 
-def _instructions_due(session_id: str, *, now: float | None = None) -> bool:
+def _instructions_due(session_id: str) -> bool:
     """True when this MCP session has not yet received the reading rule (or
-    the client has no session id).
-    Marks the session on a True answer; entries expire after 12 h."""
+    the client has no session id). Marks the session on a True answer."""
     sid = str(session_id or "").strip()
     if not sid:
         return True
-    import time as _t
-
-    t = _t.monotonic() if now is None else now
-    seen = _INSTRUCTED.get(sid)
-    if seen is not None and t - seen < _INSTRUCTED_TTL_S:
+    if sid in _INSTRUCTED:
         return False
-    if len(_INSTRUCTED) >= _INSTRUCTED_CAP:
-        for k in sorted(_INSTRUCTED, key=lambda sid: _INSTRUCTED[sid])[: _INSTRUCTED_CAP // 10]:
-            _INSTRUCTED.pop(k, None)
-    _INSTRUCTED[sid] = t
+    _INSTRUCTED.put(sid, True)
     return True
 
 
 def _next_step(hit: dict[str, Any]) -> str:
     guidance = hit.get("use_guidance")
     return str(guidance.get("next_step") or "") if isinstance(guidance, dict) else ""
+
+
+def _dispute_of(hit: dict[str, Any]) -> Any:
+    guidance = hit.get("use_guidance")
+    return guidance.get("definition_dispute") if isinstance(guidance, dict) else None
 
 
 def _memory_section_lines(
@@ -923,6 +995,7 @@ def _memory_section_lines(
     *,
     explain: bool = False,
     instructions: bool = True,
+    namespace: str = "",
 ) -> list[str]:
     """The memory section of the loom_search text.
 
@@ -934,7 +1007,21 @@ def _memory_section_lines(
     reading rule rides once, ahead of the block. Without a block (a later
     page) the agent reads the plain hit lines, which carry the block line's
     note for a hit that names code (`code_change.hit_note`), under the block's
-    sentence on what was compared.
+    sentence on what was compared. An undecided, out-of-date or upstream-changed hit's
+    line carries its label (`served_label.line_label`) before its served text and no
+    `[use: …]`, under the legend of the labels printed (`served_label.legend`). An
+    out-of-date or upstream-changed line prints no code note, and an out-of-date one
+    names the writer of a row the caller did not write (`by=`, from its event's
+    `writer`, set only on a server with sign-in).
+
+    The block prints the other claims of a disputed definition under its paragraph
+    (`render_reader_block`). The plain lines print them too: under the hit's line, one
+    indented item per other claim, its body on one line and cut as the hit's excerpt
+    is. A claim that is itself a hit of `namespace`, the one the search addressed, is
+    printed once: its own line starts with the lead. A disputed definition whose
+    dispute object is incomplete says so (`unshown_notes`): once for the definitions
+    that share a key with it, after the last of them printed, and after the read that
+    lists every claim when no line named it yet.
     """
     block = str(memory.get("reader_block") or "").strip()
     out: list[str] = []
@@ -966,17 +1053,69 @@ def _memory_section_lines(
     out.append("\nMemory hits:")
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
-    for h in mem_hits[:top_k]:
-        excerpt = (h.get("content_excerpt") or "").replace("\n", " ").strip()
+    shown = mem_hits[:top_k]
+    events = [h.get("event") or {} for h in shown]
+    labels = [
+        served_label.line_label(
+            h.get("stage") or "",
+            h.get("said_by") or "",
+            event,
+            contradicted_on=h.get("contradicted_by_user") or "",
+            upstream=h.get("upstream_change"),
+            scope=h.get("fact_scope_label") or "",
+        )
+        for h, event in zip(shown, events, strict=True)
+    ]
+    writers = [str(event.get("writer") or "") for event in events]
+    if legend := served_label.legend(labels, writer_shown=any(writers)):
+        out.append(legend)
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or namespace) == namespace
+            else "",
+            _dispute_of(h),
+        )
+        for h in shown
+    ]
+    leads, under = place_dispute_items(disputes)
+    read_named = False
+    for h, event, writer, lbl, lead, claims, noted in zip(
+        shown, events, writers, labels, leads, under, unshown_notes(disputes), strict=True
+    ):
+        served = served_label.text(
+            h.get("content_excerpt") or "",
+            h.get("stage") or "",
+            h.get("memory_type") or "",
+            json_text=True,
+        )
+        excerpt = served.replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
-        code = code_change.hit_note(h)
+        # An event's or an upstream label is the line's one parenthetical: no code note
+        # beside it.
+        quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
+        code = "" if quiet else code_change.hit_note(h)
+        by = author_label([writer]) if writer else ""
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
+        said = served_label.lead(lbl) + (f"{lead} " if lead else "")
+        note = ""
+        if noted and not claims:
+            # No item is printed under the hit: the note ends its own text.
+            note, read_named = unshown_note(read=not read_named), True
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {excerpt[:200]}{rest}"
-            + (f" [use: {step}]" if (step := _next_step(h)) else "")
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code}{by} {said}"
+            f"{excerpt[:200]}{rest}{note}"
+            # A step beside the label would be a second instruction on one line.
+            + (f" [use: {step}]" if (step := _next_step(h)) and not lbl else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
+        for claim in claims:
+            item = dispute_item_line(claim, body_chars=200, read=not read_named)
+            out.append(f"      {item}")
+            read_named = True
+        if noted and claims:
+            out[-1] += DISPUTE_UNSHOWN
     return out
 
 
@@ -991,27 +1130,110 @@ def _covered(payload: dict[str, Any]) -> list[str]:
     return [str(coverage["summary"])] if coverage else []
 
 
+# The sections a `reviewed_only` search answers as not run (`fanout.NOT_SEARCHED`).
+_SKIPPABLE = ("knowledge", "profile", "conversations")
+
+
+def _not_searched(payload: dict[str, Any], arguments: dict[str, Any]) -> str:
+    """The line of a `reviewed_only` answer that names what was not searched: the
+    sections the answer marks `skipped`, the tracker, and the live sources when the call
+    asked for them. "" for any other answer."""
+    skipped = [
+        name for name in _SKIPPABLE if (payload.get(name) or {}).get("skipped") == "reviewed_only"
+    ]
+    if not skipped:
+        return ""
+    names = [*skipped, "tracker", *(["live sources"] if arguments.get("live") else [])]
+    return f"Not searched (reviewed_only): {', '.join(names)}"
+
+
+def _count_lines(
+    payload: dict[str, Any],
+    arguments: dict[str, Any],
+    top_k: int,
+    counts: tuple[int, int, int, int],
+) -> list[str]:
+    """The lines the text starts with: the tracker verdict and the count of each
+    section's hits (`counts`: memory, profile, knowledge, conversations). A
+    `reviewed_only` answer counts its memory hits alone and names what it did not search."""
+    mem_n, prof_n, know_n, conv_n = counts
+    query = arguments.get("query", "")
+    if not_searched := _not_searched(payload, arguments):
+        # No count is printed for a section that did not run: a zero would read as
+        # "searched, nothing found".
+        return [
+            f"loom_search '{query}': {mem_n} memory hit{'' if mem_n == 1 else 's'} "
+            f"verified by another person.{withheld_note(payload)}",
+            not_searched,
+        ]
+    return tracker_text_lines(payload.get("tracker"), top_k) + [
+        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
+        f"{know_n} knowledge, {conv_n} conversation hit"
+        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
+    ]
+
+
+def _conversation_lines(
+    section: dict[str, Any], hits: list[dict[str, Any]], arguments: dict[str, Any], home: str
+) -> list[str]:
+    """The past-session turns of the text: one line per hit under the header every surface
+    shows, then the call that reads more. With no hit, the section's `empty_note` when the
+    call asked for exact text (a `phrase` or the `verbatim` recipe), or when the note says
+    the caller's writer list limited the search: the agent could not tell either from an
+    empty answer. Otherwise nothing."""
+    if hits:
+        return [
+            "\n" + CONVERSATIONS_HEADER,
+            *("  " + turn_line_from_wire(h, home=home) for h in hits),
+            "  " + MORE_TURNS,
+        ]
+    note = str(section.get("empty_note") or "")
+    asked_exact = bool(arguments.get("phrase")) or arguments.get("recipe") == "verbatim"
+    if note and (asked_exact or reach_note(note)):
+        return [f"\nPast-session turns: {note}"]
+    return []
+
+
+def _knowledge_hit_lines(h: dict[str, Any], *, show_body: bool) -> list[str]:
+    """One knowledge hit of `loom_search`'s text: its line, then the label of a passage
+    the original hid and the age of an imported copy."""
+    uri = h.get("source_uri") or "-"
+    excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
+    guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
+    # The document's title, link and source date, then the passage.
+    shown = " ".join(part for part in (document_part(h), excerpt) if part)
+    # what changed in the code its section describes, before the guidance
+    note = str(h.get("stale_note") or "")
+    lines = [f"  - [{uri}] {shown}".rstrip() + note + guidance]
+    if h.get("hidden"):
+        # The passage was hidden in the original (a hidden slide or sheet).
+        lines.append(f"    {hidden_text.label(str(h['hidden']))}")
+    if synced := h.get("synced_from"):
+        # An imported copy (an assigned source's upload or an MCP worker copy):
+        # how old its text may be, and the id that reads the current document.
+        lines.append(f"    {imported_line(synced, _now())}")
+    return lines
+
+
 def search_answer(
     payload: dict[str, Any], arguments: dict[str, Any], namespace: str, mcp_session_id: str
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, then each
     section's hits — and the lean structured result. `payload` is the op's
-    output as the handler assembled it; `namespace` the one it addressed."""
+    output as the handler assembled it; `namespace` the one it addressed. A
+    `reviewed_only` answer counts its memory hits alone and names what it did not
+    search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
     explain = bool(arguments.get("explain") or False)
-    query = arguments.get("query", "")
     mem_hits = payload["memory"].get("results") or []
     know_hits = payload["knowledge"].get("results") or []
     prof_hits = payload["profile"].get("results") or []
     conv = payload["conversations"]
     conv_hits = conv.get("results") or conv.get("hits") or []
-    mem_n, know_n, prof_n, conv_n = len(mem_hits), len(know_hits), len(prof_hits), len(conv_hits)
-    lines = tracker_text_lines(payload.get("tracker"), top_k) + [
-        f"loom_search '{query}': {mem_n} memory, {prof_n} profile, "
-        f"{know_n} knowledge, {conv_n} conversation hit"
-        f"{'' if (mem_n + prof_n + know_n + conv_n) == 1 else 's'}.{withheld_note(payload)}"
-    ]
+    lines = _count_lines(
+        payload, arguments, top_k, (len(mem_hits), len(prof_hits), len(know_hits), len(conv_hits))
+    )
     if skipped := payload.get("namespaces_skipped"):
         named = ", ".join(skipped[:_SKIPPED_NAMED])
         more = len(skipped) - _SKIPPED_NAMED
@@ -1026,37 +1248,32 @@ def search_answer(
             val = (h.get("value") or "").replace("\n", " ").strip()
             ns_label = h.get("namespace") or "-"
             lines.append(f"  - [{h.get('label')}] (ns={ns_label}) {val[:200]}")
+    indexed_said = False
     if mem_hits:
         _due = _instructions_due(mcp_session_id)  # The rule once per session
-        lines.extend(
-            _memory_section_lines(
-                payload["memory"], mem_hits, top_k, explain=explain, instructions=_due
-            )
+        memory_lines = _memory_section_lines(
+            payload["memory"],
+            mem_hits,
+            top_k,
+            explain=explain,
+            instructions=_due,
+            namespace=namespace,
         )
+        indexed_said = any(code_change.INDEXED in line for line in memory_lines)
+        lines.extend(memory_lines)
     if know_hits:
-        lines.append("\nKnowledge hits:")
+        lines.append("\n" + HITS_HEADER)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
         # line to its source, as the structured result drops the chunk.
         show_body = arguments.get("bodies") != "none"
         for h in know_hits[:top_k]:
-            uri = h.get("source_uri") or "-"
-            excerpt = " ".join((h.get("content") or "").split())[:200] if show_body else ""
-            guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
-            # The document's title, link and source date, then the passage.
-            shown = " ".join(part for part in (document_part(h), excerpt) if part)
-            lines.append(f"  - [{uri}] {shown}".rstrip() + guidance)
-            if synced := h.get("synced_from"):
-                # An imported copy (an assigned source's upload or an MCP worker copy):
-                # how old its text may be, and the id that reads the current document.
-                lines.append(f"    {imported_line(synced, _now())}")
-    if conv_hits:
-        lines.append("\nConversation hits:")
-        for h in conv_hits[:top_k]:
-            raw = h.get("content") or h.get("content_excerpt") or ""
-            excerpt = raw.replace("\n", " ").strip()
-            thread = h.get("thread_id") or "-"
-            ts = h.get("ts") or h.get("created_at") or ""
-            lines.append(f"  - [thread={thread} {ts}] {excerpt[:200]}")
+            lines.extend(_knowledge_hit_lines(h, show_body=show_body))
+        once = mark_notes.once_per_reply(know_hits[:top_k])
+        if indexed_said:  # said once per reply: the memory section printed it
+            once = once.replace(code_change.INDEXED + ".", "").strip()
+        if once:
+            lines.append(once)
+    lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:
         lines.append("\nLive source hits:")

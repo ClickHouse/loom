@@ -46,6 +46,9 @@ def _post(op: str, payload: dict[str, Any], answer: dict[str, Any]) -> dict[str,
         ("memory.search", "as_of", "2030-01-01T00:00:00Z"),
         ("memory.ask", "known_as_of", "2030-01-01T00:00:00Z"),
         ("search.query", "as_of", "2030-01-01T00:00:00Z"),
+        ("knowledge.search", "known_as_of", "2030-01-01T00:00:00Z"),
+        ("knowledge.get", "known_as_of", "2030-01-01T00:00:00Z"),
+        ("knowledge.get", "revision", 2),
     ],
 )
 def test_client_raises_when_coverage_missing(op: str, field: str, value: Any) -> None:
@@ -58,6 +61,18 @@ def test_client_raises_when_coverage_missing(op: str, field: str, value: Any) ->
     assert raised.value.request_id == "rid-1"
     assert raised.value.retryable is True and raised.value.category == "dependency"
     assert field in str(raised.value) and "coverage" in str(raised.value)
+
+
+def test_knowledge_get_is_checked_by_its_history_block() -> None:
+    """`knowledge.get` answers `coverage` on every read: how much of the text came back.
+    Its past-time block is `history_coverage`. Fails when the client takes the first for
+    the second and returns today's document."""
+    asked = {"source_uri": "doc://a", "known_as_of": "2030-01-01T00:00:00Z"}
+    today = {"found": True, "content": "today's text", "coverage": {"complete": True}}
+    with pytest.raises(PastTimeNotAnswered):
+        _post("knowledge.get", asked, today)
+    then = {**today, "history_coverage": COVERAGE}
+    assert _post("knowledge.get", asked, then) == then
 
 
 def test_an_answer_with_coverage_is_returned() -> None:
@@ -83,8 +98,9 @@ def test_op_without_coverage_does_not_raise(op: str, payload: dict[str, Any]) ->
 
 
 def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
-    """The block is found by its type: `knowledge.get`, `code.search` and `code.grep`
-    answer a field named `coverage` of another type and are not checked."""
+    """The block is found by its type: `code.search` and `code.grep` answer a field
+    named `coverage` of another type and are not checked, and `knowledge.get` is checked
+    by `history_coverage`. Its `revision` asks for another state as a time does."""
     from scripts.codegen.common import past_time_ops
 
     assert past_time_ops() == PAST_TIME_OPS
@@ -99,12 +115,21 @@ def test_the_table_lists_the_ops_whose_answer_carries_the_block() -> None:
         "namespace.history_coverage": (("known_as_of", "as_of"), "coverage"),
         "namespace.guide_get": (("known_as_of",), "coverage"),
         "skill.get": (("known_as_of",), "coverage"),
+        "knowledge.get": (("known_as_of", "revision"), "history_coverage"),
+        "knowledge.search": (("known_as_of",), "coverage"),
+        "memory.record.query": (("known_as_of", "as_of"), "coverage"),
+        "memory.definitions.list": (("known_as_of",), "coverage"),
+        "facts.list": (("as_of",), "coverage"),
+        "facts.related": (("as_of",), "coverage"),
+        "facts.traverse": (("as_of",), "coverage"),
+        "facts.path": (("as_of",), "coverage"),
     }
 
 
 def _java_table(source: str) -> dict[str, tuple[str, ...]]:
-    """`PAST_TIME_OPS` of the Java client: `"op", List.of("field", ...)` pairs of one `Map.of`."""
-    table = re.search(r"PAST_TIME_OPS\s*=\s*Map\.of\((.*?)\);", source, re.S)
+    """`PAST_TIME_OPS` of the Java client: `Map.entry("op", List.of("field", ...))` entries
+    of one `Map.ofEntries`."""
+    table = re.search(r"PAST_TIME_OPS\s*=\s*Map\.ofEntries\((.*?)\);", source, re.S)
     assert table is not None, "the Java client has no PAST_TIME_OPS table"
     pairs = re.findall(r'"([^"]+)",\s*List\.of\(([^)]*)\)', table.group(1))
     return {op: tuple(re.findall(r'"([^"]+)"', fields)) for op, fields in pairs}

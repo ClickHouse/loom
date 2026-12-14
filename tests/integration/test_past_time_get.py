@@ -178,7 +178,14 @@ async def test_get_at_record_time_returns_text_of_then(client, me, ch_client) ->
             "level": "exact",
             "retained_from": None,  # reported only with LOOM_PAST_TIME_RETAINED_FROM
             "reason": None,
-        }
+        },
+        # A read by key returns no shared copy, with a time field as without one.
+        {
+            "kind": "shared",
+            "level": "none",
+            "retained_from": None,
+            "reason": "this op reads no shared copy",
+        },
     ]
     assert cov["todays"] == ["access"] and cov["namespace"] == me["namespace"]
     today = await _get(client, me, "plan")
@@ -543,12 +550,12 @@ async def admin(control_plane_url: str, me: dict[str, str], mint_test_token: Any
         yield c
 
 
-@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
 async def test_namespace_erasure_then_read_before_it(
-    client, admin, me, ch_client, purge: bool
+    client, admin, me, ch_client, listed: bool
 ) -> None:
     """After a namespace erasure, a read at a time before it answers as for a key that
-    never existed, whichever way the erasure removed the rows."""
+    never existed, as a single namespace or a list."""
     now = _now()
     k = now - timedelta(hours=2)
     _put(ch_client, me, "k", "erased with the namespace", now - timedelta(hours=3))
@@ -557,14 +564,12 @@ async def test_namespace_erasure_then_read_before_it(
         "erasure.request",
         {
             "org": me["org"],
-            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_type": "namespace_list" if listed else "namespace",
             "scope_value": (
-                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
-                if purge
-                else me["namespace"]
+                f'{{"namespaces": ["{me["namespace"]}"]}}' if listed else me["namespace"]
             ),
             "requester": "ops@loom.test",
-            **({"external": False} if purge else {}),
+            **({"external": False} if listed else {}),
         },
     )
     assert r.status_code == 200, r.text

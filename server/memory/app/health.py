@@ -8,15 +8,47 @@ to the summed loom.memory_usage_totals and to loom.memory_served_daily's last
 in that window to their keys. A row counts as read on its own recall credit or a served row
 in that window on any live copy of its key: a read lands on one copy of the key only (the
 newest inside the reader's scope), which may not be an active one.
+
+Beside the scan it counts the out-of-date memories, those naming a PR or issue as
+unfinished that merged or closed since, and the coverage of the repositories they name
+(`staleness.event_*`, `event_ref_reads.event_staleness`), and where the coding agents
+saved over the runs closed in the same window (`store_writes`, `health_store_writes`);
+`events_only` reports the out-of-date memories alone. It also reports the conflicted
+rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
+line and the Review queue badge read, cached per read scope for
+`settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
+(`user_corrections`, `user_corrections_ops.user_corrections_rate`), and, under
+`events_only` too, the memories resting on a memory that changed after they were written
+or last confirmed (`staleness.upstream_*`, `upstream_worklist.count_upstream_flagged`): one
+statement where the namespace holds no edge that raises such a note, else a count bounded
+by what is left of the op's budget.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
-from server.memory.api.models_admin import MemoryHealthInput, MemoryHealthOutput
+from server.identity.app.request_scope import request_scope
+from server.memory.api.models_admin import (
+    MemoryHealthInput,
+    MemoryHealthOutput,
+    MemoryHealthStoreWrites,
+    UserCorrectionRate,
+)
+from server.memory.app.conflicts_ops import conflicted_count
+from server.memory.app.event_ref_reads import event_staleness
+from server.memory.app.health_store_writes import store_write_health
+from server.memory.app.upstream_worklist import count_upstream_flagged
+from server.memory.app.user_corrections_ops import user_corrections_rate
+from server.memory.domain.request_repo import current_request_repo
+from server.observability import degradations
+
+log = logging.getLogger(__name__)
 
 _LIVE = """
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
@@ -82,8 +114,6 @@ def footprint(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def summarise(rows: list[dict[str, Any]], *, silent_after_days: int, top_k: int) -> dict[str, Any]:
     """Pure: the health figures from joined (memory × usage) rows."""
-    from datetime import datetime, timedelta
-
     cutoff = naive_utc_now() - timedelta(days=silent_after_days)
     live = len(rows)
 
@@ -154,8 +184,6 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Pure: the staleness distribution of live rows: age buckets, and how many carry a
     validity end, an expiry or a pin. When almost no row has a validity end, an `as_of`
     read over active rows answers the same as latest; this makes that visible."""
-    from datetime import datetime, timedelta
-
     now = naive_utc_now()
     live = len(rows)
 
@@ -208,19 +236,65 @@ def staleness(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
-    from datetime import timedelta
-
-    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
-    # too, whatever the ClickHouse server's own zone.
-    since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
+async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, Any]]:
+    """The live rows joined to their usage, served since the UTC date `since`; none with
+    `events_only`."""
+    if input.events_only:
+        return []
     rows = await get_client().query_all(
         _LIVE, {"org": input.org, "ns": input.namespace, "since": since}
     )
+    return [dict(r) for r in rows]
+
+
+async def _store_writes(input: MemoryHealthInput, since: date) -> MemoryHealthStoreWrites | None:
+    """Where the coding agents saved, over the runs closed since `since` at 00:00 UTC;
+    none with `events_only`."""
+    if input.events_only:
+        return None
+    return await store_write_health(input.org, input.namespace, datetime.combine(since, time.min))
+
+
+async def _correction_rate(input: MemoryHealthInput) -> UserCorrectionRate | None:
+    """The weekly user-correction rate over `correction_weeks`; none with `events_only`."""
+    if input.events_only:
+        return None
+    return await user_corrections_rate(input.org, input.namespace, input.correction_weeks)
+
+
+async def _event_fields(org: str, namespace: str) -> dict[str, Any]:
+    """The `staleness.event_*` fields: the out-of-date memories and the coverage of the
+    repositories they name, the request's X-Loom-Repo repository first. {} (every field
+    at its default) when they cannot be read, noted as `events_unread`."""
+    repo = current_request_repo()
+    try:
+        found = await event_staleness(org, namespace, repo_tag=f"repo:{repo}" if repo else "")
+    except Exception as e:  # noqa: BLE001 — the event fields are one part of the report
+        degradations.partial("memory.health", "events_unread", e)
+        log.debug("out-of-date memories unread: %s", e)
+        return {}
+    return found._asdict()
+
+
+async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
+    # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
+    # too, whatever the ClickHouse server's own zone.
+    since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
+    rows, events, conflicted, store_writes, corrections, upstream = await asyncio.gather(
+        _live_rows(input, since),
+        _event_fields(input.org, input.namespace),
+        conflicted_count(input.org, input.namespace),
+        _store_writes(input, since),
+        _correction_rate(input),
+        count_upstream_flagged(input.org, input.namespace, scope=request_scope()),
+    )
+    report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
+    report["staleness"].update(
+        events,
+        upstream_flagged=upstream.flagged,
+        upstream_flagged_lower_bound=upstream.lower_bound,
+        upstream_edges=upstream.edges,
+    )
     return MemoryHealthOutput(
-        **summarise(
-            [dict(r) for r in rows],
-            silent_after_days=input.silent_after_days,
-            top_k=input.top_k,
-        )
+        **report, conflicted=conflicted, store_writes=store_writes, user_corrections=corrections
     )

@@ -543,6 +543,7 @@ def _frozen_raw_entity_decision(
         and best_score - second >= min_gap
         and entropy <= max_entropy
         and not owner._short_name_mismatch(mention, best)
+        and not owner.identifier_mismatch(mention, best)
     ):
         return owner.EntityResolutionDecision(mention, best, best_score, "fuzzy")
     return owner.EntityResolutionDecision(mention, mention, 1.0, "self")
@@ -713,8 +714,8 @@ async def test_prepared_scoring_preserves_complete_resolver_rows(monkeypatch, se
 @pytest.mark.parametrize(
     ("mention", "suffixes"),
     [
-        ("893", ["83", "89", "892", "93"]),
-        ("1234", ["123", "124", "134"]),
+        ("mnj", ["mj", "mn", "mni", "nj"]),
+        ("hijk", ["hij", "hik", "hjk"]),
     ],
 )
 def test_ambiguous_candidate_gap_stops_unnecessary_scores(monkeypatch, shape, mention, suffixes):
@@ -745,8 +746,8 @@ def test_ambiguous_gap_bound_keeps_smaller_or_unordered_gap_scoring(monkeypatch,
     from server.memory.app import entity_resolution as owner
 
     prefix = "gate-95e31a07d4c84b62a90f65de28c713bf-2-"
-    mention = prefix + "893"
-    raw = [prefix + suffix for suffix in ("83", "89", "892", "93")]
+    mention = prefix + "mnj"
+    raw = [prefix + suffix for suffix in ("mj", "mn", "mni", "nj")]
     expected = _frozen_raw_entity_decision(mention, raw, min_gap=min_gap, max_entropy=1.0)
     prepared = owner._prepare_candidates(raw)
     score_pair = owner._prepared_similarity
@@ -769,7 +770,7 @@ def test_one_high_candidate_still_resolves_fuzzy():
     from server.memory.app import entity_resolution as owner
 
     prefix = "gate-95e31a07d4c84b62a90f65de28c713bf-2-"
-    mention, candidate = prefix + "893", prefix + "89"
+    mention, candidate = prefix + "mnj", prefix + "mn"
     expected = _frozen_raw_entity_decision(mention, [candidate])
     assert expected == owner.EntityResolutionDecision(mention, candidate, 84 / 85, "fuzzy")
     assert owner.choose_canonical_candidate(mention, [candidate]) == expected
@@ -783,9 +784,9 @@ def test_gap_bound_leaves_room_for_later_perfect_candidate(monkeypatch, gap):
 
     family = "95e31a07d4c84b62a90f65de28c713bf"
     prefix = f"gate-{family}-2-"
-    mention = prefix + "893"
-    later = f"gate.{family}-2-893"
-    raw = [prefix + "813", prefix + "823", later]
+    mention = prefix + "mnj"
+    later = f"gate.{family}-2-mnj"
+    raw = [prefix + "mhj", prefix + "mij", later]
     boundary = 1.0 - 42 / 43
     min_gap = 0.02 if gap == "default" else boundary
     if gap == "above":

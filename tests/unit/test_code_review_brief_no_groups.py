@@ -18,7 +18,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 
 # pinned canonical digest of the brief below
-PAYLOAD_DIGEST = "5635e51a1a3ca5c99dedc9dae2b02aee80d70e16aaf0c5e3a404712766aceb47"
+PAYLOAD_DIGEST = "71d43fa7215452ab9da1c0742244a7f8386751da8ae2eee01de4f1f98b3f8cb3"
 ORG, NS = "clickhouse", "code-clickhouse"
 SHA = "1e93c0a25f177d3a971668e058745a6e8bfe3e2c"
 PARENT = "b41b780feecc85780bebca041acda03358719a79"
@@ -169,6 +169,9 @@ class _Repo:
     ) -> dict[str, dict[str, int]]:
         return {"s-load-scip": {"call_sites": 3, "registration": 0}}
 
+    async def symbol_stats(self, org: str, ns: str, ids: list[str]) -> dict[str, dict[str, Any]]:
+        return {}
+
     async def edges_for_symbols(
         self, org: str, ns: str, ids: list[str], **kw: Any
     ) -> list[dict[str, Any]]:
@@ -197,13 +200,17 @@ async def _call(op: str, body: dict[str, Any]) -> dict[str, Any]:
                     "qualified_name": "DB::MergeTreeData::loadDataParts",
                     "path": PATHS[0],
                     "start_line": 480,
+                    "end_line": 560,
                     "tier": "scip",
+                    "symbol_id": "s-load-scip",
                 },
                 {
                     "qualified_name": "DB::ParserSelectQuery::parseImpl",
                     "path": PATHS[2],
                     "start_line": 30,
+                    "end_line": 120,
                     "tier": "treesitter",
+                    "symbol_id": "s-parse",
                 },
             ],
             "by_hop_counts": {1: 3},
@@ -282,6 +289,7 @@ def _inputs(**kw: Any) -> rb.BriefInputs:
         title="Two things at once",
         changed_paths=PATHS,
         diff=DIFF,
+        diff_unread=False,
         parent_sha=PARENT,
         indexed_commit=SHA,
         path_prefixes=("src/", "tests/", "docs/"),

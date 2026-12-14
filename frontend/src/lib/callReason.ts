@@ -1,6 +1,6 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
-import { hasAdminClaim } from "./role";
+import { hasAdminClaim, wieldedRoles } from "./role";
 import { needsRole, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 
 // Apart from canCall.ts and namespaceRole.ts, which the boot chunk holds: in-page controls,
@@ -43,7 +43,13 @@ export const PAGE_OP_MIN_ROLE = {
   "facts.list": "viewer",
   "run.list": "viewer",
   "run.get": "viewer",
+  // The Served revisions section of the memory drawer, a document's preview and a skill's
+  // Fetches tab reads when it is opened, and the read its Compare button makes.
+  "run.revision_runs": "viewer",
+  "run.compare_revisions": "viewer",
   "grants.list": "viewer",
+  // The SQL read access line of the namespace settings dialog and of a namespace row's menu.
+  "insights.sql_access": "viewer",
   "learnings.list": "viewer",
   "policy.decisions": "viewer",
   "consolidations.list": "viewer",
@@ -60,6 +66,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
   "namespace.worklist": "viewer",
+  // The tune card's tick boxes and "Apply selected".
+  "namespace.tune_apply": "writer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review
@@ -76,8 +84,9 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.demote": "admin",
   "memory.redact": "admin",
   "memory.outcome": "writer",
-  // The Record conversations switch: a namespace setting, ADMIN on the namespace.
-  "conversation.set_logging": "admin",
+  // The Record conversations switch: writer at the op, whose handler admits an admin, and a
+  // writer in their own namespace (the page gates a shared one on admin, `roleReason`).
+  "conversation.set_logging": "writer",
   // The task inbox plane: the Tasks view shows each action, unavailable to a role that does
   // not reach it (the handler still authorizes against the inbox's owner namespace).
   "task.get": "viewer",
@@ -112,16 +121,19 @@ export const PAGE_OP_MIN_ROLE = {
   "blacklist.sweep": "writer",
   // Settings → Memory's Webhooks section.
   "webhook.list": "admin",
-  // A Conversations thread row's Rename and Delete.
+  // A Conversations thread row's Rename.
   "conversation.update": "writer",
-  "conversation.delete": "admin",
   // A run's grade, and a session brief's Delete.
   "run.grade": "writer",
   "session.brief_delete": "writer",
-  // Health's Namespace tab reads on open for a role that reaches it; its Repairs tab shows
-  // every role the repairs, unavailable to one below admin.
+  // Health's Namespace tab and the Memories page's Out of date chip read on open for a role
+  // that reaches it; Health's Repairs tab shows every role the repairs, unavailable to one
+  // below admin.
   "memory.health": "viewer",
   "memory.sweep_expired": "admin",
+  // Health's User corrections list reads the caller's own on open; a writer dismisses one.
+  "memory.user_corrections.list": "viewer",
+  "memory.user_corrections.dismiss": "writer",
   // Settings → Structure.
   "memory_schema.list": "viewer",
   "memory_schema.register": "admin",
@@ -137,12 +149,21 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The Proposals tab's "Get opinions…".
+  "curator.opinions_request": "admin",
+  // The settings dialog's Document vector search block reads on open; an admin builds and
+  // removes the index from it.
+  "knowledge.vector_search_status": "viewer",
+  "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
   "memory.update_by_id": "writer",
+  // The memory drawer's Apply everywhere, and its Undo.
+  "memory.apply_everywhere": "writer",
+  // The memory drawer's History: Correct a past period.
+  "memory.amend": "writer",
   "memory.delete": "writer",
-  // The Memories list's Delete tombstones the listed revision of the row's own writer.
-  "memory.delete_version": "writer",
-  // The Memories page's Expire by filter.
+  // The Memories page's Expire by filter, and its review of a delete or an expiry of the
+  // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",
@@ -156,6 +177,7 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.suites.results": "admin",
   "knowledge.suites.get": "admin",
   "skill.save": "writer",
+  "skill.fork": "writer",
   "skill.delete": "admin",
   // The Review queue's Stewardship tab reads on open; the item dialog reads one target and
   // an admin assigns from it; the review dialog records a writer's review, and files a
@@ -165,6 +187,14 @@ export const PAGE_OP_MIN_ROLE = {
   "stewardship.assign": "admin",
   "stewardship.review": "writer",
   "knowledge.reports.submit": "writer",
+  // The Schema check section of a document's preview and of the memory drawer reads when it
+  // is opened; a writer runs the check from it, and an admin attaches, changes and detaches it.
+  // The Review queue's Schema checks tab reads the list on open, and an admin detaches a
+  // check whose target is gone from it.
+  "knowledge.schema_checks.get": "viewer",
+  "knowledge.schema_checks.list": "viewer",
+  "knowledge.schema_checks.run": "writer",
+  "knowledge.schema_checks.set": "admin",
   // The Review queue's Reports tab reads the list on open and one report when it is opened.
   // An administrator acts on the opened report, which also tells the tab which caller reads
   // only the reports they filed; its reporter adds evidence to it.
@@ -184,6 +214,15 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.copy_rule.set": "writer",
   "memory.copy_rule.delete": "writer",
   "memory.copy_rule.run": "writer",
+  // A source's details and a document's row in the Library exclude a document of a source
+  // and let one back in. The server also asks for the source's manager: the subject that
+  // assigned an assigned source or a platform admin, a namespace administrator for a
+  // source added with a shared credential.
+  "knowledge.source.exclude": "writer",
+  // Add a source's worker-subject choice and a row's Edit assignment review an assignment
+  // and save it. The server also refuses the caller's own subject as the worker subject.
+  "knowledge.source.worker_assign": "admin",
+  "knowledge.source.worker_assign_preview": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */
@@ -195,10 +234,10 @@ function minOf(op: GatedNamespaceOp): MinRole {
     : OP_MIN_ROLE[op as GatedOp].min;
 }
 
-/** `canCall` for a namespace-gated op: an admin claim, or a known role reaching the op's. */
-function allows(op: GatedNamespaceOp, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
+/** `canCall` for a control that needs `min`: an admin claim, or a known role reaching it. */
+function allows(min: MinRole, role: NamespaceRole | null, whoami: WhoAmI | null): boolean {
   if (hasAdminClaim(whoami)) return true;
-  return role !== null && RANK[role] >= RANK[minOf(op)];
+  return role !== null && RANK[role] >= RANK[min];
 }
 
 /** The loading line, named by `name` where it is not the namespace (a repository's label). */
@@ -246,7 +285,7 @@ function starOnly(whoami: WhoAmI, namespace: string): boolean {
  *  `ns_write` and a delegated creator grant may, unseen here. */
 function starReaches(whoami: WhoAmI, namespace: string, min: NamespaceRole): boolean {
   if (!starOnly(whoami, namespace)) return false;
-  const roles = (whoami.roles ?? []).map((r) => r.toLowerCase());
+  const roles = wieldedRoles(whoami).map((r) => r.toLowerCase());
   return roles.some((r) => r in RANK && RANK[r as NamespaceRole] >= RANK[min]);
 }
 
@@ -308,11 +347,26 @@ export function callReason(
   namespace: string,
   repository?: string,
 ): string | null {
-  if (allows(op, read.role, whoami)) return null;
+  return roleReason(minOf(op), read, whoami, namespace, repository);
+}
+
+/**
+ * `callReason` for a control that needs `min` on `namespace`, where that is more than its
+ * op's gate asks: the handler decides the rest (the Record conversations switch of a
+ * namespace that is not the caller's own needs admin, though its op admits a writer).
+ */
+export function roleReason(
+  min: MinRole,
+  read: NamespaceRoleRead,
+  whoami: WhoAmI | null,
+  namespace: string,
+  repository?: string,
+): string | null {
+  if (allows(min, read.role, whoami)) return null;
   const name = repository ?? namespace;
   const gap = roleGap(read, whoami, namespace, name, repository ? "a maintainer" : undefined);
   if (gap) return gap;
-  const needs = needsLine(op, read, whoami, namespace);
+  const needs = needsRoleLine(min, read, whoami, namespace);
   if (needs) return repository ? needsMaintainer(repository) : needs;
   return serverDecides(name);
 }
@@ -328,8 +382,11 @@ export function needsLine(
   whoami: WhoAmI | null,
   namespace: string,
 ): string | null {
-  if (allows(op, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
-  const min = minOf(op);
+  return needsRoleLine(minOf(op), read, whoami, namespace);
+}
+
+function needsRoleLine(min: MinRole, read: NamespaceRoleRead, whoami: WhoAmI | null, namespace: string): string | null {
+  if (allows(min, read.role, whoami) || roleGap(read, whoami, namespace)) return null;
   if (whoami && (starReaches(whoami, namespace, min) || scopedUnseen(whoami, holdsDirectRow(read.rows, namespace))))
     return null;
   return needsRole(min, namespace);

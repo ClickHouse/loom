@@ -13,6 +13,7 @@ import pytest
 from server.code.app.index import review_brief as rb
 from server.memory.api.models_for_file import MemoryForFileOutput, _MemoryForFileHit
 from server.memory.app import code_plane_reads
+from server.observability import degradations
 
 DECISION = (
     "Decided spill into sorted runs because a set on disk costs a seek per row. "
@@ -526,6 +527,38 @@ def test_a_left_out_row_with_something_to_check_keeps_the_section_from_clear() -
 
 
 @pytest.mark.asyncio
+async def test_decisions_for_paths_names_every_path_whose_read_returned_a_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A review brief's reading order attaches each row to the steps of the files it was
+    found on: `found_on` lists each path once, in the order given, served or left out."""
+    from server.memory.app import code_link_reads, for_file
+
+    async def _readable(org: str, nss: set[str]) -> set[str]:
+        return nss
+
+    async def _for_file(inp: Any) -> MemoryForFileOutput:
+        hits = {
+            "src/a.cpp": [_hit("design/both", confidence=0.9)],
+            "src/b.cpp": [_hit("design/b", confidence=0.5), _hit("design/both", confidence=0.9)],
+            "src/c.cpp": [_hit("design/both", confidence=0.9)],
+        }[inp.path]
+        return MemoryForFileOutput(path=inp.path, total=len(hits), hits=hits)
+
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", _readable)
+    monkeypatch.setattr(for_file, "listing_rows", _listing(_for_file))
+    rows, left, *_ = await code_plane_reads.decisions_for_paths(
+        "acme", "code-widgets", ["src/c.cpp", "src/a.cpp", "src/b.cpp", "src/c.cpp"], limit=1
+    )
+    assert [(r["memory_key"], r["found_on"]) for r in rows] == [
+        ("design/both", ["src/c.cpp", "src/a.cpp", "src/b.cpp"])
+    ]
+    assert [(r["memory_key"], r["found_on"]) for r in left] == [("design/b", ["src/b.cpp"])]
+    # the rationale section's rows do not carry it
+    assert "found_on" not in _section(rows, DIFF)["rows"][0]
+
+
+@pytest.mark.asyncio
 async def test_decisions_for_paths_reads_nothing_from_a_trunk_the_caller_cannot_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -558,17 +591,16 @@ async def test_pr_diff_reads_the_posted_diff_else_the_mirror(
 
     runs: list[tuple[str, ...]] = []
 
-    async def _dir(cfg: Any) -> str:
-        return "/m.git" if cfg is not None else ""
+    async def _dir(cfg: Any, **kw: Any) -> tuple[str, str]:
+        assert kw == {"clone": False}  # a brief read never starts a clone
+        return ("/m.git", "") if cfg is not None else ("", "no_entry_mirror")
 
     async def _run(git_dir: str, *args: str, max_bytes: int, **kw: Any) -> tuple[str, bool]:
         assert kw.get("check") is True  # a diff git failed part way is not read as whole
         runs.append((git_dir, *args))
         return DIFF, False
 
-    from server.code.app.index import mirrors
-
-    monkeypatch.setattr(mirrors, "present_dir", _dir)
+    monkeypatch.setattr(h, "history_dir", _dir)
     monkeypatch.setattr(gitrepo, "run_bounded", _run)
     import server.code.domain.index.repos as repos_mod
 
@@ -594,10 +626,20 @@ async def test_pr_diff_reads_the_posted_diff_else_the_mirror(
         assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == ("+ab", True)
     finally:
         po._POSTED.reset(token)
+    # posted files without a diff: nothing to read, and the response says so
+    token = po._POSTED.set(po.PostImage(pr_number=7, files={"a.cpp": "x"}, diff=""))
+    try:
+        degradations.begin()
+        assert await h._pr_diff("o", "n", opened, pr_number=7, is_open=True) == (None, False)
+        assert degradations.current() == ["code.review_brief: diff_unread (no pr_diff posted)"]
+    finally:
+        po._POSTED.reset(token)
     assert len(runs) == 2
-    # no repository here: nothing to read
+    # no mirror here: not read, and the response says why
     monkeypatch.setattr(repos_mod, "repo_for_namespace", lambda o, n: None)
+    degradations.begin()
     assert await h._pr_diff("o", "n", merged, pr_number=7, is_open=False) == (None, False)
+    assert degradations.current() == ["git_mirror: diff_unread (no_entry_mirror)"]
 
     # a lookup that fails is a diff that cannot be read
     def _boom(o: str, n: str) -> Any:

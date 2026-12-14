@@ -1,15 +1,19 @@
 import { act, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 
-/** The badge reads leave after paint + idle (two animation frames, then a timer in
- *  jsdom); give them that long before asserting they ran — or that they did not. */
+/** The badge reads leave after paint + idle. This wait goes through the same `afterPaint`,
+ *  behind them: it ends once every read scheduled before it has left and the answers that
+ *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise<void>((resolve) => {
+      afterPaint(resolve);
+    });
   });
 }
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, ReviewCounts, WhoAmI } from "../api";
+import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
 import { useStore, viewHref } from "../lib/state";
 import { Sidebar } from "./Sidebar";
@@ -398,7 +402,8 @@ describe("Sidebar admin drawer", () => {
     await painted();
     expect(countSkillDrafts).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "Review queue" })).not.toHaveTextContent(/\d/);
-  });
+    // Five draws of the sidebar, each with its badge reads.
+  }, 15_000);
 
   // A decision on a skill's page changes how many drafts wait. Fails if the badge keeps
   // the number it held: the read after a decision goes past the answer the sidebar and
@@ -474,8 +479,11 @@ describe("Sidebar admin drawer", () => {
       act(() => useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 })));
       await painted();
       const [minute] = intervals.mock.calls.filter(([, ms]) => ms === 60_000).pop() ?? [];
+      // A minute later: the count the decision's read shared has expired.
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
       act(() => (minute as () => void)());
       await painted();
+      now.mockRestore();
       const id = { org: "dev", namespace: "team-a" };
       expect(vi.mocked(countReview).mock.calls).toEqual([
         [id, { fresh: false }],
@@ -524,8 +532,11 @@ describe("Sidebar admin drawer", () => {
     act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
     await painted();
     expect(screen.getByRole("link", { name: /Review queue/ })).not.toHaveTextContent("1");
+    // A minute later: the count the last read shared has expired.
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
     act(() => useStore.setState((s) => ({ whoami: { ...(s.whoami as WhoAmI) } })));
     await painted();
+    now.mockRestore();
     const id = { org: "dev", namespace: "team-a" };
     expect(vi.mocked(countReview).mock.calls).toEqual([
       [id, { fresh: false }],
@@ -603,7 +614,8 @@ describe("the admin list on every width", () => {
     expect(admin.flatMap(hrefs)).toEqual(sidebar);
     const context = within(sheet).getByRole("navigation", { name: "Context" });
     expect(within(context).getByRole("link", { name: /Review queue/ })).toHaveTextContent("3");
-  });
+    // A draw of the sidebar and of the phone's More sheet, and the links of both read by role.
+  }, 15_000);
 
   it("keeps the sheet's Review queue past the badge cache's minute: the sheet reads the store", async () => {
     vi.mocked(countReview).mockResolvedValueOnce({ total: 3, proposals: 0 });

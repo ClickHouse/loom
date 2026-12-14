@@ -5,7 +5,7 @@ LLM call and the write.
 A coding session's context is its transcript: every prompt, reply, tool call
 and tool result, resent to the model each turn. It outgrows the window, the
 client compacts it, and the next session starts from nothing but a bookmark
-(goal, tree, files, last reply). What a later session needs to
+(goal, tree, files, last check, last reply). What a later session needs to
 carry the work on is smaller than the transcript and larger than the
 bookmark: why the current approach was chosen, what was tried and dropped,
 what is still open, what comes next, and where the detail lives.
@@ -25,10 +25,11 @@ The brief is built in two stages so the expensive one sees little:
    and the new window, and returns the *current* state sections (goal,
    status, open questions, next steps, files, constraints, pointers) plus the
    *new* history items (decisions, dead ends) of this window only.
-   `merge_sections` replaces the state and appends the history. A brief
-   revised many times therefore never collapses its earlier reasoning into a
-   shorter summary of a summary: the history sections are only ever appended
-   to (and capped from the oldest end), never rewritten.
+   `merge_sections` takes the window's state sections, unions files,
+   constraints and pointers with the previous ones, and appends the history.
+   A brief revised many times therefore never collapses its earlier reasoning
+   into a shorter summary of a summary: the history sections are only ever
+   appended to (and capped from the oldest end), never rewritten.
 
 Two guards keep the brief honest. `ground_sections` drops a file or pointer
 the model names that appears nowhere in the evidence it was given (a brief
@@ -160,8 +161,9 @@ class BriefCheckout(BaseModel):
 
 
 class BriefSections(BaseModel):
-    """The structured brief. State sections describe now and are replaced on
-    each revision; history sections (decisions, dead_ends, done) accumulate."""
+    """The structured brief. State sections describe now: a revision replaces
+    them, except constraints and pointers (and, from events, files), which
+    merge; history sections (decisions, dead_ends, done) accumulate."""
 
     goal: str = Field(default="", max_length=GOAL_CAP)
     status: str = Field(default="", max_length=STATUS_CAP)
@@ -761,6 +763,13 @@ def _union_str(new: list[str], old: list[str], cap: int) -> list[str]:
     return out[:cap]
 
 
+def added_history(old: list[Any], cur: list[Any], attr: str) -> list[Any]:
+    """The items of the history section `cur` that `old` lacks, by the key
+    `_append_history` merges on: what one revision added, in order."""
+    seen = {_key(getattr(x, attr)) for x in old}
+    return [x for x in cur if _key(getattr(x, attr)) not in seen]
+
+
 def _append_history(old: list[Any], new: list[Any], attr: str, cap: int) -> list[Any]:
     """History sections only grow; the oldest items leave when over cap."""
     seen = {_key(getattr(x, attr)) for x in old}
@@ -804,9 +813,10 @@ def merge_sections(prev: BriefSections | None, rev: WindowRevision) -> BriefSect
 
 
 def overlay_sections(prev: BriefSections | None, given: BriefSections) -> BriefSections:
-    """A brief the agent wrote itself (`sections` on the save): every section
-    it filled replaces the previous one; history sections it filled append;
-    the ones it left empty keep the previous value."""
+    """A brief the agent wrote itself (`sections` on the save): every state
+    section it filled replaces the previous one, except constraints and pointers,
+    which merge into the previous ones; history sections append; the ones it left
+    empty keep the previous value."""
     p = prev or BriefSections()
     return BriefSections(
         goal=given.goal or p.goal,

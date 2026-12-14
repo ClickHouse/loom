@@ -37,7 +37,6 @@ from server.code.app.index import gitrepo, history_bound
 from server.code.app.index.mirrors import history_dir
 from server.code.app.settings import history_chunks
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index import conventions as cv
 from server.code.domain.index import conventions_rules
 from server.code.domain.index import coverage_claim as cc
@@ -45,6 +44,7 @@ from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 # (kind, key...) -> value: docs mentions per (tip, name), category census per
 # (org, ns, prefix)
-_CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(600.0, maxsize=1024)
+_CACHE: TtlCache[tuple[Any, ...], Any] = TtlCache(600.0, name="code.conventions", maxsize=1024)
 _SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _DOCS_PATHSPECS = (
     "docs/",
@@ -149,23 +149,27 @@ async def _from_mirror(src: Source, git_dir: str, base: str, head: str, *, max_b
 async def _placed(
     repo: CodeRepo, org: str, ns: str, git_dir: str, branch: str, src: Source
 ) -> bool | None:
-    """`history_bound.placed` for the caller's `head_sha`; None when the state or the
-    record read fails, which places nothing: the head is not read, and neither is
-    another commit in its stead."""
-    ref = f"refs/heads/{branch}"
-    tip = (await gitrepo.ref_tips(git_dir, ref)).get(ref, "")
+    """`history_bound.placed` for the caller's `head_sha`; None when the branch tip, the
+    state or the record read fails, which places nothing: the head is not read, and
+    neither is another commit in its stead."""
     try:
+        tip = await gitrepo.branch_tip(git_dir, branch)
         return await history_bound.placed(repo, org, ns, git_dir, tip, src.head_sha, src.pr_number)
-    except Exception as e:  # noqa: BLE001 — a head the store cannot place is unknown, not a failed call
+    except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is unknown, not a failed call
         degradations.partial("code_index", "head_unplaced", e)
         logger.warning("conventions: head %s not placed: %s", src.head_sha[:12], e)
         return None
 
 
-async def resolve_source(repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any) -> Source:
+async def resolve_source(
+    repo: CodeRepo, org: str, ns: str, cfg: Any | None, inp: Any, *, clone: bool = True
+) -> Source:
+    """The PR's files and diff, from the ledger, the caller's input or the mirror. With
+    `clone` false a host without the mirror starts no clone, and the rules that need the
+    diff answer unknown."""
     src = Source(pr_number=int(inp.pr_number or 0), head_sha=(inp.head_sha or "").strip().lower())
     max_bytes = int(settings.code_conventions_diff_max_bytes)
-    git_dir, gap = await history_dir(cfg)
+    git_dir, gap = await history_dir(cfg, clone=clone)
     branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     if src.pr_number:
         row = await repo.pr_facts(org, ns, src.pr_number)
@@ -486,8 +490,10 @@ async def _gather(
     src: Source,
     wanted: set[str],
     has_diff_input: bool,
+    *,
+    clone: bool = True,
 ) -> Reads:
-    git_dir = (await history_dir(cfg))[0]
+    git_dir = (await history_dir(cfg, clone=clone))[0]
     branch = cfg.git_branch if cfg is not None else ""  # no entry: no branch of its own
     rd = Reads(diff_known=bool(src.diff.files) or has_diff_input)
     if branch and src.target_branch and src.target_branch != branch:
@@ -642,7 +648,10 @@ def _error_code_rule(rd: Reads, diff: cv.Diff) -> cv.RuleResult:
     return r
 
 
-async def handle_code_conventions(input: Any) -> Any:
+async def handle_code_conventions(input: Any, *, clone: bool = True) -> Any:
+    """code.conventions. `clone=False` (a stored review brief's read in call order, which
+    serves without the mirror) takes the mirror as it stands: a host without it starts no
+    clone, and the rules that need the diff answer unknown."""
     require_code_intel()
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -653,8 +662,8 @@ async def handle_code_conventions(input: Any) -> Any:
     cfg = repo_for_namespace(org, ns)
     wanted = _wanted(input)
     with code_span("conventions.source", seeds=1):
-        src = await resolve_source(repo, org, ns, cfg, input)
-    rd = await _gather(repo, org, ns, cfg, src, wanted, bool(input.diff))
+        src = await resolve_source(repo, org, ns, cfg, input, clone=clone)
+    rd = await _gather(repo, org, ns, cfg, src, wanted, bool(input.diff), clone=clone)
     rules = _evaluate(src, rd, wanted)
     summ = cv.summary(rules)
     verdict = (

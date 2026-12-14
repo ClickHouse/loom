@@ -69,8 +69,23 @@ answer was lost is such a repeat. Once the newest attempt is finished, the next 
 creates the next attempt, up to 20; a twenty-first is refused with 409
 `PRECONDITION_FAILED` and `reason: "attempts_exhausted"`.
 
-The opener is the token's principal. A server without sign-in has no token that names a
-caller, so it opens no correction: the open answers 422 with `reason: "signed_out"`.
+The opener is the token's principal. On a single-user server that only its own machine
+reaches ([the one user](security.md#the-one-user)), a call without a token opens for the
+one user: as `human:you` over HTTP from this machine, and as the user's agent,
+`process:you`, over MCP or from anywhere else. Any other server without sign-in has no
+token that names a caller, so it opens no correction: the open answers 422 with
+`reason: "signed_out"`.
+
+The curator's scheduled pass opens corrections as the opener `process:curator`, each on
+a report and the fact it names
+([prepared corrections](curator.md#prepared-corrections)). It calls the functions behind
+the ops, with an idle limit of 900 s and a spend limit of 1 USD, or what the curator's
+share of the namespace's daily cost cap leaves when that is less. Each stage stores the
+cost the server metered, and the close submits a plan of one `revise` item. A token whose
+principal is spelled as a pipeline's actor opens no correction: the open answers it 422
+with `reason: "signed_out"`, as it answers a call no token names. It reads as no opener,
+so the namespace's admins are the readers of such a correction, and its plan is checked,
+reviewed and accepted as any other plan is.
 
 ## Who reads a correction
 
@@ -188,11 +203,9 @@ A revision moves on every write of a record, including one that leaves its text 
 was, such as a rechunk of a document or a pin of a fact. `true` therefore says that the
 record was written again; compare the content to learn whether it differs.
 
-A memory row's revision is read from ClickHouse under either storage authority. Under
-the Postgres memory authority ClickHouse holds a version only after the publish delay,
-so for that moment `changed_since` reads `false` after a write, `true` for a row a stage
-read at a version ClickHouse does not hold yet, and `null` for a row it does not hold at
-all. It is a hint to look, never a gate.
+A memory row's revision is read from the store its read by id reads: Postgres under the
+Postgres memory authority, ClickHouse otherwise. A stage and a later reader of the
+correction therefore compare versions from the same store.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,
@@ -331,7 +344,10 @@ the call, names the item in `item`, and stores nothing: the correction stays `op
    refusal of the write (the blacklist, a lock, a value over the row's `char_limit`)
    refuses the plan with the write's own status and code. A text another key already
    states is 409 `already_stated` with that key, and a pinned row that holds or is close
-   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing. A `procedure`
+   to the value is 409 `PINNED_CONFLICT`. The dry run writes nothing, and it is judged as
+   the write of the person who will accept the plan: in a namespace whose
+   [review rule](security.md#the-review-rule) is on, a service account's plan is not
+   refused for revising a fact. A `procedure`
    item's dry run is the write a revision makes: the procedure's value with the proposed
    graph and its steps, under the row's hash, so the blacklist and the sensitivity gate
    judge the graph's texts before the plan is stored.
@@ -439,6 +455,14 @@ this order. A caller who fails it gets 403 `AUTH_INSUFFICIENT` with `reason`:
 `apply` only for a caller who passes the rule while the plan is `awaiting_review` or
 `partly_applied`. Otherwise `action_reasons.apply` is the reason above, or `state` for a
 plan that takes no decision.
+
+On a single-user server only its own machine reaches, the one user accepts over HTTP
+from this machine, as `human:you`, with no admin role read and with `actor` and `filer`
+waived: one person has no second person to be independent of, so the plan's opener, the
+filers of its reports and a report that cannot be read do not refuse it. Every other
+step below applies, and each audit row of the accept (the op's own, a definition's
+promotion and a report's resolution) says `single_user: true`
+([the one user](security.md#the-one-user)).
 
 ### The order of an accept
 
@@ -685,7 +709,8 @@ text. `plan_sha256` keeps naming what was approved. That version keeps the `acto
 `source_class` of the version before it: a redaction adds no name to the correction, so
 an erasure finds everyone a version names in `people` or `decided_by`.
 `knowledge.corrections.get` then
-serves `proposed: null` and `redacted: true` for the item. A redaction that cannot take
+serves `proposed: null` and `redacted: true` for the item, and an empty
+`decision_reason`. A redaction that cannot take
 the correction's claim answers 503 `OVERLOADED`; send it again. While a live head of the
 row still serves the same text, the redaction of an older version leaves the plan, as it
 leaves a private draft of that text; a redaction made once the head holds another text,
@@ -717,6 +742,11 @@ Each row carries `correction_id`, `version`, `state`, `result`, `plan_state`,
 page. A cursor reads back only for the org and the namespace it was issued for; any other
 value is refused with 422 `VALIDATION_FAILED`. An empty namespace and a filter nothing
 matches answer no items and an empty `next_cursor`.
+
+A correction that is interrupted, or whose change plan is `awaiting_review` or
+`partly_applied`, is also listed in
+[the namespace's worklist](../features/namespaces-and-sharing.md#corrections-in-the-worklist),
+to the same callers and oldest change first.
 
 ## States and `interrupted`
 
@@ -754,12 +784,15 @@ a card or identity number or a stated PIN is refused with 422 `VALIDATION_FAILED
 | `closed` with no plan, or its plan `applied` or `stale`  | is refused with 409 `PRECONDITION_FAILED`, `reason: "state"`, `state` and, with a plan, `plan_state` |
 
 A rejection keeps the correction `closed` with its result, its `reason` and its plan; the
-rejecter's reason is stored as `decision_reason`. After it the next open of the same
-inputs is a new attempt.
+rejecter's reason is stored as `decision_reason`. Every answer that holds the correction
+serves it under that name to the correction's readers, its opener and the admins of the
+namespace; it is empty on a correction whose plan nobody rejected. After a rejection the
+next open of the same inputs is a new attempt.
 
 `decided_by` is the person behind the cancelling or rejecting token, folded onto one
-spelling, also when the opener cancels. A token no person stands behind (an agent's own account) stores
-its own subject, and a call with no token stores `-`. The answer is the
+spelling, also when the opener cancels. A token no person stands behind (an agent's own
+account) stores its own subject. A call with no token stores `you` on a single-user server
+(the person's own call and its agent's alike) and `-` on any other. The answer is the
 correction as `knowledge.corrections.get` serves it to the caller. The call is audited.
 
 A cancelled correction is not resumed: the next open of the same inputs by the same
@@ -808,7 +841,8 @@ store it is planned for.
 Each version carries the identity tuple, `opened_by`, and the `actor` and `source_class`
 the server stamped on the write; the version a redaction stores keeps those of the
 version before it. `people` holds the persons the row rests on: the person
-behind the opener's token and the filer of each report among the inputs, each folded onto
+behind the opener's token, or `you` for a call without one on a single-user server, and
+the filer of each report among the inputs, each folded onto
 one spelling, and, as stored, the user of each memory row or reflection among the inputs
 that is stored for one user and the row's own `user_id`. The version that stores a
 stage adds the same persons for the records the stage read. A user erasure compares each
@@ -881,6 +915,9 @@ only through a build that knows them. It serves a correction that holds a plan w
 the plan, and its open of the same inputs returns that correction while the plan awaits
 review.
 
+A build that does not serve `decision_reason` answers a rejected plan without it; the
+dashboard then shows no reason and `loom corrections show` prints `-`.
+
 A build that does not know the accept has no `knowledge.corrections.apply`, so a plan is
 accepted only through a build that has it. It serves a published row as any row: the
 grade `cited` and the trace are a grade and a trace to it. It does not refuse the
@@ -928,8 +965,9 @@ and the age of its last write, then the `--cursor` of the next page when there i
 `--state` and `--plan-state` repeat, and `--report <id>` keeps the corrections opened on
 one report. `show` prints the correction with each input's kind, reference and revision
 (an input the caller cannot read prints as its kind and "not readable by you"), one line
-a stage, who cancelled it, and each review call with the reason for one that is not
-offered. For a plan it prints each item's name, action, target key and version and who
+a stage, who cancelled it, for a rejected plan who rejected it and the reason, and each
+review call with the reason for one that is not offered. For a plan it prints each
+item's name, action, target key and version and who
 reads the row, a unified diff of the row's content now and the proposed content (for a
 definition also "served to every reader of the namespace after promotion"; for a
 procedure its key, the digest it was written against and a diff of the steps it serves

@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core.datetimes import UNIX_EPOCH
+from server.core.errors import BackendTimeoutError
 
 log = logging.getLogger(__name__)
 
@@ -495,6 +496,18 @@ FROM {TABLE}
 WHERE worker = {{worker:String}} AND resume_cursor != ''
 """
 
+# Passes of one worker whose cursors `read_resume_cursors` returns.
+_CURSOR_ROWS = 8  # not a setting: bounds the rows a reader compares, not what a pass does
+
+# The cursors the newest passes of a worker left, newest first.
+RESUME_CURSORS_SQL = f"""
+SELECT resume_cursor AS cursor
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND resume_cursor != ''
+ORDER BY version DESC
+LIMIT {_CURSOR_ROWS}
+"""
+
 
 async def latest_rows(
     *, ch: Any = None, days: int = 7, strict: bool = False
@@ -561,14 +574,48 @@ async def last_pass_finished(
         return None
 
 
+async def read_resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
+    """The cursor the last pass of `worker` left, '' when none. Raises what the read
+    raises, and `BackendTimeoutError` after `timeout_s`: for a caller that must tell no
+    cursor from a store that cannot answer."""
+    client = ch if ch is not None else _client()
+    read = client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    row = await _cursor_read(worker, read, timeout_s)
+    return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+
+
+async def read_resume_cursors(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> list[str]:
+    """The cursors the newest passes of `worker` left, newest first; empty when none.
+    For a reader that takes the furthest of them: a pass cancelled at a lease handover
+    writes its row when it stops, after the new holder's, so the newest row can be
+    behind. One statement, and it raises as `read_resume_cursor` does."""
+    client = ch if ch is not None else _client()
+    read = client.query_all(RESUME_CURSORS_SQL, {"worker": worker})
+    rows = await _cursor_read(worker, read, timeout_s)
+    return [str(r.get("cursor") or "")[:_CURSOR_LIMIT] for r in rows or []]
+
+
+async def _cursor_read(worker: str, read: Any, timeout_s: float) -> Any:
+    """The answer of `read` (an awaitable statement), or `BackendTimeoutError` after
+    `timeout_s`."""
+    try:
+        async with asyncio.timeout(timeout_s) as bound:
+            return await read
+    except TimeoutError:
+        if not bound.expired():
+            raise
+        raise BackendTimeoutError(
+            f"the cursor of {worker} was not read in {timeout_s:g} s",
+            statement_class="read",
+            timeout_s=timeout_s,
+        ) from None
+
+
 async def resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
     """The cursor the last pass of `worker` left ('' when none, or when the
     store cannot answer — a restarted pass then starts from the beginning)."""
     try:
-        client = ch if ch is not None else _client()
-        async with asyncio.timeout(timeout_s):
-            row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
-        return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+        return await read_resume_cursor(worker, ch=ch, timeout_s=timeout_s)
     except Exception as e:  # noqa: BLE001 — a missing cursor is a fresh start
         log.debug("%s: resume cursor not read (%s: %s)", worker, type(e).__name__, e)
         return ""
@@ -597,6 +644,31 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     Raises what the read raises; the caller decides what a missing ledger means."""
     client = ch if ch is not None else _client()
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
+
+
+# The newest supervisor pass of {worker} per instance within 7 days, past the longest
+# window `forget-tier` waits on (about 28.5 h for clang_full). A manual pass (`loom code
+# backfill`, `loom code scip-delta`) carries the label of the pod it runs in, so it is
+# dropped before the fold, where it would hide the supervisor's pass there.
+SUPERVISOR_PASSES_SQL = f"""
+SELECT instance_label,
+       max(pass_finished) AS finished,
+       argMax(interval_s, pass_finished) AS interval_s,
+       argMax(deadline_s, pass_finished) AS deadline_s
+FROM {TABLE}
+WHERE worker = {{worker:String}} AND trigger != 'manual'
+  AND pass_started > now() - toIntervalDay(7)
+GROUP BY instance_label
+ORDER BY instance_label
+"""
+
+
+async def supervisor_passes(worker: str, *, ch: Any = None) -> list[dict[str, Any]]:
+    """`SUPERVISOR_PASSES_SQL` rows for `worker`, `finished` as ISO UTC. Raises what the
+    read raises."""
+    client = ch if ch is not None else _client()
+    rows = await client.query_all(SUPERVISOR_PASSES_SQL, {"worker": worker})
+    return [{**r, "finished": _iso(r.get("finished"))} for r in rows or []]
 
 
 # The worker whose pass declares the three counts COUNTS_READING_SQL names
@@ -746,6 +818,8 @@ def merge_status(
                     "interval_seconds": r.get("interval_s") or None,
                     "disabled_reason": None,
                     "disabled_detail": None,
+                    # This build has no sentence for a worker only the store names.
+                    "description": None,
                 },
                 r,
                 reporters.get(name, set()),
@@ -777,6 +851,10 @@ def _merge_one(
         row["last_pass_status"] = str(store.get("status") or "ok")
         row["rows_written"] = int(store.get("rows_written") or 0)
         row["items_done"] = int(store.get("items_done") or 0)
+        row["items_planned"] = int(store.get("items_planned") or 0)
+        row["llm_calls"] = int(store.get("llm_calls") or 0)
+        row["spent_usd"] = float(store.get("spent_usd") or 0.0)
+        row["partial_failures"] = int(store.get("partial_failures") or 0)
         row["detail"] = str(store.get("detail") or "")
         row["reporting_from"] = str(store.get("instance_label") or "") or "unlabelled process"
         # Where the pass reached and why it ran.
@@ -793,6 +871,38 @@ def _merge_one(
         return row
     row["source"] = None
     return row
+
+
+# --------------------------------------------------------------------------- state
+
+# What `/v1/admin/workers.status` answers as a worker's `state`.
+WORKER_STATES = ("healthy", "degraded", "stalled", "disabled", "waiting")
+
+
+def worker_state(row: dict[str, Any], now: datetime) -> str:
+    """The state of one merged row at `now`, the first of these that holds: `disabled`
+    (the worker is off in this process), `degraded` (a failure streak, or a last pass that
+    failed, timed out or lost a leg), `waiting` (no pass reported), `stalled` (the last
+    pass ended longer ago than three of the worker's waits, or than one wait and one whole
+    pass when that is longer), `healthy`. A wait is the longer of the interval and the idle
+    interval; a worker with neither never stalls."""
+    if not row.get("effective"):
+        return "disabled"
+    if (row.get("consecutive_failures") or 0) > 0:
+        return "degraded"
+    if row.get("last_pass_status") in ("failed", "timeout", "partial"):
+        return "degraded"
+    last_run = _parse(row.get("last_run_at"))
+    if last_run is None:
+        return "waiting"
+    cadence = max(row.get("interval_seconds") or 0, row.get("idle_interval_seconds") or 0)
+    if cadence > 0:
+        # A worker reports when a pass ends, so one whose pass may outlast two waits is
+        # given one wait and one whole pass.
+        bound = max(3 * cadence, cadence + (row.get("max_pass_seconds") or 0))
+        if (_utc(now) - last_run).total_seconds() > bound:
+            return "stalled"
+    return "healthy"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -882,9 +992,11 @@ __all__ = [
     "COUNT_KEYS",
     "LATEST_SQL",
     "RESUME_CURSOR_SQL",
+    "RESUME_CURSORS_SQL",
     "STATUSES",
     "TABLE",
     "TRIGGERS",
+    "WORKER_STATES",
     "build_row",
     "classify",
     "counts",
@@ -897,9 +1009,12 @@ __all__ = [
     "latest_rows",
     "merge_status",
     "queued",
+    "read_resume_cursor",
+    "read_resume_cursors",
     "record_manual_pass",
     "record_pass",
     "reset_for_tests",
     "resume_cursor",
     "wall_from_monotonic",
+    "worker_state",
 ]

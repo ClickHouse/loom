@@ -81,6 +81,15 @@ def copy_source_id(source_uri: str) -> str:
     return source_uri[start : start + _SOURCE_ID_LENGTH]
 
 
+def copy_source_sql(params: dict[str, Any], *, start: str = "copy_start") -> str:
+    """`copy_source_id` as an expression over the column `source_uri`, with its one
+    value set in `params` under the name `start`. An address that is no copy address
+    gives other characters, so a statement that uses it also holds `source_uri` to the
+    copy addresses."""
+    params[start] = len(_COPY_ADDRESSES) + 1
+    return f"substring(source_uri, {{{start}:UInt8}}, {_SOURCE_ID_LENGTH})"
+
+
 _Pairs = list[tuple[str, str]]
 
 
@@ -105,8 +114,7 @@ def withheld_sql(
     among those the statement already binds in one parameter."""
     held: list[str] = []
     if pairs:
-        params["wh_start"] = len(_COPY_ADDRESSES) + 1
-        address = f"(namespace, substring(source_uri, {{wh_start:UInt8}}, {_SOURCE_ID_LENGTH}))"
+        address = f"(namespace, {copy_source_sql(params, start='wh_start')})"
         for n, some in enumerate(fields(sorted(pairs))):
             name = f"wh_pairs{n or ''}"
             params[name] = some
@@ -298,6 +306,7 @@ __all__ = [
     "assigned_prefix",
     "assigned_uri",
     "copy_source_id",
+    "copy_source_sql",
     "decode_assigned_source",
     "encode_assigned_source",
     "is_copy_address",

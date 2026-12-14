@@ -91,13 +91,13 @@ describe("writing the address", () => {
     expect(history.length).toBe(before + 1);
   });
 
-  it("names none without a namespace, or in auth-off mode", () => {
+  it("names none without a namespace, and the page's namespace with auth off too", () => {
     useStore.setState({ identity: { ...team, namespace: "" } });
     expect(navigationHref("recall")).toBe("/recall");
     useStore.setState({ identity: team });
     authOff.value = true;
     at("/memories?namespace=other");
-    expect(navigationHref("recall")).toBe("/recall");
+    expect(navigationHref("recall")).toBe("/recall?namespace=team");
   });
 
   it("boot rewrites the address it arrived at in place, keeping the entry's state", () => {
@@ -152,9 +152,17 @@ describe("writing the address", () => {
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
   });
 
-  // Fails if a suite opened in one namespace is read by name in the next one.
+  // Fails if a list of corrections stays filtered to another namespace's report.
+  it("a switch drops the report filter", () => {
+    at("/admin/review_queue?namespace=team&tab=corrections&for_report=0123456789abcdef0123456789abcdef");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
+  });
+
+  // Fails if a suite opened in one namespace is read by name in the next one, or one
+  // namespace's revision number is read in the next.
   it("a switch drops the open regression suite", () => {
-    at("/admin/suites?namespace=team&suite=finance");
+    at("/admin/suites?namespace=team&suite=finance&revision=2");
     useStore.getState().setIdentity({ ...team, namespace: "other" });
     expect(address()).toBe("/admin/suites?namespace=other");
   });

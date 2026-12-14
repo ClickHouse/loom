@@ -6,6 +6,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import type { IconName } from "@clickhouse/click-ui/Icon";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table, type TableColumnConfigProps, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
@@ -13,13 +14,20 @@ import {
   getRun,
   isPassRun,
   listRunsPage,
+  REQUEST_ID_MAX,
   RUN_LIST_MAX_OFFSET,
+  type Coverage,
+  type RevisionRunsKind,
   type RunGetResponse,
   type RunOrder,
   type RunRow,
   type RunStatus,
 } from "../api";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
+import { oneOf } from "../lib/oneOf";
+import * as words from "../lib/runsWords";
 import {
   Chip,
   ListRow,
@@ -40,18 +48,23 @@ import { MenuChoice, MenuChoiceGroup } from "../components/MenuChoice";
 import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
-import { displayAgent, listTime, parseChTime, relativeTime, truncate } from "../lib/format";
+import { StoreWritesSection, WroteCell } from "../components/StoreWrites";
+import { displayAgent, hoursSince, listTime, relativeTime, truncate } from "../lib/format";
+import { isSessionId } from "../lib/sessionId";
+import { parseChTime } from "../lib/chTime";
+import { fmtDuration } from "../lib/duration";
+import { usd } from "../lib/usd";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
 import { PageContainer } from "../layout/PageContainer";
 import { Modal } from "../components/ui/Modal";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
-import { ListState } from "../components/ui/ListState";
+import { focusInMain, ListState } from "../components/ui/ListState";
 import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
-import { RunReliance } from "../flows/RunReliance";
+import { CoverageLine, REQUEST_HEADING_ID, RunReliance } from "../flows/RunReliance";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -187,18 +200,29 @@ function ReplayFigure({ label, help, children }: { label: string; help?: string;
   );
 }
 
-function fmtDuration(ms: number): string {
-  if (!ms || ms <= 0) return "—";
-  if (ms < 1000) return `${ms} ms`;
-  const s = Math.round(ms / 1000);
-  if (s < 90) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 90) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
-}
-
 function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {
   return Boolean(m && m[k] === true);
+}
+
+// The goal a coding plugin sends for a run while its session is off the record.
+const OFF_GOAL = "(off the record)";
+
+/** A run a coding plugin marked off the record (`metadata.off_record`): nothing from the
+ *  time its session was off reached Loom, so it is never folded or drawn as hollow. */
+function offRecord(r: RunRow): boolean {
+  return metaBool(r.metadata, "off_record");
+}
+
+/** The goal as the page shows it: the plugin's placeholder for a goal it withheld reads
+ *  as what it is. */
+function goalText(r: RunRow): string {
+  return r.goal === OFF_GOAL ? "Goal withheld: off the record" : r.goal;
+}
+
+function OffRecordBadge() {
+  return (
+    <TipBadge text="Off the record" tip="Nothing from the time this session was off the record was sent to Loom." />
+  );
 }
 
 /** A run with no memory activity: nothing relied on, nothing written under
@@ -216,7 +240,7 @@ export function hasNoMemoryActivity(r: RunRow): boolean {
  *  server's record that a scheduled pass ran: it uses and writes no memory by design, so it
  *  is drawn as a run with its id, and its replay says nothing of memory it did not report. */
 function reportedNoMemory(r: RunRow): boolean {
-  return hasNoMemoryActivity(r) && !isPassRun(r);
+  return hasNoMemoryActivity(r) && !isPassRun(r) && !offRecord(r);
 }
 
 /** What each empty field on the replay would have needed. The reader is usually the
@@ -237,13 +261,6 @@ export const EMPTY_WHY = {
   budget: "the budget the agent set when it started the run; a signal for the agent, never a stop",
   unpriced: "turns from a model the price table does not know: they cost 0, so they never count toward the budget",
 } as const;
-
-/** Dollars to the 6 places cost and budgets are kept to, so a spend just past its budget
- * never reads as at it: "$2.50", "$1.000004". */
-function usd(amount: number): string {
-  const text = amount.toLocaleString("en-US", { minimumFractionDigits: 6, maximumFractionDigits: 6 });
-  return `$${text.replace(/0{1,4}$/, "")}`;
-}
 
 /** The budget run.begin set and the time used against it, e.g. "$1.00 · 30m 0s · 42s
  * elapsed"; "—" when it set none. Read off run.get: run.list rows are projected and do
@@ -381,7 +398,7 @@ function runHeaders(order: RunOrder, sortable: boolean): TableColumnConfigProps[
     { label: "Status", width: "140px" },
     { label: "Agent", width: "160px" },
     column("Relied on", "relied_on", "104px", true),
-    { label: <span className={NUMERIC}>Wrote</span>, width: "80px" },
+    { label: <span className={NUMERIC}>Wrote</span>, width: "140px" },
     column("Took", "duration", "96px", true),
     column("Started", "started", "120px", false),
   ];
@@ -424,7 +441,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
               <GoalButton
-                goal={r.goal}
+                goal={goalText(r)}
                 dim={dim}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -437,6 +454,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
                   tip="Loom inferred this run from a connection; the agent did not start it itself"
                 />
               )}
+              {offRecord(r) && <OffRecordBadge />}
             </div>
             <div className="text-xs font-mono text-text-muted truncate">
               {dim ? (inferred ? "connection only — no memory activity" : "no memory activity") : r.run_id}
@@ -447,7 +465,7 @@ function runRow(r: RunRow, onOpen: (r: RunRow) => void): TableRowType {
       { label: <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} /> },
       { label: displayAgent(r.agent) },
       { label: <span className={NUMERIC}>{(r.memories_used ?? []).length}</span> },
-      { label: <span className={NUMERIC}>{(r.memories_written ?? []).length}</span> },
+      { label: <WroteCell run={r} className={NUMERIC} /> },
       { label: <span className={NUMERIC}>{fmtDuration(r.duration_ms)}</span> },
       { label: <ListTime time={r.started_at} quiet className="text-text-muted" /> },
     ],
@@ -516,8 +534,13 @@ function RunRows({ label, rows, onOpen, busy }: RunListProps) {
                     reportedNoMemory(r) ? "text-text-muted" : "text-text"
                   }`}
                 >
-                  {r.goal || "(no goal)"}
+                  {goalText(r) || "(no goal)"}
                 </button>
+                {offRecord(r) && (
+                  <span className="list-row-control shrink-0">
+                    <OffRecordBadge />
+                  </span>
+                )}
                 <span className="list-row-control shrink-0">
                   <StatusBadge status={r.status} inferred={inferred} idleClosed={closedOnIdle(r.metadata)} />
                 </span>
@@ -563,6 +586,11 @@ interface Shown {
   key: string;
   /** The filters alone: the total holds across a page-size change. */
   filterKey: string;
+  /** The key the rows were asked for, and what it names; empty for every run. */
+  servedKey: string;
+  servedKind: RevisionRunsKind;
+  /** What the answer says it covers; null when it says nothing. */
+  coverage: Coverage | null;
 }
 
 /** The run the replay is asked for: the list's row when a row opened it, the id alone when
@@ -579,10 +607,31 @@ function linkedRun(current: Opened | null = null): Opened | null {
   return current?.id === id ? current : { id, row: null };
 }
 
+const SERVED_KINDS = ["memory", "document", "skill"] as const;
+
+/** What the address's key names (`?served_kind=`): a memory when it names no key, no kind
+ *  or a kind this build does not know, which is never sent. */
+function linkedKind(): RevisionRunsKind {
+  return (urlParam("served_key") && oneOf(SERVED_KINDS, urlParam("served_kind"))) || "memory";
+}
+
+/** Whether a search that found no run can be a request id: one word within the op's bound. */
+function requestLike(q: string): boolean {
+  return q !== "" && !/\s/.test(q) && Array.from(q).length <= REQUEST_ID_MAX;
+}
+
 /** run.get refused the read: the page says of a run the caller may not read only what it
  *  says of one that is not there. */
 function refused(e: unknown): boolean {
   return e instanceof ApiError && e.status === 403;
+}
+
+/** The time a run completed, or started while it is open: the instant a search as of the
+ *  run reads. It is read from run.get's row: a list row carries no completion time, and
+ *  would send a finished run's search to the instant the run started. */
+function ranAt(run: RunRow): string {
+  const done = parseChTime(run.completed_at);
+  return done && done.getTime() > 0 ? run.completed_at : run.started_at;
 }
 
 export function Runs() {
@@ -606,10 +655,16 @@ export function Runs() {
   // (`?agent=`), so a link opens the page on one agent's runs.
   const [agent, setAgent] = useState(() => urlParam("agent") ?? "");
   const [agents, setAgents] = useState<string[]>([]);
+  // A key the address names (`?served_key=`, a memory's unless `?served_kind=` says a
+  // document's or a skill's): the list keeps the runs that were served it, as a memory's
+  // "Runs that read this" opens the page.
+  const [servedKey, setServedKey] = useState(() => urlParam("served_key") ?? "");
+  const [servedKind, setServedKind] = useState(linkedKind);
   const [groupBy, setGroupBy] = useState(false);
   // A link to one agent's runs asks for all of them: the fold would hide the runs of an
-  // agent that reports no memory, as a curator pass never does.
-  const [hideConn, setHideConn] = useState(() => !urlParam("agent"));
+  // agent that reports no memory, as a curator pass never does. So does a link to the runs
+  // that read a memory: a run can be served one and report none.
+  const [hideConn, setHideConn] = useState(() => !urlParam("agent") && !urlParam("served_key"));
   // The search sent (trimmed, once typing pauses); the box keeps what is typed, so a
   // keystroke does not render the table. A Clear filters bumps `searchBox` to empty it.
   const [q, setQ] = useState("");
@@ -620,6 +675,14 @@ export function Runs() {
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("runs");
   const openRecallForRun = useStore((s) => s.openRecallForRun);
+  const navigate = useStore((s) => s.navigate);
+  // The session's code lookups, on the Repositories page from the run's start; Back reopens
+  // this run from the address.
+  const openCodeSession = (r: RunRow) =>
+    navigate("code", {
+      query: { session: r.session_id, hours: String(hoursSince(r.started_at)) },
+      back: `run ${truncate(goalText(r) || r.run_id, 40)}`,
+    });
   const [opened, setOpened] = useState<Opened | null>(() => linkedRun());
   const [detail, setDetail] = useState<RunGetResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -641,7 +704,8 @@ export function Runs() {
     setDetail(null);
     setViewParam("run", null);
   };
-  // Back or Forward to an entry of this page: the run it names, or none.
+  // Back or Forward to an entry of this page: the run it names, or none (`useUrlParam` below
+  // draws the page again, so the list is the one the entry's `served_key` names).
   useEffect(() => {
     const sync = () => {
       openerRef.current = null;
@@ -674,6 +738,58 @@ export function Runs() {
     setViewParam("agent", null);
   };
 
+  const dropServedKey = () => {
+    setServedKey("");
+    setServedKind("memory");
+    setPage(0);
+    setViewParam("served_key", null);
+    setViewParam("served_kind", null);
+  };
+  // The address moved to another key while the page is open: a memory's "Runs that read
+  // this" chosen on this page, or Back or Forward between two of its entries. The list is
+  // the one a link to the address opens: its key and its agent, from the first page, folded
+  // only when the address names neither, and the open run is the one the address names, or
+  // none. A move that changes the agent alone keeps the list; a move of the kind is a move.
+  const linkedKey = useUrlParam("served_key") ?? "";
+  const linkedAs = linkedKind();
+  if (linkedKey !== servedKey || linkedAs !== servedKind) {
+    const linkedAgent = urlParam("agent") ?? "";
+    setServedKey(linkedKey);
+    setServedKind(linkedAs);
+    setAgent(linkedAgent);
+    setPage(0);
+    setHideConn(!linkedAgent && !linkedKey);
+    setOpened(linkedRun);
+  }
+
+  // The request the address names (`?request=`): what it served is drawn over the list, which
+  // it does not filter. Writing the key moves the address without a navigation, so the page
+  // is drawn again from it. A value of spaces alone is no request: the op refuses an empty id.
+  const [, setRequestMoves] = useState(0);
+  const requestId = (useUrlParam("request") ?? "").trim();
+  // Set by "Look for a request with this id": the button leaves with the state it stood
+  // in, and the focus goes to the panel's heading once it is drawn.
+  const [toRequest, setToRequest] = useState(false);
+  useEffect(() => {
+    if (!toRequest || !requestId) return;
+    setToRequest(false);
+    document.getElementById(REQUEST_HEADING_ID)?.focus();
+  }, [toRequest, requestId]);
+  const dropRequest = () => {
+    setViewParam("request", null);
+    setRequestMoves((n) => n + 1);
+    // The chip leaves with the panel: focus goes to the list's search field.
+    focusInMain(document.querySelector<HTMLElement>("main search input"));
+  };
+  const lookForRequest = () => {
+    setViewParam("request", q);
+    setRequestMoves((n) => n + 1);
+    setSearchBox((n) => n + 1);
+    setQ("");
+    setPage(0);
+    setToRequest(true);
+  };
+
   const scope = `${identity.org}\n${identity.namespace}`;
   // Another namespace is another list: its first page, nothing on screen, before its first
   // read or paint. The open run and the agent are the address's. A switch dropped both
@@ -687,11 +803,13 @@ export function Runs() {
     setPage(0);
     setLocal(false); // the next read may reach a build that pages
     setAgent(urlParam("agent") ?? "");
+    setServedKey(urlParam("served_key") ?? "");
+    setServedKind(linkedKind());
     setOpened(linkedRun());
     setDetail(null);
   }
   // What the list holds (a change starts it again from page 1), and what one read asked for.
-  const filterKey = [scope, filter, agent, hideConn, q, order].join("\n");
+  const filterKey = [scope, filter, agent, servedKey, servedKind, hideConn, q, order].join("\n");
   const readKey = `${filterKey}\n${pageSize}\n${local}`;
   // With `local`, the page, the search and the order are applied here: they read nothing.
   const readQ = local ? "" : q;
@@ -712,10 +830,20 @@ export function Runs() {
     listRunsPage(
       { org: identity.org, namespace: identity.namespace },
       local
-        ? { status: filter, agent, limit: LOCAL_LIMIT, fields: RUNS_FIELDS, memoryActivity: hideConn ? "with" : "" }
+        ? {
+            status: filter,
+            agent,
+            servedKey,
+            servedKind,
+            limit: LOCAL_LIMIT,
+            fields: RUNS_FIELDS,
+            memoryActivity: hideConn ? "with" : "",
+          }
         : {
             status: filter,
             agent,
+            servedKey,
+            servedKind,
             q,
             orderBy: order,
             limit: pageSize,
@@ -743,6 +871,9 @@ export function Runs() {
           pageSize,
           key: readKey,
           filterKey,
+          servedKey,
+          servedKind,
+          coverage: p.coverage ?? null,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -756,7 +887,21 @@ export function Runs() {
     return () => {
       live = false;
     };
-  }, [identity.org, identity.namespace, filter, agent, hideConn, readQ, readOrder, readPage, readSize, local, retry]);
+  }, [
+    identity.org,
+    identity.namespace,
+    filter,
+    agent,
+    servedKey,
+    servedKind,
+    hideConn,
+    readQ,
+    readOrder,
+    readPage,
+    readSize,
+    local,
+    retry,
+  ]);
 
   // Opening run Y after X drops X's run.get answer instead of showing it in Y's drawer.
   // For a run the address named, the answer is also what opens it: the replay waits for
@@ -797,8 +942,27 @@ export function Runs() {
     [local, shown, q, order],
   );
   // It answered as many as it sends: the server holds more than these.
-  const capped = local && shown !== null && shown.runs.length >= LOCAL_LIMIT;
-  const rows = localRows ? localRows.slice(page * pageSize, (page + 1) * pageSize) : (shown?.runs ?? []);
+  // The runs that were served a key, asked of a server that did not read the field: a replica
+  // a release behind ignores the key and its kind together and answers every run with no
+  // coverage, which is not drawn as that list. It stays undrawn whatever search, order or
+  // agent is chosen next, until an answer for the key carries a coverage: those rows are
+  // every run under each of them.
+  const answered = shown !== null && shown.filterKey === filterKey;
+  const unanswered =
+    servedKey !== "" &&
+    error === null &&
+    shown !== null &&
+    shown.servedKey === servedKey &&
+    shown.servedKind === servedKind &&
+    !shown.coverage;
+  // The item's receipts name more runs than the list keeps: the server's sentence says so.
+  const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
+  const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;
+  const rows = unanswered
+    ? []
+    : localRows
+      ? localRows.slice(page * pageSize, (page + 1) * pageSize)
+      : (shown?.runs ?? []);
   const busy = loading && shown !== null;
   // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
   // A run.get answer for the run opened before is not this one's.
@@ -806,16 +970,23 @@ export function Runs() {
   // The run the replay draws: the list's row, or what run.get answered for the address's.
   const open = opened?.row ?? fetched;
   const replayed = fetched ?? open;
+  // The memories written under the run: run.get's live read, else the list row's.
+  const written = detail?.memories_written || open?.memories_written || [];
   const notFound = opened?.row === null && missing === opened.id;
   // The page the rows on screen are: the pager pages from it while they are what the list
   // shows, so a second Next during a read asks for the same page; for another filter or
   // page size it pages from the page asked for.
   const current = localRows !== null || shown?.key === readKey;
   const pagerPage = !localRows && shown?.key === readKey ? shown.page : page;
-  const searching = q !== "" || filter !== "" || agent !== "";
+  const searching = q !== "" || filter !== "" || agent !== "" || servedKey !== "";
   // The read of what is asked now answered with no rows, on the first page shown.
   const nothingShown =
-    error === null && shown !== null && !loading && rows.length === 0 && (localRows ? page : shown.page) === 0;
+    error === null &&
+    shown !== null &&
+    !loading &&
+    !unanswered &&
+    rows.length === 0 &&
+    (localRows ? page : shown.page) === 0;
   // The fold hides runs with no memory activity on the server, so an empty folded first
   // page cannot tell an empty namespace from one whose runs are all hidden: one read of a
   // single run, unfolded, says which. Until it answers the page says nothing more; a failed
@@ -857,6 +1028,7 @@ export function Runs() {
     setQ("");
     setFilter("");
     pickAgent("");
+    dropServedKey();
   };
 
   const list = (props: Omit<RunListProps, "order" | "onOrder" | "onOpen">) =>
@@ -1010,6 +1182,37 @@ export function Runs() {
         </div>
       )}
 
+      {servedKey && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+          <Chip
+            label={words.servedChip(servedKey)}
+            mono
+            onRemove={dropServedKey}
+            removeLabel={words.stopFiltering(servedKey)}
+          />
+        </div>
+      )}
+      {unanswered && <Alert role="alert" state="danger" size="small" text={NOT_ANSWERED} className="mb-3" />}
+      {partial && (
+        <div className="mb-3">
+          <CoverageLine coverage={shown?.coverage} />
+        </div>
+      )}
+      {/* What one request served, over the list: the request filters no run. */}
+      {requestId && (
+        <div className="mb-3 space-y-2">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Chip label={words.requestChip(requestId)} mono onRemove={dropRequest} />
+          </div>
+          {/* Keyed by the request: a late answer for another lands on an unmounted panel. */}
+          <RunReliance
+            key={`request:${requestId}`}
+            identity={{ org: identity.org, namespace: identity.namespace }}
+            requestId={requestId}
+          />
+        </div>
+      )}
+
       {/* One state for a run that is not there and a run the caller may not read, and
           nothing of the address in it. */}
       {notFound && (
@@ -1046,8 +1249,11 @@ export function Runs() {
           kind="filtered"
           things={hideConn ? "runs with memory activity" : "runs"}
           // The typed words alone; with a status or agent picked too, "the filters in force".
-          filter={(!filter && !agent && q) || undefined}
+          filter={(!filter && !agent && !servedKey && q) || undefined}
           onClear={clearFilters}
+          // The word that found no run may be a request's id: a status, an agent or a served
+          // key alone has no word to look for.
+          action={requestLike(q) ? { label: words.LOOK_FOR_REQUEST, onClick: lookForRequest } : undefined}
         />
       )}
       {/* Folded and not yet known whether any run exists: nothing, rather than a state the
@@ -1137,7 +1343,7 @@ export function Runs() {
         onOpenChange={(v) => {
           if (!v) closeRun();
         }}
-        title={open?.goal || "Run"}
+        title={(open && goalText(open)) || "Run"}
         className="max-w-[820px] w-full"
         initialFocus="dialog"
         onCloseAutoFocus={(e) => {
@@ -1161,12 +1367,20 @@ export function Runs() {
               inferred={metaBool(open.metadata, "implicit")}
               idleClosed={closedOnIdle(open.metadata)}
             />
+            {offRecord(open) && <OffRecordBadge />}
             <span>{displayAgent(open.agent)}</span>
             {open.session_id && open.session_id !== "-" && (
               <>
                 <span>·</span>
                 <span className="font-mono">session {truncate(open.session_id, 24)}</span>
                 <CopyButton text={open.session_id} label="Copy session id" className="shrink-0" />
+                {/* No read before the click: the timeline says when nothing was recorded. A
+                    session id the timeline refuses names no code call, so it has no link. */}
+                {isSessionId(open.session_id) && (
+                  <Link component="button" type="button" size="sm" onClick={() => openCodeSession(open)}>
+                    Code lookups in this session
+                  </Link>
+                )}
               </>
             )}
             <span>·</span>
@@ -1206,7 +1420,15 @@ export function Runs() {
               }, naming nothing it relied on, and no write was tagged with this run. The fields below say what each one would have needed.`}
             />
           )}
-          {open && <RunReliance key={open.run_id} identity={identity} runId={open.run_id} metadata={open.metadata} />}
+          {open && (
+            <RunReliance
+              key={open.run_id}
+              identity={identity}
+              runId={open.run_id}
+              metadata={open.metadata}
+              ranAt={fetched ? ranAt(fetched) : null}
+            />
+          )}
           {replayed?.user_request && (
             <Section title="User request">
               <div className="text-sm whitespace-pre-wrap">{replayed.user_request}</div>
@@ -1221,8 +1443,9 @@ export function Runs() {
             <KeyChipButtons keys={open?.memories_used || []} empty={EMPTY_WHY.used} />
           </Section>
           <Section title="Memories this run wrote">
-            <KeyChipButtons keys={detail?.memories_written || open?.memories_written || []} empty={EMPTY_WHY.written} />
+            <KeyChipButtons keys={written} empty={EMPTY_WHY.written} />
           </Section>
+          {replayed && <StoreWritesSection run={replayed} written={written.length} />}
           <Section title="Recalled, observed, cost">
             {detailLoading && <Loading layout="inline" label="Loading the run's figures" />}
             {!detailLoading &&

@@ -161,7 +161,8 @@ answers 409 `PRECONDITION_FAILED`, and 503 when the lease store (Keeper) does no
 
 `namespace` is the poster's own; the first argument names the inbox. `create` also takes `priority` (default 3),
 `deadline`, `not_before`, `origin` and `parent_task_id`. A task with `not_before` is `todo` but hidden from `pull`
-until then, which is how a bot keeps its own "retry later" backlog.
+until then, which is how a bot keeps its own "retry later" backlog. A team posts a finished task's result to the
+issue its `origin` names with [a receiver it runs](../guides/post-task-results.md).
 
 | Refusal                                 | Answer                                                 |
 | --------------------------------------- | ------------------------------------------------------ |
@@ -258,12 +259,18 @@ See [configuration: task inbox](../reference/configuration.md#task-inbox).
 ## Decisions
 
 A decision record holds a choice that matters later: a vendor, an architecture, a policy exception.
-`decision.record` takes `category`, `scenario`, `reasoning`, `outcome`, `alternatives`, `confidence`, and the keys it
-was `caused_by` or `influenced_by`. It writes:
+`decision.record` takes `category`, `scenario`, `reasoning`, `outcome`, `alternatives`, `confidence`, the keys it
+was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. It writes:
 
 - a typed record of the built-in `decision` schema;
 - a searchable memory row of type `decision` under the same key;
-- an edge from each `caused_by` / `influenced_by` key to the decision.
+- an edge from each `caused_by` / `influenced_by` key to the decision;
+- a `depends_on` edge from the decision to each `depends_on` key. When a memory at one of those keys changes, reads of
+  the decision name the change. The answer lists in `depends_on_unknown` the keys no memory was ever written at (check
+  them for a typo) and in `upstream_not_live` those with no live row, with the key that replaced each where one did.
+  Naming a key again writes its edge again, which settles its note, listed in `notes_settled`. A `depends_on` edge
+  that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
+  restates the decision and writes the edges.
 
 A decision recorded in a repository's trunk code namespace also reaches MCP `loom_search` from a checkout of that
 repository, for a caller who may read the namespace ([unified search](unified-search.md#reading-the-memory-section)).
@@ -289,7 +296,8 @@ reason is stated.
 
 The stage is kept on the row, not the record: `context.pack` lists a proposed decision as `→ proposed: <outcome>`, and
 `decision.precedents` and `decision.chain` answer its `stage`, read from the tag on the row that holds the record (a
-decision whose outcome is recorded reads as decided).
+decision whose outcome is recorded reads as decided). A user's profile leaves a proposed decision out until it is
+recorded as decided or its outcome is recorded ([structured profiles](./memory/working-memory-and-profiles.md#structured-profiles)).
 
 `decision.outcome` drops the stage, since an outcome records that the decision was acted on: the statement then reads
 `Decided … Realized: …`. Recording the decision again with `stage: "decided"` drops it too. `decision.record` ignores a
@@ -308,7 +316,8 @@ extracted rows that are not pinned or attested and extract it again, which reads
 - **Files**: `files` sets the row's files as on `memory.set`; unset, they are detected from the stored fields, never
   from the realized outcome. `memory.for_file` serves the decision before an edit of a file it names, as it is,
   `(pinned)` when pinned and `(source changed)` once tagged `source-changed`
-  ([how the block reads](../concepts/memory.md#tags-entities-and-files)).
+  ([how the block reads](../concepts/memory.md#tags-entities-and-files)). With `include_taken_up`, a decision of a
+  namespace the caller took up prints on one capped line headed `Decision (namespace "<namespace>", by <author>, …)`.
 - **Source**: `source_resource_id` and `source_class` set those columns as on `memory.set`; `source_resource_id`
   cites the document the decision was taken from.
 - **Outcome**: `decision.outcome` keeps the row's files, source, declared class and the caller's tags. It drops the
@@ -345,11 +354,12 @@ writer's decision row retires it; an expired row still counts as live. Another i
 superseded in the record plane and does not keep the record.
 
 - **Retires the record**: `memory.delete` or `memory.delete_version` of the writer's decision row, including
-  `memory.move` with `keep_redirect=false` and `memory.apply` with `action="delete"`, which delete through
-  `memory.delete`; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add`
-  with `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop
-  serving it, and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that
-  race can each write a tombstoned version, so history may list the tombstone twice.
+  `memory.apply` with `action="delete"`, which deletes through `memory.delete_version` (under Postgres through
+  `memory.delete`, held to the version the call names); `memory.move` with `keep_redirect=false`, which tombstones the
+  source row itself; `conflicts.resolve` and `memory.dedup_resolve` for the side they tombstone; `blacklist.add` with
+  `sweep=true` and `blacklist.sweep`. `decision.chain`, `decision.precedents` and `decision.outcome` stop serving it,
+  and `memory.record.history` shows the last version with `status="tombstoned"`. Two retirements that race can each
+  write a tombstoned version, so history may list the tombstone twice.
 - **After a retirement**: a reversible automatic retirement can be restored, but this revives the row without the
   record; call `decision.record` again. A row moved with `keep_redirect=false` is no longer a decision: its new key
   has no record, and `decision.record` with the same category and scenario records it again under its derived key.
@@ -371,10 +381,14 @@ superseded in the record plane and does not keep the record.
 
 | Operation             | Role   | Does                                                                                               |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision and its causal edges.                                                            |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                   |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`. |
-| `decision.chain`      | viewer | Walk causal edges `upstream`, `downstream` or `both`, up to 4 hops.                                |
+| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                 |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on. |
+
+`decision.chain` takes a `caused` or `influenced` edge's `from_key` as upstream of its `to_key`, and a `depends_on` or
+`derived_from` edge's `to_key` as upstream of its `from_key`: `upstream` from a decision reaches what caused it and the
+facts it depends on, and `downstream` from a fact reaches what it caused and the decisions that depend on it.
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -736,6 +750,7 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
 ## Related
 
 - [Runs](runs.md): the run ledger decisions credit through.
+- [Plans and handoffs with Loom](plans-and-handoffs.md): tasks beside the working-memory note and session briefs.
 - [Namespaces and sharing](namespaces-and-sharing.md): owner namespaces and grants.
 - [Tokens and grants](../guides/tokens-and-grants.md): service-account subjects for `posters`.
 - [Headless bots](../guides/headless-bots.md).

@@ -144,7 +144,7 @@ def test_the_search_ops_take_both_time_fields() -> None:
     ("option", "value"),
     [
         ("namespace_scope", "all_mine"),
-        ("scope", "shared"),
+        ("namespace_scope", "taken_up"),
         ("page", "p-1"),
         ("legs", ["sessions"]),
         ("bodies", "unit"),
@@ -173,3 +173,144 @@ def test_a_search_option_only_todays_state_answers_is_refused(option: str, value
     # A soft category is a rank boost and is ignored, not refused.
     soft = MemorySearchInput(**base, category="ops", category_soft=True)
     assert search_past_time.asked("memory.search", soft) is not None
+    # The shared copies are searched at another time as the private rows are.
+    shared = MemorySearchInput(**base, scope="shared")
+    assert search_past_time.asked("memory.search", shared) is not None
+
+
+async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of a named version judges its key by the versions at or below the one
+    asked, as a read by key does. Fails when a key with a version a consolidation wrote
+    below the asked one is served while a user's erasure is unfinished, when a version
+    above the asked one hides a key, when a key that holds a full list of versions
+    above the asked one is judged without the versions below it, when the versions are
+    read in more than one statement a bound, or when a version asked below a full list
+    loses its text to a second read that reached it first."""
+    from datetime import UTC, datetime
+
+    from server.memory.store import past_time as store
+    from server.memory.store.rows import MemoryRow
+
+    written = datetime(2030, 1, 1, tzinfo=UTC)
+    low, asked, above = (1_900_000_000_000_000_000 + n for n in (1, 2, 3))
+    # The newest version of a key that holds a full list of versions above `asked`.
+    top = asked + store.VERSIONS_PER_KEY
+
+    def row(key: str, version: int, tags: list[str], value: str = "") -> MemoryRow:
+        return MemoryRow(
+            memory_id=f"{key}-{version}",
+            org="o",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="-",
+            memory_key=key,
+            memory_type="semantic",
+            value=value,
+            confidence=1.0,
+            version=version,
+            pinned=False,
+            created_at=written,
+            expires_at=None,
+            tags=tags,
+        )
+
+    def key_id(key: str) -> store.KeyId:
+        return ("a", "-", "-", key)
+
+    history = {
+        key_id("merged_below"): [
+            row("merged_below", above, []),
+            row("merged_below", asked, []),
+            row("merged_below", low, ["consolidated"]),
+        ],
+        key_id("merged_above"): [
+            row("merged_above", above, ["consolidated"]),
+            row("merged_above", asked, []),
+        ],
+        key_id("long"): [
+            *(row("long", version, []) for version in range(top, asked, -1)),
+            row("long", asked, []),
+            row("long", low, ["consolidated"]),
+        ],
+        key_id("long_kept"): [
+            *(row("long_kept", version, []) for version in range(top, asked, -1)),
+            row("long_kept", asked, []),
+            row("long_kept", low, []),
+        ],
+    }
+    # Each read of the versions at or below a bound: the versions named, and the bound.
+    reads: list[tuple[list[Any], int]] = []
+
+    async def versions_naming(
+        org: str, namespace: str, named: Any, record_ns: int, **_: Any
+    ) -> dict:
+        reads.append((list(named), record_ns))
+        whole = set(named)
+        return {
+            key: [
+                row(key[3], r.version, r.tags, "the text") if (key, r.version) in whole else r
+                for r in history[key]
+                if r.version <= record_ns
+            ][: store.VERSIONS_PER_KEY]
+            for key in dict.fromkeys(key for key, _ in named)
+        }
+
+    async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
+        bounds = {
+            key: store.KeyBounds(
+                newest=history[key][0].version,
+                last_delete=None,
+                next_above=None,
+                anonymized_through=None,
+                high=False,
+                first_write=written,
+                newest_sha256="",
+                newest_status="active",
+            )
+            for key in ids
+        }
+        heads = {key: store.Head(history[key][0].version, None, None, written) for key in ids}
+        return bounds, heads, None
+
+    async def fence_and_sizes(*_: Any) -> Any:
+        return past_time.Fence(users=frozenset({"erased-user"})), {}
+
+    async def refused(*_: Any) -> set:
+        return set()
+
+    monkeypatch.setattr(store, "versions_naming", versions_naming)
+    monkeypatch.setattr(store, "bounds_and_heads", bounds_and_heads)
+    monkeypatch.setattr(past_time, "_fence_and_sizes", fence_and_sizes)
+    monkeypatch.setattr(past_time, "_refused", refused)
+    monkeypatch.setattr(past_time, "request_scope", lambda: None)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
+
+    below, over = (key_id("merged_below"), asked), (key_id("merged_above"), asked)
+    # A later version of a key of the request puts the request's highest version above
+    # the others: each key is still judged by its versions at or below its own.
+    later = (key_id("merged_below"), above)
+    # The newest version and an early one of a key with a full list between them.
+    newest, early = (key_id("long"), top), (key_id("long"), asked)
+    # Two versions below the newest of a full list, the higher asked first: the read
+    # at the higher one reaches the lower one too.
+    kept_top, kept_mid, kept_early = ((key_id("long_kept"), v) for v in (top, asked + 5, asked))
+    kept = [kept_top, kept_mid, kept_early]
+    targets = [below, over, later, *kept, newest, early]
+    read = await past_time.read_versions("o", "n", targets, started_s=0, admitted=True)
+
+    assert read.answers[below].found is False and read.answers[below].dropped is True
+    served = read.answers[over].row
+    assert served is not None and served.value == "the text"
+    # The list of the key's newest versions ends above the early one, so the key is
+    # read again at it and the consolidated version below it hides the key.
+    assert read.answers[early].found is False and read.answers[early].dropped is True
+    for target in kept:
+        served = read.answers[target].row
+        assert served is not None and served.value == "the text", target
+    # One statement reads every key at the highest version asked, naming the versions
+    # asked. A key with a full list is read again at each version asked below its
+    # newest, with every version asked of it named again.
+    assert reads == [(targets, top), (kept, asked + 5), ([*kept, newest, early], asked)]

@@ -35,6 +35,7 @@ import logging
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import partial
 from types import SimpleNamespace
 from typing import Any
@@ -64,10 +65,11 @@ from server.knowledge.store import corrections as corrections_store
 from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.api.models_lifecycle import MemoryPromoteInput
 from server.memory.api.models_procedure import ProcedureReviseInput
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import deciding_actor
 from server.memory.domain.delete_marks import correction_trace
 from server.memory.domain.grounding import CITED
 from server.memory.domain.procedure_graph import graph_digest
+from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 
 log = logging.getLogger(__name__)
@@ -78,6 +80,23 @@ log = logging.getLogger(__name__)
 # its item published and one report write, and one row version for their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
+
+# Whether the accept in flight is the single user's, whose independence of the plan's
+# authors is waived (`reviewers.Reviewer.single_user`): each audit row it writes says so.
+_SINGLE_USER: ContextVar[bool] = ContextVar("loom_correction_single_user", default=False)
+
+
+def _waiver() -> dict[str, Any]:
+    """`single_user: true` for an audit row of the single user's accept, else nothing."""
+    return {"single_user": True} if _SINGLE_USER.get() else {}
+
+
+def apply_audit_subject(input: KnowledgeCorrectionsApplyInput, response: Any) -> dict[str, Any]:
+    """The accept's own audit row: its input (`audit.input_subject`), and `single_user`
+    for an accept by the one user of a single-user server, which no independent person
+    reviewed."""
+    return {**audit.input_subject(input), **_waiver()}
+
 
 # Why a caller may not accept, by the reason code `get` serves in `action_reasons`.
 _WHO = {
@@ -341,12 +360,13 @@ async def _promote(row: dict[str, Any], item: dict[str, Any], written: Any) -> d
         "memory.promote",
         org=org,
         namespace=namespace,
-        actor=writer_actor(),
+        actor=deciding_actor(),
         request_id=out.promotion_event,
         subject={
             "memory_key": key,
             "promotion_event": out.promotion_event,
             "approved_sha256": approved,
+            **_waiver(),
         },
     )
     return _applied(item, written, promoted=True, promotion_event=out.promotion_event)
@@ -494,8 +514,8 @@ async def _resolve(
         "knowledge.reports.update",
         org=row["org"],
         namespace=row["namespace"],
-        actor=writer_actor(),
-        subject=audit.input_subject(update),
+        actor=deciding_actor(),
+        subject={**audit.input_subject(update), **_waiver()},
     )
     return plan_rules.report_line(
         ident, plan_rules.REPORT_RESOLVED, resolution_revision=str(revision)
@@ -652,9 +672,10 @@ async def handle_knowledge_corrections_apply(
     started_s = int(time.time())
     org, namespace, correction_id = input.org, input.namespace, input.correction_id
     try:
-        reviewers = await reviewer_subjects(org, namespace, writer_actor())
+        reviewers = await reviewer_subjects(org, namespace, deciding_actor())
     except NotAReviewer as e:
         raise _not_a_reviewer(e.reason) from e
+    _SINGLE_USER.set(reviewers.single_user)
     caller = await corrections.token_caller(org, namespace, reads=False)
 
     async def admitted() -> dict[str, Any]:
@@ -676,8 +697,12 @@ async def handle_knowledge_corrections_apply(
                 raise OverloadedError(
                     "another change of this correction is running; retry", retry_after_s=1
                 )
-            # What the block judges is what its inserts replace.
-            row, checks = await _accept(await admitted(), caller, started_s)
+            # What the block judges is what its inserts replace. The reviewer is the
+            # actor of each row the accept writes and of each promotion: the token's,
+            # else the single user deciding from the HTTP op transport, whom no token
+            # names (`deciding_actor`).
+            with pipeline_actor(deciding_actor()):
+                row, checks = await _accept(await admitted(), caller, started_s)
     except leases.ClaimExpired as e:
         # The outcomes stored so far stay; the same call goes on from the resume read.
         raise OverloadedError(

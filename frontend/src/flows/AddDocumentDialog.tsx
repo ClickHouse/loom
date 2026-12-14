@@ -1,18 +1,43 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Label } from "@clickhouse/click-ui/Label";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
-import { addKnowledge, cancelIngestion, type CollectionEntry, type Identity, type IngestCancelResult } from "../api";
-import { toast, toastError } from "../components/Toast";
+import {
+  addKnowledge,
+  cancelIngestion,
+  type CollectionEntry,
+  type Identity,
+  type IngestCancelResult,
+  type LiveRevision,
+  type RevisionGuard,
+} from "../api";
+import { dayAt, dayBound } from "../components/DateRange";
+import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
+import { errorToastMs, toast, toastError } from "../components/Toast";
+import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
+import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import {
+  CREATE_ONLY,
+  type WriteConflict,
+  conflictOf,
+  liveConflict,
+  liveFreeAddress,
+  overRevision,
+  useOpenedRevision,
+} from "../lib/guardedWrite";
+import { useStore } from "../lib/state";
+import { useOpReason } from "../lib/useOpReason";
 import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import { foldersNotRead, type PickedEntry } from "../lib/batchIngest";
+import { storedWarnings } from "../lib/storedWarnings";
 import {
   FollowLost,
   fileVerdict,
@@ -56,18 +81,37 @@ interface Props {
    *  Omit for the standard add-new flow. */
   replaceMode?: {
     sourceUri: string;
+    /** When the text of the list row the fields below come from was written (its
+     *  `ingested_at`): a document whose text was written since, or whose title or tags are
+     *  not the row's, is not replaced. */
+    listedAt: string;
+    /** The revision the opener loaded, which the write is guarded by; unset, the dialog
+     *  reads it as it opens. */
+    live?: LiveRevision;
     title?: string;
     description?: string;
     tags?: string[];
-    /** The document's source link, which fills the input, and its source date, which is
-     *  sent back as read: a write that leaves either out stores the document without it. */
+    /** The document's source link, which fills the input, and its source date, whose
+     *  local day fills the date field: a write that leaves either out stores the document
+     *  without it. */
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
+    /** A Replace of text Loom owns: the form opens on this text, as `live` was read. */
+    text?: string;
   };
+  /** A Replace's conflict Reload: the page shows the document as it is now (`live` false:
+   *  none is live). */
+  onReload?: (live: boolean) => void;
 }
 
 /** Whether this browser offers a folder to the file input. */
 const canPickFolder = "webkitdirectory" in document.createElement("input");
+
+// The times a write stores as a document's date: from the first, and before the end.
+export const SOURCE_DATE_FIRST = "1970-01-01T00:00:00.000Z";
+export const SOURCE_DATE_END = "2100-01-01T00:00:00.000Z";
+/** The request field that carries the date, as a write's answer names it when ignored. */
+const DATE_FIELD = "source_modified_at";
 
 /** What a job the dialog stops following does: it goes on, and a reload shows it (a
  *  replaced document shows its new revision). */
@@ -99,6 +143,7 @@ export function AddDocumentDialog({
   initialDrop,
   onAdded,
   replaceMode,
+  onReload,
 }: Props) {
   const placeName = place || identity.namespace;
   const [mode, setMode] = useState<"file" | "paste">("file");
@@ -131,12 +176,41 @@ export function AddDocumentDialog({
   const [content, setContent] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [sourceLink, setSourceLink] = useState("");
+  // The document's date as the field holds it, a local day or "", and why a press refused it.
+  const [sourceDay, setSourceDay] = useState("");
+  const [dateError, setDateError] = useState<string | null>(null);
+  // Whether the answer of the write being sent named the date among the fields the server
+  // did not read: a server a release behind stores the document without it.
+  const dateIgnored = useRef(false);
   const [allowPartial, setAllowPartial] = useState(false);
   // "upload" can be cancelled (nothing is queued yet); "queue" and "save" hold the dialog
   // open (the call may have taken effect); "follow" closes, the job going on on the server.
   const [busy, setBusy] = useState<IngestPhase | "save" | null>(null);
   const [step, setStep] = useState("");
   const [error, setError] = useState<string | null>(null);
+  // The pasted text a required regression suite refused. Typing leaves its notice; each
+  // Add starts without it, and it is drawn on the Paste tab when no error line is.
+  const [hold, setHold] = useState<SuiteHold | null>(null);
+  // The write its revision guard refused: nothing was stored, and the form keeps what was typed.
+  const [conflict, setConflict] = useState<WriteConflict | null>(null);
+  // The address the person last sent, every address an Add found taken, and the first one
+  // after them at which no document is live, which "Add as" offers.
+  const typedUri = useRef("");
+  const takenUris = useRef(new Set<string>());
+  const [nextFree, setNextFree] = useState("");
+  const opened = useOpenedRevision(
+    identity,
+    replaceMode
+      ? {
+          source_uri: replaceMode.sourceUri,
+          ingested_at: replaceMode.listedAt,
+          title: replaceMode.title ?? "",
+          tags: replaceMode.tags ?? [],
+        }
+      : null,
+    replaceMode?.live,
+  );
+  const shownConflict = conflict ?? opened.conflict;
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const following = useRef<AbortController | null>(null);
@@ -188,6 +262,11 @@ export function AddDocumentDialog({
       setDescription(replaceMode.description || "");
       setTagsInput((replaceMode.tags || []).join(", "));
       setSourceLink(replaceMode.sourceLink || "");
+      setSourceDay(replaceMode.sourceModifiedAt ? dayAt(replaceMode.sourceModifiedAt) : "");
+      if (replaceMode.text !== undefined) {
+        setMode("paste");
+        setContent(replaceMode.text);
+      }
     }
   }, [open, replaceMode]);
 
@@ -211,8 +290,15 @@ export function AddDocumentDialog({
     setContent("");
     setTagsInput("");
     setSourceLink("");
+    setSourceDay("");
+    setDateError(null);
+    dateIgnored.current = false;
     setAllowPartial(false);
     setError(null);
+    setHold(null);
+    setConflict(null);
+    takenUris.current.clear();
+    setNextFree("");
     setBusy(null);
     setStep("");
     setJobId(null);
@@ -298,16 +384,36 @@ export function AddDocumentDialog({
   }, [initialDrop]);
 
   const tags = () => tagsFrom(tagsInput);
-  // What both writes send of the document's source: the link in the input and, on a
-  // replace, the date the document had. Neither key when there is none.
-  const sourceFields = () => ({
-    ...(sourceLink.trim() ? { source_link: sourceLink.trim() } : {}),
-    ...(replaceMode?.sourceModifiedAt ? { source_modified_at: replaceMode.sourceModifiedAt } : {}),
-  });
+  // The date a replace read, while the field still shows its day: it goes back exactly as
+  // read, so a replace that leaves the field alone keeps the time of day.
+  const dateAsRead = () => {
+    const read = replaceMode?.sourceModifiedAt;
+    return read && dayAt(read) === sourceDay ? read : "";
+  };
+  // What both writes send of the document's source: the link in the input and the date in
+  // the field, as read or as the instant that local day starts. Neither key for an empty
+  // field: the document is stored without it.
+  const sourceFields = () => {
+    const date = sourceDay && (dateAsRead() || dayBound(sourceDay));
+    return {
+      ...(sourceLink.trim() ? { source_link: sourceLink.trim() } : {}),
+      ...(date ? { source_modified_at: date } : {}),
+    };
+  };
+  // Whether the field holds a day outside the times a write stores. The three texts are
+  // `toISOString()` forms of a four-digit year, so their text order is their time order. A
+  // day `dayBound` cannot read, or reads as another day (a year below 100), is refused too:
+  // sent, it would store the document undated or under a day the field does not show.
+  const dateRefused = () => {
+    if (!sourceDay || dateAsRead()) return false;
+    const at = dayBound(sourceDay);
+    return !at || dayAt(at) !== sourceDay || at < SOURCE_DATE_FIRST || at >= SOURCE_DATE_END;
+  };
   const canSubmit =
     sourceUri.trim() !== "" &&
     busy === null &&
     reading === null &&
+    (!replaceMode || opened.revision !== null) &&
     (mode === "file" ? !!file && !verdict?.refusal : content.trim() !== "");
 
   // Added: the list reads again and the dialog closes, whichever line said so.
@@ -316,42 +422,79 @@ export function AddDocumentDialog({
     reset();
     onOpenChange(false);
   };
+  // A line about the write that was sent. One whose answer named the date as ignored ends
+  // by saying the date was not stored, and stays as long as a failure's line of its length.
+  const say = (line: string, level: "ok" | "info") => {
+    if (!dateIgnored.current) return toast(line, level);
+    const whole = `${line}. ${DATE_NOT_STORED}`;
+    toast(whole, "info", { durationMs: errorToastMs(whole) });
+  };
   const finish = (msg: string, level: "ok" | "info" = "ok") => {
-    toast(msg, level);
+    say(msg, level);
     closeAdded();
   };
+  // A write its revision guard refused: the notice says what is live. An Add's address counts
+  // as taken, and "Add as" offers the next one at which no document is live.
+  const showConflict = async (c: WriteConflict, signal?: AbortSignal) => {
+    takenUris.current.add(c.sourceUri);
+    // A failed read offers no address; the conflict is still said.
+    const free = replaceMode
+      ? ""
+      : await liveFreeAddress(identity, typedUri.current, takenUris.current, signal).catch(() => "");
+    if (signal?.aborted) return; // closed meanwhile: the dialog was reset
+    setNextFree(free);
+    setStep("");
+    setConflict(c);
+    setBusy(null);
+  };
 
-  const submitFile = async () => {
+  const submitFile = async (uri: string, guard: RevisionGuard) => {
     if (!file) return;
+    const adds = guard.expected_revision === 0;
     const ctrl = new AbortController();
     following.current = ctrl;
     setBusy("upload");
     try {
+      // The job meets its guard only once it publishes, after the extraction: a taken address
+      // or a revision written since is said before the file is sent.
+      const before = await liveConflict(identity, uri, guard, ctrl.signal);
+      if (before) return showConflict(before, ctrl.signal);
       const status = await ingestFile(
         identity,
         file,
         {
-          source_uri: sourceUri.trim(),
+          source_uri: uri,
           title: title.trim(),
           description: description.trim(),
           tags: tags(),
           allow_partial: allowPartial,
           ...sourceFields(),
+          ...guard,
         },
         (line, phase) => {
           setStep(line);
           setBusy(phase);
         },
-        { signal: ctrl.signal, onQueued: setJobId },
+        {
+          signal: ctrl.signal,
+          onQueued: (id, ignored) => {
+            setJobId(id);
+            dateIgnored.current = ignored.includes(DATE_FIELD);
+          },
+        },
       );
       if (status.state === "ready" || status.state === "partial") {
-        const what = `${replaceMode ? "Replaced" : "Added"} ${sourceUri.trim()}: revision ${status.revision}`;
+        const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
         if (status.state === "ready") finish(what);
         else {
           const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
           finish(`${what}, partial: part of the file could not be read${lost}`, "info");
         }
         return;
+      }
+      if (status.error_code === "revision_conflict") {
+        const late = await liveConflict(identity, uri, guard, ctrl.signal, status.error_message);
+        if (late) return showConflict(late, ctrl.signal);
       }
       // The reason once, in the alert: the status line would repeat it.
       setStep("");
@@ -360,7 +503,7 @@ export function AddDocumentDialog({
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
-        toast(goesOn(sourceUri.trim(), !!replaceMode), "info");
+        say(goesOn(uri, !adds), "info");
         reset();
         onOpenChange(false);
         return;
@@ -370,22 +513,28 @@ export function AddDocumentDialog({
     setBusy(null);
   };
 
-  const submitText = async () => {
+  const submitText = async (uri: string, guard: RevisionGuard) => {
     setBusy("save");
     try {
       const r = await addKnowledge(identity, {
-        source_uri: sourceUri.trim(),
+        source_uri: uri,
         title: title.trim(),
         description: description.trim(),
         content,
         tags: tags(),
         ...sourceFields(),
+        ...guard,
       });
+      const conflicted = conflictOf(uri, r);
+      if (conflicted) return showConflict(conflicted);
+      dateIgnored.current = (r.ignored_args ?? []).includes(DATE_FIELD);
       // Heads-up when this text duplicates an existing doc under a different source_uri.
-      if (r.duplicate_of_uri && r.duplicate_of_uri !== sourceUri.trim()) {
+      if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
-      finish(replaceMode ? `Replaced ${replaceMode.sourceUri}` : "Document added");
+      finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
+      // The text is stored either way; what it could not track, link or serve is said as served.
+      for (const line of storedWarnings(r)) toast(line, "info", { durationMs: errorToastMs(line) });
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
       if (isPublicationPending(e)) {
@@ -393,21 +542,56 @@ export function AddDocumentDialog({
         closeAdded();
         return;
       }
-      setError(humanizeError(e));
+      // A suite's hold is drawn above the buttons in place of the error line, and the form
+      // keeps what was typed: the same text is added once results exist for its hash.
+      const refused = suiteHold(e);
+      setHold(refused);
+      if (!refused) setError(humanizeError(e));
       setBusy(null);
     }
   };
 
+  // Every write passes the date check here: the ways past a conflict send without `onSubmit`,
+  // and the field is open again by then. Each write starts without the last one's hold and
+  // conflict, so a second refusal is a new alert.
+  const send = (uri: string, guard: RevisionGuard) => {
+    if (dateRefused()) return setDateError(DOCUMENT_DATE_RANGE);
+    setHold(null);
+    setConflict(null);
+    setError(null);
+    dateIgnored.current = false;
+    return mode === "file" ? submitFile(uri, guard) : submitText(uri, guard);
+  };
   const onSubmit = async () => {
     if (!canSubmit) return;
-    // The server's rule for a link it stores, checked before anything is sent.
-    if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
+    // The server's rules for a link and a date it stores, both checked before anything is
+    // sent: one press says each that is wrong.
+    const linkRefused = !!sourceLink.trim() && !displayLink(sourceLink.trim());
+    const dayRefused = dateRefused();
+    setDateError(dayRefused ? DOCUMENT_DATE_RANGE : null);
+    if (linkRefused) {
+      setHold(null);
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
-      return;
+    } else if (dayRefused) {
+      // The line an earlier press left is not this one's: a link it refused passes now.
+      setError(null);
     }
-    setError(null);
-    await (mode === "file" ? submitFile() : submitText());
+    if (linkRefused || dayRefused) return;
+    typedUri.current = sourceUri.trim();
+    // A Replace writes over the revision opened; an Add only where no document is live.
+    await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
   };
+  // An Add's ways past a taken address: over the document live there, at the revision the
+  // conflict named, or at the next free address.
+  const replaceLive = ({ sourceUri: uri, current }: WriteConflict) =>
+    current ? () => void send(uri, overRevision(current.revision)) : undefined;
+  const addAs = (uri: string) => {
+    // The field names the free address only when the write goes to it: a job is said by the field.
+    if (!dateRefused()) setSourceUri(uri);
+    void send(uri, CREATE_ONLY);
+  };
+  // The read of the revision a Replace is guarded by failed: nothing can be sent.
+  const errorLine = error ?? (opened.error ? humanizeError(opened.error, { read: true }) : null);
 
   // Closing during the upload cancels it (nothing is queued yet); the ingest call, a text
   // save and a Stop hold the dialog; once the job is followed it goes on without the dialog.
@@ -418,7 +602,7 @@ export function AddDocumentDialog({
       batchClose.current();
       return;
     }
-    if (!v && busy === "follow") toast(goesOn(sourceUri.trim(), !!replaceMode), "info");
+    if (!v && busy === "follow") say(goesOn(sourceUri.trim(), !!replaceMode), "info");
     if (!v) reset();
     onOpenChange(v);
   };
@@ -632,8 +816,51 @@ export function AddDocumentDialog({
               onChange={setSourceLink}
               placeholder="https://wiki.example.com/page"
             />
+            <div>
+              <Label htmlFor="add-doc-source-date" className="mb-1 block">
+                {DOCUMENT_DATE}
+              </Label>
+              <input
+                id="add-doc-source-date"
+                type="date"
+                value={sourceDay}
+                disabled={busy !== null}
+                aria-invalid={dateError ? true : undefined}
+                aria-describedby={
+                  dateError ? "add-doc-source-date-hint add-doc-source-date-error" : "add-doc-source-date-hint"
+                }
+                onChange={(e) => {
+                  setSourceDay(e.target.value);
+                  setDateError(null);
+                }}
+              />
+              <p id="add-doc-source-date-hint" className="mt-1 text-xs text-text-muted">
+                {DOCUMENT_DATE_HINT}
+              </p>
+              {dateError && (
+                <p id="add-doc-source-date-error" role="alert" className="mt-1 text-xs text-danger">
+                  {dateError}
+                </p>
+              )}
+            </div>
             <IngestProgress step={step} />
-            {error && <Alert role="alert" state="danger" text={error} />}
+            {errorLine && <Alert role="alert" state="danger" text={errorLine} />}
+            {shownConflict && (
+              <WriteConflictNotice
+                act={replaceMode ? "replace" : "add"}
+                conflict={shownConflict}
+                atOpen={!conflict}
+                unsaved={mode === "paste" ? content : undefined}
+                onReload={replaceMode && onReload ? () => onReload(!!shownConflict.current) : undefined}
+                onReplace={replaceMode ? undefined : replaceLive(shownConflict)}
+                addAs={nextFree ? { uri: nextFree, add: () => addAs(nextFree) } : undefined}
+              />
+            )}
+            {/* The hold is the pasted text's: a file's job words its own in the line above, and
+                an error line is drawn alone. */}
+            {hold && !error && mode === "paste" && (
+              <PastedTextHold hold={hold} namespace={identity.namespace} retry={replaceMode ? "save" : "add"} />
+            )}
           </div>
           <ModalFooter>
             <Button type="secondary" htmlType="button" disabled={held} onClick={() => close(false)}>
@@ -658,6 +885,16 @@ export function AddDocumentDialog({
       )}
     </Modal>
   );
+}
+
+/** A suite's hold on the pasted text. Who is told to record results and offered the suite's
+ *  page: an administrator of the place the document goes to, when the pages show that
+ *  place. Mounted with the hold, so a dialog that meets none reads no role. */
+function PastedTextHold({ hold, namespace, retry }: { hold: SuiteHold; namespace: string; retry: "save" | "add" }) {
+  const pageNamespace = useStore((s) => s.identity?.namespace);
+  const reason = useOpReason("knowledge.suites.get", namespace);
+  const elsewhere = !!pageNamespace && namespace !== pageNamespace;
+  return <SuiteHoldNotice hold={hold} admin={!elsewhere && reason === null} retry={retry} />;
 }
 
 /** What a Stop came to: a running job only stops before it publishes, and one that ended

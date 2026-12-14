@@ -9,9 +9,13 @@ request's `log_comment`, request id and auth context.
 
 `detached_task` is `create_task` with a fresh `contextvars.Context()`, so a task started
 this way belongs to the process, not to the request that happened to start it. A deferred
-task keeps the request's context but not its ClickHouse `best_effort()` or `bulk_share()`
-block (`server.core.ch.shared_context`): it outlives the block, so it takes neither the
-block's slots nor a `best_effort()` block's deadline.
+task keeps the request's context but not its ClickHouse `best_effort()`, `bulk_share()` or
+`stops_when_cut()` block (`server.core.ch.shared_context`): it outlives the block, so it
+takes neither the block's slots nor a `best_effort()` block's deadline. Nor does it wait for
+Postgres as the request does (`server.core.pg.leave_request`): it runs after the response,
+where a short wait would only fail work nobody retries. Nor is it inside the memory refusal
+fence block that started it (`server.core.lease_writes.leave_refusal_block`): that block
+never waits for it, so it may take refusal fences of its own.
 
 The event loop keeps only a weak reference to a task, so a fire-and-forget
 task nobody holds can be collected mid-flight. `TaskSet.spawn` holds each task
@@ -24,8 +28,8 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import math
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
-from typing import Any
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Iterator
+from typing import Any, Literal, overload
 
 _registered_tasks: set[asyncio.Task[Any]] = set()
 _buffer_drainers: dict[str, Callable[[], Awaitable[None]]] = {}
@@ -71,9 +75,12 @@ def detached_task[T](coro: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task
 
 
 def _outside_lane() -> contextvars.Context:
-    from server.core.ch import shared_context  # imported here: ch loads the driver
+    # Imported here: ch loads the driver, and lease_writes imports leases, which imports
+    # this module.
+    from server.core import lease_writes, pg
+    from server.core.ch import shared_context
 
-    return shared_context()
+    return lease_writes.leave_refusal_block(pg.leave_request(shared_context()))
 
 
 async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
@@ -87,6 +94,32 @@ async def gather_or_cancel[T](*aws: Awaitable[T]) -> list[T]:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@overload
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[False] = False
+) -> list[T]: ...
+@overload
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: Literal[True]
+) -> list[T | BaseException]: ...
+async def bounded_gather[T](
+    limit: int, aws: Iterable[Awaitable[T]], *, return_exceptions: bool = False
+) -> list[T] | list[T | BaseException]:
+    """The results of `aws` in order, with at most `limit` of them awaited at once. With
+    `return_exceptions`, each failure is its awaitable's result; without, the first
+    failure cancels the others and escapes once they have stopped (`gather_or_cancel`)."""
+    gate = asyncio.Semaphore(limit)
+
+    async def one(aw: Awaitable[T]) -> T:
+        async with gate:
+            return await aw
+
+    runs = [one(aw) for aw in aws]
+    if return_exceptions:
+        return await asyncio.gather(*runs, return_exceptions=True)
+    return await gather_or_cancel(*runs)
 
 
 class TaskSet:

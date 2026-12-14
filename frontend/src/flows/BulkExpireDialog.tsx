@@ -1,14 +1,14 @@
-// The Memories page's bulk expire: a filter over one agent's memories, a preview of what
-// the server would expire with the pinned, verified and file-rule rows marked, and the
-// write of the request that was previewed. The server selects, marks and refuses; the
-// dialog shows its answer, in its words, and holds the preview only while it is open.
-import { memo, useId, useMemo, useRef, useState } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
+// The Memories page's bulk expire: a filter over one agent's memories, how long until they
+// expire and what each does then, a preview of what the server would expire with the
+// pinned, verified and file-rule rows marked, and the write of the rows that were
+// previewed, each at the version the preview showed. The server selects, marks and
+// refuses; the dialog shows its answer, in its words, and holds the preview only while it
+// is open.
+import { useId, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Label } from "@clickhouse/click-ui/Label";
 import { Select } from "@clickhouse/click-ui/Select";
-import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   applyMemories,
@@ -16,32 +16,32 @@ import {
   type MemoryApplyBody,
   type MemoryApplyFilter,
   type MemoryApplyResult,
-  type MemoryApplyRow,
 } from "../api";
 import { Alert, Unavailable, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
+import { EXPIRE_IN_HINT } from "../lib/bulkChangeWords";
 import { RULE_TYPES } from "../lib/copyRules";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { fmtInt } from "../lib/format";
 import { isRecord } from "../lib/guards";
-import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
+import {
+  type ApplyShown,
+  ApplyRowsTable,
+  AtExpiry,
+  EXPIRE_IN,
+  HOUR,
+  NO_VERSIONS,
+  type OnExpire,
+  expireBlock,
+  outcomeOf,
+} from "./ApplyRowsTable";
 
 /** The most rows one call selects: the server's cap. */
 const ROW_CAP = 1000;
-/** The rows drawn before Show more. */
-const FIRST_ROWS = 100;
-const HOUR = 60 * 60;
-const EXPIRE_IN = [
-  { label: "1 hour", seconds: HOUR },
-  { label: "1 day", seconds: 24 * HOUR },
-  { label: "1 week", seconds: 7 * 24 * HOUR },
-  { label: "30 days", seconds: 30 * 24 * HOUR },
-];
 /** The Type select's value for no type. */
 const ANY_TYPE = "any";
 const ROWS_NAME = "Memories the filter selects";
-const HEADERS = [{ label: "Key" }, { label: "Marks", width: "200px" }, { label: "Result" }];
 const TRUNCATED = `More than ${fmtInt(ROW_CAP)} match; narrow the filter.`;
 
 interface Form {
@@ -53,6 +53,7 @@ interface Form {
   before: string;
   reason: string;
   ttl: number;
+  onExpire: OnExpire;
   leavePinned: boolean;
   leaveVerified: boolean;
   leaveFiles: boolean;
@@ -126,7 +127,7 @@ function requestOf(f: Form): MemoryApplyBody {
     agent: f.agent.trim(),
     target: { filter },
     action: "expire",
-    expire: { ttl_seconds: f.ttl },
+    expire: expireBlock(f.ttl, f.onExpire),
     reason: f.reason.trim(),
     limit: ROW_CAP,
     dry_run: true,
@@ -161,106 +162,23 @@ function previewLines({ request, answer }: Preview): string[] {
 const resultLine = (r: MemoryApplyResult) =>
   `${fmtInt(r.applied)} set to expire, ${fmtInt(r.refused)} refused, ${fmtInt(r.noop)} unchanged, ${fmtInt(r.failed)} failed`;
 
-const OUTCOME = { would_apply: "Will expire", applied: "Set to expire", noop: "Unchanged" };
-
-/** What the call did, or would do, to a row; a refusal or a failure in the server's words. */
-function outcomeOf(row: MemoryApplyRow): string {
-  if (row.status !== "refused" && row.status !== "failed") return OUTCOME[row.status];
-  const lead = row.status === "refused" ? "Refused" : "Failed";
-  return row.detail ? `${lead}: ${row.detail}` : lead;
-}
-
-/** A row as the table draws it. */
-interface Shown {
-  row: MemoryApplyRow;
-  outcome: string;
-  note?: string;
-}
-
 /** The previewed request and the server's answer to it. */
 interface Preview {
   request: MemoryApplyBody;
   answer: MemoryApplyResult;
 }
 
-/** The write's rows, then the previewed rows it did not list: the server selects again, so
- *  a row may have left the selection since the preview, or joined it. */
-function resultRows(preview: MemoryApplyResult, result: MemoryApplyResult): Shown[] {
-  const previewed = new Set(preview.rows.map((r) => r.memory_key));
-  const written = new Set(result.rows.map((r) => r.memory_key));
-  return [
-    ...result.rows.map((row) => ({
-      row,
-      outcome: outcomeOf(row),
-      ...(previewed.has(row.memory_key) ? {} : { note: "Not in the preview" }),
-    })),
-    ...preview.rows.filter((r) => !written.has(r.memory_key)).map((row) => ({ row, outcome: "No longer matched" })),
-  ];
+/** The previewed rows the write names: the ones that would expire, each at the version the
+ *  preview showed. Null when a row carries no version: a server one release behind. */
+function rowsToWrite(answer: MemoryApplyResult): Array<{ memory_key: string; version: string }> | null {
+  const rows = [];
+  for (const row of answer.rows) {
+    if (row.status !== "would_apply") continue;
+    if (!row.version_text) return null;
+    rows.push({ memory_key: row.memory_key, version: row.version_text });
+  }
+  return rows;
 }
-
-/** A row's marks. Click UI's Badge measures its text on every render, so a row's badges
- *  render again only when its marks change. */
-const Marks = memo(function Marks({ pinned, verified, files }: { pinned: boolean; verified: boolean; files: boolean }) {
-  return (
-    <span className="flex flex-wrap gap-1">
-      {pinned && <Badge text="Pinned" state="neutral" size="sm" />}
-      {verified && <Badge text="Verified" state="neutral" size="sm" />}
-      {files && <Badge text="File rules" state="neutral" size="sm" />}
-    </span>
-  );
-});
-
-// The rows hold no control, so the last Show more hands the focus to their region.
-const SHOW_MORE: ShowMoreRows<Shown, HTMLElement> = { key: (s) => s.row.memory_key, rows: () => [] };
-
-/** The selected memories, the first hundred and then a step at a time. */
-const Rows = memo(function Rows({ rows }: { rows: Shown[] }) {
-  const region = useRef<HTMLElement | null>(null);
-  const { shown, moreLabel, showMore } = useShowMore(rows, FIRST_ROWS, SHOW_MORE, null, () => region.current);
-  return (
-    <>
-      {/* A named, focusable region: a keyboard reaches and scrolls the rows under the totals. */}
-      <section
-        ref={region}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes focus so its rows scroll from the keyboard
-        tabIndex={0}
-        aria-label={ROWS_NAME}
-        className="max-h-[40vh] overflow-y-auto"
-      >
-        <Table
-          aria-label={ROWS_NAME}
-          size="sm"
-          headers={HEADERS}
-          rows={shown.map(({ row, outcome, note }) => ({
-            id: row.memory_key,
-            items: [
-              { label: <span className="break-all font-mono">{row.memory_key}</span>, overflowMode: "wrap" },
-              {
-                label: (
-                  <Marks pinned={row.pinned === true} verified={row.verified === true} files={row.has_files === true} />
-                ),
-              },
-              {
-                label: (
-                  <>
-                    {outcome}
-                    {note && <span className="block text-xs text-text-muted">{note}</span>}
-                  </>
-                ),
-                overflowMode: "wrap",
-              },
-            ],
-          }))}
-        />
-      </section>
-      {moreLabel && (
-        <Button type="secondary" htmlType="button" onClick={showMore}>
-          {moreLabel}
-        </Button>
-      )}
-    </>
-  );
-});
 
 export function BulkExpireDialog({
   identity,
@@ -288,6 +206,7 @@ export function BulkExpireDialog({
     before: "",
     reason: "",
     ttl: 24 * HOUR,
+    onExpire: "",
     leavePinned: true,
     leaveVerified: true,
     leaveFiles: false,
@@ -330,11 +249,17 @@ export function BulkExpireDialog({
   };
 
   const write = async () => {
-    if (busy !== null || preview === null) return;
+    const named = preview === null ? null : rowsToWrite(preview.answer);
+    if (busy !== null || preview === null || named === null) return;
+    const { agent: of, action, expire, reason } = preview.request;
     setBusy("write");
     setRefusal(null);
     try {
-      setResult(await applyMemories(identity, { ...preview.request, dry_run: false }));
+      // The answer lists exactly the rows named: a row written since the preview is
+      // refused in the server's words, and no other row is taken in.
+      setResult(
+        await applyMemories(identity, { agent: of, action, expire, reason, target: { rows: named }, dry_run: false }),
+      );
     } catch (e) {
       setRefusal(refusalOf(e, false));
     } finally {
@@ -344,10 +269,13 @@ export function BulkExpireDialog({
     }
   };
 
-  const rows = useMemo<Shown[]>(() => {
+  const rows = useMemo<ApplyShown[]>(() => {
     if (preview === null) return [];
-    if (result !== null) return resultRows(preview.answer, result);
-    return preview.answer.rows.map((row) => ({ row, outcome: outcomeOf(row) }));
+    return (result ?? preview.answer).rows.map((row) => ({
+      id: row.memory_key,
+      row,
+      outcome: outcomeOf(row, "expire"),
+    }));
   }, [preview, result]);
   const lines = result !== null ? [resultLine(result)] : preview !== null ? previewLines(preview) : [];
   const answer = preview?.answer ?? null;
@@ -359,7 +287,9 @@ export function BulkExpireDialog({
         ? TRUNCATED
         : answer.would_apply === 0
           ? "Every match is refused or unchanged."
-          : null;
+          : rowsToWrite(answer) === null
+            ? NO_VERSIONS
+            : null;
   const offered = answer !== null && answer.matched > 0;
   const locked = busy !== null;
   const refused = (field: Field | null) => (refusal?.field === field ? refusal.text : null);
@@ -490,10 +420,15 @@ export function BulkExpireDialog({
                 ))}
               </Select>
               <p id={`${id}ttl-hint`} className="mt-1 text-xs text-text-muted">
-                An expired memory is hidden, then removed with the usual restore window. Until it expires, the expiry
-                can be cleared.
+                {EXPIRE_IN_HINT}
               </p>
             </div>
+            <AtExpiry
+              id={`${id}at-expiry`}
+              value={form.onExpire}
+              onSelect={(v) => edit({ onExpire: v })}
+              disabled={locked}
+            />
             <div className="space-y-2">
               <Checkbox
                 label="Leave out pinned"
@@ -524,7 +459,7 @@ export function BulkExpireDialog({
             </p>
           ))}
         </div>
-        {rows.length > 0 && <Rows rows={rows} />}
+        {rows.length > 0 && <ApplyRowsTable name={ROWS_NAME} rows={rows} />}
         {refused(null) && <Alert role="alert" state="danger" text={refused(null) ?? ""} />}
         <ModalFooter>
           {result !== null ? (

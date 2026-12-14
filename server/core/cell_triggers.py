@@ -36,11 +36,13 @@ TENANCY_FUNCTION = "loom.tenancy_refuse_unmarked"
 TENANCY_TRIGGER = "tenancy_record"
 CELL_FIRST_TRIGGERS = ("cell_first_immutable", "cell_first_no_truncate")
 # Org-keyed tables the org triggers skip: the cell's own tenancy rows (`tenancy_record`
-# guards them instead), and the idempotency rows keyed by the caller's token org (a platform
-# admin's replay row for its home org is not refused). Outside the guard is not outside the
-# first attach: its org scan (`server/cli/cell_scan.py`) reads every table with an `org`
-# column, these included, and places the orgs it finds.
-EXCLUDED = frozenset({"tenancy", "idempotency", "idempotency_fences"})
+# guards them instead), the idempotency rows keyed by the caller's token org (a platform
+# admin's replay row for its home org is not refused), and the org registry's replica,
+# copied from the router directory, which also holds orgs this cell no longer serves.
+# Outside the guard is not outside the first attach: its org scan
+# (`server/cli/cell_scan.py`) reads every table with an `org` column, the registry's
+# replica aside, and places the orgs it finds.
+EXCLUDED = frozenset({"tenancy", "idempotency", "idempotency_fences", "orgs"})
 # A table's DDL waits this long for its lock a try, LOCK_ATTEMPTS tries LOCK_RETRY_S
 # apart: a boot never queues behind a long transaction (and every write of the table
 # behind it; readers do not wait on its lock).
@@ -49,8 +51,8 @@ LOCK_ATTEMPTS = 3  # not a setting: a boot's tries per table, then it serves wit
 LOCK_RETRY_S = 1.0  # not a setting: the pause between them
 
 # Ordinary and partitioned tables in schema loom with a live `org` column. A partition
-# is left out: its parent is named unsupported, and guarding some partitions would leave
-# one attached later unguarded until a boot.
+# is left out: its parent's triggers guard it, since Postgres gives every partition, one
+# created or attached later included, a clone of each row trigger of its parent.
 ORG_TABLES = """
 SELECT c.relname, c.relkind::text AS relkind, pg_has_role(c.relowner, 'USAGE') AS owned
 FROM pg_class c
@@ -61,14 +63,19 @@ WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
 ORDER BY c.relname
 """
 
+# The named triggers of the tables in schema loom, but a partition's clones: with each,
+# the partitions whose clone of it is not at origin (`clones_off`).
 _TRIGGERS = """
 SELECT c.relname, t.tgname, t.tgenabled::text AS enabled, t.tgtype::int AS tgtype,
        t.tgfoid::int8 AS function_oid,
-       t.tgfoid::regprocedure::text AS function, pg_get_triggerdef(t.oid) AS definition
+       t.tgfoid::regprocedure::text AS function, pg_get_triggerdef(t.oid) AS definition,
+       ARRAY(SELECT p.relname::text FROM pg_trigger k JOIN pg_class p ON p.oid = k.tgrelid
+             WHERE k.tgparentid = t.oid AND k.tgenabled <> 'O' ORDER BY 1) AS clones_off
 FROM pg_trigger t
 JOIN pg_class c ON c.oid = t.tgrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = 'loom' AND NOT t.tgisinternal AND t.tgname = ANY($1::text[])
+WHERE n.nspname = 'loom' AND NOT t.tgisinternal AND t.tgparentid = 0
+  AND t.tgname = ANY($1::text[])
 """
 
 _FUNCTION = """
@@ -224,8 +231,8 @@ def _create(qualified: str, name: str) -> str:
 
 
 def _guarded(rows: list[Any]) -> list[Any]:
-    """The org tables the triggers guard: ordinary ones, but the exclusions."""
-    return [r for r in rows if r["relkind"] == "r" and r["relname"] not in EXCLUDED]
+    """The org tables the triggers guard: every one but the exclusions."""
+    return [r for r in rows if r["relname"] not in EXCLUDED]
 
 
 def _planned(rows: list[Any]) -> list[tuple[Any, tuple[str, ...]]]:
@@ -262,12 +269,6 @@ async def ensure(conn: Any) -> None:
     if state != "enforced":
         return
     tables = await conn.fetch(ORG_TABLES)
-    for r in tables:
-        if r["relkind"] == "p":
-            # No trigger guards it: named here as missing() names it.
-            log.warning(
-                "cell triggers: loom.%s is partitioned: unsupported, unguarded", r["relname"]
-            )
     present = await _triggers(conn, (*ORG_TRIGGERS, TENANCY_TRIGGER))
     for r, names in _planned(tables):
         if sqls := _table_statements(r["relname"], names, present):
@@ -349,7 +350,8 @@ def _table_statements(
         row = present.get((table, name))
         if row is None:
             out.append(_create(f"loom.{_ident(table)}", name))
-        elif row["enabled"] != "O":
+        elif row["enabled"] != "O" or row.get("clones_off"):
+            # On a partitioned table it enables every partition's clone too.
             out.append(f"ALTER TABLE loom.{_ident(table)} ENABLE TRIGGER {name}")
     return out
 
@@ -455,9 +457,6 @@ async def missing(conn: Any) -> list[Defect]:
     """What this cell's triggers and functions lack, read with the migrating role."""
     found: list[Defect] = []
     tables = await conn.fetch(ORG_TABLES)
-    for r in tables:
-        if r["relkind"] == "p":
-            found.append(Defect("partitioned", f"loom.{r['relname']} is partitioned: unsupported"))
     present = await _triggers(conn, (*ORG_TRIGGERS, TENANCY_TRIGGER))
     fn = await conn.fetchrow(_FUNCTION, f"{FUNCTION}()")
     tenancy_fn = await conn.fetchrow(_FUNCTION, f"{TENANCY_FUNCTION}()")
@@ -491,6 +490,10 @@ async def missing(conn: Any) -> list[Defect]:
             if row["enabled"] != "O":
                 found.append(
                     Defect("enabled", f"loom.{table}: {name} is {row['enabled']!r}, not 'O'")
+                )
+            for partition in row.get("clones_off") or ():
+                found.append(
+                    Defect("enabled", f"loom.{partition}: {name} of loom.{table} is not 'O'")
                 )
             if (
                 expected is not None

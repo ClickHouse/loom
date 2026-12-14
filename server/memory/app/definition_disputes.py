@@ -5,8 +5,14 @@ is marked or written. One statement locates the live namespace-wide definitions 
 columns and a second reads their names; only the definitions that share a name are read,
 from the memory authority, and every field served about one comes from that head. A
 served dispute's state comes from checking its claims two at a time, inside the request's
-work bound: their declared scopes, and the allowed pairs recorded for them, which one
-more statement reads for the keys of the disputes it serves.
+work bound: their declared scopes, and the decisions recorded for them (that two both
+apply, or that two disagree), which one more statement reads for the keys of the disputes
+it serves.
+
+The op's answer also lists, on each claim, the open correction requests the caller may
+read on its text (`server.knowledge.app.reports.open_requests_on_claims`): one statement
+after the disputes are built, so a request changes no state, order or count, and a
+failed read of them leaves the disputes as they are.
 
 A search's mark (`disputes_holding`) locates the heads at every call. It reads their
 names only when a head changed since the names this process kept were read (`_kept`),
@@ -18,7 +24,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections import OrderedDict
+import logging
+import math
 from collections.abc import Set
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -29,10 +36,14 @@ from server.core import pg
 from server.core.ch import own_write_reads, statement_timeout
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app.reports import open_requests_on_claims
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
+    DefinitionClaimReport,
+    DefinitionConfirmation,
     DefinitionDispute,
     DefinitionException,
     MemoryDefinitionsDisputesInput,
@@ -51,13 +62,17 @@ from server.memory.domain.definition_disputes import (
     dispute_state,
     holds,
     name_groups,
+    recorded_decision,
 )
 from server.memory.domain.definitions import definition_names, fold_name
 from server.memory.store import pg_memory
 from server.memory.store.definition_claims import definition_claims, definition_heads
 from server.memory.store.definition_exceptions import definition_exceptions
 from server.memory.store.rows import MemoryRow
+from server.observability import degradations
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # Charged per located definition before its names, so a row with none still costs work.
 _ROW_CHARS = 32
@@ -84,9 +99,35 @@ async def handle_memory_definitions_disputes(
         only = fold_name(input.term)
         if not only:
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
     with own_write_reads():
-        return await disputes(input.org, input.namespace, only)
+        out = await disputes(input.org, input.namespace, only)
+        # Inside the same block, so a request the caller just filed is listed.
+        await _attach_requests(input.org, input.namespace, out)
+    return out
+
+
+async def _attach_requests(org: str, namespace: str, out: MemoryDefinitionsDisputesOutput) -> None:
+    """Each served claim's open correction requests, as the report plane serves them to
+    this caller: one read for every claim of `out`, a key in two disputes asked once. No
+    dispute, no read. A read that failed lists none and says so in `reports_unread`."""
+    claims = {c.memory_key: c for d in out.disputes for c in d.claims}
+    if not claims:
+        return
+    try:
+        found = await open_requests_on_claims(
+            org, namespace, [(key, c.content_sha256) for key, c in claims.items()]
+        )
+    except Exception as e:  # a failed read of the reports must not fail the dispute read
+        log.warning("definition disputes: the correction requests were not read", exc_info=True)
+        degradations.partial("memory.definitions.disputes", "reports_unread", e)
+        out.reports_unread = True
+        return
+    for dispute in out.disputes:
+        for claim in dispute.claims:
+            rows, more = found.get(claim.memory_key, ((), False))
+            claim.reports = [DefinitionClaimReport(**row) for row in rows]
+            claim.reports_incomplete = more
 
 
 @dataclass(frozen=True)
@@ -275,11 +316,12 @@ async def disputes(org: str, namespace: str, only: str | None) -> MemoryDefiniti
         # A dispute's pair checks walk its claims on the loop: a turn before each. A pair
         # the bound does not pay for is not checked, and its dispute stays suspected.
         await asyncio.sleep(0)
-        by_key = {c.memory_key: c for c in dispute.claims}
-        current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
-        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
+        allowed, confirmed = _current(dispute, exceptions)
+        state, checked = dispute_state(
+            dispute.claims, checks=left // _PAIR_CHARS, allowed=allowed, confirmed=confirmed
+        )
         left -= checked * _PAIR_CHARS
-        wire.append(_wire(read_names, dispute, state, exceptions, current))
+        wire.append(_wire(read_names, dispute, state, exceptions, allowed | confirmed))
     return MemoryDefinitionsDisputesOutput(
         disputes=wire,
         compared=len(held) - moved,
@@ -300,10 +342,6 @@ class _Kept:
     located: _Located  # `walked` as judged when it was read
 
 
-# The most namespaces (by org and read scope) whose names this process keeps, the least
-# recently read leaving first. An entry holds at most `DEFINITION_WORK_CHARS` of names
-# and as much stored text of claims.
-_KEPT_NAMESPACES = 256
 # The names `disputes_holding` located, by org, namespace and read scope: a cache of this
 # process, written to no store, which a restart or another process reads again. An entry
 # answers a mark only while the heads that mark located are the entry's: each one's
@@ -319,7 +357,12 @@ _KEPT_NAMESPACES = 256
 #   heads read returns whether each head is redacted, and that is compared with its pair;
 # - a definition past `expires_at` or `valid_to` lapses with no write: liveness is
 #   judged against the mark's own time (`_Walked.at`).
-_kept: OrderedDict[tuple[str, str, ReadFilters], _Kept] = OrderedDict()
+# At most 256 namespaces (by org and read scope) are kept, the least recently read leaving
+# first. An entry holds at most `DEFINITION_WORK_CHARS` of names and as much stored text of
+# claims.
+_kept: TtlCache[tuple[str, str, ReadFilters], _Kept] = TtlCache(
+    math.inf, name="memory.definition_names", maxsize=256
+)
 
 
 async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: datetime) -> _Located:
@@ -336,10 +379,8 @@ async def _locate_kept(org: str, namespace: str, scope: ReadFilters, now: dateti
         if not walked.whole:
             _kept.pop(key, None)
             return walked.at(now)
-        kept = _kept[key] = _Kept(ceiling, heads, walked, walked.at(now))
-        while len(_kept) > _KEPT_NAMESPACES:
-            _kept.popitem(last=False)
-    _kept.move_to_end(key)
+        kept = _Kept(ceiling, heads, walked, walked.at(now))
+        _kept.put(key, kept)
     located = kept.located
     if located.since <= now and (located.until is None or now < located.until):
         return located
@@ -410,7 +451,7 @@ async def disputes_holding(
 ) -> KeyDisputes:
     """The disputes of `namespace` that hold one of `keys`, read as `disputes` reads
     them: the locate, one read of the heads of `keys` and of the definitions that share
-    a name with one, and the allowed pairs of the disputes found. The statements run
+    a name with one, and the recorded pairs of the disputes found. The statements run
     one after another inside `timeout_s`, each with the time left as its deadline, and
     a TimeoutError ends the read once none is left. The locate is shared with the other
     calls for the namespace that are running (`_locate_once`), so it may have started
@@ -462,9 +503,10 @@ async def disputes_holding(
     states: list[tuple[Dispute, State]] = []
     for dispute, exceptions in zip(found, recorded, strict=True):
         await asyncio.sleep(0)
-        by_key = {c.memory_key: c for c in dispute.claims}
-        current = {(e.memory_key_a, e.memory_key_b) for e in exceptions if holds(e, by_key)}
-        state, checked = dispute_state(dispute.claims, checks=left // _PAIR_CHARS, allowed=current)
+        allowed, confirmed = _current(dispute, exceptions)
+        state, checked = dispute_state(
+            dispute.claims, checks=left // _PAIR_CHARS, allowed=allowed, confirmed=confirmed
+        )
         left -= checked * _PAIR_CHARS
         states.append((dispute, state))
     return KeyDisputes(
@@ -543,35 +585,58 @@ def head_claim(head: MemoryRow, now: Any) -> Claim | None:
         invalid_at=head.invalid_at,
         expires_at=to_naive_utc(head.expires_at),
         valid_to=to_naive_utc(head.valid_to),
+        actor=head.actor,
+        source_class=head.source_class,
+        source_resource_id=head.source_resource_id,
         now=now,
     )
 
 
 async def _exceptions(org: str, namespace: str, served: list[Dispute]) -> list[list[PairException]]:
     """The decisions recorded for pairs of each served dispute's claims, in the order of
-    `served`. A pair allowed without both hashes was allowed while resolving a conflict:
-    it is no decision about two definitions and is left out."""
+    `served`: that the two both apply, or that they disagree (`recorded_decision`). A
+    pair without hashes was allowed while resolving a conflict: it is no decision about
+    two definitions and is left out, as is a row that holds both kinds of hash."""
     holders: dict[str, set[int]] = {}
     for at, dispute in enumerate(served):
         for claim in dispute.claims:
             holders.setdefault(claim.memory_key, set()).add(at)
     out: list[list[PairException]] = [[] for _ in served]
     for row in await definition_exceptions(org, namespace, sorted(holders)):
-        if not (row["content_sha256_a"] and row["content_sha256_b"]):
+        content = (row["content_sha256_a"], row["content_sha256_b"])
+        confirmed = (row["confirmed_sha256_a"], row["confirmed_sha256_b"])
+        decision = recorded_decision(content, confirmed)
+        if decision is None:
             continue
+        on = content if decision == "allow" else confirmed
         exception = PairException(
             memory_key_a=row["memory_key_a"],
             memory_key_b=row["memory_key_b"],
-            content_sha256_a=row["content_sha256_a"],
-            content_sha256_b=row["content_sha256_b"],
+            content_sha256_a=on[0],
+            content_sha256_b=on[1],
             allowed_at=row["allowed_at"],
             allowed_by=row["allowed_by"],
             reason=row["reason"],
+            decision=decision,
         )
         # A pair whose keys are claims of different disputes is a decision about neither.
         for at in holders[exception.memory_key_a] & holders[exception.memory_key_b]:
             out[at].append(exception)
     return out
+
+
+def _current(
+    dispute: Dispute, recorded: list[PairException]
+) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """The key pairs of `dispute` a recorded decision counts for now (`holds`): the ones
+    allowed, then the ones confirmed."""
+    by_key = {c.memory_key: c for c in dispute.claims}
+    allowed: set[tuple[str, str]] = set()
+    confirmed: set[tuple[str, str]] = set()
+    for e in recorded:
+        if holds(e, by_key):
+            (allowed if e.decision == "allow" else confirmed).add((e.memory_key_a, e.memory_key_b))
+    return allowed, confirmed
 
 
 def _served(
@@ -617,6 +682,10 @@ def _wire(
                 aliases=list(c.aliases),
                 body=c.body,
                 applies_to=dict(c.applies_to),
+                applies_to_invalid=c.applies_to_invalid,
+                actor=c.actor,
+                source_class=c.source_class,
+                source_resource_id=c.source_resource_id,
             )
             for c in dispute.claims
         ],
@@ -631,5 +700,18 @@ def _wire(
                 current=(e.memory_key_a, e.memory_key_b) in current,
             )
             for e in exceptions
+            if e.decision == "allow"
+        ],
+        confirmations=[
+            DefinitionConfirmation(
+                memory_key_a=e.memory_key_a,
+                memory_key_b=e.memory_key_b,
+                confirmed_at=e.allowed_at,
+                confirmed_by=e.allowed_by,
+                reason=e.reason,
+                current=(e.memory_key_a, e.memory_key_b) in current,
+            )
+            for e in exceptions
+            if e.decision == "confirm"
         ],
     )

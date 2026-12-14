@@ -37,7 +37,17 @@ def test_generated_table_covers_every_operation() -> None:
     for op in ALL_OPERATIONS:
         group, method = sdk_rb_gen.split_op(op.name)
         assert f'"{op.name}" => OpSpec.new("{op.name}", "{group}", "{method}",' in text, op.name
-    assert f"OP_COUNT = {len(ALL_OPERATIONS)}" in text
+    assert text.count(" => OpSpec.new(") == len(ALL_OPERATIONS)
+
+
+def test_session_content_table_matches_every_registered_operation() -> None:
+    # Fails when the table lacks a session-content op: the client would send that op on
+    # its own after the store reads protected.
+    text = (sdk_rb_gen.OUT_DIR / "ops.rb").read_text(encoding="utf-8")
+    rows = text.split("SESSION_CONTENT_OPS = [\n", 1)[1].split("      ].freeze", 1)[0]
+    names = [line.strip().rstrip(",").strip('"') for line in rows.splitlines()]
+    assert names == sorted(op.name for op in ALL_OPERATIONS if op.session_content)
+    assert "memory.set" in names and "memory.get" not in names
 
 
 def test_ruby_method_names_follow_the_python_sdk_and_skip_object_methods() -> None:

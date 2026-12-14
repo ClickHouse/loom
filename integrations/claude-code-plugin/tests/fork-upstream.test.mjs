@@ -19,12 +19,12 @@ import {
   nameSlug,
   namesRemote,
   ownIndexed,
-  readCache,
   remoteAt,
   repoLookupOutcome,
   resolveIndexedRepo,
   scopeKey,
 } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
 import { matchNoteLine, notIndexedLine } from "../lib/session-start.mjs";
 import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
 
@@ -129,6 +129,34 @@ test("a checkout whose origin is a fork and whose upstream is indexed resolves t
   });
   assert.equal(again.namespace, "code-clickhouse");
   assert.ok(fs.existsSync(cachePathFor(dir, tmp, { token: "t" })));
+});
+
+test("the branch pick: own branch, the server's default branch, the remote's HEAD, main, master, the first row", async () => {
+  const dir = checkout([["upstream", "https://github.com/ClickHouse/ClickHouse"]], "my-feature");
+  execSync("git -c user.email=t@t -c user.name=t commit -q --allow-empty -m c", { cwd: dir });
+  const row = (branch, extra = {}) => ({ ...CH, namespace: `code-${branch}`, branch, ...extra });
+  const pick = async (rows, branch = "my-feature") => {
+    execSync(`git checkout -q -B ${branch}`, { cwd: dir });
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-fork-cache-"));
+    const entry = await resolveIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post: server(rows).post, tmp });
+    fs.rmSync(tmp, { recursive: true, force: true });
+    return entry;
+  };
+  const rows = ["main", "master", "develop", "release"].map((b) => row(b));
+  assert.equal((await pick(rows, "release")).namespace, "code-release", "the checkout's own branch");
+  const withDefault = rows.map((r) => ({ ...r, default_branch: "develop" }));
+  const hit = await pick(withDefault);
+  assert.deepEqual([hit.namespace, hit.defaultBranch, hit.remoteName], ["code-develop", "develop", "upstream"]);
+  // No default from the server: the remote's HEAD names it.
+  assert.equal((await pick(rows)).namespace, "code-main", "main before master");
+  execSync("git update-ref refs/remotes/upstream/release HEAD", { cwd: dir });
+  execSync("git symbolic-ref refs/remotes/upstream/HEAD refs/remotes/upstream/release", { cwd: dir });
+  assert.equal((await pick(rows)).namespace, "code-release");
+  assert.equal((await pick(withDefault)).namespace, "code-develop", "the server's default first");
+  execSync("git symbolic-ref -d refs/remotes/upstream/HEAD", { cwd: dir });
+  assert.equal((await pick(rows.filter((r) => r.branch !== "main"))).namespace, "code-master");
+  assert.equal((await pick([row("develop"), row("release")])).namespace, "code-develop", "the first row");
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("a fork with no upstream remote resolves through the server's fork_of row", async () => {
@@ -674,9 +702,9 @@ test("only a hit on the origin remote's own repository is the checkout's own ind
 
 test("a lookup keeps why an index is not read, and how far a readable one is built", async () => {
   const dir = checkout([["origin", "git@github.com:ClickHouse/ClickHouse.git"]]);
-  const ask = async (rows) => {
+  const ask = async (rows, token = "t") => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-reason-"));
-    return (await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post: server(rows).post, tmp })).entry;
+    return (await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token, post: server(rows).post, tmp })).entry;
   };
   const refused = { ...CH, readable: false, unreadable_reason: "not_member", join_policy: "open", my_status: "none" };
   const miss = await ask([refused]);
@@ -687,7 +715,13 @@ test("a lookup keeps why an index is not read, and how far a readable one is bui
     reason: "not_member",
     joinPolicy: "open",
     standing: "none",
+    delegated: false,
   });
+  // A token with a `creator` claim acts by that account's grants, which the line then names.
+  const jwt = (c) => `h.${Buffer.from(JSON.stringify(c)).toString("base64url")}.s`;
+  assert.equal((await ask([refused], jwt({ sub: "sa:t", creator: "ann" }))).unreadable.delegated, true);
+  // One minted for its creator's own subject: its standing is that account's, request included.
+  assert.equal((await ask([refused], jwt({ sub: "ann", creator: "ann" }))).unreadable.delegated, false);
   assert.equal("unreadable" in (await ask([])), false);
   // A repository configured by its bare name is found by the last segment of the entry's name.
   const bare = candidateLookupOutcome({ repos: [refused] }, [

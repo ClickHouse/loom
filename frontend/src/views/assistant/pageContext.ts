@@ -23,6 +23,7 @@ export const PAGE_NAMES: Record<View, string> = {
   tasks: "Tasks",
   setup: "Settings",
   "connected-accounts": "Connected accounts",
+  "worker-connect": "Connect an account",
   "admin:review_queue": "Review queue",
   "admin:health": "Health",
   "admin:guardrails": "Guardrails",
@@ -32,6 +33,7 @@ export const PAGE_NAMES: Record<View, string> = {
   "admin:usage": "Usage",
   "admin:agents": "Agents",
   "admin:users": "Users",
+  "admin:orgs": "Orgs",
   "admin:settings": "Deployment settings",
   "admin:transfers": "Instance transfers",
 };

@@ -44,7 +44,7 @@ class CopyRuleLastRun(BaseModel):
     applied: int
     # Memories whose write failed.
     failed: int
-    # The rule's undecided proposals the destination held when the run read it.
+    # The rule's undecided proposals the destination held when the run ended.
     pending: int
 
 
@@ -142,6 +142,9 @@ class MemoryCopyRuleListOutput(BaseModel):
     # The namespace's live rules ordered by `rule_id`, or the one named; empty when the
     # namespace holds none.
     rules: list[CopyRule] = Field(default_factory=list)
+    # False while this deployment refuses scheduled and requested runs of copy rules
+    # (`LOOM_COPY_RULE_RUNS_ENABLED`); consents are stored either way.
+    unattended_runs_enabled: bool = True
 
 
 class MemoryCopyRuleDeleteInput(BaseModel):
@@ -203,10 +206,13 @@ class MemoryCopyRuleRunInput(BaseModel):
     # memory evaluated, whatever the limit.
     limit: int = Field(default=100, ge=1, le=1000)
     # True, the default, previews and writes nothing; false writes each new match as a
-    # proposal, and needs the owner's token, an enabled rule and `revision`.
+    # proposal. The rule's owner sends it with `revision`, for an enabled rule; a
+    # service account that writes the namespace sends it for a rule whose schedule is
+    # live and due.
     dry_run: bool = True
-    # The rule's revision the caller previewed, required when `dry_run` is false: a run
-    # of a rule that changed since answers 409. A preview does not read it.
+    # The rule's revision the caller previewed: required of the owner when `dry_run` is
+    # false, optional for a service account, and a run of a rule that changed since
+    # answers 409. A preview does not read it.
     revision: int | None = Field(default=None, ge=1)
 
 
@@ -219,25 +225,31 @@ class MemoryCopyRuleRunOutput(BaseModel):
     from_namespace: str
     # The sha256 of the stored conditions that were evaluated.
     conditions_sha256: str
-    # Source memories the conditions select that the caller reads, at most 1000.
+    # `served`, or `withheld` for a service account's run when the account does not
+    # read the rule's source: `matched`, `would_apply`, `noop`, `refused`,
+    # `already_copied`, `truncated` and `reasons` are then null, `reason` is null, and
+    # `rows` holds the proposals written alone, `agent` and `session_id` blank.
+    source_counts: Literal["served", "withheld"] = "served"
+    # Source memories the conditions select that the run reads, at most 1000.
     # `would_apply`, `applied`, `failed`, `noop`, `refused` and `already_copied` add up
     # to it plus the copies that `reasons` counts as `stopped_matching`.
-    matched: int
+    matched: int | None
     # Memories a run would propose; 0 in the answer of a run that wrote.
-    would_apply: int
+    would_apply: int | None
     # Memories whose copy the destination holds, or that wait for room under the
     # rule's bound of 25 undecided proposals, and that a run leaves as they are.
-    noop: int
+    noop: int | None
     # Memories a run does not copy.
-    refused: int
+    refused: int | None
     # Memories whose copy the destination already holds with the same content, in any
     # status but `proposed` or `rejected`; counted here and left out of `rows`.
-    already_copied: int
+    already_copied: int | None
     # True when more than 1000 memories matched: the first 1000 by key, agent and
-    # session were evaluated. A run that writes answers 422 instead.
-    truncated: bool
+    # session were evaluated. The owner's run answers 422 instead, and a service
+    # account's run is recorded `refused`.
+    truncated: bool | None
     # How many memories each `reason` names.
-    reasons: dict[str, int] = Field(default_factory=dict)
+    reasons: dict[str, int] | None = Field(default_factory=dict)
     # The evaluated memories that are not already copied, ordered by key, agent and
     # session, then the copies whose source stopped matching, by key; at most `limit`.
     rows: list[CopyRuleRow] = Field(default_factory=list)
@@ -250,3 +262,11 @@ class MemoryCopyRuleRunOutput(BaseModel):
     # The rule's undecided proposals the destination held when the call read it; a
     # run's `applied` are not among them.
     pending: int = 0
+    # What a service account's run was recorded as: `ran`, `waiting` (the rule held its
+    # bound of undecided proposals and nothing was proposed), `refused` or `failed`.
+    # Null for a preview and for the owner's run.
+    outcome: str | None = None
+    # Why the run ended as `outcome`: blank for `ran`, `deferred` for `waiting`, a code
+    # for `refused` or `failed`. Null for a preview, for the owner's run and where
+    # `source_counts` is `withheld`.
+    reason: str | None = None

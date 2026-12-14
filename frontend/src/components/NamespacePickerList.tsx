@@ -14,13 +14,14 @@ import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { listMine, type MyNamespaceEntry, type WhoAmI } from "../api";
+import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { withdrawRequest } from "../lib/waitingRequests";
+import { withdrawRequest } from "../lib/membership";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords, withReached } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
-import { isSystemKind, parseChTime } from "../lib/format";
+import { isSystemKind } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { isNamespaceAdmin } from "../lib/role";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
@@ -175,22 +176,20 @@ export function NamespacePickerList({
     if (!focused || focused === document.body || focused === triggerRef.current) inputRef.current?.focus();
   }, []);
 
-  // `*` is an access wildcard, never a namespace to switch into.
-  const allowed = (whoami?.namespaces || []).filter((ns) => ns !== WILDCARD_NAMESPACE);
-
-  // Fallback: when list_mine returns nothing (single-user with no
-  // memberships, just JWT access), synthesize entries from the
-  // whoami.namespaces list so the picker has SOMETHING to show.
-  const synthFromJwt: MyNamespaceEntry[] = allowed.map((ns) => ({
-    namespace: ns,
-    role: "jwt" as const,
-    visibility: "private" as const,
-    description: "",
-    joined_at: null,
-    is_new: false,
-  }));
-
-  const allRows = known && known.length > 0 ? known : known === null ? null : synthFromJwt;
+  // list_mine lists every claim the token still reaches; one it leaves out (a soft-deleted
+  // namespace a sign-in names for its take-back, one a revoked grant caps) is not offered.
+  // Only when no list could be read do the token's claims stand in for it.
+  const fromClaims: MyNamespaceEntry[] = (whoami?.namespaces || [])
+    .filter((ns) => ns !== WILDCARD_NAMESPACE) // an access wildcard, never a namespace to switch into
+    .map((ns) => ({
+      namespace: ns,
+      role: "jwt",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    }));
+  const allRows = unread && stored === null ? fromClaims : known;
 
   // A system / bench namespace: the server's `kind` when it sends one
   // (qa, bench — kept on the namespaces row); the name-shape heuristic only for rows
@@ -251,6 +250,8 @@ export function NamespacePickerList({
   const transient = byRole(["jwt"]);
   // Joined anything, grouped or not: the link to public namespaces moves from the list to the footer.
   const hasJoined = listed.some((r) => !kindGroup(r) && r.role !== "admin");
+  // With auth off one person uses the server: there is no one to invite and nothing to join.
+  const shared = !isAuthDisabled();
 
   // Sort each group: current selection first, then most-recently-joined.
   const sort = (arr: MyNamespaceEntry[]) =>
@@ -417,7 +418,7 @@ export function NamespacePickerList({
             ))}
           </Section>
         ))}
-        {known != null && !hasJoined && !query && (
+        {shared && known != null && !hasJoined && !query && (
           // 4 px of room on each side: the list clips its overflow, and the button's ring is
           // drawn outside it.
           <div className="p-1">
@@ -490,7 +491,7 @@ export function NamespacePickerList({
         {/* Finding a public namespace to join is part of picking one, so Namespaces in your
           org is reached from here, not from the rail. One call to action: the empty list
           above already carries it. */}
-        {known != null && (hasJoined || !!query) && (
+        {shared && known != null && (hasJoined || !!query) && (
           <Button
             type="empty"
             htmlType="button"
@@ -506,7 +507,7 @@ export function NamespacePickerList({
         )}
         {/* Inviting is offered where the namespace is picked, for the one in use; the name is
           in the trigger above, so the label stays one line whatever its length. */}
-        {known != null && current !== "—" && (
+        {shared && known != null && current !== "—" && (
           <Unavailable reason={inviteReason(whoami, known, current, { loading: rows === null, unread })}>
             <Button
               type="empty"
@@ -710,7 +711,7 @@ function NamespaceRow({
           <span className="text-sm truncate block">{first}</span>
           {second && <span className="text-xs text-text-muted truncate block">{second}</span>}
         </span>
-        {r.is_new && <Badge text="New" state="info" size="sm" />}
+        {r.in_sessions === false && <Badge text="Not in your sessions" state="info" size="sm" />}
         <VisibilityBadge v={r.visibility} />
       </button>
       {pendingWord && (

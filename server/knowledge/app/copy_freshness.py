@@ -25,17 +25,18 @@ import asyncio
 import contextvars
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import ch_params
 from server.core.ch import set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
+from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.assigned_source import copy_source_id, is_copy_address, withheld_sql
 from server.knowledge.domain.sources import json_object
@@ -48,8 +49,6 @@ log = logging.getLogger(__name__)
 # How long a process answers from the stamps it read: what a verified source waits on a
 # replica that did not take its worker's commit.
 STAMP_CACHE_SECONDS = 30.0  # not a setting: bounds how stale a kept stamp is
-# Namespaces whose stamps a process keeps; the oldest entry goes first.
-STAMP_CACHE_NAMESPACES = 10_000  # not a setting: bounds the cache's memory
 # Assigned sources one read returns; a read that finds more is a failed read.
 STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
@@ -62,7 +61,8 @@ class SourceStamp(NamedTuple):
 
 
 class StampsUnread(RuntimeError):
-    """One read found more assigned sources than it may return."""
+    """A namespace's stamps were not read: one read found more assigned sources than
+    it may return, or a reader that cannot answer without them found them unread."""
 
 
 def bound_seconds() -> int:
@@ -74,10 +74,37 @@ def bound_seconds() -> int:
     )
 
 
+@dataclass(frozen=True)
+class CopyTimes:
+    """When a source's copies stop being served and when they are deleted, each unless
+    its worker verifies the connection first."""
+
+    withheld_at: datetime
+    delete_at: datetime
+
+    def withheld(self, now: datetime) -> bool:
+        """Whether the copies are withheld at `now` with their deletion still ahead:
+        past `withheld_at`, as a read leaves them out, and at most at `delete_at`."""
+        return self.withheld_at < now <= self.delete_at
+
+
+def times(stamp: datetime) -> CopyTimes:
+    """The two times of a source whose connection was last verified at `stamp`
+    (`schedule.verified_stamp`): the stamp plus `bound_seconds()`, and the stamp plus
+    the copy age bound. Both settings are read on every call. A withhold bound at or
+    above the copy age bound gives two equal times, which no moment lies between."""
+    return CopyTimes(
+        withheld_at=stamp + timedelta(seconds=bound_seconds()),
+        delete_at=stamp
+        + timedelta(seconds=int(settings.knowledge_source_worker_copy_max_age_seconds)),
+    )
+
+
 _Stamps = dict[str, tuple[SourceStamp, ...]]
-# Each namespace's stamps with this process's monotonic time before their read began,
-# oldest read first.
-_cache: dict[tuple[str, str], tuple[float, tuple[SourceStamp, ...]]] = {}
+# Each namespace's stamps, kept STAMP_CACHE_SECONDS from the start of their read.
+_cache: TtlCache[tuple[str, str], tuple[SourceStamp, ...]] = TtlCache(
+    STAMP_CACHE_SECONDS, name="knowledge.copy_stamps", maxsize=10_000
+)
 # The read under way for each namespace that missed: a second request waits for it.
 _reading: dict[tuple[str, str], asyncio.Task[_Stamps]] = {}
 
@@ -122,10 +149,7 @@ async def _read_and_keep(org: str, namespaces: list[str], ch: Any) -> _Stamps:
         found = await _read(org, namespaces, ch)
         for namespace in namespaces:
             if _reading.get((org, namespace)) is mine:
-                _cache.pop((org, namespace), None)
-                _cache[(org, namespace)] = (began, found[namespace])
-        while len(_cache) > STAMP_CACHE_NAMESPACES:
-            del _cache[next(iter(_cache))]
+                _cache.put((org, namespace), found[namespace], started=began)
         return found
     finally:
         for namespace in namespaces:
@@ -149,14 +173,13 @@ async def stamps(org: str, namespaces: Sequence[str], *, ch: Any = None) -> _Sta
     out: _Stamps = {}
     waits: dict[str, asyncio.Task[_Stamps]] = {}
     missed: list[str] = []
-    now = time.monotonic()
     for namespace in dict.fromkeys(namespaces):
         if is_reserved_name(namespace):
             out[namespace] = ()
             continue
         kept = _cache.get((org, namespace))
-        if kept is not None and now - kept[0] <= STAMP_CACHE_SECONDS:
-            out[namespace] = kept[1]
+        if kept is not None:
+            out[namespace] = kept
             continue
         under_way = _reading.get((org, namespace))
         if under_way is not None:
@@ -228,9 +251,43 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
     )
 
 
+async def waiting_counts(
+    org: str, namespace: str, now: datetime, *, ch: Any = None
+) -> dict[str, int]:
+    """What the namespace's weekly reminder counts of its assigned sources:
+    `sources_withheld`, how many have their copies withheld at `now` with the deletion
+    still ahead (`CopyTimes.withheld`, the source list's count), and `sources_delete_at`,
+    the earliest of their deletion times in whole epoch seconds. `{}` when none is
+    withheld. A naive `now` is read as UTC. The stamps are those `stamps` answers, and
+    what it raises is raised: stamps that cannot be read are no zero. It takes no
+    principal: its caller is the reminder pass, past that pass's gates."""
+    sources = (await stamps(org, [namespace], ch=ch))[namespace]
+    at = as_aware_utc(now)
+    due = [
+        when.delete_at for when in (times(source.stamp) for source in sources) if when.withheld(at)
+    ]
+    if not due:
+        return {}
+    return {"sources_withheld": len(due), "sources_delete_at": int(min(due).timestamp())}
+
+
 async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -> bool:
     """Whether a read of the one document at `source_uri` leaves it out. An address
     that is no copy address is never left out, and costs no read."""
     if not is_copy_address(source_uri):
         return False
     return (await withheld(org, [namespace], ch=ch)).hides(namespace, source_uri)
+
+
+async def served(
+    org: str, namespace: str, source_uris: Iterable[str], *, ch: Any = None
+) -> list[str]:
+    """`source_uris` in order, without the addresses a read of the namespace leaves
+    out: a read that takes its addresses from here answers those as addresses that
+    hold nothing. The sources past the bound are read once for the list, and not at
+    all when no address is a copy address."""
+    uris = list(source_uris)
+    if not any(is_copy_address(uri) for uri in uris):
+        return uris
+    held = await withheld(org, [namespace], ch=ch)
+    return [uri for uri in uris if not held.hides(namespace, uri)]

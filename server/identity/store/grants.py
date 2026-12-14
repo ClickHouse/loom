@@ -8,10 +8,11 @@ one; revocation is a separate INSERT with `revoked_at` populated
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import grant_cache
+from server.core import ch_params, grant_cache
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
@@ -345,6 +346,28 @@ async def member_count(
     return (int(row["people"]), int(row["shared"])) if row else (0, 0)
 
 
+async def reader_counts(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """For each of `namespaces` that holds one, its live, active grants whose subject is not
+    a service account: a person, everyone, a group or an agent. A namespace with none has
+    no entry. The sum over a lineage is zero exactly when `member_count` answers (0, 0).
+    One statement for the names one parameter carries (`ch_params`), and one more for
+    each further such list."""
+    client = ch or _default_client()
+    counts: dict[str, int] = {}
+    for names in ch_params.chunks(namespaces):
+        rows = await client.query_all(
+            "SELECT namespace, count() AS readers FROM loom.namespace_grants FINAL "
+            "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
+            f"AND {LIVE_GRANT} AND NOT startsWith(lowerUTF8(subject), {{sa:String}}) "
+            "GROUP BY namespace",
+            params={"org": org, "names": names, "sa": SERVICE_ACCOUNT},
+        )
+        counts.update((str(r["namespace"]), int(r["readers"])) for r in rows)
+    return counts
+
+
 async def find_active_grant(
     org: str,
     namespace: str,
@@ -515,18 +538,25 @@ async def count_active_admins(
     org: str,
     namespace: str,
     *,
+    excluding: Sequence[str] = (),
     ch: _CHClient | None = None,
 ) -> int:
-    """Live admin grants on (org, namespace). A pending admin request is not an admin: it
-    neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
+    """Live admin grants on (org, namespace), without those of the subjects in
+    `excluding`, compared whatever their case. A pending admin request is not an admin:
+    it neither keeps a namespace owned nor blocks an operator adopting an orphaned one."""
     ch = ch or _default_client()
+    live = LIVE_GRANT
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if excluding:
+        live += " AND lower(subject) NOT IN {subs:Array(String)}"
+        params["subs"] = [s.lower() for s in excluding]
     row = await ch.query_one(
         """
         SELECT count() AS n FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND role = 'admin' AND {live}
-        """.replace("{live}", LIVE_GRANT),
-        params={"org": org, "ns": namespace},
+        """.replace("{live}", live),
+        params=params,
     )
     return int((row or {}).get("n") or 0)
 

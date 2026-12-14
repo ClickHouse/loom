@@ -19,6 +19,7 @@ from server.memory.app.search.scoring import (
 )
 from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, hit_sort_key
 from server.observability import degradations
+from server.settings import settings
 
 log = logging.getLogger(__package__)
 
@@ -73,19 +74,17 @@ def _apply_global_fusion(ctx: SearchContext) -> None:
     if not all_hits:
         return
     eff_boosts = _effective_ann_boosts(all_hits, rrf_pool=ctx.input.search_mode == "rrf")
-    from server.settings import settings as _fusion_settings
-
     key_boosts = _effective_arm_boosts(
         all_hits,
         component="key_match",
         rrf_pool=ctx.input.search_mode == "rrf",
-        scale=float(_fusion_settings.memory_search_key_match_boost_scale),
+        scale=float(settings.memory_search_key_match_boost_scale),
     )
     # A hand-asserted fact wins a near-tie against a derived row.
     from server.memory.app.search.scoring import asserted_component
     from server.memory.domain.fact_citations import defer_citing_rows as _defer_citing_rows
 
-    _asserted_scale = float(_fusion_settings.memory_search_asserted_boost_scale)
+    _asserted_scale = float(settings.memory_search_asserted_boost_scale)
     asserted_boosts = (
         _effective_arm_boosts(
             all_hits,
@@ -187,6 +186,7 @@ async def _run_external_rerank(ctx: SearchContext) -> None:
         prompt_template=ctx.prompt_template,
         query=input.query,
         candidates=candidates,
+        timeout_s=settings.memory_search_rerank_timeout_s,
     )
     # Candidates map back to their hits by identity: extraction writes a key once per
     # session, so a key names several hits.

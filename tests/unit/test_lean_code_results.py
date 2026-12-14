@@ -7,6 +7,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 import server.transport.lean_results as lr
 from server.code.api.models_read import CodeReadInput
 from server.code.app.read import _request_ranges
@@ -1243,3 +1245,11 @@ def test_a_long_body_is_preserved_and_late_hits_keep_only_where_they_are() -> No
     hits = [{"path": f"p{i}.cpp", "description": f"d{i}"} for i in range(5)]
     got = lean_code("code.search", {"results": hits})["results"]
     assert [h.get("description") for h in got] == ["d0", "d1", "d2", None, None]
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_the_review_brief_keeps_complete_over_mcp(complete: bool) -> None:
+    from server.code.api.models_review import CodeReviewBriefOutput
+
+    brief = CodeReviewBriefOutput(source="precomputed", complete=complete).model_dump()
+    assert lr.mcp_op_result("code.review_brief", brief, {}, None)["complete"] is complete

@@ -21,14 +21,8 @@ from typing import Annotated, Any, Union, get_args, get_origin
 from pydantic import BaseModel, ValidationError
 
 from server.core.errors import ValidationError as LoomValidationError
-from server.transport.arg_check import (
-    IDENTITY_KEYS,
-    TRANSPORT_KEYS,
-    asks_namespace,
-    did_you_mean,
-    known_fields,
-    unknown_args,
-)
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.transport.arg_check import asks_namespace, did_you_mean, unknown_args
 
 _MAX_ERRORS = 4
 _MAX_OPTIONAL = 14

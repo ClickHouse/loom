@@ -1,4 +1,4 @@
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -7,9 +7,11 @@ import { Select } from "@clickhouse/click-ui/Select";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { browseNamespaces, type BrowseEntry, type MyNamespaceEntry } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
-import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
+import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
+import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
 import {
   COLLECTION_PREFIX,
@@ -133,6 +135,7 @@ export function Browse() {
   const [manageNs, setManageNs] = useState<string | null>(null);
   const [settingsNs, setSettingsNs] = useState<string | null>(null);
   const [guideNs, setGuideNs] = useState<string | null>(null);
+  const [sqlAccessNs, setSqlAccessNs] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   // Repository names (listed and the caller's own): the hint's count and the search's pointer.
   const [browseRepos, setBrowseRepos] = useState<string[]>([]);
@@ -411,6 +414,7 @@ export function Browse() {
       withdraw: (ns) => void handlers.current.withdraw(ns),
       settings: setSettingsNs,
       guide: setGuideNs,
+      sqlAccess: setSqlAccessNs,
       join: (row) => setJoinDialog({ ns: row.namespace, row }),
       invite: setManageNs,
       leave: (ns) => void handlers.current.leave(ns),
@@ -436,12 +440,13 @@ export function Browse() {
         standing={standingOf(r.namespace)}
         role={myRole.get(r.namespace)}
         inherited={inherited.has(r.namespace)}
+        delegated={!!whoami?.delegated}
         entry={r}
         joining={joining === r.namespace}
         actions={rowActions}
       />
     ));
-  }, [shown, mine, pending, myRole, inherited, joining, rowActions]);
+  }, [shown, mine, pending, myRole, inherited, joining, rowActions, whoami?.delegated]);
 
   return (
     <PageContainer>
@@ -721,6 +726,15 @@ export function Browse() {
           namespace={settingsNs}
         />
       )}
+      {sqlAccessNs && (
+        <SqlAccessDialog
+          org={identity.org}
+          namespace={sqlAccessNs}
+          onOpenChange={(v) => {
+            if (!v) setSqlAccessNs(null);
+          }}
+        />
+      )}
       {guideNs && (
         <GuideDialog
           open={true}
@@ -760,6 +774,8 @@ interface SpaceActions {
   settings: (ns: string) => void;
   /** The namespace's guide: read it, or edit it as a writer. */
   guide: (ns: string) => void;
+  /** Who reads the namespace through the SQL views, read-only. */
+  sqlAccess: (ns: string) => void;
   /** The join dialog: Join, or Request upgrade for a member. */
   join: (row: BrowseEntry) => void;
   invite: (ns: string) => void;
@@ -785,6 +801,7 @@ const SpaceRow = memo(function SpaceRow({
   standing,
   role,
   inherited = false,
+  delegated = false,
   entry,
   joining = false,
   actions,
@@ -800,17 +817,22 @@ const SpaceRow = memo(function SpaceRow({
   role?: string;
   /** The role is the creator's grant a client token reads through, not one of its own. */
   inherited?: boolean;
+  delegated?: boolean;
   /** The browse row the join dialog opens on; a managed row has none (it is never joined). */
   entry?: BrowseEntry;
   joining?: boolean;
   actions: SpaceActions;
 }) {
+  const hintId = useId();
   const join = () => {
     if (entry) actions.join(entry);
   };
   const withdraw = () => actions.withdraw(namespace);
   const settings = () => actions.settings(namespace);
-  const open = standing === "pending" ? withdraw : standing === "admin" ? settings : join;
+  // namespace.browse excludes restricted non-code rows; Browse removes its code rows.
+  const creatorJoins =
+    !!entry && joinsThroughCreator(delegated, "standard") && (standing === "none" || standing === "member");
+  const open = creatorJoins ? undefined : standing === "pending" ? withdraw : standing === "admin" ? settings : join;
   const member = standing === "member" || standing === "admin";
   // Reading a guide takes a role on the namespace (a public row's visibility widens no
   // read); a viewer waiting on an upgrade still holds one.
@@ -822,6 +844,10 @@ const SpaceRow = memo(function SpaceRow({
     // A row whose summary is shown opens the guide from it: one way in, not two.
     ...(canReadGuide && !guideSummary
       ? [{ label: "Guide", icon: "info-in-circle" as const, onSelect: () => actions.guide(namespace) }]
+      : []),
+    // An admin reads it in Settings, with the SQL users' names; any other role, here.
+    ...(canReadGuide && standing !== "admin"
+      ? [{ label: "SQL read access", icon: "database" as const, onSelect: () => actions.sqlAccess(namespace) }]
       : []),
     {
       label: "Copy name",
@@ -857,6 +883,10 @@ const SpaceRow = memo(function SpaceRow({
           Invite
         </Button>
       </Tip>
+    ) : creatorJoins ? (
+      <span id={hintId} className="text-xs text-text-muted">
+        Not joinable with this token — the account that created it joins
+      </span>
     ) : standing === "member" ? (
       <Tip
         content={
@@ -884,6 +914,8 @@ const SpaceRow = memo(function SpaceRow({
               type="button"
               data-row-open=""
               onClick={open}
+              aria-disabled={creatorJoins || undefined}
+              aria-describedby={creatorJoins ? hintId : undefined}
               className="list-row-open min-w-0 break-all font-mono text-sm text-text"
             >
               <code>{namespace}</code>

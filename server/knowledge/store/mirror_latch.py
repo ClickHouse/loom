@@ -1,9 +1,13 @@
-"""Deployment privacy state; an absent row needs a fresh ordered Keeper proof.
+"""Deployment privacy state; an absent row needs an ordered Keeper proof, kept 5 seconds.
 
 Requests that wait at the same time share one proof. A request joins the group whose
 proof has not started, and a proof starts when it takes one of the client's proof slots:
-every statement of the proof that answers a request is sent after that request arrived.
-Nothing is kept: the answer goes to the requests that waited for it and to no later one.
+every statement of a proof is sent after each request that joined its group arrived.
+
+For each kind of proof, `enabled` or `ensure`, a decided answer is kept for
+`KEPT_SECONDS` from the arrival of the latest request its proof was started for (`_keep`
+says which answer stays). A refusal is never kept (docs/architecture/document-sources.md,
+The session rule).
 
 A proof that reads the latch absent sends five statements in one coordination session:
 the head (both engines, the Keeper client and the latch; it creates the session and names
@@ -23,7 +27,7 @@ import uuid
 from collections.abc import Callable
 from functools import partial
 from time import monotonic
-from typing import Any
+from typing import Any, Literal, NamedTuple
 
 from server.core.ch import CHClient, CoordinationSessionLost, get_client, query_tag
 from server.core.ch_errors import error_code, is_shared_memory_limit, is_too_many_queries
@@ -33,6 +37,8 @@ from server.core.leases import LOCK_INSERT, LOCK_RELEASE, key_exists
 from server.core.logging_config import request_id_var
 
 log = logging.getLogger(__name__)
+
+Answer = Literal["absent", "set"]
 
 # What a proof reads, each an aggregate with no GROUP BY: one row whatever it finds. A
 # read statement joins the ones whose order within it cannot matter, as derived tables.
@@ -71,8 +77,19 @@ _SET = (
 )
 
 
+# The window (module docstring): how late a process that read the latch absent may see
+# it set by another process.
+KEPT_SECONDS = 5.0  # not a setting: it bounds a privacy window, not a load knob
+
 _PROOF_SECONDS_BOUNDS = (0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 5.0)
 _PROOF_MEMBERS_BOUNDS = (0, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000)
+
+
+class KeptAnswer(NamedTuple):
+    """A decided answer and the arrival its window counts from."""
+
+    arrival: float
+    answer: Answer
 
 
 class LatchUnavailable(RuntimeError):
@@ -154,22 +171,57 @@ class _ProofProgress:
 
 _PROOF_SECONDS: Any = None
 _PROOF_MEMBERS: Any = None
+_PROOF_KEPT: Any = None
 _RECORD_FAILED = False
+
+
+def _record_failed(error: Exception) -> None:
+    """Warns once per process that a session-protection metric was not recorded."""
+    global _RECORD_FAILED
+    if not _RECORD_FAILED:
+        _RECORD_FAILED = True
+        with contextlib.suppress(Exception):
+            log.warning(
+                "Session protection proof metrics were not recorded: %s", type(error).__name__
+            )
+
+
+def _meter() -> Any:
+    """The `loom.knowledge` meter, imported on first use."""
+    from opentelemetry import metrics
+
+    return metrics.get_meter("loom.knowledge")
+
+
+def _count_kept(proof: str, outcome: str) -> None:
+    """One `loom.knowledge.session_proof.kept` count for a request that took the kept
+    answer, by that answer. Never raises."""
+    global _PROOF_KEPT
+    try:
+        if _PROOF_KEPT is None:
+            _PROOF_KEPT = _meter().create_counter(
+                name="loom.knowledge.session_proof.kept",
+                description="Requests that took the kept session-protection answer, by "
+                "outcome (absent|set) and proof (enabled|ensure)",
+                unit="{request}",
+            )
+        _PROOF_KEPT.add(1, attributes={"outcome": outcome, "proof": proof})
+    except Exception as error:  # noqa: BLE001 — a metric must not change an admission
+        _record_failed(error)
 
 
 def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) -> None:
     """One `loom.knowledge.session_proof.duration` observation for each stage the proof
     reached and one `loom.knowledge.session_proof.members` observation, made after its
     decision and outside its deadline. Never raises."""
-    global _PROOF_SECONDS, _PROOF_MEMBERS, _RECORD_FAILED
+    global _PROOF_SECONDS, _PROOF_MEMBERS
     try:
         progress.enter(progress.stage, progress.timed)
         if _PROOF_MEMBERS is None:
-            from opentelemetry import metrics as _metrics
-
-            _PROOF_MEMBERS = _metrics.get_meter("loom.knowledge").create_histogram(
+            _PROOF_MEMBERS = _meter().create_histogram(
                 name="loom.knowledge.session_proof.members",
-                description="Requests one session-protection proof answered, by outcome "
+                description="Requests one session-protection proof was started for that "
+                "still waited when it decided, by outcome "
                 "(absent|set|unreadable|unavailable) and proof (enabled|ensure)",
                 unit="{request}",
                 # The default boundaries start at 0 and 5: a proof for one request and a
@@ -179,9 +231,7 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
                 explicit_bucket_boundaries_advisory=_PROOF_MEMBERS_BOUNDS,
             )
         if _PROOF_SECONDS is None:
-            from opentelemetry import metrics as _metrics
-
-            _PROOF_SECONDS = _metrics.get_meter("loom.knowledge").create_histogram(
+            _PROOF_SECONDS = _meter().create_histogram(
                 name="loom.knowledge.session_proof.duration",
                 description="Time one session-protection proof spent in each stage "
                 "(gate_wait|channel_open|statements), by outcome "
@@ -197,12 +247,7 @@ def _record(proof: str, outcome: str, progress: _ProofProgress, members: int) ->
             )
         _PROOF_MEMBERS.record(members, attributes={"outcome": outcome, "proof": proof})
     except Exception as error:  # noqa: BLE001 — a metric must not change an admission
-        if not _RECORD_FAILED:
-            _RECORD_FAILED = True
-            with contextlib.suppress(Exception):
-                log.warning(
-                    "Session protection proof timing was not recorded: %s", type(error).__name__
-                )
+        _record_failed(error)
 
 
 def _log_unavailable(
@@ -281,35 +326,45 @@ def _keeper(row: dict[str, Any]) -> int:
 
 
 class _Group:
-    """The requests one proof answers, kept in the client's `proof_waiting` until that
-    proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
-    `lost` for a proof task that ended without one."""
+    """The requests one proof was started for, kept in the client's `proof_waiting` until
+    that proof takes a slot. `answer` is the proof's outcome as the histograms name it, or
+    `lost` for a proof task that ended without one. `last_arrival` is the monotonic
+    arrival of the latest request that joined, which `_keep` counts a window from."""
 
     def __init__(self) -> None:
         self.answer: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self.members = 0
+        self.last_arrival = float("-inf")
         self.task: asyncio.Task[None] | None = None
 
 
 async def enabled(*, ch: CHClient | None = None) -> bool:
-    """Never cache an absence; only a confirmed synchronous write orders that read."""
-    return await _member(ch or get_client(), "enabled") == "set"
+    """Whether the latch is set, from the kept answer inside its window or from a proof
+    that starts after this call (module docstring)."""
+    return await _member(ch or get_client(), "enabled", reuse_kept=True) == "set"
 
 
-async def ensure(*, ch: CHClient | None = None) -> None:
-    """Set the real positive state; a racing identical insert is confirmed afresh."""
-    await _member(ch or get_client(), "ensure")
+async def ensure(*, ch: CHClient | None = None, reuse_kept: bool = False) -> None:
+    """Set the real positive state; a racing identical insert is confirmed afresh. With
+    `reuse_kept`, a kept `set` inside its window answers instead of a write."""
+    await _member(ch or get_client(), "ensure", reuse_kept=reuse_kept)
 
 
-async def _member(ch: CHClient, proof: str) -> str:
-    """One request's answer, `absent` or `set`, from a proof that started after the
-    request arrived. A proof that reached no decision, or distrusted what it read, is
-    followed by one more for a request with time left; a set latch is final."""
+async def _member(ch: CHClient, proof: str, *, reuse_kept: bool) -> str:
+    """One request's answer, `absent` or `set`: with `reuse_kept`, the kept answer while the
+    request is inside its window, otherwise a proof that started after the request
+    arrived. A proof that reached no decision, or distrusted what it read, is followed by
+    one more for a request with time left; a set latch is final."""
     if ch.coordination_refused():
         # The proof's task carries none of this caller's context, so the caller answers
         # for it: an analyst identity or an open coordination session runs no proof.
         _log_unavailable(_ProofProgress(proof + ".join"), CoordinationSessionLost(), None)
         raise LatchUnavailable()
+    arrived = monotonic()
+    kept: KeptAnswer | None = ch.kept_answers.get(proof)
+    if reuse_kept and kept is not None and arrived - kept.arrival < KEPT_SECONDS:
+        _count_kept(proof, kept.answer)
+        return kept.answer
     # A proof logs its own refusal without a request id, and none when its task is lost:
     # a request refused while it waited logs once, in its own context.
     waited = _ProofProgress(proof + ".wait")
@@ -317,9 +372,9 @@ async def _member(ch: CHClient, proof: str) -> str:
     try:
         # not a setting: a request's wait and its proof share the fixed security deadline.
         async with asyncio.timeout(5) as deadline:
-            outcome = await _answer(ch, proof)
+            outcome = await _answer(ch, proof, arrived)
             if outcome in ("unreadable", "unavailable"):
-                outcome = await _answer(ch, proof)
+                outcome = await _answer(ch, proof, arrived)
     except TimeoutError as error:
         _log_unavailable(waited, error, deadline)
         raise LatchUnreadable() from None
@@ -333,11 +388,12 @@ async def _member(ch: CHClient, proof: str) -> str:
     return outcome
 
 
-async def _answer(ch: CHClient, proof: str) -> str:
+async def _answer(ch: CHClient, proof: str, arrived: float) -> str:
     """Join the group whose proof has not started, starting one where none waits, and
     wait for its outcome. A request that stops waiting leaves the proof to the others."""
     group = _waiting(ch, proof)
     group.members += 1
+    group.last_arrival = max(group.last_arrival, arrived)
     try:
         # Shielded: a request that is cancelled must not cancel the answer of the others.
         return await asyncio.shield(group.answer)
@@ -382,8 +438,8 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     """One proof for every request in `group`, in a task of its own."""
 
     def begun() -> None:
-        # From here the proof's statements are sent: a request that arrives now waits
-        # for the next proof.
+        # From here the proof's statements are sent: a request that arrives now takes a
+        # kept answer or waits for the next proof.
         if ch.proof_waiting.get(proof) is group:
             del ch.proof_waiting[proof]
 
@@ -391,17 +447,41 @@ async def _prove(ch: CHClient, proof: str, group: _Group) -> None:
     progress = _ProofProgress(first)
     try:
         if proof == "enabled":
-            outcome = "set" if await _enabled(ch, progress, begun) else "absent"
+            decided: Answer = "set" if await _enabled(ch, progress, begun) else "absent"
         else:
             await _ensure(ch, progress, begun)
-            outcome = "set"
+            decided = "set"
     except LatchUnavailable as refusal:
         outcome = _outcome(refusal)
+    else:
+        outcome = decided
+        _keep(ch, proof, group.last_arrival, decided)
     # Closed before it answers: a group that holds an answer is never joined.
     begun()
     members = group.members
     group.answer.set_result(outcome)
     _record(proof, outcome, progress, members)
+
+
+def _keep(ch: CHClient, proof: str, arrival: float, answer: Answer) -> None:
+    """Keeps a decided answer for the window from `arrival`, that of the latest request
+    its proof was started for. A proof that began earlier can decide later, so:
+
+    - a set always replaces an absence, kept from the set's own arrival;
+    - an absence replaces a set only once the set's window has closed at the absence's
+      arrival;
+    - otherwise the later arrival wins.
+
+    A set inside its window wins in either order, so the process fails closed."""
+    kept: KeptAnswer | None = ch.kept_answers.get(proof)
+    if kept is None:
+        replace = True
+    elif answer != kept.answer:
+        replace = answer == "set" or arrival - kept.arrival >= KEPT_SECONDS
+    else:
+        replace = kept.arrival < arrival
+    if replace:
+        ch.kept_answers[proof] = KeptAnswer(arrival, answer)
 
 
 def _starting(

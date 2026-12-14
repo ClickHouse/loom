@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from server.knowledge.app.writes import _chunk_text  # noqa: E402
+from server.knowledge.app.writes import chunk_text  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 ORG = unique_org("chunking")
@@ -33,7 +33,7 @@ def _pairs(chunks):  # (idx, text) view of the Chunk objects the chunker returns
 
 
 def test_short_content_is_one_chunk() -> None:
-    chunks = _chunk_text("hello world")
+    chunks = chunk_text("hello world")
     assert _pairs(chunks) == [(0, "hello world")]
     assert chunks[0].section_path == () and chunks[0].meta == {}
 
@@ -46,7 +46,7 @@ def test_long_content_is_windowed(monkeypatch) -> None:
     # 25 chars: idx0=[0:10], idx1=[8:18], idx2=[16:25]; loop terminates
     # because idx 2's window covers to end-of-string.
     text = "0123456789abcdefghij56789"  # len 25
-    chunks = _pairs(_chunk_text(text))
+    chunks = _pairs(chunk_text(text))
     assert len(chunks) == 3
     assert chunks[0] == (0, text[0:10])
     assert chunks[1] == (1, text[8:18])
@@ -61,7 +61,7 @@ def test_headed_content_chunks_by_section(monkeypatch) -> None:
     monkeypatch.setattr(settings, "knowledge_chunk_size", 40)
     monkeypatch.setattr(settings, "knowledge_chunk_stride", 30)
     doc = "# Intro\n\nintro text\n\n## Details\n\ndetails text that is long enough to window twice over\n"
-    chunks = _chunk_text(doc)
+    chunks = chunk_text(doc)
     assert [c.section_path for c in chunks][:1] == [("Intro",)]
     assert all(c.section_path in {("Intro",), ("Intro", "Details")} for c in chunks)
     assert not any("## Details" in c.text for c in chunks)  # no chunk straddles the heading
@@ -72,7 +72,7 @@ def test_disabled_chunking_with_size_zero(monkeypatch) -> None:
     from server.settings import settings
 
     monkeypatch.setattr(settings, "knowledge_chunk_size", 0)
-    chunks = _chunk_text("a" * 1000)
+    chunks = chunk_text("a" * 1000)
     assert len(chunks) == 1
 
 

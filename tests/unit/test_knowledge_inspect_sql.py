@@ -230,6 +230,22 @@ def test_newest_documents_are_the_live_ones_newest_first() -> None:
     assert (int(pdf["revision"]), pdf["ingestion_id"]) == (0, "")
 
 
+def test_newest_documents_fill_their_page_past_the_rows_left_out() -> None:
+    """Fails when the rows a term leaves out take places of the page: a listing of the
+    newest three would then hold fewer than three while older documents are live."""
+
+    def exclude(params: dict[str, Any]) -> str:
+        params["left_out"] = [INGEST, "docs/twice.md"]
+        return "NOT has({left_out:Array(String)}, source_uri)"
+
+    whole = _go(store.newest_documents("o", "ns", limit=5, ch=_Local()))
+    rows = _go(store.newest_documents("o", "ns", limit=3, exclude=exclude, ch=_Local()))
+    assert [r["source_uri"] for r in whole[:2]] == [INGEST, "docs/twice.md"]
+    assert [r["source_uri"] for r in rows] == [r["source_uri"] for r in whole[2:5]]
+    none = _go(store.newest_documents("o", "ns", limit=3, exclude=lambda _p: "", ch=_Local()))
+    assert none == whole[:3]
+
+
 def test_document_chunks_measure_the_live_chunks_of_the_listed_documents() -> None:
     rows = _go(
         store.document_chunks(

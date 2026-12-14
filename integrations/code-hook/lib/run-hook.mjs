@@ -1,0 +1,270 @@
+// Pure helpers for the loom-run hooks, plus the per-session stash of
+// recalled keys.
+//
+// One session is one Loom run. The first prompt opens it (goal = that
+// prompt) and SessionEnd closes it. The hooks can say what the run set out
+// to do, when it ended and what the agent said last; they never say which
+// memories the agent relied on (memories_used stays the agent's own report
+// through run.complete): a guess there would poison the signal the ledger
+// exists to clean.
+
+import os from "node:os";
+import path from "node:path";
+
+import { hookClient } from "./hook-client.mjs";
+import { contentText, envSwitch, redactHead, resolveScope, resolveServerUrl, runPrefixFor } from "./loom-client.mjs";
+import { OFF_GOAL } from "./off-record-gate.mjs";
+import { readNamespaceState, readRecording } from "./recording.mjs";
+import { stripSwitch } from "./session-switches.mjs";
+import { readPrivateFile, readSessionState, sessionStatePath, touchPrivateFile, writeJsonFile } from "./tmp-state.mjs";
+
+const GOAL_MAX = 2000;
+const REQUEST_MAX = 8000;
+const FINAL_MAX = 4000;
+
+/** Stable run id for a session: the ledger key every other hook (capture's
+ *  observe.record, the primer) derives without state. */
+export function runIdFor(sessionId, client = hookClient()) {
+  const s = String(sessionId || "").trim();
+  return s ? `${runPrefixFor(client)}-${s}` : "";
+}
+
+// run.begin can answer another id than the one asked for (the server makes a
+// fresh one when the derived id is not ours to open). The run hook keeps the
+// answer in the session's `run` state file, next to `begun`, and every hook
+// reads it before deriving.
+const RUN_ID_RE = /^[\w.:-]{1,128}$/;
+
+/** The session's run state ({begun, at, run_id}, or a kept begin). A read refreshes the file's
+ *  mtime, so a session still running is never swept as stale. */
+export function readRunState(sessionId, tmp = os.tmpdir()) {
+  const state = readSessionState("run", sessionId, { tmp });
+  if (Object.keys(state).length) touchPrivateFile(sessionStatePath("run", sessionId, { tmp }));
+  return state;
+}
+
+/** Mark the session's run begun, with the id run.begin answered when it is
+ *  well formed; false when nothing was written. */
+export function writeRunBegun(sessionId, runId, { tmp = os.tmpdir(), now = Date.now() } = {}) {
+  if (!String(sessionId || "").trim()) return false;
+  const state = { begun: true, at: now };
+  if (typeof runId === "string" && RUN_ID_RE.test(runId)) state.run_id = runId;
+  return writeJsonFile(sessionStatePath("run", sessionId, { tmp }), state);
+}
+
+/** The session's run id: the one run.begin answered, else runIdFor's. */
+export function sessionRunId(sessionId, { tmp = os.tmpdir(), client = hookClient() } = {}) {
+  if (!String(sessionId || "").trim()) return "";
+  const stored = readRunState(sessionId, tmp).run_id;
+  return typeof stored === "string" && RUN_ID_RE.test(stored) ? stored : runIdFor(sessionId, client);
+}
+
+/** Body for run.begin from the first UserPromptSubmit of a session, the
+ *  switch line left out and marked for `view` (`markedBegin`). */
+export function beginBody(scope, payload, prompt, view = null) {
+  const text = redactHead(stripSwitch(prompt || ""), Math.max(GOAL_MAX, REQUEST_MAX)).trim();
+  return markedBegin(beginBodyFor(scope, payload, text), view);
+}
+
+function beginBodyFor(scope, payload, text) {
+  return {
+    org: scope.org,
+    namespace: scope.namespace,
+    agent: scope.agent,
+    session_id: String(payload.session_id || "-"),
+    run_id: runIdFor(payload.session_id),
+    goal: text.slice(0, GOAL_MAX) || "(empty prompt)",
+    user_request: text.slice(0, REQUEST_MAX),
+    environment: hookClient(),
+    consumer: hookClient(),
+    metadata: {
+      project: scope.project,
+      ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
+      cwd: String(payload.cwd || ""),
+      tags: scope.tags || [],
+    },
+  };
+}
+
+/** `body` for a session that went off the record (`view`, a session view):
+ *  marked with the number of its off spans, and while it is off its goal and
+ *  request withheld. Any other session's body as it is. */
+export function markedBegin(body, view) {
+  if (!view?.off && !view?.everOff) return body;
+  const marked = { ...body, metadata: { ...body.metadata, off_record: true, off_record_spans: view.spans.length } };
+  return view.off ? { ...marked, goal: OFF_GOAL, user_request: "" } : marked;
+}
+
+/** What an off switch's confirmation names, read without a request: the
+ *  session's run and conversation, the namespace's Record conversations
+ *  switch and whether the token owns the namespace, as last cached. */
+export function switchContext(payload, client = hookClient()) {
+  const scope = resolveScope(payload.cwd || process.cwd());
+  const serverUrl = resolveServerUrl();
+  const state = readNamespaceState(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity });
+  const run = readRunState(payload.session_id);
+  return {
+    serverUrl,
+    namespace: scope.namespace,
+    sessionId: String(payload.session_id || ""),
+    runId: sessionRunId(payload.session_id, { client }),
+    priorPrompt: Boolean(run.begun || run.attempted),
+    recording: state?.on ?? readRecording(serverUrl, scope.org, scope.namespace, { ttlMs: Infinity }),
+    shared: state?.own === false,
+  };
+}
+
+/** LOOM_RUN_LEDGER=off: no run is opened, kept or closed. */
+export function runLedgerEnabled() {
+  return envSwitch("LOOM_RUN_LEDGER", true);
+}
+
+/**
+ * Keep the begin a prompt is about to ask in the session's run state, before
+ * anything asks it: {attempted, body, at}, plus `retry` when an earlier ask
+ * of it got no final answer. A begin may commit before its answer arrives,
+ * so `body` is the first one kept, which every retry re-sends, marked for
+ * `view` (`markedBegin`). Null when the session's run is begun or refused.
+ * `scopeOf` is called only for a first body.
+ */
+export function keepRunBegin(payload, scopeOf, { tmp = os.tmpdir(), now = Date.now(), view = null } = {}) {
+  const prior = readRunState(payload.session_id, tmp);
+  if (prior.begun || prior.refused) return null;
+  const body =
+    prior.attempted && prior.body
+      ? markedBegin(prior.body, view)
+      : beginBody(scopeOf(), payload, String(payload.prompt || ""), view);
+  const state = { ...prior, attempted: true, body, at: now, ...(prior.attempted ? { retry: true } : {}) };
+  writeJsonFile(sessionStatePath("run", payload.session_id, { tmp }), state);
+  return state;
+}
+
+/** Claude Code SessionEnd `reason` → run status. A cleared or exited session
+ *  finished as far as the ledger can tell; nothing here knows whether the
+ *  task succeeded, so `outcome: "none"` keeps the hook from crediting the
+ *  memories the agent may have named through the MCP tool. */
+export function statusFor(reason) {
+  const r = String(reason || "").toLowerCase();
+  if (r === "error" || r === "crash") return "failed";
+  return "completed";
+}
+
+const RETAIN_MODES = new Set(["keep", "demote", "expire"]);
+
+/** What run.complete does to the rows the session wrote.
+ *  Unset = the server default (`keep`); anything else is passed through. */
+export function retainFor(env = process.env) {
+  const v = String(env.LOOM_PLUGIN_RUN_RETAIN || "")
+    .trim()
+    .toLowerCase();
+  return RETAIN_MODES.has(v) ? v : "";
+}
+
+/** Body for run.complete at SessionEnd. A session that went off the record
+ *  (`view`) carries the mark, and while it is off no final text and no
+ *  recalled keys; any other carries which store it saved to, `storeWrites`
+ *  (lib/store-writes.mjs's storeWritesAtEnd, which the caller loads so that
+ *  this module's other importers do not). */
+export function completeBody(
+  scope,
+  payload,
+  finalText,
+  env = process.env,
+  recalledKeys = [],
+  view = null,
+  storeWrites = null,
+) {
+  const body = {
+    org: scope.org,
+    namespace: scope.namespace,
+    // The run's conversation, as begin sent it: a session-scoped token completes its own run.
+    session_id: String(payload.session_id || "-"),
+    run_id: sessionRunId(payload.session_id),
+    status: statusFor(payload.reason),
+    final_response: redactHead(finalText, FINAL_MAX).slice(0, FINAL_MAX),
+    outcome: "none",
+    metadata: { session_end_reason: String(payload.reason || "") },
+  };
+  const retain = retainFor(env);
+  if (retain) body.retain = retain;
+  if (view?.off || view?.everOff) {
+    body.metadata.off_record = true;
+    body.metadata.off_record_spans = view.spans.length;
+  } else if (storeWrites) {
+    body.metadata.store_writes = storeWrites;
+  }
+  if (view?.off) {
+    body.final_response = "";
+    return body;
+  }
+  // What the session's Loom tools SERVED — never
+  // memories_used, which is the agent's own reliance label.
+  const recalled = [...new Set((recalledKeys || []).map((k) => String(k || "").trim()).filter(Boolean))];
+  if (recalled.length) body.recalled_keys = recalled.slice(0, 500);
+  return body;
+}
+
+// --- recalled-key stash ---------------------------------
+// The PostToolUse capture hook records the memory keys a loom_search /
+// loom_memory_get result served; the SessionEnd run hook hands them to
+// run.complete(recalled_keys). One file per session in $TMPDIR, best-effort.
+const RECALLED_MAX = 200;
+
+export function recalledStashPath(sessionId, tmp = os.tmpdir()) {
+  const safe = String(sessionId || "nosession").replace(/[^\w-]/g, "_");
+  return path.join(tmp, `loom-recalled-${safe}.json`);
+}
+
+export function readRecalledStash(sessionId, tmp = os.tmpdir()) {
+  try {
+    const rows = JSON.parse(readPrivateFile(recalledStashPath(sessionId, tmp)));
+    return Array.isArray(rows) ? rows.map(String).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function appendRecalledStash(sessionId, keys, tmp = os.tmpdir()) {
+  const merged = [...new Set([...readRecalledStash(sessionId, tmp), ...(keys || []).map(String).filter(Boolean)])];
+  writeJsonFile(recalledStashPath(sessionId, tmp), merged.slice(-RECALLED_MAX)); // best-effort
+  return merged.length;
+}
+
+/** The memory keys a Loom tool result served, whatever the envelope: a
+ *  loom_search structured payload (`memory.results[].memory_key`), a
+ *  memory.get result (`memory_key` when found), or a bare results list. */
+export function servedMemoryKeys(body) {
+  const out = [];
+  const take = (rows) => {
+    if (!Array.isArray(rows)) return;
+    for (const r of rows) {
+      const k = r && typeof r === "object" ? r.memory_key : null;
+      if (typeof k === "string" && k && !k.startsWith("chunk:")) out.push(k);
+    }
+  };
+  if (!body || typeof body !== "object") return out;
+  const b = body.structuredContent && typeof body.structuredContent === "object" ? body.structuredContent : body;
+  take(b.memory && b.memory.results);
+  take(b.results);
+  if (b.found && typeof b.memory_key === "string" && b.memory_key) out.push(b.memory_key);
+  return [...new Set(out)];
+}
+
+/** The last assistant text block in transcript JSONL objects; "" when none.
+ *  Sidechain rows are skipped, and so is the client's report of a failed
+ *  request (`isApiErrorMessage`): its text is an error, not a reply. */
+export function lastAssistantText(objs) {
+  let last = "";
+  for (const o of objs || []) {
+    if (!o || o.type !== "assistant" || o.isSidechain || o.isApiErrorMessage) continue;
+    const content = o.message && o.message.content;
+    if (typeof content === "string") {
+      if (content.trim()) last = content.trim();
+      continue;
+    }
+    if (!Array.isArray(content)) continue;
+    const text = contentText(content).trim();
+    if (text) last = text;
+  }
+  return last;
+}

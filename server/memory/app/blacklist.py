@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
+from server.core.logging_config import log_value
 from server.memory.api.models_blacklist import (
     BlacklistAddInput,
     BlacklistAddOutput,
@@ -85,6 +86,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 f"principal has {[r.name for r in auth.wielded_roles]} "
                 "(namespace-scoped patterns need only the op's own role)",
                 authz.wielding_admits(auth),
+                auth,
             )
         )
     if scope == "org" and row_org is not None and not authz.may_act_in_org(auth, row_org):
@@ -179,7 +181,9 @@ async def add(input: BlacklistAddInput, pattern_id: str) -> BlacklistAddOutput:
         )
     except Exception as e:  # noqa: BLE001 — the pattern is stored: the add answers its id
         # Raised before the sweep wrote anything; the caller reruns it with blacklist.sweep.
-        log.warning("blacklist.add %s: sweep not finished: %s", pattern_id, error_summary(e))
+        log.warning(
+            "blacklist.add %s: sweep not finished: %s", log_value(pattern_id), error_summary(e)
+        )
         res = SweepResult(pattern_id, 0, 0, False, error=sweep_error_text(e))
     return BlacklistAddOutput(
         pattern_id=pattern_id,

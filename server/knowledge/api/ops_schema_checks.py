@@ -7,12 +7,15 @@ from server.knowledge.api.models_schema_checks import (
     SchemaCheckGetOutput,
     SchemaCheckListInput,
     SchemaCheckListOutput,
+    SchemaCheckRunInput,
+    SchemaCheckRunOutput,
     SchemaCheckSetInput,
     SchemaCheckSetOutput,
 )
 from server.knowledge.app.schema_checks import (
     handle_schema_checks_get,
     handle_schema_checks_list,
+    handle_schema_checks_run,
     handle_schema_checks_set,
 )
 from server.operations.base import Operation, Role
@@ -26,6 +29,20 @@ schema_checks_set = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+)
+
+# The result row is the record of a run, so the op is not audited. A run can take the
+# source read's longest deadline (120 s) plus 15 s of Loom's own statements.
+schema_checks_run = Operation(
+    name="knowledge.schema_checks.run",
+    maturity="experimental",
+    input_model=SchemaCheckRunInput,
+    output_model=SchemaCheckRunOutput,
+    handler=handle_schema_checks_run,
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=False,
+    client_timeout_s=135,
 )
 
 schema_checks_get = Operation(
@@ -50,4 +67,9 @@ schema_checks_list = Operation(
     audit=False,
 )
 
-OPERATIONS: list[Operation] = [schema_checks_set, schema_checks_get, schema_checks_list]
+OPERATIONS: list[Operation] = [
+    schema_checks_set,
+    schema_checks_run,
+    schema_checks_get,
+    schema_checks_list,
+]

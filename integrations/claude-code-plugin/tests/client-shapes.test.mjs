@@ -5,17 +5,11 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  commandText,
-  extractFiles,
-  hookClient,
-  inferActionType,
-  normalizeToolName,
-  patchFiles,
-  runPrefixFor,
-} from "../lib/loom-client.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
+import { extractFiles, inferActionType, patchFiles, runPrefixFor } from "../lib/loom-client.mjs";
+import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { runIdFor, beginBody } from "../lib/run-hook.mjs";
-import { targetPath } from "../lib/file-context.mjs";
+import { targetPath, targetPaths } from "../lib/file-context.mjs";
 import { sessionMemoryBody } from "../lib/session-memory.mjs";
 
 const PATCH = [
@@ -91,6 +85,26 @@ test("inferActionType: shell variants are command runs, apply_patch is a file ed
   assert.equal(inferActionType("PowerShell", false), "command_run");
   assert.equal(inferActionType("Read", false), "file_read");
   assert.equal(inferActionType("apply_patch", true), "error");
+});
+
+test("targetPaths: every path an apply_patch names, once each; one path for another edit tool", () => {
+  assert.deepEqual(targetPaths("apply_patch", { input: PATCH }), ["src/a.py", "src/b.py", "old.txt"]);
+  // A file deleted then added again is named once; another spelling of it is a path of its own.
+  const twice = [
+    "*** Begin Patch",
+    "*** Delete File: src/a.py",
+    "*** Add File: src/a.py",
+    "+x = 2",
+    "*** Add File: src/b.py",
+    "+print(1)",
+    "*** Delete File: old.txt",
+    "*** Update File: ./src/a.py",
+    "*** End Patch",
+  ].join("\n");
+  assert.deepEqual(targetPaths("apply_patch", { input: twice }), ["src/a.py", "src/b.py", "old.txt", "./src/a.py"]);
+  assert.deepEqual(targetPaths("apply_patch", { input: "garbage" }), []);
+  assert.deepEqual(targetPaths("Write", { file_path: " /r/b " }), ["/r/b"]);
+  assert.deepEqual(targetPaths("Read", { file_path: "/r/a" }), []);
 });
 
 test("targetPath: apply_patch asks about the first file the patch names", () => {

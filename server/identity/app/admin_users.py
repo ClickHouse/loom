@@ -7,6 +7,7 @@ from typing import Any
 
 from server.auth.login import platform_roles
 from server.core.ch import get_client
+from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
@@ -15,59 +16,81 @@ from server.identity.api.models_admin_users import (
     UserSummary,
 )
 
+# A subject with a contact email or a password on a namespace it owns; the others are
+# service accounts.
+_HUMANS = """
+    AND subject IN (
+        SELECT owner_email FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND (contact_email != '' OR password_hash != '')
+    )
+"""
+
+
+def _memberships(where: str, where_owner: str) -> str:
+    """Every (subject, namespace, role) the org knows about, from two sources: the
+    grants table does not always carry the owner (owners get implicit admin via the
+    namespace row). `where` narrows the grants, `where_owner` the owners."""
+    return f"""
+        SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
+               0 AS is_owner
+        FROM loom.namespace_grants FINAL
+        WHERE org = {{org:String}} AND revoked_at IS NULL{where}
+
+        UNION ALL
+
+        SELECT owner_email AS subject, namespace, 'admin' AS role,
+               created_at AS granted_at, '' AS pending_role, 1 AS is_owner
+        FROM loom.namespaces FINAL
+        WHERE org = {{org:String}} AND active = 1 AND owner_email != ''{where_owner}
+    """
+
 
 async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
     """Aggregate subjects from namespace_grants + namespaces.owner_email,
     join in last-active from the audit log, mark configured platform
     admins. ORG_ADMIN at the wire surface; the deployment's platform-admin
     list (operator identities across every org) goes only to a platform admin.
+
+    Pages in subject order: a page reads only its own subjects' rows, and
+    `next_cursor` resumes after the last one.
     """
     from server.settings import settings as _settings
 
     ch = get_client()
     admin_emails = _settings.platform_admins_set
-    params: dict[str, Any] = {"org": input.org, "lim": int(input.limit)}
+    scope = ("admin.users", input.org, input.namespace or "", str(input.include_service_accounts))
+    after = decode_bound_key(input.cursor, scope) if input.cursor else ""
+    params: dict[str, Any] = {"org": input.org, "after": after, "lim": input.limit + 1}
 
     ns_filter = ""
     if input.namespace:
         ns_filter = " AND namespace = {ns:String}"
         params["ns"] = input.namespace
+    everyone = _memberships(ns_filter, ns_filter)
+    humans = "" if input.include_service_accounts else _HUMANS
 
-    # Pull every (subject, namespace, role) the org knows about. UNION
-    # two sources because grants table doesn't always carry the owner
-    # (owners get implicit admin via the namespace row).
-    rows = await ch.query_all(
+    picked = await ch.query_all(
         f"""
-        SELECT subject, namespace, role, granted_at, pending_role, is_owner
-        FROM (
-            SELECT
-                subject,
-                namespace,
-                toString(role) AS role,
-                granted_at,
-                pending_role,
-                0 AS is_owner
-            FROM loom.namespace_grants FINAL
-            WHERE org = {{org:String}} AND revoked_at IS NULL {ns_filter}
-
-            UNION ALL
-
-            SELECT
-                owner_email AS subject,
-                namespace,
-                'admin' AS role,
-                created_at AS granted_at,
-                '' AS pending_role,
-                1 AS is_owner
-            FROM loom.namespaces FINAL
-            WHERE org = {{org:String}} AND active = 1
-              AND owner_email != ''
-              {ns_filter}
-        )
-        ORDER BY subject, namespace
+        SELECT DISTINCT subject FROM ({everyone})
+        WHERE subject > {{after:String}} {humans}
+        ORDER BY subject
+        LIMIT {{lim:UInt32}}
         """,
         params=params,
     )
+    counted = await ch.query_all(
+        f"SELECT uniqExact(subject) AS n FROM ({everyone}) WHERE 1 {humans}", params=params
+    )
+    page = [str(r["subject"]) for r in picked[: input.limit]]
+    rows: list[dict[str, Any]] = []
+    if page:
+        rows = await ch.query_all(
+            _memberships(
+                ns_filter + " AND subject IN {page:Array(String)}",
+                ns_filter + " AND owner_email IN {page:Array(String)}",
+            ),
+            params={**params, "page": page},
+        )
 
     # Group by subject, dedup (subject, namespace) — owner row beats
     # grant row when both exist.
@@ -131,11 +154,6 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         # verified email, so a linked account listed by email is admin over SSO only.
         verified = str(info.get("verified_email", ""))
         is_admin = platform_roles(subj, verified_email=verified) == ["platform_admin"]
-        # Service-account filter: subjects without a contact_email AND
-        # without password_hash are almost always service accounts.
-        if not input.include_service_accounts:
-            if not contact and not info.get("has_pw"):
-                continue
         users.append(
             UserSummary(
                 subject=subj,
@@ -157,16 +175,20 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
                 has_password_auth=bool(info.get("has_pw")),
             )
         )
-    capped = users[: int(input.limit)]
-    # Counts over the capped page, matching what's rendered.
-    pending_count = sum(1 for u in capped for g in u.grants if g.pending_role)
+    # Counts over the page, matching what's rendered.
+    pending_count = sum(1 for u in users for g in u.grants if g.pending_role)
     seven_days = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=7)
     active_count = sum(
-        1 for u in capped if u.last_active and u.last_active.replace(tzinfo=None) >= seven_days
+        1 for u in users if u.last_active and u.last_active.replace(tzinfo=None) >= seven_days
     )
+    next_cursor = None
+    if len(picked) > input.limit:
+        next_cursor = encode_bound_key(scope, page[-1])
     return AdminUsersOutput(
-        users=capped,
-        total=len(users),
+        users=users,
+        total=int(counted[0]["n"]) if counted else 0,
+        next_cursor=next_cursor,
+        truncated=next_cursor is not None,
         total_pending_elevations=pending_count,
         total_active_last_7d=active_count,
         platform_admins_configured=sorted(admin_emails) if _sees_platform_admins() else [],

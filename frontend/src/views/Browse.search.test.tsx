@@ -198,3 +198,18 @@ describe("Browse: Show all", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByText("team-050").closest("button")));
   });
 });
+
+describe("Browse: delegated search results", () => {
+  it("does not offer Join for a server search result", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "token", org: "acme", delegated: true } });
+    browseNamespaces.mockResolvedValueOnce(page(200)).mockResolvedValueOnce([row("zeta-ops")]);
+    render(<Browse />);
+    expect(await screen.findByText("team-000")).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Search namespaces"), "zeta");
+    const name = await screen.findByRole("button", { name: "zeta-ops" });
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Not joinable with this token — the account that created it joins")).toBeInTheDocument();
+    await userEvent.click(name);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

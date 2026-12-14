@@ -321,6 +321,7 @@ async def test_a_parse_past_its_window_is_a_failed_read(
     """The parent's files are parsed one at a time on the overlay's parse pool: a parse
     still running a parse deadline after the window, and every file whose parse cannot
     start in it, are unread and failed."""
+    import asyncio
     import threading
 
     from server.settings import settings
@@ -351,6 +352,12 @@ async def test_a_parse_past_its_window_is_a_failed_read(
         got = await impact._new_side(_Repo(rows), ORG, NS, changes, rows, None, parent)
     finally:
         release.set()
+        # The parse the window gave up on still runs, and stores its facts when it ends:
+        # the pool's one thread finishes it before a job sent after it, so no later test
+        # reads this test's parse from the cache.
+        await asyncio.wrap_future(po._PARSE_POOL.submit(lambda: None))
+        await asyncio.sleep(0)
+        po.reset_cache_for_tests()
     assert got == ({}, ["src/m.py", other], True)
 
 
@@ -1546,7 +1553,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
         rows = _rows(path, WIDGET_H)
         seeds, gate, unmapped = touched_by_diff(rows, changes, new_side={path: []})
         names = ([r["qualified_name"] for r in seeds], [r["qualified_name"] for r in gate])
-        assert (*names, unmapped) == want, case
+        assert (*names, bool(unmapped)) == want, case
     # the class of one name in two files, whose rows share an id: each is a seed
     other = "src/ui/other.h"
     after = WIDGET_H.replace("    int w = 0;\n", "    int w = 0;\n    int h = 0;\n")
@@ -1556,7 +1563,7 @@ def test_a_class_seeds_the_walk_only_through_a_line_placed_on_it(tmp_path: Path)
     _, _, changes = _parse_unified_diff_full(diff)
     rows = [*_rows(path, WIDGET_H), *_rows(other, WIDGET_H)]
     seeds, _, unmapped = touched_by_diff(rows, changes, new_side={path: [], other: []})
-    assert (sorted(r["path"] for r in seeds), unmapped) == ([other, path], False)
+    assert (sorted(r["path"] for r in seeds), bool(unmapped)) == ([other, path], False)
 
 
 @pytest.mark.parametrize(

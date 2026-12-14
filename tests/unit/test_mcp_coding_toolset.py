@@ -85,6 +85,13 @@ def _names(tools: list[dict]) -> set[str]:
     return {t["name"] for t in tools}
 
 
+def _unmarked(tool: dict) -> dict:
+    """`tool` without its loading mark; its other `_meta` keys (the reply size hint) stay."""
+    meta = {k: v for k, v in tool.get("_meta", {}).items() if k != "anthropic/alwaysLoad"}
+    rest = {k: v for k, v in tool.items() if k != "_meta"}
+    return {**rest, "_meta": meta} if meta else rest
+
+
 def _shown(listed: dict[str, dict], toolset: str, name: str, source: str) -> bool:
     """Whether tool ``name`` carries ``source`` as this listing renders it."""
     text = mcp_op.name_ops_for_listing(source, set(listed), writes=mcp_op.routes_writes(toolset))
@@ -111,6 +118,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "code.impact",
         "code.read",
         "code.edit_context",
+        "code.rename_plan",
     }
     # The QA-plane ops a coding session asks for are
     # listed on coding without joining core
@@ -124,7 +132,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
     assert (
         _MCP_CODING_OPS
         - tracker_on_coding
-        - {"working_memory.set", "code.read", "code.edit_context"}
+        - {"working_memory.set", "code.read", "code.edit_context", "code.rename_plan"}
         <= _MCP_CORE_OPS
     )
     assert not (_MCP_CODING_OPS & _MCP_HIDDEN_OPS)
@@ -157,7 +165,7 @@ def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag
     for code in (False, True):
         tools = _listing("coding", code)
         names = _names(tools)
-        assert len(tools) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + len(SYNTHETIC) == 23
+        assert len(tools) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + len(SYNTHETIC) == 24
         assert "loom_code_read" in names
         assert SYNTHETIC <= names
         assert {TOOL_TO_OP[n] for n in names - SYNTHETIC} == _MCP_CODING_OPS | _MCP_CODE_CORE_OPS
@@ -197,7 +205,7 @@ def test_toolset_is_selectable_per_deployment_and_per_request():
     assert resolve_toolset(None, "bogus") == "core", "an unknown configured value is core"
     assert resolve_toolset("", None) == "core"
     # the per-request override on a `core` deployment is the coding listing
-    assert len(_listing("core", True, requested="coding")) == 23
+    assert len(_listing("core", True, requested="coding")) == 24
     assert (
         len(_listing("core", True, requested="bogus"))
         == len(_MCP_CORE_OPS | _MCP_CODE_CORE_OPS) + 3
@@ -219,9 +227,11 @@ def test_coding_descriptions_derive_from_the_core_texts():
         "code.symbol",
         "code.grep",
     }
-    # derived: every replace took effect and the rest of the text is the core text
-    assert "native memory" not in CODING_TOOL_DESCRIPTIONS["memory.set"]
-    assert "native memory" in TOOL_DESCRIPTIONS["memory.set"]
+    # memory.set names Loom, not native memory, as the home of durable facts
+    assert "native memory" not in TOOL_DESCRIPTIONS["memory.set"]
+    # derived: the replace took effect and the rest of the text is the core text
+    assert "Cite the response's" in TOOL_DESCRIPTIONS["memory.set"]
+    assert "Cite the response's" not in CODING_TOOL_DESCRIPTIONS["memory.set"]
     assert "Other writes" in CODING_TOOL_DESCRIPTIONS["memory.set"]
     # the removal pick line on memory.delete: listed paths by tool, the rest marked
     expected = {
@@ -298,8 +308,10 @@ def test_activation_triggers_are_one_list_on_both_tiers():
 def test_coding_descriptions_stay_under_budget():
     """Each coding description stays under the per-tool budget; the listing's
     total ceiling is in test_mcp_listing_budget.py."""
+    # The budget of test_mcp_listing_budget.py: the write tool's text is the longest,
+    # with the sentence on a namespace's review rule (36 tokens).
     for t in _listing("coding", False):
-        assert len(t["description"]) // 4 <= 480, f"{t['name']} description is over budget"
+        assert len(t["description"]) // 4 <= 516, f"{t['name']} description is over budget"
     # a derived text is never longer than the core text it is built from
     for op, text in CODING_TOOL_DESCRIPTIONS.items():
         if op in TOOL_DESCRIPTIONS:
@@ -410,7 +422,7 @@ def test_coding_profiles_load_source_tools_upfront(monkeypatch, profile) -> None
     default = Settings.model_fields["mcp_always_load_tools"].get_default()
     monkeypatch.setattr(settings, "mcp_always_load_tools", default)
     tools = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset="coding"))
-    assert len(tools) == 23
+    assert len(tools) == 24
     flagged = {tool["name"] for tool in tools if tool.get("_meta", {}).get("anthropic/alwaysLoad")}
     expected = {"loom_code_edit_context", "loom_code_grep"}
     if profile != "compact":
@@ -453,7 +465,9 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     coding = [op for op in mt.listed_ops("coding") if op.name.startswith("code.")]
     assert list(tools) == [op.mcp_tool_name for op in coding]
     assert {"loom_code_read", "loom_code_search", "loom_code_callers"} <= tools.keys()
-    flagged = {name for name, tool in tools.items() if tool.get("_meta")}
+    flagged = {
+        name for name, tool in tools.items() if "anthropic/alwaysLoad" in tool.get("_meta", {})
+    }
     assert flagged == {"loom_code_edit_context", "loom_code_grep"}
     grep = tools["loom_code_grep"]["inputSchema"]
     unbound = asyncio.run(mt._tools_descriptor(schema_profile="compact", toolset="coding"))
@@ -477,7 +491,9 @@ def test_a_bound_compact_coding_connection_lists_the_code_tools_alone(monkeypatc
     monkeypatch.setattr(settings, "mcp_always_load_tools", "loom_op,memory.set,code.callers")
     explicit = _bound_listing("coding", "compact")
     assert [tool["name"] for tool in explicit] == list(tools)
-    assert [tool["name"] for tool in explicit if tool.get("_meta")] == ["loom_code_callers"]
+    assert [
+        tool["name"] for tool in explicit if "anthropic/alwaysLoad" in tool.get("_meta", {})
+    ] == ["loom_code_callers"]
 
 
 def test_a_reply_on_the_listing_of_code_tools_alone_names_no_tool_it_leaves_out() -> None:
@@ -825,17 +841,7 @@ def test_eager_opt_in_changes_only_loading_metadata(monkeypatch, profile) -> Non
     eager = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset="coding"))
     flagged = {tool["name"] for tool in eager if tool.get("_meta", {}).get("anthropic/alwaysLoad")}
     assert flagged == {"loom_code_search", "loom_code_symbol"}
-    unmarked = []
-    for tool in eager:
-        descriptor = {**tool}
-        meta = {**descriptor.get("_meta", {})}
-        meta.pop("anthropic/alwaysLoad", None)
-        if meta:
-            descriptor["_meta"] = meta
-        else:
-            descriptor.pop("_meta", None)
-        unmarked.append(descriptor)
-    assert unmarked == deferred
+    assert [_unmarked(tool) for tool in eager] == deferred
 
 
 def test_mcp_always_load_tools_names_the_flagged_ops(monkeypatch) -> None:
@@ -850,7 +856,7 @@ def test_mcp_always_load_tools_names_the_flagged_ops(monkeypatch) -> None:
     assert flagged == {"loom_code_callers"}
     monkeypatch.setattr(settings, "mcp_always_load_tools", "")
     tools = asyncio.run(_tools_descriptor(toolset="coding"))
-    assert not any(t.get("_meta") for t in tools)
+    assert not any("anthropic/alwaysLoad" in t.get("_meta", {}) for t in tools)
 
 
 @pytest.mark.parametrize("profile", ["standard", "compact", "full"])
@@ -874,7 +880,7 @@ def test_loading_metadata_never_adds_a_tool_or_widens_its_roster(monkeypatch, to
     )
     upfront = asyncio.run(mt._tools_descriptor(toolset=toolset))
     assert {t["name"] for t in upfront} == {t["name"] for t in deferred}
-    assert [{k: v for k, v in t.items() if k != "_meta"} for t in upfront] == deferred
+    assert [_unmarked(t) for t in upfront] == deferred
     if toolset == "assistant":
         assert "loom_op" not in {t["name"] for t in upfront}
 
@@ -952,7 +958,7 @@ def test_coding_connections_teach_code_routing_without_plugin_hooks() -> None:
     for name, purpose in (
         ("loom_code_search", "for behavior or an issue"),
         ("loom_code_grep", "for exact text or an error"),
-        ("loom_code_read", "to read known line ranges together"),
+        ("loom_code_read", "for line ranges or a directory bundle"),
         ("loom_code_callers", "for callers"),
         ("loom_code_impact", "for change effects"),
         ("loom_code_context_pack", "for a task briefing"),

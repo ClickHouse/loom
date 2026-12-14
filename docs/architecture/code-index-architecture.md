@@ -184,7 +184,31 @@ remote, and any host can rebuild the mirror from it.
   answers `overlay_note: no_repo_entry`. Until the mirror is there the read answers
   `no_git_mirror: cloning <entry>` (or why it will not be cloned here) instead of a git
   error, and starts the clone if none is running. `LOOM_GIT_HISTORY=none` turns history
-  off on a host: those reads answer `no_git_history`.
+  off on a host: those reads answer `no_git_history`. A read that serves without the
+  mirror asks with `clone=False` and starts no clone: `code.recent_commits`, `code.read`,
+  a review brief built from the ledger or from a posted post-image, and the memory link
+  pass, which leaves an entry's first clone to the ingest pass. Its answer names the
+  state the clone is in (`cloning <entry>`, `<entry>: clone failed (…)`,
+  `<entry> not on this host yet`). The ancestry check of a memory's use guidance asks
+  `present_dir` and starts no git without the mirror: it reads as unknown. The
+  publication of the history bound tests the mirror directory alone (`dir_on_disk`),
+  whatever `LOOM_GIT_HISTORY` says: a pass that cloned its mirror publishes the bound of
+  what it indexed, and a host without the directory starts no git and leaves the row to
+  a pass on a host that has it.
+- **An entry indexed by another Loom instance** (`indexer: "external"` on an entry of
+  `LOOM_CODE_REPOS_JSON`, `repos.externally_indexed`) has no mirror on any host. For it
+  the gate answers `no_git_mirror: <entry> is indexed by another Loom instance` before it
+  reads `LOOM_GIT_HISTORY` or the disk, so a directory left at its `git_dir` serves no
+  read, and `present_dir` and `dir_on_disk` answer that there is none. No loop names its
+  mirror: the warm-up and the host loop pass it over, `/v1/health?include=mirrors` and
+  `loom doctor` do not count it, and the sweep takes a mirror or checkout left from the
+  time this deployment indexed it as one no entry names. `clone_mirror` and
+  `fetch_mirror` return the same reason and take no lock. The ingest pass writes the
+  entry's directory row and then leaves it alone
+  (`ingest_pass._without_indexed_elsewhere`), every compiler tier passes it over
+  (`compiler_tier.run_tier`), and `code.refresh`, `code.reindex` and
+  `code.repo.add_branch` refuse it with `INDEXED_ELSEWHERE`
+  ([the entry](../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance)).
 - **The host loop.** Only the leader asks the remote what changed (`ls-remote` of the
   extra branches and the PR heads). What its pass fetched is in ClickHouse: each
   entry's branch tip (`clone_head`), the open PRs' heads (`code_gh_items.head_sha`) and
@@ -272,6 +296,28 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
+4. **Brings the Markdown files over as documents** for a repository whose maintainer
+   turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
+   same budget; an entry that never set the option is not in the step, so a pass the
+   budget cut before it names only the entries that hold one. The option is the `repo_documents` row
+   of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
+   reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
+   documents table's sort key, writes only the files whose blob id or link differs
+   through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   It writes as `worker:code-repo-documents` with the class `imported`, whatever token
+   started the pass, and touches no document another actor holds under the prefix. The
+   head row is written once the tree is brought over, and under the Postgres memory
+   authority only once none of its commits waits on its publication, so a pass the
+   budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
+   again compares with the same stored documents and writes nothing twice. A file has
+   one document, in the trunk namespace only; its section chunks in `code_chunks` stay
+   for `code.search`, and no search op reads both stores. A build one release behind
+   that leads the pass runs no such step and leaves the documents as they are.
 
 | Bound                                   | Effect                                                                                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -313,6 +359,17 @@ the extractor stamp:
 6. Expected-output fixtures, one unembedded chunk per file (`lang_reference`).
 7. Any other text, chunked without symbols (`lang_text`).
 
+`code.coverage` reports each language at a `tier`: `compiler` once compiler-tier symbols
+are present, `fast` for a language `ingest_parse.fast_tier_langs()` returns
+(`FAST_TIER_LANGS`, the `_PARSERS` languages, plus SQL while statement records are on), and
+`text_search_only` otherwise. `config` stays `text_search_only` while host islands are on:
+they give symbols only to the host files among the config files, and its row counts them.
+`text_languages` names the source languages step 7 reads as text, by extension
+(`lang_text.TEXT_SOURCE_LANGUAGES`), from a `text_exts` count published with the coverage
+row. Text rows of an extension in `lang_text.LANE_EXTENSIONS` whose lane this build parses
+predate the lane; they are listed as "(not re-read yet)" until
+`loom code backfill --languages` re-reads them.
+
 The parser comes from `ingest_parse._PARSERS`. A failure of that parse, including a missing
 grammar or a tree-sitter parse past `code_parse_timeout_s` or `code_parse_memory_mb`
 (`bounded_parse`, one parse at a time), degrades to a chunk-only file with
@@ -335,11 +392,12 @@ Tree-sitter modules import lazily, so a server with the code workers off boots w
 
 Python search responses omit a prefixed class docstring when the skeleton already contains its text.
 
-Files without a tree fall back to whole-line windows; lanes without a grammar cut on
-their symbol spans (`lane_units.span_chunks`). A chunk id is
-`uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`. It is content-addressed, so
-an unchanged chunk keeps its id and hash and the embed step skips it without a lookup.
-Identical chunks in one file get an ordinal suffix.
+Files without a tree fall back to whole-line windows; lanes without a grammar, Ruby, C#,
+Kotlin, Swift and PHP cut on their symbol spans (`lane_units.span_chunks`: one chunk per
+method for Ruby, C#, Kotlin, Swift and PHP, and one per C#, Kotlin, Swift or PHP type that
+holds no method). A chunk id is `uuid5("loom://code/{namespace}/{path}#{scope}@{sha16}")`.
+It is content-addressed, so an unchanged chunk keeps its id and hash and the embed step
+skips it without a lookup. Identical chunks in one file get an ordinal suffix.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
 The chunker retains class source outside method chunks as `other` chunks, including
@@ -395,6 +453,98 @@ record already there. The step reads the change from the rows against that recor
 drops the files it ran over from it; a worker that dies between the writes and the step,
 or a step that fails, leaves them for the next reconciliation.
 
+### Contract facets
+
+`loom.code_contract_facets` holds the contract facts of a namespace's files: the keys
+that tie a call in one repository to what another one defines or publishes. Its kinds
+are `CONTRACT_FACET_KINDS` in `code/domain/contracts.py`: `http_call` (an HTTP client
+call), `idl_def` and `idl_ref` (an IDL definition and a reference to it), and
+`pkg_export` and `pkg_import` (a published package and an import from one). The server
+side of an HTTP contract is the `http_route` test facet, which stays in
+`code_test_facets`. The table has the columns of `code_test_facets` and is kept apart
+from it: `code.tests_for` and the closest-test scoring read that table, as a build one
+release behind does, and none of them sees a contract kind
+([rolling upgrades](rolling-upgrades.md), rule 214).
+
+Extraction is `contract_facets(pf, path)` in `code/domain/extract/contract_facets.py`,
+regexes over the source with the import bindings read once per file:
+
+- `http_calls.py`: client calls in TypeScript and JavaScript (`fetch`, axios, a known or
+  factory-made client, openapi-fetch's upper-case methods), Python (`requests`, `httpx`
+  and the sessions a file opens) and Go (`net/http`). `contracts.call_names` gives a
+  call's rows: `M /path` (1.0), each placeholder written `{}`, and up to three
+  `~M /tail` suffixes (0.6) that meet a server mounted under a prefix; or `^M /path`
+  (0.8) alone when the URL starts with a variable base. A receiver that is a client
+  only by its name and the file's imports takes 0.9 of each.
+- `idl_keys.py`: protobuf, Thrift and GraphQL definitions as `idl_def`
+  (`proto:<package>.<Name>`, `thrift:<namespace>.<Name>`, `graphql:<Type>` and
+  `graphql:<root>.<field>`), and references to them as `idl_ref`: generated-stub
+  imports and their messages and clients in TypeScript, Python and Go, gRPC method
+  paths written as strings, and GraphQL operations in `.graphql` files and `gql`
+  literals. `contracts.idl_names` adds the `~` suffix spellings at 0.7 that let a
+  reference whose package is not fully known match.
+- `package_keys.py`: a `package.json` with a `name` and no `"private": true`, a
+  `pyproject.toml` with a `[project] name`, or a `go.mod` gives one `pkg_export`
+  (`npm:<name>`, `pypi:<normalised name>`, `go:<module>`). An import from a
+  module that is neither relative nor in the language's standard library (Node's
+  builtins included), a first-party module included, gives one `pkg_import` per imported
+  name (`<ecosystem>:<package>#<Name>`, 0.9): a named or default import at the import
+  line, used or not, and a name read through a TypeScript namespace, a Python module
+  alias (`import m as l`) or a Go package at its first use. An unaliased Go import is
+  used by the name Go tooling assumes from its path (`pgx` for
+  `github.com/jackc/pgx/v5`, `yaml` for `gopkg.in/yaml.v3`).
+
+A file yields at most 200 rows, of which at most 100 `pkg_import`, numbered 1..n per
+kind in source order; a name over 200 characters is dropped. Files over 512 KiB,
+generated stubs and files under `node_modules`, `vendor` or `dist` yield none. These
+limits are constants, not settings: changing one renames or drops stored rows.
+`contracts.route_query_keys` and `contracts.package_keys` give the keys a route
+handler or an exported symbol is matched under; a stored key never matches a key
+derived from another stored key, so a match is always one hop.
+
+The modules are outside the extractor stamp (`NON_EXTRACTOR_MODULES` in
+`tests/unit/test_code_extractor_stamp.py`): a stamp heal re-derives only the stages
+whose stamp moved and cannot give rows to files that never carried them, so a change to
+them reaches stored files through `loom code backfill --contract-facets`.
+`chunks_and_facets` in `code/app/index/ingest_chunks.py` returns them apart from the
+chunk stage's test facets, and a failure there costs the file only its contract facts.
+A round's model prefetch calls the chunk stage alone and computes none.
+
+The per-file key-diff of the test facets, `_reconcile_facets` in
+`code/app/index/ingest_reconcile.py`, takes the table it writes. Given a file's contract
+facets it keeps a `(kind, name, ordinal)` key on the same line, rewrites a moved one,
+writes a new one and tombstones one the parse no longer yields; the folder-inherited
+dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
+runs that step for every file `is_contract_path` admits, outside the rule that lets the
+test facets ride the symbol stage: a file whose last call is removed has the row
+tombstoned. A round reads the live contract rows of those files only, one statement per
+100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
+fact, reads none. A file that is not parsed again goes through `tombstone_file` in
+`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
+reports a rename as a delete and an add), and one the denylist now refuses. It
+tombstones every live contract row of the path before the file row. Unlike the
+caller-guard and declined-site steps, that step is not best effort: a row left live
+names a caller at a path that no longer exists, so a failed read or insert fails the
+delete, and the next pass deletes the file again.
+
+The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
+key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
+paths a statement) ride the `path` bloom filter under FINAL with exact mode off: `path`
+is a sort-key column, so every version of a key carries it and a granule the filter
+skips holds no version of a key the read returns. `code_index.purge` deletes the rows
+with the namespace.
+
+`loom code backfill --contract-facets` re-ingests every contract file at the commit in
+repair mode, then runs an orphan sweep (`_retire_orphan_contracts` in
+`server/cli/code_backfill.py`). The sweep reads the paths with live contract rows and
+no live `code_files` row (`orphan_contract_paths`, one `GROUP BY path` statement with a
+`NOT IN` set of live paths) and tombstones their rows, 100 paths a statement. Those
+are the rows of files that a build that does not maintain the table deleted or renamed
+([rolling upgrades](rolling-upgrades.md), rule 214). The read skips a path whose newest
+row is younger than twice `code_ingest_max_pass_seconds`: the sweep holds no ingest
+lease, and a file being ingested writes its contract rows before its file row. A failed
+read or batch is counted in the run's `errors` and the index phase still closes.
+
 ### Embeddings and vector tables
 
 `code_ingest` embeds new chunks inline, memoized by content hash (`embed_reuse.py`),
@@ -402,8 +552,17 @@ with bounded text (`embed_text.py`). With `LOOM_CODE_CONTEXT_DESCRIPTION_ENABLED
 default) a chunk gets a one-line LLM description prepended to its embedded text,
 best-effort and budget-gated. A provider failure leaves an `embedding_dim = 0` stub that
 `code_embed_recovery` fills, with per-text fallback and poisoning after
-`LOOM_CODE_EMBED_MAX_ATTEMPTS`. Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's
-chunks have vectors, `code.search` answers from its lexical legs and says so.
+`LOOM_CODE_EMBED_MAX_ATTEMPTS`. A key the provider does not accept (a 401 outside the
+workload-token bearer mode, or Gemini's 400 for a bad key, from its own API or its
+OpenAI-compatible endpoint) charges none of its org's rows an attempt: the pass records
+it as a failed leg, and the org's repositories are left out of the scans until the
+oldest such refusal is one full-scan interval old
+(`LOOM_CODE_EMBED_RECOVERY_FULL_SCAN_SECONDS`, its default when that is 0), so its stubs
+do not fill the version-ordered page every pass reads. Every waiting org is then asked
+again in one scan from version 0. A 403 stays each text's failure, since a proxy can
+answer one text's content that way.
+Until `LOOM_CODE_READY_EMBED_COVERAGE` of a namespace's chunks have vectors,
+`code.search` answers from its lexical legs and says so.
 
 | Table                                     | Filled by                                          | Use                                                                                                   |
 | ----------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -439,12 +598,12 @@ applies it. Per touched file the apply upserts what the delta emits and tombston
 file's `scip` rows it no longer emits; a deleted file is tombstoned whole. Re-applying a
 delta gives the same live set.
 
-| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. The converter still bounds the output to the TypeScript window. |
-| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Producer          | Language                | Watermark        | Workers                                                | How it runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ----------------------- | ---------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scip-clang`      | C++                     | `scip_commit`    | `code_scip_full`, `code_scip_delta`, `code_scip_apply` | Changed TUs (and TUs including changed headers, capped) via `run_delta.sh`; `code_scip_full` seeds the tier and re-indexes it weekly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `scip-typescript` | TypeScript / JavaScript | `scip_commit_ts` | `code_scip_ts_delta`                                   | Indexes named projects, or the members of an umbrella root tsconfig (including explicit tsconfig file references), one process per project of their reference closures, each project once; a delta indexes only the projects that contain the window's files unless a shared config or lockfile changed, or a TypeScript file no project contains changed beside one that selects a project; a window whose only changes are TypeScript files outside every project indexes none. A project whose indexer exits with an error leaves the others: its files keep their rows, marked stale. The converter still bounds the output to the TypeScript window. |
+| `scip-go`         | Go                      | `scip_commit_go` | `code_scip_go_delta`                                   | One build per module (`run_go_monorepo_delta.sh`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `scip-python`     | Python                  | `scip_commit_py` | `code_scip_py_delta`, `code_scip_apply`                | Per-merge delta (`run_python_delta.sh`); a first run indexes the tree.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 `code/domain/index/compiler_tiers.py` (`TIERS`) is the one table of watermark, label
 and workers per producer; status handlers and the dashboard read it. A delta worker
@@ -485,7 +644,9 @@ Git mirror and checks the blob's hash against each indexed file record.
 Only files indexed for text search qualify. Projected notebook cells and
 reference fixtures with omitted text are unavailable. The response gives
 inclusive line numbers for each window and marks unavailable ranges, including
-ranges that exceed the request’s source byte limit.
+ranges that exceed the request’s source byte limit. On a host without the
+mirror every indexed range is unavailable, and `degraded` names
+`git_mirror: source_unread` with the reason.
 
 Python SCIP identities use the same placeholder for callables of every
 arity. Definition and enclosing-body responses recover the parameter list
@@ -587,24 +748,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
@@ -653,20 +817,387 @@ after one on N. Other processes keep the rows they read for up to
 
 ## Storage
 
-| Table                                                          | Engine and key                                                                                         | Notes                                                                                         |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                               | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                   |
-| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`, partitioned by `(org, namespace)` | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.    |
-| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                                    | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name. |
-| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                           | The symbols re-keyed by short name and by id.                                                 |
-| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)`          | Callers are a key range; projections `by_from` (callees) and `by_path`.                       |
-| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                         | Declined call sites by callee name; guards around each caller's call sites.                   |
-| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                           | BM25 statistics for the lexical leg.                                                          |
-| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                                 | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.     |
-| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                               | Outcome counters per unit from `code.outcome`.                                                |
-| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                            | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.          |
+| Table                                                          | Engine and key                                                                                | Notes                                                                                                 |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `code_files`                                                   | RMT(`version`), `(org, namespace, path)`                                                      | Last parse per path: language, `blob_sha`, `indexed_commit`, `index_error`.                           |
+| `code_chunks`                                                  | RMT(`version`), `(org, namespace, embedding_model, path, chunk_id)`                           | Content, `lexemes`, vector. Text indexes: 3-gram on `lower(content)`, tokens on `lexemes`.            |
+| `code_symbols`                                                 | RMT(`version`), `(org, namespace, tier, qualified_name, symbol_id)`                           | Definitions with signature, span, doc comment, `scip_symbol`; ngram skip indexes on the name.         |
+| `code_symbol_names`, `code_symbol_ids`                         | RMT, filled by `code_symbol_names_mv` / `code_symbol_ids_mv`                                  | The symbols re-keyed by short name and by id.                                                         |
+| `code_edges`                                                   | RMT(`version`), `(org, namespace, tier, to_symbol_id, edge_kind, from_symbol_id, path, line)` | Callers are a key range; projections `by_from` (callees) and `by_path`.                               |
+| `code_call_sites_unresolved`, `code_caller_guards`             | RMT(`version`)                                                                                | Declined call sites by callee name; guards around each caller's call sites.                           |
+| `code_contract_facets`                                         | RMT(`version`), `(org, namespace, facet_kind, name, path, ordinal)`                           | [Contract facts](#contract-facets) per file; a bloom filter on `path`.                                |
+| `code_term_freq`, `code_doc_stats`                             | AMT, RMT; filled by `code_term_freq_mv`, `code_doc_stats_mv`                                  | BM25 statistics for the lexical leg.                                                                  |
+| `code_term_df`                                                 | MT, `(org, namespace, term)`; replaced whole by `code_term_df_refresh`                        | The same statistics as plain numbers; rebuilt within an hour of a change to those tables.             |
+| `code_unit_signal`                                             | `SummingMergeTree((positive, negative))`                                                      | Outcome counters per unit from `code.outcome`.                                                        |
+| `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
+| `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
+| `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 
-Every column is in the generated [schema reference](../reference/schema.md).
+Every column is in the generated [schema reference](../reference/schema.md). A trace or
+outcome row records who made the call: its session, client and principal
+([agent-use telemetry](agent-use-telemetry.md)).
+
+## Per-commit caches
+
+A code op whose answer one indexed commit fixes keeps it in `CommitCache`
+(`server/code/app/commit_cache.py`), so the same call at the same commit does no index
+work again, on any replica.
+
+- **Two levels.** The first is a process cache per kind, a `TtlCache` named
+  `code.commit.<kind>` that the op's module declares. The second is
+  `loom.code_commit_cache`: one row per `(org, namespace, key)`, written with the commit
+  it answers. The key is `commit:<kind>:v<version>:<digest of the arguments>`, so a new
+  payload version is a new key. An argument JSON cannot encode, such as a set, raises
+  `TypeError`: its text would follow each process's hash seed and key the entry
+  differently on each replica. A read also filters on the commit, so a row is never
+  served for another one. The entry is correct for as long as it exists, and the table's
+  7-day TTL only bounds space. A payload over `LOOM_CODE_SEARCH_MEMO_MAX_PAYLOAD_BYTES`
+  stays in the process cache. Each caller gets a fresh object parsed from the payload's
+  canonical JSON, whether the call built it or found it stored, so a datetime arrives as
+  its string and a tuple as a list on both paths.
+- **Failure.** A failed read or write of the table costs one rebuild, never the request.
+  Concurrent calls in a process that miss its cache for one entry share one table read
+  and, on a miss, one build (`get_or_build`), which a caller's cancellation does not
+  stop. The build's table write runs in the background, so no caller waits for it. A
+  build that noted a degradation, or called `degradations.unkeepable()` because the index
+  moved under it, is served with its notes to every caller that waited for it and is not
+  stored.
+- **Graph stamp.** Graph rows change while `git_head` stays put: a compiler tier lands, or
+  a repair rewrites the name table. `graph_stamp(state)`
+  (`server/code/domain/index/graph_stamp.py`) digests the index state rows the graph
+  answers to: `git_head`, each compiler tier's watermark and the `name_table` row, each
+  with its value, detail and time. A payload derived from graph rows puts the stamp in its
+  key, reads it again after the build and calls `degradations.unkeepable()` when it moved,
+  so the payload is served and not stored.
+  `state_generation` would be correct too, but it moves on every ingest pass, so a cache
+  keyed by it would rarely hit.
+- **Stable head.** `at_stable_head` (`server/code/app/stable_head.py`) builds at the
+  indexed head and builds again when the head moved during the build, up to
+  `LOOM_CODE_MAP_RENDER_ATTEMPTS` times, then answers a retryable 503 `OVERLOADED`. A
+  result is kept by a cache only when its build noted no degradation. `code.map` renders
+  through it.
+- **Erasure.** The rows hold index-derived text keyed by `(org, namespace)`, no memory or
+  session content, and `code_index.purge` deletes them with the namespace.
+
+## Diagrams
+
+`code.diagram` (`server/code/app/diagram/`) answers with one Mermaid flowchart drawn from
+index rows. `server/code/domain/diagram.py` builds each kind's graph without I/O, with its
+caps, its "N more not shown" node and its summary; `server/code/domain/mermaid.py` renders
+and checks the text; `server/code/store/index/diagram.py` holds the module kind's
+statements.
+
+- **A checked subset.** The server writes a small part of the flowchart grammar: a
+  direction, quoted labels with the characters Mermaid reads as syntax written as
+  entities, subgraphs nested at most two deep, three arrow forms and fixed class
+  definitions. `check_flowchart` reads every reply against that subset before it is sent,
+  so a builder bug answers a 500 instead of text a renderer could misread, and the server
+  runs no JavaScript. The dashboard's tests parse each golden under
+  `tests/fixtures/code_diagram/` with `mermaid` itself, a test-only devDependency that is
+  not in the built bundle.
+- **Module.** `module_tree` counts the live indexed files of the scope per directory key
+  cut to `depth` levels (`code_files`, at most 5,000 keys, the most files first). A wider
+  tree is read a level shallower; at depth 1 the directories past the 5,000 are counted
+  in the `more` node. `module_call_edges` groups the live call edges whose call site is
+  in the scope per directory key and callee, strongest first, at most 200,000 rows.
+  Beside it, `callee_paths` reads the defining file of every callee of the scope's call
+  edges in one statement, at most 200,000 rows, the callees an IN subquery: `code_symbols`
+  is sorted by name, so a bound list of ids would read most of the namespace once per
+  statement. Either read cut at its bound marks the reply `module_edges_capped`. A scope
+  of more than 20,000 files reads no edges.
+- **Calls.** The walk is code.callers' own (`graph_seeds` and `graph_walk` in
+  `server/code/app/symbol/graph.py`): the same resolution, dispatch fold, edge caps and
+  coverage envelope, on call edges, one walk per direction asked, run together.
+- **Service.** The handler authorizes the repository group (`groups.authorize`) and
+  picks the member to highlight as every group read picks the member it leads with
+  (`groups.lead_of`): the namespace the request named, which must be a member, and none
+  without one. `server/code/app/diagram/service.py` reads every member's index state in
+  one statement and folds `contract_edges` (the repository groups architecture) per
+  consumer, provider and contract kind, summing the sites of each key. The edge read
+  takes up to 20,000 (consumer, provider, kind, key) rows, the size of the provider key
+  cap, plus one: a read that returns the extra row notes
+  `code_index: contract_edges_capped`, and the reply is served but not kept. Every edge
+  is dotted and the reply is a lower bound, with tier `contract` when an edge is drawn
+  and `""` for a group with none.
+- **Change.** `server/code/app/diagram/change.py` draws a pull request or a diff.
+  - The source is resolved before the cache is read and without a graph read: a pull
+    request the PR ledger, else the mirror, holds as merged inside the indexed head
+    (`merged_pr_facts`), else an open one named by its head and its merge base with the
+    branch tip as the mirror holds them (`pr_overlay.open_pr_tips`), else a 404. A merged
+    pull request's diff is the one the review brief maps (`review_brief_build.merged_diff`
+    and `reversed_on_index`): reversed, so its old side is the merge commit the index
+    holds, with each file that changed since the merge moved to where its lines are on the
+    indexed head, a test file included (`merged_diff(tests=True)`), since the diagram
+    draws test functions, which the brief does not read as subjects. A file whose lines
+    cannot be moved is left out of the touch, so its lines land on no other code, and is
+    listed in `unplaced` with `drifted_since_merge`. An open pull request is read through
+    its overlay, whose post-image edges carry the head's line numbers.
+  - Either diff is cut to `code.impact`'s 200,000 characters at a file boundary
+    (`pr_overlay.cut_diff`), or inside a first file longer than that before the hunk that
+    crosses the cap: a hunk header without its lines reads as changing its whole old
+    range, and with no hunk of that file under the cap nothing is read, since its header
+    alone reads as changing every definition in it. The source files inside the indexed
+    prefixes that the cut leaves out in whole or in part are found as the review brief
+    finds them (`review_brief_build.cut_paths`); the summary counts them and `causes`
+    holds `diff_cut`.
+  - On a miss the touched symbols are `code.impact`'s for the same diff
+    (`impact.diff_touch`). The first 40 seed one hop of callers and callees (the walk is
+    `_walk_edges`, both directions together); a later touched symbol is drawn, as touched,
+    only where a walk reaches it, and the ones none reaches are counted in the `more`
+    node. An edge is drawn thick when its call line is among the old-side lines the diff
+    rewrites or, for a post-image edge, among the lines it adds; the neighbours on a thick
+    edge rank first, so a lower `max_nodes` folds the changed call sites last.
+  - `unplaced` names each run of changed lines (a hunk's run of removed and added lines,
+    or a hunk sent without its lines) that holds a line `place_lines` placed on no
+    definition, once (`diff.unplaced_runs`): a run that replaces lines by its first old
+    line, and one that only adds lines by its first new line. A pull request's file whose
+    new side `_new_side` read and parsed (`DiffTouch.new_side`, at most 50 files) has its
+    added lines placed there. A function whose name the file holds a different number of
+    times on each side pairs with no row (`paired_extents`), so a run added in it is named
+    even when its removed lines touch it.
+  - A `diff` has no new side, nor has a pull request's file past those 50 or not parsed,
+    so `place_lines` places none of the lines added there, and a run is left off the list
+    when the touched definitions' old extents hold it (`_held`, over the extents
+    `_FileSpans` reads): a run that replaces lines when one holds its first old line, so a
+    rewritten `def` line is its function's; a run that only adds lines when one holds the
+    old line it follows, or ends above it with only blank lines between them as the hunks
+    show, unless the first of its lines that is neither blank nor a comment starts at
+    column 0 and is no closing bracket (`_new_statement`), a new top-level statement. A
+    row carries no column, so this approximates: a column-0 line added inside a multi-line
+    string is listed, and a method added after a touched method's last line is held.
+    `causes` still name `code.impact`'s `unmapped_changes`: without a new side the touched
+    symbols stay a floor.
+  - The summary's 300 characters cannot hold every count and lever when every cap is hit
+    at once: the counts no other field carries come first (the touched symbols drawn of
+    all, the files cut from the diff, the unplaced runs and drifted files, the changed
+    files not indexed) and fit together, the levers go in a closing sentence that yields
+    first, and a clause past the line yields whole, so only the counts `unplaced`,
+    `omitted_nodes`, `omitted_edges` and `truncated` also carry can be left out.
+- **Reply size.** `fit_to_reply` measures the whole reply as the transport writes it
+  (`units.reply_chars`), with the 32-character `trace_run_id` the handler adds, and the
+  text in UTF-16 units. It drops nodes and edges from the end of their keep order by the
+  measured overshoot until the reply is at most 48,000 characters and the text at most
+  47,600 units. The `more` node alone fits whatever the input.
+- **Cache.** A reply is a `CommitCache` entry of kind `diagram` (process cache
+  `code.commit.diagram`). Its key holds the arguments the kind reads, with defaults filled,
+  the caps and the graph stamp, so a second identical call at the same index state reads
+  the index state and at most one cache row, and draws nothing. The handler reads the
+  cache before it builds at a stable head and stores the reply only when the build noted
+  no degradation and the stamp read after it is unchanged; a stored reply this build
+  cannot validate is drawn again. A change diagram's key adds the merge commit, or an
+  open pull request's head and merge base, so a push is a miss and a hit loads no
+  overlay; a source named while a read degraded (a mirror lookup that failed names a
+  merged pull request as an open one) is drawn and not stored. A change drawn from a
+  caller's `diff` is session content and never enters the shared cache: it is kept in the
+  process cache `code.diagram_diff` for five minutes, keyed by the caller (`label_actor`)
+  with a digest of the key, in the web process that drew it: another caller draws it
+  again, and so may the same caller when a replica's several web processes serve the
+  repeat from another one.
+- **Service cache.** A service diagram spans namespaces, so it stays out of
+  `CommitCache`, whose rows are keyed by one namespace: a member's erasure would leave its
+  edges stored under another member's key. The process cache `code.diagram_service`
+  (300 seconds) keys it by the org, the group, the highlighted member, every member's
+  graph stamp and the caps, so a member that ingests is a miss. The group is authorized
+  on every call before the lookup, so a member that becomes unreadable refuses at once,
+  and a reply is stored only when the build noted no degradation and no member's stamp,
+  read again after it, moved. Another replica draws the diagram again.
+
+## Scope bundles
+
+`code.read` with `prefix` (`server/code/app/read_bundle.py`) answers with every indexed
+file under a directory as one reply within a token budget. `server/code/domain/bundle.py`
+plans and fits it without I/O; `server/code/store/index/bundle.py` holds its statements.
+`server/code/domain/dir_scope.py` normalizes `prefix` for it and for the module diagram,
+so one spelling names the same scope in both ops.
+
+- **Reads.** The live files under the prefix in path order (`code_files FINAL`, at most
+  2,001 rows; a larger scope answers with its counts), the declarations of the files in
+  one statement per 200 paths, the live call sites of up to 4,000 units in batches of at
+  most 800 ids whose ids and definitions (`path:line`) each render within one form field
+  (`ch_params.FIELD_BYTES`), a unit's ids in one batch (`caller_counts`, four at a time),
+  and the source of the files the plan carries in one `git cat-file --batch`
+  (`gitrepo.read_blobs`), at most 8 MB a request. A bundle that fits whole by the
+  estimate reads call sites only when the exact pass demotes one of its files: fan-in
+  only ranks outlines and bodies.
+  The declarations stop at two rows (one per tier) for every outline line the effective
+  budget could carry, at 11 characters a line and 4 characters a token: 46,544 rows at
+  64,000 tokens. The read grows with the budget, not with the scope. The hand-written
+  files' declarations are read first, then those of the files declared without their
+  text from the rows left, each in path order, so a generated file never takes a
+  hand-written file's rows. The summary names the file the read stopped at; the files
+  read after it have no outline: every later file, or, when it stopped in a generated
+  file, the generated files after that one. Outlines and units are
+  built from the rows in a worker thread, as the plan and the exact pass are. A file
+  larger than `code_ingest_max_file_bytes`, and any past 8 MB, is never read whole: the
+  read stops at the first blob past that cap, so the plan gives such a file its outline.
+  A notebook is not read either: its lines in the index are those of its code cells, not
+  of its bytes. Nor is a generated file the index declares without its text
+  (`bundle.declared_only`): its row has no chunks, yet has declarations and at least the
+  40 characters the chunker keeps a run for. The bundle carries its outline only, in the
+  room the other files leave, and reads no fan-in for its units, which hand-written code
+  calls from everywhere.
+  Every other file with a blob id is read, whatever its chunks: an empty `__init__.py`
+  has none and no declarations, and an `x = 1` module is under 40 characters. A
+  hand-written file of short declarations between blank lines can have no chunk at 40
+  characters or more too, and comes back as its outline. Without a mirror, the bundle
+  holds outlines only.
+- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
+  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+  the effective budget is at most 12,000, so the reply stays under the 48,000 characters
+  past which an MCP client may save a result to a file.
+- **Cost model.** A whole file costs
+  `ceil(size_bytes × 1.08 / rate) + (len(path) + 120) // 4 + 1`, where `rate` is the
+  characters per token of the file's extension (`units.CHARS_PER_TOKEN`), 1.08 covers
+  JSON escaping and the last term the block's other fields. Count mode sums the same
+  formula per child directory in SQL, its extension table and constants passed as
+  parameters. A count's `fits` and the bundle's all-whole check reserve the same room for
+  the summary, the longest the summary of every file whole runs for the prefix (at least
+  450 characters), so they agree on the estimate. The room a bundle keeps for its own
+  fields is costed from what a count reads too: the longest summary a scope of that many
+  files and tokens can carry with its longest JSON-escaped path, each number at the
+  transport's largest budget, and the note a bundle built on that server records first
+  (`git_mirror: source_unread` without a mirror), which the count does not carry. So a
+  count's `fits` is false whenever a bundle at that budget on that server would be
+  refused. The statement also counts the files a bundle does not read whole (no blob id,
+  past the cap, a notebook, declared without its text); any one of them makes `fits`
+  false, as the bundle is then never every file whole. The count measures the longest
+  path in SQL from three RE2 classes over its code points (`bundle.ESCAPES_TO_TWO_RE`,
+  `ESCAPES_SHORT_RE`, `ASTRAL_RE`). The exact
+  pass measures the escaped text, in which a tab, newline, quote or backslash takes 2
+  characters and a non-ASCII character 6, so a file that escapes past 1.08 can still come
+  back as an outline when `fits` is true.
+- **Plan.** When every readable file fits whole beside the outlines of the files the
+  bundle does not read whole, each readable file is `full` and each other file is its
+  outline (left out as `unreadable` without one). That check reserves the summary of
+  every file whole when every file is readable, else the longest summary the bundle can
+  write, and runs before fan-in is read. Otherwise fan-in is read and files are ranked
+  by the fan-in of their units: outlines are kept in
+  that order, then unit bodies by fan-in, then a file whose whole text costs no more than
+  its outline and bodies becomes `full`, and the bodies that still fit are added. Then
+  the readable files without an outline (no declarations, as in Markdown, configuration
+  or an empty `__init__.py`, or past the outline rows' cap) become `full` while they fit
+  the room left, smallest first: such a file is whole or left out. A file declared
+  without its text has no units and is planned last: its outline, in path order, while
+  it fits the room left, so a generated module takes no room from hand-written outlines
+  or bodies. A unit is an outermost function, method or fixture, so a nested body is
+  never paid twice. Its fan-in is the live call sites of every symbol id of its
+  definition, both tiers. The summary names as the next call only a file the range read
+  serves: one with chunks (the range read's
+  gate) whose blob was read when the plan asked for it, and none without a mirror. The
+  child directory it names has the most tokens left out for the budget; files left out
+  as unreadable do not count. It is always narrower than the scope: for a prefix without
+  its `/`, such as `lib`, a file under `lib/` counts toward its child of `lib/`.
+- **Exact pass.** Once the sources are read, every line's JSON-escaped length (as
+  `json.dumps` writes it, ASCII-escaped) is measured once. Escaping is per character, so
+  a block's length is a sum of its lines' and no block is serialized while fitting. A
+  file block costs its escaped text at the file's rate plus its other fields. Until the
+  reply fits its effective tokens and, over MCP, its 48,000 characters, the outline of a
+  file declared without its text is left out, else the weakest body goes, else the
+  lowest-ranked whole file becomes an outline (left out without one), else the last
+  outline is left out. Then the bodies that still fit are added at their exact cost. When
+  the pass demotes a file of a bundle planned every file whole, whose escaped text ran
+  past the estimate, fan-in is read then, and the plan and the pass run again over the
+  texts already read, so the least-called file goes first and its outline carries its
+  most-called bodies. The
+  rest of the reply is costed with the numbers of the transport's largest budget: the
+  longest summary the scope can carry, the `degraded` notes the
+  build recorded, what the request adds (its as_of block and the notes recorded before
+  the build, rounded up to 250 characters), and 50 tokens for the fields the transport
+  adds (`namespace_resolved`, a default-namespace note). A note recorded after the
+  refusal check, from a failed fan-in or source read, comes out of the room kept for
+  left-out rows. A budget
+  without room for those fields is refused, a scope of more than 2,000 files included,
+  with the least and the largest `token_budget` of the transport that have room: room in
+  tokens grows with the budget, and over MCP room in characters shrinks with it, since
+  the left-out rows' room grows. The fields cost the same at every budget of the
+  transport, so a budget named is served when it is sent. When no budget of the
+  transport has room, the refusal says so and names no budget. A refused request reads
+  no declarations. The serialized reply, its `degraded` notes included, is checked
+  inside the build, with what the request adds costed at its reserve, so a miss is never
+  cached, and again before it is sent; a miss is logged and answers 500, never an
+  oversized reply.
+- **Cache.** Bundles and counts are `CommitCache` kinds `read_bundle` and `read_count`,
+  keyed by the prefix, budget, fill, the request's reserve, the per-file read cap, the
+  repository's indexed path prefixes and graph stamp, a count also by whether the server
+  holds a mirror, and built at a stable head. The read cap sets which files a bundle
+  reads whole, and so a count's `fits`; the indexed prefixes set which files the scope
+  holds. A request that ran or waited on a build is traced as built. A bundle request
+  that did is held to the `prefix_bundle` latency budget; a count, and any hit, keeps
+  `code.read`'s base budget. A bundle without a mirror, with a blob the mirror does not
+  hold or with a failed fan-in read is served and not kept, and so is a count without a
+  mirror, since the note it costs names the mirror's state, which a clone changes. A
+  blob that is not UTF-8 gives its file an outline, and the bundle is kept, since the
+  blob id addresses its content.
+
+## Rename plans
+
+`code.rename_plan` (`server/code/app/rename/`, `server/code/domain/rename/`) answers a
+rename of one definition as a diff `git apply` takes, at the indexed commit. It writes
+nothing but its cache rows; the agent applies the diff.
+
+- **The mirror is the text.** Chunks do not hold every byte of a file, and no table holds
+  columns, so the plan reads the files at `as_of` from the replica's mirror: `git grep
+-l -F -w` for the files that hold the old name (cached per commit), then `cat-file
+--batch-check` for blob ids and sizes and `cat-file --batch` for content, in turn: the
+  code candidates, the files a class family or a module set follows, and last the text
+  files and notebooks, with the manifests that declare import roots read apart
+  (`gitrepo.blob_meta_at`, `read_blobs`). The code files' bytes are capped
+  (`bytes_capped`); a file that can only mention the name, or that the plan does not
+  parse, takes only the bytes the code reads leave. The index answers what the
+  parse is checked against: the other definitions of both names, the edges into them,
+  the include edges, a member's class family, and which files it holds at which blob.
+  When the search does not answer in time, the index's chunks, edges and declined calls
+  choose the files, and the plan cannot be `complete`.
+- **Pass A** parses each candidate file with tree-sitter, on one thread per process
+  through `bounded_parse`, until a deadline inside the op's budget. It records every
+  occurrence of the old and new names (and a member target's owner) with its syntactic
+  role, its scope and the variable it resolves to. The file of each subclass in a member
+  target's family also records the family's class names, whose bases Pass B reads, and
+  is read for them when it does not hold the old name. The facts are cached by blob id
+  and names, so a call that runs out of time answers with `parse_deadline` sites, and the
+  next call parses only what is left.
+- **Module sets.** A module-level target's references in other files are its imports:
+  an import that resolves, through the index's import ladders and include edges, to a
+  file that defines or re-exports the name binds to the target. The ladder runs as the
+  ingest ran it: against the index's live paths, from the roots the manifests and
+  `conftest.py` files among them declare (`py_layouts`, the manifests read from the
+  mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
+  module a receiver reads the name through (for that name and `__getattr__`), are read
+  in up to four rounds. An import whose module cannot be traced is unresolved, never
+  guessed.
+- **Edges check; they do not drive.** For a module-level target, a binding comes from
+  scope resolution and the module set; an index edge at the same line that names another
+  definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
+  cannot type, also takes a site from a strong edge (a compiler-tier edge, or a parser
+  edge at high confidence); a weak edge alone leaves the site unresolved.
+- **Pass B** classifies each occurrence as an edit, an unresolved site with a cause, or a
+  mention (a comment, a string, another file). A target nested in a function is named in
+  its definition file alone, so no other file adds a site, parsed or not, and only its
+  definition files count against the caps. Its other files give mentions at most: one
+  outside the index is parsed for them as the rest are, and one left unread caps them
+  (`mentions_capped`). A parse that places it in a class the index does not hold refuses
+  the plan. Shadowing is checked on the edited files: a new name
+  that would capture another binding, or be captured, refuses the plan.
+- **`complete`** means every edit is backed by a syntactic binding or a strong edge,
+  every occurrence of the old name in a candidate file was classified, nothing is
+  unresolved, and no plan cause says evidence was cut short. A repository without a
+  compiler tier can reach it.
+- **File atomicity.** A file with a site that cannot be decided as a whole (changed
+  locally, not read by the index at `as_of`, not parsed cleanly or in time, not UTF-8,
+  too large, a rebound or dynamic scope) keeps none of its edits: a partly renamed file
+  neither parses nor resolves.
+- **Caching and `plan_id`.** The plan is compact: per file its blob ids and its edits as
+  `(line, start column, end column, replacement)`. It is cached through `CommitCache`
+  (kind `rename_plan`) under the target's qualified name, the new name, a digest of
+  `changed_paths` and the graph stamp, at the indexed commit. A `.pyi` stub and its
+  module's definition are one target: the module's definition heads it, and the module's
+  class is a member's owner, however the call names it. A plan with `parse_deadline`
+  sites, a degraded read or a stamp that moved under the build is served and not kept.
+  Pages hold whole files in path order and are rendered from the old blobs read by blob
+  id; a rendered file whose blob id is not the plan's answers 503. Every page of one plan
+  carries the same `plan_id`, a digest of its commit, target, edits and unresolved sites,
+  so a client never joins the pages of two plans. Every page's reply stays within
+  `MCP_REPLY_MAX_CHARS`.
 
 ## Query patterns
 
@@ -1054,8 +1585,8 @@ up reach for a changed class or module-level chunk (see Cost).
 - **These files keep the table's order.** SQL, a config file (YAML, JSON, TOML, XML,
   INI), a document (Markdown, reStructuredText, MDX, HTML), a style sheet, a Prisma
   schema, a FlatBuffers schema, an Angular component template, a file of Terraform
-  values (`.tfvars`), a file with no extension, and a language with no parser (Kotlin,
-  Swift, C#, Ruby, PHP). A unit of such a file has no function of its own file to
+  values (`.tfvars`), a file with no extension, and a language with no parser (Scala,
+  Dart, Elixir, Zig). A unit of such a file has no function of its own file to
   follow, so it stays where the table scores it, among the functions. A namespace
   whose main language has no parser is therefore ranked as for a shorter question. A
   CMake file is among them as a config file, although its functions and macros are
@@ -1162,10 +1693,10 @@ insert takes. Each link row has a `covered` flag. A writer that holds the lease 
 its links covered, because the pass that follows sees them. A recheck writes every link
 it moves or finds unchanged covered. A row from the previous build is not covered.
 
-The catch-up (`_catch_up`) rechecks every live link that is not covered and not checked
-at the head, from its own checked commit, and writes it covered. It reads a page of
-`memory_code_links_batch` links in key order per pass and keeps its place in the `seen/`
-cursor, which it clears after the last page. A lost link keeps its commit and is
+The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
+not checked at the head, from its own checked commit, and writes it covered. It reads a
+page of `memory_code_links_batch` links in key order per pass and keeps its place in the
+`seen/` cursor, which it clears after the last page. A lost link keeps its commit and is
 rechecked once. A link on a file that does not parse stays uncovered and is retried.
 
 The read side trusts a link only if it is checked at the checked head or covered at a
@@ -1186,6 +1717,337 @@ deadline. Both read as unknown, so a slow mirror never turns a link positive and
 costs the memories that were checked at the head. The indexed head is read again after the
 ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
+## The code hook
+
+The coding-agent plugins run one code hook, `hooks/loom-code-shunt.mjs` (under OpenCode,
+`opencode/plugin.mjs`), before a read or a search. It refuses a call only with the index's answer, and only for files unchanged
+since the indexed commit: by default, a whole-file read of a file over 800 lines with the
+file's declarations, and a one-file grep for a symbol with its definition. With `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused
+with the declarations in its span, at most twice per file per session. Every other code read
+or search runs (a one-file grep that asks for lines runs as a content grep); a GitHub issue
+search is answered apart (below).
+
+The hook is one policy and a thin adapter per client:
+
+- The entry names the client as every hook does (`hookClient` in `lib/hook-client.mjs`:
+  the argument after the event, as in `PreToolUse codex`, else `LOOM_CLIENT`; with none
+  named, or one with no adapter, Claude Code), arms its deadline, then imports that
+  client's adapter and hands the policy the adapter's call. Its static imports reach only
+  Node's built-in modules, so a failed import, a throw or a hang in the adapter or the
+  policy prints the client's allow output and exits 0.
+- An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
+  payload into a call: a read, a grep or a shell command, with the session, the tool
+  call and the directory. `reply` turns the verdict into the client's output. Its allow
+  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  The Claude Code adapter also holds the helpers the other adapters import (`field`,
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
+- The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
+  a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
+  read or search it judged is one event of the server's `CodeHookEvent` shape:
+  `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
+  GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+- The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
+  detached flusher posts them to `code.hook_events` (below).
+
+The code hook bundle (below) also carries adapters for Cursor (Grok Build), GitHub Copilot
+CLI, Gemini CLI and OpenCode, whose hook `loom install` installs (below). Each client
+starts the hook and reads its verdict its own way:
+
+| Client              | Started as                                                                                    | Refusal in                                                        | Allow output     | Shell segments    | Events posted by   |
+| ------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------- | ----------------- | ------------------ |
+| Claude Code         | `PreToolUse`, from the plugin's `hooks.json`                                                  | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Codex               | `PreToolUse codex`, from the Codex plugin's `hooks.json`                                      | `permissionDecisionReason` of a `deny`                            | none             | `Bash:<program>`  | a detached flusher |
+| Cursor (Grok Build) | `PreToolUse cursor` before the tools its hook entry matches, `SessionEnd cursor` at its end   | `user_message` and `agent_message`                                | `{}`             | `Shell:<program>` | a detached flusher |
+| GitHub Copilot CLI  | `PreToolUse copilot` before the tools its hook entry matches, `SessionEnd copilot` at its end | `permissionDecisionReason`                                        | `{}`             | `Bash:<program>`  | a detached flusher |
+| Gemini CLI          | `PreToolUse gemini` at `BeforeTool`, `SessionEnd gemini` at its end                           | `{"decision":"deny","reason":...}`, the one JSON object on stdout | `{}`             | `Shell:<program>` | a detached flusher |
+| OpenCode            | `opencode/plugin.mjs` in OpenCode's process, at `execute.before`                              | the error the hook throws, the call's result                      | the hook returns | `Shell:<program>` | OpenCode's process |
+
+Which calls each client refuses or only observes:
+[Clients with a code hook](../features/code-index/agent-use.md#clients-with-a-code-hook).
+
+`loom install --client <client>` installs the hook of these four clients
+(`server/cli/install_hooks.py`). It copies the bundle to `~/.loom/code-hook/<version>/`
+through a temporary directory and a rename, so no hook runs a half-copied bundle, writes
+the server URL and token to `~/.loom/config.json`, which the hook reads, and points the
+client's hook configuration at that copy: entries merged into Cursor's
+`~/.cursor/hooks.json` and Gemini CLI's `settings.json`, a file of its own in Copilot CLI's
+hooks directory, and a plugin directory of its own for OpenCode. The entries are shell
+command lines naming an absolute Node 18 or newer binary and the bundle, so the hook
+installs on macOS and Linux only. An entry is Loom's when it names a path under
+`~/.loom/code-hook/<version>/` (`_OURS`): install replaces such entries, which moves them
+to a new version, `--remove` deletes exactly those, and a bundle version no configuration
+names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MCP entry,
+and `--remove` deletes only an entry that carries it, since no other writer adds it.
+
+Cursor blocks a call whose hook output does not match its schema, so
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
+recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
+install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
+shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
+`CURSOR_ALLOW`.
+
+The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
+carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
+plugin, a Gemini CLI extension and an Agent Plugins package alike, in three formats; a
+marketplace install writes no token or server URL for the hook to read; and a static
+manifest cannot check for Node, without which Copilot CLI denies the call and Cursor gets
+no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory and a
+`hooks` field out of the root packages.
+
+- A call the client may not show a refusal of (the adapter's `enforce: false`) is never
+  refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
+  and the index is not asked. Cursor leaves a `Read`'s line range out of the payload, so
+  a ranged read would be judged as a whole-file one; Copilot CLI does not document the
+  arguments of `view`, `grep` and `rg`.
+- A shell command is refused only where the payload names the directory it runs in.
+  Cursor runs a `Shell` command in `tool_input.cwd`, a relative one under the workspace
+  root, and one with no `cwd` where the conversation's shell stands, which an earlier
+  `cd` moves: that one is only observed. Copilot CLI's `cwd` is the session's directory,
+  where a `bash` call with no `shellId` starts a new shell; a call that names a `shellId`
+  runs in that earlier shell and is only observed.
+- A call that lacks the field it is judged by (a path, a pattern, a command, Cursor's
+  directory) is not judged, and neither is a read of a directory or of a missing path.
+- Cursor's hook reference lists `permission` as the one required `preToolUse` output and
+  says output its schema rejects blocks the call. Its allow output is `{}`, which names
+  no permission, where `{"permission":"allow"}` would grant one past the user's own
+  rules; no hook has run in Cursor, so whether Cursor accepts `{}` is not verified.
+- Copilot CLI denies a call whose hook exits non-zero, which the entry never does.
+- A call a Copilot CLI program makes (`run_program`) is judged like any other call, since
+  no recorded payload shows how Copilot CLI marks one, and a refusal of one reaches the
+  program, not the model.
+- The payloads of Copilot CLI and Gemini CLI name no call, so the call's id is a digest
+  of the session, the time, the tool and its arguments.
+- Only the Loom plugins (Claude Code, Codex) answer a GitHub issue search from the
+  tracker.
+
+Gemini CLI's `SessionEnd` posts the session's spool while the code plane runs and the
+session is on the record, as the capture hook's does under the plugins. Gemini CLI 0.73.0
+gives the model a denied call's reason, whole, as the call's error after
+`Tool execution blocked: `, and OpenCode 2.5.1 gives it the thrown error's message as the
+call's result (`tests/fixtures/hook-clients/<client>/refusal.json`, recorded).
+
+OpenCode loads the plugin in its own process, so a failure there must not end OpenCode or
+hold a call: the hook throws only a refusal, and a policy that fails to load registers no
+hook. As the entry does, it judges and records no call of a session off the record. It
+never starts OpenCode's binary, which is `process.execPath` there: the spool posts in
+OpenCode's process (below), and an agent signed in by its workload token
+(`LOOM_CLIENT_ID`) exchanges it for a Loom token in that process, one exchange at a time,
+which no call waits for: a call uses the token saved when it starts, so an agent's first
+call, with none saved yet, runs unjudged. OpenCode's process lasts as long as OpenCode, so
+the hook reads `~/.loom/config.json` there at every call, where a hook's process reads it
+once: a token, URL or scope saved while OpenCode runs serves the next call. Calls are
+judged one at a time, each
+once the judge before it has finished (`lib/loom-client.mjs` keeps the call a request
+belongs to in module state), and none waits past the entry's deadline: a call the policy
+has not judged by then runs. The policy's own deadline is 150 ms earlier: a call whose turn
+comes after it runs unjudged, and an answer the policy has only after it, which a stall of
+OpenCode's event loop can cause, lets the call run and is recorded as `index_timeout`. It
+is not kept, since the call may already have run, and the denial budget it spent is given
+back, since the model saw no refusal. Git runs synchronously and holds OpenCode's
+event loop while it runs. OpenCode runs a subagent in a child session, and the
+subagent's calls reach the same hook under the child's session id, so each is judged, and
+its budgets counted, under that session. OpenCode serves an MCP server's tools through
+Code Mode unless the server's entry sets `codemode: false`: the model calls a Loom tool as
+`tools.loom.<tool>` in its `execute` tool, the call reaches the hook as `loom_<tool>`
+marked `codemode`, and a refusal names the tool by that path (wrong for a server added
+under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to a Code
+Mode program; a read, grep or shell call marked `codemode` would be only observed, as
+`observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
+reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
+and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
+
+### Hook events
+
+An event names the tool, the path and lines, the search pattern (redacted, then cut to
+256 characters), the tokens the call let into the context and the answer's, the answer's
+op, tool and trace, the indexed and base commits, and what it follows. The tokens are the
+file's bytes divided by four, or the share of them a ranged read's span covers (for a file
+over 4 MiB, whose lines the hook does not count, so that its end is unknown: every line
+the span asks for, a `tail -n N`'s included, at the mean line length of the file's first
+64 KiB, and at most the whole file), cut to what the client shows of one call: each
+adapter's `READ_CAPS` (Claude Code: a `Read` to 25,000 tokens, a whole `Read` of a file
+over 256 KB, which Claude Code refuses, to 100, and a `Bash` output to 30,000
+characters; Codex, Cursor and Copilot CLI document no cap; Gemini CLI: a `read_file` to
+its first 2,000 lines; OpenCode: a `read`, and a shell command's output, which it cuts to
+its first and last lines, to 2,000 lines and 50 KiB, as recorded in
+`tests/fixtures/hook-clients/opencode/shell-output.json`).
+
+A call after an answer of the same session follows it, in this order:
+
+| Row | Call                                                                                                                                   | Event                                                 |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| 1   | the identical call again                                                                                                               | `ran_locally`, `repeat_allowed`, follow `re_ran`      |
+| 2   | a whole read of the answered file, or a grep for the answered symbol                                                                   | `ran_locally`, `repeat_allowed`, `worked_around`      |
+| 3   | a ranged read inside the answer's lines (20 lines of slack, gaps of up to 20 joined)                                                   | its own decision, follow `followed`                   |
+| 4   | a read of a path a Loom code tool's answer returned (the capture hook's stash)                                                         | its own decision, `followed` with that answer's trace |
+| 5   | a grep after a Loom code tool's answer that abstained or returned no path                                                              | its own decision, `fell_back` with that trace         |
+| 6   | under Codex, Cursor, Copilot CLI, Gemini CLI or OpenCode, a call of the `loom_code_symbol` or `loom_code_callers` tool an answer named | `observed`, `tool_follow`, `followed`                 |
+
+A call of a file that may differ from the indexed commit follows nothing. The MCP calls of
+Codex, Cursor, Copilot CLI, Gemini CLI and OpenCode carry no session, so the server cannot
+tie them to the hook's answer: row 6 is the hook's own record of a call of those two
+tools.
+
+The spool is one owner-only JSON-lines file per server, token (hashed), repository and
+session in `$TMPDIR`, named `loom-code-events-<hash>.events.jsonl`: the second extension
+keeps it, and its claims, out of every plugin's day-old state sweep, an older plugin's
+included, while its lines wait for a server that may not take them yet. A spool is flushed
+at 20 lines, a minute after its last post, at Stop and SessionEnd (the capture hook; under
+Cursor, Copilot CLI and Gemini CLI, the code hook started at the session's end) unless
+the session is off the record, and once it has been idle ten minutes (any judged call or
+SessionStart, at most once per ten minutes). A flush renames the spool to a claim, so of
+two flushers one posts a line, and starts `hooks/loom-code-events-flush.mjs`
+detached with the hook's environment and client, so the hook waits on no request and the
+flusher posts to the server the hook resolved. Under OpenCode, whose `process.execPath`
+starts OpenCode, not Node, the plugin posts the claims in OpenCode's process instead
+(`startInlineFlush`), one flush at a time, only while the code plane runs, naming no
+call, as the detached flusher does, and never awaited by a judged call: the spools it
+wrote are flushed when due each minute, and all of them when OpenCode disposes the plugin
+or its process runs out of work, each time in one flush. Every post of those flushes waits
+at most 2 s (`INLINE_POST_TIMEOUT_MS`), and OpenCode's exit waits for that flush and for
+any flush still running, so it waits at most 2 s per flush post. A line leaves the spool
+only once the server stored or refused it:
+
+| Answer of `code.hook_events` | The chunk                                                                                          |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| 2xx, or another 4xx          | done                                                                                               |
+| 404                          | back to its spool; nothing is posted to that server for an hour (a server of the previous release) |
+| 401, 403                     | back to its spool, posted only under the token that judged it                                      |
+| none, 408, 429, 5xx          | kept unchanged in a retry file, which the next flush posts first: the server may have stored it    |
+
+Lines are posted in chunks of 200 per scope, and a line older than seven days is dropped.
+Posting a chunk again unchanged lets the server drop what it already stored. A flush
+takes each retry file by a rename, as it takes a spool, oldest first, and once a post
+fails (no answer, 408, 429 or 5xx) or answers 404 it posts nothing more: the rest of its
+claims go back to their spools, so an outage costs one post and at most one new retry file
+per flush. A spool keeps its newest 2,000 lines, and a user's retry files at most 2,000
+lines together, dropping the oldest files, so a server that never answers costs bounded
+files.
+
+The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
+`integrations/code-hook/`, the closure of the entry's, the flusher's, the OpenCode
+module's, the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
+starts rather than imports) and the checkout check's (`bin/loom-code-check.mjs`, which
+`loom doctor --client` runs) imports with Cursor's session-capture script
+(`integrations/cursor/cursor-session-hook.sh`) and a `code-hook.json` that carries the
+plugin's version, and the wheel ships it.
+
+The host decides which calls start the hook. Codex starts it before every read, search and
+shell command, Gemini CLI before every `read_file`, `grep_search` and `run_shell_command`
+and before a call of the Loom tool an answer named, and OpenCode before every tool call.
+Claude Code starts it before `Read` and `Grep`, and before a shell command one of whose
+parts runs `cat`, `bat`, `less`, `more`, `nl`, `tac`, `head`, `tail`, `sed`,
+`grep`, `rg` or `gh`: the plugin's `hooks/hooks.json` holds one handler per program, each
+the same command under a one-word `if` (`Bash(cat *)`), and any other shell command starts
+no process. The words stay single because a rule that names more than the program, such
+as `Bash(git grep *)`, also matches every command holding `$()` or backticks.
+So only Codex refuses a `git grep` or `awk` slice: under Claude Code one starts the hook
+only beside a listed program (`git grep -n Foo a.py | head -5`), and is then counted as a
+part of a command of several parts, which is never refused. Two consequences follow:
+
+- One call can start several handlers: a command that runs two of the programs starts two,
+  and one the host cannot split into parts (a `case` block, a process substitution, a
+  heredoc with a redirect) starts all twelve, since the host then skips the `if`. Before it
+  judges, the entry creates
+  `tmpStatePath("code-call", session + "|" + tool_use_id, {ext: ".claim"})` with flag
+  `wx`; the process whose create fails with `EEXIST` prints the allow output and exits, so
+  each call is judged, answered and recorded once. Any other failure judges, since judging
+  twice is safe. The 24-hour state sweep removes old claims.
+- Under Claude Code a shell command with no read, search or issue search in it ends before
+  the policy loads, with no git call or request, and so does one with no read or search
+  under Gemini CLI. OpenCode's plugin, whose policy is already loaded, lets such a command
+  run unjudged. Gemini CLI's and OpenCode's own reads and searches renew the repository
+  lookup.
+  Codex's shell commands still go through the policy, which renews a repository lookup ten
+  minutes old.
+
+Each handler has a 5 s timeout, after which the host runs the call. The entry ends within
+4 s, and the OpenCode plugin gives each call the same 4 s. A repository lookup the cache cannot answer gives `code.repos` 2 s, or
+`LOOM_SHUNT_RESOLVE_TIMEOUT_MS` when that is lower; its later requests get half a second
+each at least, and a lookup another process holds is waited for first, so a lookup can hold
+the call about 3 s. One that does not answer is cached as unresolved for a minute with the
+bound it had (`boundMs`), and a hook whose bound is longer, such as the prompt hook or
+the blast radius, does not take that entry and asks itself (`standsFor` in
+`lib/repo-scope.mjs`).
+
+### Which files the hook answers
+
+The hook answers from the index only for a file whose working-tree content is its content
+at the indexed commit `asOf`. It takes a base commit `B` that both the checkout and the
+server's mirror hold, and treats a file as local when any of these holds:
+
+- it is in `diff(B, HEAD)`, the commits on this checkout since `B` (read locally);
+- it is in `diff(B, asOf)`, the changes on the indexed side since `B` (read from the
+  server, or locally when `B` is `asOf`);
+- `git status --porcelain --ignored=matching -- <file>` is not empty: staged, unstaged,
+  untracked or ignored.
+
+A file in none of the three is unchanged: its status is empty, so its working-tree content
+is its content at `HEAD`; it is not in `diff(B, HEAD)`, so that is its content at `B`; it
+is not in `diff(B, asOf)`, so that is its content at `asOf`. Neither ancestry nor branch
+layout enters the argument, so it holds for any `B` both sides can diff. Diffs use
+`--no-renames`, so a renamed file is local under both names, and an ignored file runs as
+`untracked` because the index does not hold it.
+
+The base comes from one of three cases (`localChanges` in `lib/code-policy.mjs`):
+
+| Case                                                                                 | `B`                                                                                                                                                                                                        | `diff(B, asOf)`                                 | Mode                                                                 |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------- |
+| The checkout holds `asOf` (`git cat-file -e`)                                        | `asOf`                                                                                                                                                                                                     | empty                                           | `local`                                                              |
+| It does not: behind the index, a shallow clone, an unfetched branch                  | `git merge-base HEAD <ref>`, where `<ref>` is the indexed branch on the remote the entry matched through, on `origin` or on `upstream`, else that remote's or `origin`'s `HEAD`; `HEAD` when there is none | `code.changed_paths(base_commit=B, as_of=asOf)` | `server`                                                             |
+| The server does not hold `B` or `asOf`, is older than the plugin, or does not answer | none                                                                                                                                                                                                       | none                                            | `unknown`: every call in the checkout runs with `index_base_unknown` |
+
+When more than 20,000 files are in a local diff, more than 5,000 in the server's list (it
+caps the list there), or a local diff does not finish in time, every call runs with
+`base_diff_capped`. A symbol answer also needs its definition's file unchanged, since its
+line numbers come from that file.
+
+The proof covers `asOf` as the hook's repository entry names it, and that entry is cached
+for up to ten minutes while the index moves on. So a read answer is an outline whose
+`as_of.commit` is `asOf`, and a symbol answer needs the outline of its definition's file,
+with that `as_of.commit`, to list a declaration of the same bare name at the same lines,
+since `code.symbol` does not name the commit it read. The bare name is the last `::`
+segment without template arguments, which both tiers spell alike: the compiler tier
+scopes a file-local name under `$anonymous_namespace_<path>` or under the path, and names
+a member of a template without its arguments. That outline
+asks for no token budget and for the sixteen declaration kinds of `DEFINITION_KINDS`
+(functions, classes, interfaces, type aliases, enums, constants and the like), so a large
+file's list is not cut before the definition. Any other answer runs as `no_full_answer`:
+`index_partial` when the outline does not list the definition, `index_error` for an
+outline at another commit. An outline at another commit also expires the cached entry, so the
+next judged call looks the repository up again, and a symbol grep it stopped keeps the
+symbol's one answer.
+
+This check narrows the window in which an answer can carry a newer commit's lines; it does
+not close it. `code.outline` reads the live rows of `code_symbols` without their
+`indexed_commit`, and its `as_of.commit` is the namespace's `git_head` as the serving
+worker last read it.
+Each worker caches that for up to 30 seconds, and only the worker that ran an ingest pass
+clears it. An ingest pass moves `git_head` after it has written a commit's rows, and a
+commit sliced over several passes after the last of them. So while a commit is being
+written, and for up to 30 seconds after `git_head` moves on every other worker, an outline
+can list the next commit's declarations under the previous `as_of.commit`, and a checkout
+at that commit can get an answer for a file the next commit changed. Closing the window
+needs `code.outline` to report the commit its rows were indexed at.
+
+The committed part depends on commits alone, so it is cached in `$TMPDIR` per checkout,
+`HEAD` and `asOf` (`code-local`): a day when built from commits, ten minutes when the
+server did not hold a commit or is older than the plugin, a minute after a timeout or a
+missing mirror. A cached server answer is kept only while its remote ref still names the
+same commit, so a fetch that moves it recomputes the base. The server's lists are cached
+the same way per server, namespace and commit pair (`code-changed`). `git status` runs on
+every call, so an edit is seen at once and no cached answer lags it.
+
+There is no overlay of local content on the index: a file the checkout changed runs where
+it is, and the index answers only what it holds as it is. A refusal names `asOf`, says the
+call ran nowhere, and ends with how to run it anyway; the identical call within ten
+minutes runs (`repeat_allowed`).
+
+The closed sets every verdict and event names (clients, decisions, reasons, tool names)
+are in `lib/code-contract.mjs`. The server keeps the same reasons
+(`server/code/api/models_outcome.py` `SHUNT_PASS_REASONS`), and
+`tests/unit/test_code_observability.py` checks that the two agree.
+
 ## Invariants
 
 - A code namespace is one branch; every `code_*` row is keyed by `(org, namespace)`.
@@ -1201,12 +2063,13 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 - Retrieval filters `embedding_dim > 0`; a stub chunk is searchable lexically only.
 - With `LOOM_CODE_GIT_PROXY_URL` set, git reaches a network remote through that proxy
   or not at all, and the proxy's password is in the environment of that git process only.
+- Loom starts no git for an entry another Loom instance indexes (`indexer: "external"`).
 
 ## Source entry points
 
 | Path                                                                                                                               | What                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`                                                                                             | The fast-tier pass.                                                                           |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
 | `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
 | `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |
@@ -1218,6 +2081,11 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 | `server/code/domain/index/repos.py`; `server/code/app/index/repo_registry.py`, `registry.py`, `retire.py`, `gitrepo.py`            | Entries, mirrors, namespaces.                                                                 |
 | `server/code/app/index/sandbox.py`, `egress.py`, `git_proxy.py`                                                                    | Repository jobs and how they reach the network.                                               |
 | `server/code/app/search/`, `server/code/store/index/`                                                                              | Reads and writes.                                                                             |
+| `server/code/app/commit_cache.py`, `stable_head.py`; `server/code/domain/index/graph_stamp.py`                                     | Per-commit caches, the head-stable build, the graph stamp.                                    |
+| `server/code/app/diagram/`; `server/code/domain/diagram.py`, `mermaid.py`; `server/code/store/index/diagram.py`                    | `code.diagram`: the handler and kinds, the graphs, the Mermaid text, the module reads.        |
+| `server/code/app/read_bundle.py`; `server/code/domain/bundle.py`; `server/code/store/index/bundle.py`                              | Scope bundles.                                                                                |
+| `server/code/domain/dir_scope.py`                                                                                                  | The `prefix` normalizer that scope bundles and module diagrams share.                         |
+| `server/code/app/rename/`, `server/code/domain/rename/`                                                                            | Rename plans.                                                                                 |
 
 ## Related
 

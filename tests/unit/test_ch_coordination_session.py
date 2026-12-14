@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.core import ch
+from server.core.tenant_pool import TenantPool
 from server.core.traffic_context import traffic_class_var
 
 
@@ -122,7 +123,8 @@ async def test_the_first_statement_opens_the_session_and_later_ones_check_it(cli
 async def test_a_session_inside_a_share_takes_no_share_slot(client: Any) -> None:
     """Fails when a session's statement waits on the review brief's share: it holds a proof
     slot, so it would hold up every request waiting for that proof."""
-    client._share_slots = asyncio.Semaphore(0)  # a share that never frees
+    client._share_slots = TenantPool(lambda: 1)
+    assert client._share_slots.take()  # a share that never frees
 
     async def _session() -> None:
         async with client.coordination_session():
@@ -339,7 +341,7 @@ async def test_schema_refresh_stays_advisory_before_and_during_a_checked_session
     from server.core import ch_schema_guard
     from server.core.schema import status
 
-    client._slots = asyncio.Semaphore(1)
+    client._slots = TenantPool(lambda: 1)
     metadata = client if same_client else ch.CHClient()
     if not same_client:
         metadata._client = _Driver()  # type: ignore[assignment]
@@ -368,6 +370,10 @@ async def test_preflight_refusal_invalidates_the_scope_without_sending(
         refused = AsyncMock(side_effect=RuntimeError("bounded preflight refused"))
         target = "guard_pending_schema" if failure == "schema" else "acquire_slot"
         monkeypatch.setattr(ch, target, refused)
+        if failure == "heartbeat":
+            # The schema guard reads the migrations ledger, through a slot, whenever the
+            # process's schema status is not cached: only the statement's own wait counts.
+            monkeypatch.setattr(ch, "guard_pending_schema", AsyncMock(return_value=None))
         # A session's statement waits for no request-pool slot; inside `heartbeat_slot()`
         # it still takes the heartbeat gate, the one slot wait left to refuse it.
         with pytest.raises(RuntimeError, match="bounded preflight refused"), ch.heartbeat_slot():
@@ -773,7 +779,8 @@ async def test_a_proof_finishes_while_the_request_pool_is_full(
     slow reads would then spend the proof's deadline, though the session owns its
     transport."""
     monkeypatch.setattr(ch.settings, "ch_pool_wait_ms", 20)
-    client._slots = asyncio.Semaphore(0)
+    client._slots = TenantPool(lambda: 1)
+    assert client._slots.take()  # a pool that never frees
     in_use = ch._POOL_IN_USE
     try:
         async with client.coordination_session():

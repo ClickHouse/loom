@@ -13,6 +13,10 @@ from server.insights.app import provider_coordinator as coordinator
 from server.settings import settings
 
 
+async def _step():
+    await coordinator.coordinate_once(await coordinator.configurations())
+
+
 @pytest.fixture
 def setup(monkeypatch):
     row = {"config_id": uuid4(), "state": "queued", "version": 1, "progress": "{}"}
@@ -59,7 +63,7 @@ async def test_freezes_recipe_before_step_under_exclusive_owner(setup):
         assert backend.fingerprint == recipe["fingerprint"]
 
     step.side_effect = run
-    await coordinator.coordinate_once()
+    await _step()
     step.assert_awaited_once()
     assert not owned
     assert row["progress"] == "{}"
@@ -69,7 +73,7 @@ async def test_freezes_recipe_before_step_under_exclusive_owner(setup):
 async def test_not_every_participant_drained_means_no_effects(setup, monkeypatch):
     _, _, writes, step, _ = setup
     monkeypatch.setattr(coordinator, "distributed_drain", AsyncMock(return_value=False))
-    await coordinator.coordinate_once()
+    await _step()
     writes.assert_not_awaited()
     step.assert_not_awaited()
 
@@ -78,7 +82,7 @@ async def test_not_every_participant_drained_means_no_effects(setup, monkeypatch
 async def test_failed_job_stays_closed_until_operator_retry(setup):
     row, _, writes, step, _ = setup
     row["state"] = "failed"
-    await coordinator.coordinate_once()
+    await _step()
     coordinator.acknowledge_drain.assert_awaited_once()
     writes.assert_not_awaited()
     step.assert_not_awaited()
@@ -121,7 +125,7 @@ async def test_unsupported_view_recipe_becomes_retryable_without_exposing_ddl(se
         "capture_rebuild_views",
         AsyncMock(side_effect=ValueError("operator DDL containing private credentials")),
     )
-    await coordinator.coordinate_once()
+    await _step()
     step.assert_not_awaited()
     written = writes.call_args.args[0]
     assert written["state"] == "failed" and written["error_code"] == "rebuild_recipe_failed"
@@ -140,7 +144,7 @@ async def test_a_lost_lock_commits_nothing(setup, monkeypatch):
         yield SimpleNamespace(held=False)
 
     monkeypatch.setattr(coordinator, "configuration_lock", lost)
-    await coordinator.coordinate_once()
+    await _step()
     writes.assert_not_awaited()
     step.assert_not_awaited()
 
@@ -148,8 +152,8 @@ async def test_a_lost_lock_commits_nothing(setup, monkeypatch):
 @pytest.mark.asyncio
 async def test_only_the_workers_leader_sweeps_participants(setup, monkeypatch):
     monkeypatch.setattr(coordinator, "_is_leader", lambda: False)
-    await coordinator.coordinate_once()
+    await _step()
     coordinator.sweep_stopped.assert_not_awaited()
     monkeypatch.setattr(coordinator, "_is_leader", lambda: True)
-    await coordinator.coordinate_once()
+    await _step()
     coordinator.sweep_stopped.assert_awaited_once()

@@ -330,6 +330,8 @@ class FakeLoom:
             [],
             vbytes,
         )
+        # The replay's namespace is far under the scan ceiling.
+        add("namespace_over_scan_ceiling", "info", 0, 0.0, [])
 
         crit = sum(1 for f in findings if f["severity"] == "critical")
         warn = sum(1 for f in findings if f["severity"] == "warning")
@@ -448,13 +450,14 @@ def test_a_labelled_stream_line_is_replayed_for_its_task_alone() -> None:
     path = se.REPLAYS_DIR / "good_agent.jsonl"
     whole = se.load_replay(path)
     labelled = [rec for rec in whole if "task" in rec]
-    assert {rec["task"] for rec in labelled} == {"shared_fact_report"}
+    assert {rec["task"] for rec in labelled} == {"shared_fact_report", "branch_note_recall"}
     assert "knowledge.reports.submit" in {rec["op"] for rec in labelled}
     assert len(whole) == len(path.read_text(encoding="utf-8").splitlines())
 
     unlabelled = [rec for rec in whole if "task" not in rec]
     assert unlabelled and se.load_replay(path, "sre_alert_investigation") == unlabelled
-    assert se.load_replay(path, "shared_fact_report") == whole
+    for task in ("shared_fact_report", "branch_note_recall"):
+        assert se.load_replay(path, task) == [r for r in whole if r.get("task", task) == task]
 
 
 def test_bad_fixture_reproduces_the_anti_patterns_on_purpose() -> None:
@@ -515,7 +518,13 @@ def test_replay_binds_identity_and_substitutes_placeholders() -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["sre_alert_investigation", "pr_review_batch", "research_note_revisions", "shared_fact_report"],
+    [
+        "sre_alert_investigation",
+        "pr_review_batch",
+        "research_note_revisions",
+        "shared_fact_report",
+        "branch_note_recall",
+    ],
 )
 def test_task_states_its_namespace_and_the_audit(name: str) -> None:
     task = se.load_task(name)
@@ -525,8 +534,9 @@ def test_task_states_its_namespace_and_the_audit(name: str) -> None:
     assert task.prompt.endswith("\n") and "---" not in task.prompt[:3]
 
 
-def test_four_tasks_and_the_sre_evidence_sizes() -> None:
+def test_the_tasks_and_the_sre_evidence_sizes() -> None:
     assert se.list_tasks() == [
+        "branch_note_recall",
         "pr_review_batch",
         "research_note_revisions",
         "shared_fact_report",
@@ -642,6 +652,7 @@ _DURABLE_WRITE_TOOLS = ("loom_memory_set", "loom_memory_update", "loom_op")
 def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
     cases = sorted(p.name for p in EVALS.iterdir() if p.is_dir())
     assert cases == [
+        "branch_note_recall",
         "pr_review_batch",
         "research_note_revisions",
         "shared_fact_report",

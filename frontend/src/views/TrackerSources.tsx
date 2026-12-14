@@ -28,6 +28,7 @@ import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib
 import { isOpAbsent } from "../lib/opAbsent";
 import {
   namespaceLabel,
+  namespaceState,
   operatorOwned,
   sortSources,
   trackerAnchor,
@@ -208,7 +209,7 @@ export function useRecordActions(org: string, refresh: () => Promise<void>): Rec
   const leave = async (ns: TrackerSourceNamespace) => {
     setBusy(ns.namespace);
     try {
-      if (await leaveTarget(target(ns))) await refresh();
+      if (await leaveTarget(target(ns), namespaceState(ns) === "held")) await refresh();
     } finally {
       setBusy(null);
     }

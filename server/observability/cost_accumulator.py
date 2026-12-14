@@ -16,6 +16,20 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
 
+# The price-table name a `local` provider's calls are reported under, whatever model
+# they run, while its server is the operator's own (server.llm.local.is_free_local_server):
+# that server bills nothing.
+LOCAL_MODEL_PRICE = "local"
+
+
+def named_price(provider: str, model: str) -> str:
+    """The price-table name of a call on `model`, as a caller or a setting named it: its
+    own, except that a model named `local` reports as `<provider>:local`, which no price
+    lists. Only a call to a free local server reports under LOCAL_MODEL_PRICE itself, so
+    naming that model (`memory.ask`'s `mid_model`) never buys a known $0."""
+    return f"{provider}:{model}" if model == LOCAL_MODEL_PRICE else model
+
+
 # (input, output) USD per 1k tokens. Unlisted models bill $0 (the .get()
 # default below); embedders bill input only.
 _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
@@ -63,6 +77,8 @@ _COMPLETION_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "vertex:gemini-3.5-flash": (0.00165, 0.0099),
     "vertex:gemini-3.5-flash-lite": (0.00033, 0.00275),
     "fake-echo-1": (0.0, 0.0),
+    # Any model on the operator's own chat-completions server (the `local` provider).
+    LOCAL_MODEL_PRICE: (0.0, 0.0),
 }
 
 
@@ -71,6 +87,8 @@ _EMBEDDING_PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
     "text-embedding-3-large": (0.00013, 0.0),
     "text-embedding-3-small": (0.00002, 0.0),
     "text-embedding-ada-002": (0.0001, 0.0),
+    # Google's list price for gemini-embedding-001, $0.15 per M input tokens.
+    "gemini-embedding-001": (0.00015, 0.0),
     "fake-ngram-1024": (0.0, 0.0),
     "fake-ngram-3072": (0.0, 0.0),
     "fake-ngram-512": (0.0, 0.0),
@@ -81,8 +99,27 @@ PRICE_PER_1K_TOKENS: dict[str, tuple[float, float]] = {
 }
 
 
+def _price_key(model: str) -> str:
+    """Resolve a table key without letting an alias inherit an intentionally free rate."""
+    if model in PRICE_PER_1K_TOKENS:
+        return model
+    tail = model.rsplit("/", 1)[-1]
+    for candidate in (tail, tail.replace(".", "-")):
+        rates = PRICE_PER_1K_TOKENS.get(candidate)
+        if rates is not None and any(rates):
+            return candidate
+    return model
+
+
+def price_per_1k_tokens(model: str) -> tuple[float, float]:
+    """Base input and output rates in USD per 1k tokens, or zeros for an unpriced model."""
+    model = _price_key(model)
+    return PRICE_PER_1K_TOKENS.get(model, (0.0, 0.0))
+
+
 def is_priced_for(model: str, *, embedding: bool) -> bool:
     """Whether the table's rate is known for this model's inference protocol."""
+    model = _price_key(model)
     models = _EMBEDDING_PRICE_PER_1K_TOKENS if embedding else _COMPLETION_PRICE_PER_1K_TOKENS
     return model in models and is_priced(model)
 
@@ -96,6 +133,7 @@ _UNPRICED_NAMED_MAX = 64
 
 
 def _note_unpriced(model: str) -> None:
+    model = _price_key(model)
     from server.core.diagnostics import codes_only
 
     if codes_only():
@@ -131,6 +169,7 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
     the arithmetic is how the two numbers would drift apart, and the whole point
     of putting cost on the span is that an operator can trust both.
     """
+    model = _price_key(model)
     _note_unpriced(model)
     in_price, out_price = _llm_rates(model, input_tokens)
     return (max(0, input_tokens) / 1000.0) * in_price + (max(0, output_tokens) / 1000.0) * out_price
@@ -138,6 +177,7 @@ def llm_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
 
 def embed_cost_usd(model: str, tokens: int) -> float:
     """USD for one embedding call. Embedders bill input only."""
+    model = _price_key(model)
     _note_unpriced(model)
     in_price, _ = PRICE_PER_1K_TOKENS.get(model, (0.0, 0.0))
     return (max(0, tokens) / 1000.0) * in_price
@@ -190,6 +230,7 @@ def is_openai_model(model: str) -> bool:
 def cache_read_price_per_1k(model: str, *, input_tokens: int = 0) -> float:
     """USD per 1k cached prompt tokens read: the flat override, else the
     provider's multiplier on the input rate."""
+    model = _price_key(model)
     override = CACHE_READ_PER_1K_OVERRIDE.get(model)
     if override is not None:
         return override
@@ -212,6 +253,7 @@ def turn_cost_usd(
     writes are separate). Same price table as `llm_cost_usd`, so the
     agent-side series and loom's own upstream series price alike. $0 for an
     unlisted model — callers check `is_priced` and record that separately."""
+    model = _price_key(model)
     _note_unpriced(model)
     total_input = sum(
         max(0, value)
@@ -240,6 +282,7 @@ def is_priced(model: str) -> bool:
     zero — a $0 cost on a real model reads as "free", which is worse than
     absent.
     """
+    model = _price_key(model)
     return model in PRICE_PER_1K_TOKENS
 
 
@@ -388,10 +431,16 @@ def watch_costs() -> Iterator[CostWatch]:
         _watch.reset(token)
 
 
-def _observed(model: str, dollars: float) -> None:
-    from server.observability import provider_budget
+def _observed(model: str, dollars: float, *, estimated: bool = False) -> None:
+    """Every reported model call passes here once, whatever request, worker, mirror or
+    command made it: the provider budget and the usage meter count it here."""
+    from server.observability import provider_budget, usage_meter
 
     provider_budget.observed(model, dollars)
+    try:
+        usage_meter.count_spend(dollars, estimated=estimated)
+    except Exception:  # metering never fails the model call
+        log.exception("usage_meter: a model call's spend was not counted")
     watch = _watch.get()
     if watch is not None:
         watch.cost_usd += dollars
@@ -409,11 +458,14 @@ def current() -> _Accumulator | None:
     return _current.get()
 
 
-def report_embed(model: str, tokens: int) -> None:
-    _observed(model, embed_cost_usd(model, tokens))
+def report_embed(model: str, tokens: int, *, estimated: bool = False) -> None:
+    """Report one embedding call. `estimated`: `tokens` is Loom's count of what it sent,
+    not the provider's (a response with no usage block)."""
+    _observed(model, embed_cost_usd(model, tokens), estimated=estimated)
     acc = _current.get()
     if acc is None:
         return
+    acc.cost_estimated |= estimated
     acc.add_embed(model, tokens)
 
 
@@ -421,7 +473,7 @@ def report_charge(model: str, cost_usd: float, *, estimated: bool = False) -> No
     """Charge one model call at a set price, for a call that cannot be priced from its
     tokens (the assistant's answer cut before its usage arrived, or on a model with no
     price): it counts as one call of `model` costing `cost_usd`, with no tokens."""
-    _observed(model, cost_usd)
+    _observed(model, cost_usd, estimated=estimated)
     acc = _current.get()
     if acc is None:
         return

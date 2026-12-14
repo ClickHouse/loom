@@ -1402,6 +1402,7 @@ async def test_two_copies_of_a_reindexed_row_under_a_high_head_are_never_made(
     from server.memory.api.models_admin import MemoryReindexInput
     from server.memory.api.models_crud import MemorySetInput, MemoryTouchInput, MemoryVerifyInput
     from server.memory.app import handlers, ops, verify, write
+    from tests.integration._resources import as_person
 
     ns = f"itest-{uuid.uuid4().hex[:12]}"
     key = f"reindex_touch3_{uuid.uuid4().hex[:6]}"
@@ -1417,11 +1418,10 @@ async def test_two_copies_of_a_reindexed_row_under_a_high_head_are_never_made(
         await handlers.handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=3600))
         if second == "touch":
             await handlers.handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=7200))
-        else:
+            return
+        with as_person("probe", ORG, ns):  # a person's attestation, as `human:probe`
             await verify.handle_memory_verify(
-                MemoryVerifyInput(
-                    org=ORG, namespace=ns, agent=AGENT, memory_key=key, actor="human:probe"
-                )
+                MemoryVerifyInput(org=ORG, namespace=ns, agent=AGENT, memory_key=key)
             )
 
     try:

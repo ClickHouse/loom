@@ -15,8 +15,9 @@ from server.settings import settings
 
 
 async def _retire(source: KnowledgeSource, *, ch: Any) -> None:
-    # Connected restore runs first and refuses any worker source history in the
-    # deployment, so no row reaching here carries a worker marker.
+    # A crawl row can carry a worker marker. The worker step runs first and, where it
+    # reads the registry, verified or refused that row; here it is retired like any
+    # other, its raw columns kept.
     async with source_ops.sources_lease(source.org, source.namespace):
         pending = await source_ops._queue_retirement(source)
         current = await source_store.latest_source(source.org, source.namespace, source.name, ch=ch)

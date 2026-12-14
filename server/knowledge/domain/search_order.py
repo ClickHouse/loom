@@ -19,10 +19,13 @@ UNSCORED_SOURCE = "knowledge_recent"
 LAST_VERSION = 2**64 - 1
 
 
-def check_recent(*, search_mode: str, rerank: str, narrow_spans: bool, tokens: list[str]) -> None:
+def check_recent(
+    *, search_mode: str, rerank: str, narrow_spans: bool, tokens: list[str], contains: str | None
+) -> None:
     """Refuse what a search ordered by date cannot serve, each message naming the fix
     first. `rerank` of "" and "none" name no reranker, and `tokens` are the query's
-    words as the lexical leg matches them."""
+    words as the lexical leg matches them. A request that names a literal (`contains`)
+    needs no word: the literal says which documents to list."""
     if search_mode != "lexical":
         raise OrderRecentNeedsLexicalError(
             'Set search_mode to "lexical" to order by date. ClickHouse pushes the top-k '
@@ -34,10 +37,11 @@ def check_recent(*, search_mode: str, rerank: str, narrow_spans: bool, tokens: l
             "A reranker reorders the page, and span narrowing embeds the query, which a "
             "search ordered by date does not."
         )
-    if not tokens:
+    if not tokens and not contains:
         raise OrderRecentNeedsAWordError(
-            "Put a word to match in the query, or use knowledge.list with since and until "
-            "to read documents by date without a word to match."
+            "Put a word to match in the query, send contains for an exact string, or use "
+            "knowledge.list with since and until to read documents by date without "
+            "either."
         )
 
 

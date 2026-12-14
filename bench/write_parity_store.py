@@ -164,9 +164,11 @@ class Postgres:
 class BuildServer(gate.Server):
     """One build from source on the rig's ClickHouse: the fake providers, the store's
     embedding model, no auth and no background worker. With `pg_dsn` set it runs the
-    Postgres storage authority on that database."""
+    Postgres storage authority on that database. `server_env` holds the settings the
+    run passes to both builds; they are applied last."""
 
     pg_dsn = ""
+    server_env: tuple[tuple[str, str], ...] = ()
 
     def env(self) -> dict[str, str]:
         env = super().env()
@@ -184,6 +186,7 @@ class BuildServer(gate.Server):
             # A write that outlasts its publication lease answers 503 and fails its
             # round: the rig measures the latency, so the lease is long for both builds.
             env.update(LOOM_PG_DURABILITY="local", LOOM_PG_REQUEST_LEASE_SECONDS="30")
+        env.update(self.server_env)
         return env
 
 

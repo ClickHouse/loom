@@ -38,17 +38,17 @@ def _size(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
     return len(json.dumps([messages, tools], ensure_ascii=False).encode())
 
 
-def _reserve(state: State, size: int, model: str) -> float:
+def _reserve(state: State, size: int, definition: service.Definition) -> float:
     if size > settings.assistant_max_context_bytes:
         raise AssistantUpstreamError("the answer exceeded its context bound")
     output = settings.assistant_max_output_tokens
     if state.input_tokens + state.output_tokens + size + output > settings.assistant_max_tokens:
         raise AssistantUpstreamError("the answer exceeded its token budget")
-    if not cost_accumulator.is_priced_for(model, embedding=False):
+    if not definition.has_verified_price():
         raise AssistantUpstreamError("the assistant model has no configured price")
     # UTF-8 bytes bound token count; reserve the highest cache-write multiplier.
     reservation = cost_accumulator.turn_cost_usd(
-        model, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
+        definition.price_model, input_tokens=0, output_tokens=output, cache_creation_1h_tokens=size
     )
     if state.spent + reservation > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the answer exhausted its model cost budget")
@@ -61,8 +61,6 @@ def _account(
     model: str,
     reserve: float,
     generation: Any,
-    *,
-    span_priced: bool = True,
 ) -> None:
     if not turn.sent:
         generation.record_accounting(usage_status="not_sent", price_model=model)
@@ -98,13 +96,16 @@ def _account(
         cache_write_5m=usage.cache_write_5m,
         cache_write_1h=usage.cache_write_1h,
     )
+    # Priced under the name the ledger row is booked under (`model`), not the served
+    # model the span names, so the two agree.
     generation.record_usage(
         usage.total_input,
         usage.output,
-        priced=span_priced,
+        priced=cost_accumulator.is_priced_for(model, embedding=False),
         cached_input_tokens=usage.cache_read,
         cache_write_5m_tokens=usage.cache_write_5m,
         cache_write_1h_tokens=usage.cache_write_1h,
+        price_model=model,
     )
 
 
@@ -115,7 +116,7 @@ async def _model(
     turn: models.Turn,
 ) -> AsyncGenerator[dict[str, Any]]:
     definition = service.current_definition()
-    reserve = _reserve(state, _size(messages, descriptors), definition.price_model)
+    reserve = _reserve(state, _size(messages, descriptors), definition)
     state.turns += 1
     started = time.monotonic()
     with contextlib.ExitStack() as stack:
@@ -146,14 +147,7 @@ async def _model(
         finally:
             if turn.sent:
                 span.note_attempt()
-            _account(
-                state,
-                turn,
-                definition.price_model,
-                reserve,
-                span,
-                span_priced=cost_accumulator.is_priced_for(definition.model, embedding=False),
-            )
+            _account(state, turn, definition.price_model, reserve, span)
     if state.spent > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the model exceeded its reserved cost")
     if state.input_tokens + state.output_tokens > settings.assistant_max_tokens:

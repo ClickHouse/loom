@@ -682,15 +682,21 @@ async def _merge_sha_of(
     return out
 
 
+def _unregistered(cits: list[cit.Citation]) -> list[cit.Citation]:
+    """The bare names still unknown after every namespace: what the registration leg
+    looks for in the mirror."""
+    return [
+        c for c in cits if c.kind == "name" and c.form == "bare_name" and c.verdict == "unresolved"
+    ]
+
+
 async def _registration_leg(
     git_dir: str, rev: str, ns: str, cits: list[cit.Citation], budget: _GitBudget
 ) -> None:
     """A bare name still unknown after every namespace, looked for as its
     quoted registration string in the mirror's registration trees — one
     bounded `git grep -l -F` per name, at most REGISTRATION_GREP_CAP names."""
-    names = [
-        c for c in cits if c.kind == "name" and c.form == "bare_name" and c.verdict == "unresolved"
-    ]
+    names = _unregistered(cits)
     if not names or not git_dir or not rev:
         return
 
@@ -902,6 +908,9 @@ async def _git_legs(
         # No mirror here (yet): the commit and registration legs are not run, and say so.
         if at_commit:
             at = {"requested": at_commit, "known": False, "error": gap}
+        if _unregistered(cits):
+            # a name left `unresolved` was not looked for as a registration string
+            degradations.partial("git_mirror", "registration_unread", gap)
         return at, pr
     if at_commit:
         with code_span("verify_citations.mirror") as sp:

@@ -252,6 +252,16 @@ def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_th
     assert "namespace.worklist" not in NOT_IN_DASHBOARD
 
 
+def test_the_audit_card_reads_the_findings_history_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The Ask AI panel's audit card posts `namespace.findings_history` for its "Over
+    time" table (frontend/src/api/assistant.ts). Fails when the op still names a reason
+    for having no dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.findings_history")
+    assert "namespace.findings_history" not in NOT_IN_DASHBOARD
+
+
 def test_the_reports_tab_reads_reports_so_they_give_no_reason_to_be_off_the_dashboard():
     """The Review queue's Reports tab lists reports and opens one
     (frontend/src/api/reports.ts). Fails when either read still names a reason for having
@@ -272,6 +282,16 @@ def test_an_opened_report_is_acted_on_so_its_writes_give_no_reason_to_be_off_the
     for name in ("knowledge.reports.update", "knowledge.reports.evidence"):
         assert "dashboard" in op_reach(name), name
         assert name not in NOT_IN_DASHBOARD, name
+
+
+def test_the_tune_card_calls_tune_apply_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The tune card's "Apply selected" dialog posts `namespace.tune_apply`
+    (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.tune_apply")
+    assert "namespace.tune_apply" not in NOT_IN_DASHBOARD
 
 
 # ------------------------------------------------------------------ the exposed verbs

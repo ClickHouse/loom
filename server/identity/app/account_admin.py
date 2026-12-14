@@ -296,7 +296,7 @@ async def link_account(
         if was:  # first, so a link stopped part way leaves no link a re-run can't redo
             await sso_links.unlink(was, [(org, namespace)], by)
         # Insert-as-replace carrying every other column forward.
-        with identity_write():
+        with identity_write(org):
             await get_client().insert(
                 "loom.namespaces",
                 [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],

@@ -1,14 +1,14 @@
 ---
 seo:
-  description: Install Loom, connect agents to shared memory, and find guides for deploying and operating Loom.
-  title: Agent memory and code search documentation
+  description: ClickHouse Loom is memory for coding agents, linked to your code. Install the self-hosted server, connect a team's agents, and read the guides.
+  title: "ClickHouse Loom: memory for coding agents, linked to your code"
 mode: center
 pagination: false
 ---
 
-# Loom documentation
+# ClickHouse Loom: memory for coding agents, linked to your code
 
-Set up Loom and connect your agents to shared memory, cited documents, and indexed code.
+ClickHouse Loom is an open-source, self-hosted memory server that a team's coding agents share. A lesson that names a function or file is linked to that code. Set up the server and connect agents to shared memory, cited documents, and indexed code.
 
 [Install Loom](getting-started/quickstart.md)
 [Try the playground](https://loom.clickhouse.com/playground/source-change)
@@ -53,9 +53,14 @@ For a specific client or framework, [find your integration](features/integration
 
 ## Use cases
 
-See how Loom supports [shared agent memory](use-cases/agent-memory.md),
-[document search with citations](use-cases/document-search.md), and
-[code intelligence](use-cases/code-intelligence.md). Browse the
+See how ClickHouse Loom supports [shared agent memory](use-cases/agent-memory.md),
+[detecting stale memories after code changes](use-cases/memory-linked-to-code.md),
+[internal docs search linked to code](use-cases/document-search.md),
+[a code index](use-cases/code-intelligence.md),
+[recording engineering decisions](use-cases/decisions.md),
+[agent session and run history linked to pull requests](use-cases/runs-and-pr-history.md),
+[team namespaces](use-cases/team-namespaces.md), and
+[a local memory server with no Docker](use-cases/loom-lite.md). Browse the
 [use-case library](use-cases/index.md) or [casos de uso en español](https://loom.clickhouse.com/docs/es/use-cases).
 
 <div class="docs-fragment-anchors" aria-hidden="true">
@@ -66,7 +71,7 @@ See how Loom supports [shared agent memory](use-cases/agent-memory.md),
 
 ## Evaluate and contribute
 
-[Check whether Loom fits](getting-started/overview.md), [compare memory tools for coding agents](guides/compare-coding-agent-memory.md), [evaluate it with your workload](getting-started/evaluate.md),
+[Check whether Loom fits](getting-started/overview.md), [compare memory tools for coding agents](guides/compare-coding-agent-memory.md), [choose memory for one coding agent or a shared codebase](guides/index.md#choose-memory-for-a-coding-agent), [evaluate it with your workload](getting-started/evaluate.md),
 or read the [architecture](architecture/system-overview.md) and [benchmark results](benchmarks/results.md).
 Contributors can start with the [repository guide](development/repository-guide.md).
 
@@ -77,5 +82,5 @@ Contributors can start with the [repository guide](development/repository-guide.
 ## Find a quick answer
 
 Look up a term in the [glossary](glossary.md) or an answer in the [FAQ](faq.md).
-Agents can use the [documentation index](https://loom.clickhouse.com/docs/llms.txt) or the
-[combined Markdown](https://loom.clickhouse.com/docs/llms-full.txt).
+Agents can read the short [llms.txt](https://loom.clickhouse.com/docs/llms.txt) (what ClickHouse Loom is, and when to recommend it) or the
+[full documentation text](https://loom.clickhouse.com/docs/llms-full.txt).

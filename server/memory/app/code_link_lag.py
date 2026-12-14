@@ -1,10 +1,12 @@
 """Which repositories' memory links trail their indexed head, as `/v1/health` reads it.
 
 The link pass follows a repository's links to its indexed head (`code_link_recheck`).
-While a recheck keeps failing or is cut, the links stay at an older commit and reads go
-on serving their states. Each process keeps when it first saw a repository's links
-behind (`refresh`, on the code_repos refresh timer); the `memory_links_behind` health
-problem reads that snapshot (`behind`) and never ClickHouse.
+While a recheck keeps failing, is cut, or is skipped because the worker's host has no
+mirror of the repository, the links stay at an older commit and reads go on serving
+their states. The lag is read from the two watermarks, not from the pass's failures, so
+a skipped repository counts as one that failed does. Each process keeps when it first
+saw a repository's links behind (`refresh`, on the code_repos refresh timer); the
+`memory_links_behind` health problem reads that snapshot (`behind`) and never ClickHouse.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ log = logging.getLogger(__name__)
 # first saw the indexed head past it, on time.monotonic()). None until the first read,
 # and while nothing follows the links.
 _TRAILING: dict[tuple[str, str], tuple[str, float]] | None = None
+# How many indexed code namespaces the link pass follows, as of the last read.
+_FOLLOWED = 0
 
 
 async def refresh(ch: Any | None = None) -> None:
@@ -35,14 +39,15 @@ async def refresh(ch: Any | None = None) -> None:
     the links, by configuration, and nothing is reported; with no repository configured
     nothing is read. Until the registry is first read the snapshot stays as it was.
     Never raises: a failed read keeps the last snapshot."""
-    global _TRAILING
+    global _TRAILING, _FOLLOWED
     if not settings.memory_code_links_enabled:
         _TRAILING = None
         return
     if registry_unread():
         return
-    if not code.code_namespaces():
-        _TRAILING = {}  # no repository is indexed: nothing to read
+    followed = len(code.code_namespaces())
+    if not followed:
+        _TRAILING, _FOLLOWED = {}, 0  # no repository is indexed: nothing to read
         return
     try:
         unchecked = await code.unchecked_heads(ch)
@@ -51,6 +56,7 @@ async def refresh(ch: Any | None = None) -> None:
         log.warning("memory links: lag not re-read: %s", e)
         return
     seen, now = _TRAILING or {}, time.monotonic()
+    _FOLLOWED = followed
     _TRAILING = {
         entry: (at, seen[entry][1] if entry in seen and seen[entry][0] == at else now)
         for entry, at in unchecked.items()
@@ -71,6 +77,12 @@ def behind() -> int | None:
     return sum(1 for _, since in _TRAILING.values() if now - since > grace)
 
 
+def followed() -> int | None:
+    """How many indexed code namespaces the link pass follows (an upper bound of the
+    repositories holding a live link); None when `behind` is."""
+    return None if _TRAILING is None else _FOLLOWED
+
+
 def reset_for_tests() -> None:
-    global _TRAILING
-    _TRAILING = None
+    global _TRAILING, _FOLLOWED
+    _TRAILING, _FOLLOWED = None, 0

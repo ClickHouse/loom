@@ -1,8 +1,8 @@
 """The doctor names a double Loom registration and a checkout
 whose code index no credential on the machine can read.
 
-The case pinned: Claude Code carries the plugin's mount AND a user-scope `loom`
-entry (every Loom tool listed twice per session), and neither the plugin's
+The case pinned: Claude Code carries the plugin's mount AND a user-scope entry
+for the same server (every Loom tool listed twice per session), and neither the plugin's
 self-signup token nor the user-scope bearer can read the restricted code
 namespace, so every loom_code_* call is refused on both connections.
 """
@@ -27,7 +27,7 @@ def _detail(checks: list[tuple[str, str, str]], name: str) -> str:
 def _plugin_and_entry(home: Path, url: str = "https://loom.test/mcp") -> None:
     (home / ".claude" / "plugins" / "data" / "loom").mkdir(parents=True)
     (home / ".claude.json").write_text(
-        json.dumps({"mcpServers": {"loom": {"type": "http", "url": url}}})
+        json.dumps({"mcpServers": {"loom-team": {"type": "http", "url": url}}})
     )
 
 
@@ -36,7 +36,7 @@ def test_plugin_plus_user_scope_entry_warns_registered_twice(tmp_path: Path) -> 
     checks = dc.claude_code_checks(tmp_path, "https://loom.test")
     assert _grades(checks)["client:claude-code:mcp-duplicate"] == "WARN"
     d = _detail(checks, "client:claude-code:mcp-duplicate")
-    assert "registered twice" in d and "claude mcp remove loom -s user" in d
+    assert "registered twice" in d and "`claude mcp remove loom-team -s user`" in d
     assert "toolset=core: a second roster" in d
 
 

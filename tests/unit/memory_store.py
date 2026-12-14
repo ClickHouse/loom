@@ -283,6 +283,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
         "server.memory.app.handlers.get_client",
         "server.memory.app.write.get_client",
         "server.memory.app.update.get_client",
+        "server.memory.app.move.get_client",
         "server.core.repo_base._default_client",
         "server.memory.app.blacklist_guard.get_client",
         "server.memory.app.conflicts.get_client",
@@ -298,7 +299,7 @@ def wire_memory_store(monkeypatch: pytest.MonkeyPatch, store: MemoryStore) -> Re
     monkeypatch.setattr(mr, "get_by_key", store.get_by_key)
     monkeypatch.setattr(mr, "get_by_id", store.get_by_id)
     monkeypatch.setattr(mr, "namespaces_of_id", store.namespaces_of_id)
-    monkeypatch.setattr(update_mod, "_live_rows_for_key", store.live_rows_for_key)
+    monkeypatch.setattr(update_mod, "live_rows_for_key", store.live_rows_for_key)
 
     async def _check(**kw: Any) -> ConflictResult:
         recorded.conflict_checks.append(kw)
