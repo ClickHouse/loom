@@ -93,8 +93,12 @@ NO_REPORTS: dict[str, Any] = {
     "not_listed": 0,
     "unavailable": "",
 }
-# The `flagged` section with no finding, which also carries the open reports.
-NO_FLAGGED: dict[str, Any] = {**NO_FINDINGS, "reports": NO_REPORTS}
+# The `flagged` section with no finding and a successful read of the corrections.
+NO_FLAGGED: dict[str, Any] = {
+    **NO_FINDINGS,
+    "reports": NO_REPORTS,
+    "corrections_unavailable": False,
+}
 NO_PRIMER = {
     "guide_tokens": 0,
     "guide_budget_tokens": 200,
