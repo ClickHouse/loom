@@ -26,6 +26,7 @@ from server.core.leases import LeaseUnavailable
 pytestmark = pytest.mark.revision_marks
 
 C = "c" * 40
+FOUND_AT = datetime(2026, 1, 1)  # the stamp of the watermark a pass finds
 _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"]
 
 
@@ -104,6 +105,7 @@ class _Uploads:
         since: datetime | None = None,
         until: datetime | None = None,
         other_than: str = "",
+        held_to: datetime | None = None,
     ) -> list[str]:
         """`late` holds the rows stamped at `since` or later, `written` the rows before.
         Another tier's batch reads only the rows to tie to its commit (`mark_uncovered`)."""
@@ -120,11 +122,15 @@ class _Uploads:
             written = self.late if self.fenced else []
         return sorted(p for p in written if p.lower().endswith(suffixes) and p > after)[:limit]
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, Any]:
+        """The watermark the pass found, stamped before every row of `written`."""
+        return {"value": C, "detail": "", "updated_at": FOUND_AT, "version": 1}
+
     async def file_revisions(
-        self, org: str, ns: str, paths: list[str], *, held_by: str = ""
+        self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
     ) -> dict[str, tuple[str, str]]:
-        """With `held_by`, only the rows no newer than that watermark (not `written`)."""
-        held = [p for p in paths if not held_by or p not in self.written]
+        """With `held_to`, only the rows no newer than that stamp (not `written`)."""
+        held = [p for p in paths if held_to is None or p not in self.written]
         return {p: self.revisions[p] for p in held if p in self.revisions}
 
     async def scip_revision_marks(self, org: str, ns: str, tier: str) -> dict[str, str]:

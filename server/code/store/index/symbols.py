@@ -675,6 +675,7 @@ class SymbolsMixin(CodeRepoBase):
         since: datetime | None = None,
         until: datetime | None = None,
         other_than: str = "",
+        held_to: datetime | None = None,
     ) -> list[str]:
         """The live paths ending in one of `suffixes` in any case (`owns_path`'s test)
         whose `code_files` row is newer than the time `watermark_key` holds to (its
@@ -682,9 +683,12 @@ class SymbolsMixin(CodeRepoBase):
         `scip_stale_paths` reads stale against its watermark by their rows' age. The fast
         tier writes the row when the file changes, and when it indexes the file again (a
         heal). At most `limit`, in path order from past `after`: the last path of a full
-        page is the next page's `after`. With `since`, only the rows written at or after
-        it; with `until`, only those written at or before it; with `other_than`, only the
-        rows indexed at another commit (`indexed_commit`)."""
+        page is the next page's `after`. With `held_to`, the time the watermark held to
+        when the caller read it, the rows newer than the earlier of the two times; with
+        `since`, only the rows written at or after it; with `until`, only those written at
+        or before it; with `other_than`, only the rows indexed at another commit
+        (`indexed_commit`)."""
+        held = "least({held_to:DateTime}, " if held_to is not None else "("
         rows = await self._ch.query_all(
             f"""
             SELECT path
@@ -695,10 +699,10 @@ class SymbolsMixin(CodeRepoBase):
               -- fold of another character makes a path end in one of the suffixes
               AND arrayExists(s -> endsWith(lower(path), s), {{suffixes:Array(String)}})
               -- max() over no row is 1970, as the stale read takes a missing key
-              AND created_at > (
+              AND created_at > {held}(
                   SELECT max(updated_at) FROM loom.code_index_state FINAL
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                    AND state_key = {{key:String}} AND state_value != '')
+                    AND state_key = {{key:String}} AND state_value != ''))
               {"AND created_at >= {since:DateTime}" if since is not None else ""}
               {"AND created_at <= {until:DateTime}" if until is not None else ""}
               {"AND indexed_commit != {other_than:String}" if other_than else ""}
@@ -715,24 +719,19 @@ class SymbolsMixin(CodeRepoBase):
                 **({"since": since} if since is not None else {}),
                 **({"until": until} if until is not None else {}),
                 **({"other_than": other_than} if other_than else {}),
+                **({"held_to": held_to} if held_to is not None else {}),
             },
         )
         return [str(r["path"]) for r in rows]
 
     async def file_revisions(
-        self, org: str, ns: str, paths: list[str], *, held_by: str = ""
+        self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
     ) -> dict[str, tuple[str, str]]:
         """Path -> the commit the fast tier indexed the live row of the file at
         (`indexed_commit`) and the row's blob (`blob_sha`), '' where the row holds none,
-        for each of `paths` with a live row; with `held_by`, a watermark key, only the rows
-        no newer than the time it holds to, none while it is unset or cleared. The paths
-        travel in lists that each fit one HTTP form field (`chunks`)."""
-        held = """
-                  -- max() over no row is 1970, as the stale read takes a missing key
-                  AND created_at <= (
-                      SELECT max(updated_at) FROM loom.code_index_state FINAL
-                      WHERE org = {org:String} AND namespace = {ns:String}
-                        AND state_key = {key:String} AND state_value != '')"""
+        for each of `paths` with a live row; with `held_to`, only the rows written no later
+        than it. The paths travel in lists that each fit one HTTP form field (`chunks`)."""
+        held = " AND created_at <= {held_to:DateTime}" if held_to is not None else ""
         found: dict[str, tuple[str, str]] = {}
         for part in chunks(list(dict.fromkeys(paths))):
             rows = await self._ch.query_all(
@@ -741,8 +740,9 @@ class SymbolsMixin(CodeRepoBase):
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)} AND tombstoned_at IS NULL"""
-                + (held if held_by else ""),
-                {"org": org, "ns": ns, "paths": part, "key": held_by},
+                + held,
+                {"org": org, "ns": ns, "paths": part}
+                | ({"held_to": held_to} if held_to is not None else {}),
             )
             for r in rows:
                 commit, blob = (str(r[k] or "").rstrip("\0") for k in ("commit", "blob"))

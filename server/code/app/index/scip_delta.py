@@ -259,13 +259,22 @@ def _has_round_reads(repo: Any) -> bool:
 
 
 async def apply_delta(
-    repo: CodeRepo, org: str, ns: str, delta: _Delta, *, tier: str, unproven: bool = False
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: _Delta,
+    *,
+    tier: str,
+    unproven: bool = False,
+    held_to: datetime | None = None,
 ) -> ScipApplyStats:
     """Apply `delta` a round of files at a time, each round read off the event loop;
     its deleted paths go last. `tier` is the compiler tier the delta comes from: its
     skipped files are marked stale under it (`_mark_stale`). `unproven` is an uploaded
     batch's apply, which can run on a host without the batch's commit: a file it applies
-    whose row nothing here can tie to the commit is marked (`uncovered_of`)."""
+    whose row nothing here can tie to the commit is marked (`uncovered_of`). `held_to`
+    is the time the tier's watermark held to when the caller read it (`watermark_stamp`),
+    the rows up to which the apply ties; None reads it after the rounds."""
     stats = ScipApplyStats()
     skipped_paths = set(delta.skipped_files)
     prefixes = _indexable_prefixes(org, ns)
@@ -339,7 +348,17 @@ async def apply_delta(
     skipped = {p for p in delta.skipped_files if not out_of_scope(p) and not refused(p)}
     refreshed |= {p for p in marked if out_of_scope(p) or refused(p)}
     await _mark_stale(
-        repo, org, ns, tier, delta.commit, skipped, refreshed, marked, applied, unproven=unproven
+        repo,
+        org,
+        ns,
+        tier,
+        delta.commit,
+        skipped,
+        refreshed,
+        marked,
+        applied,
+        unproven=unproven,
+        held_to=held_to,
     )
     if claims:
         await _record_ctor_calls(repo, org, ns, delta.commit, "1")
@@ -435,6 +454,26 @@ async def _untied(
     return {p for p, (_, blob) in asked.items() if not blob or blob != blobs.get(p)}
 
 
+# the stamp a watermark that is unset or cleared holds to, as the reads of it take it
+_EPOCH = datetime(1970, 1, 1)
+
+
+async def watermark_stamp(repo: CodeRepo, org: str, ns: str, tier: str) -> datetime | None:
+    """The time `tier`'s watermark holds to, read as the newest any replica holds: its
+    stamp, or the epoch while it is unset or cleared, as `scip_stale_paths` reads it; None
+    for a tier with no watermark. An uploaded batch reads it once before it applies: its
+    apply ties the rows written up to it (`_mark_stale`), and its move the rows written
+    after it (`mark_uncovered`, `scip_apply._mark_unlisted`): no row escapes both when a
+    pass moves the stamp between them (`restamp_current`)."""
+    if not (key := _WATERMARKS.get(tier)):
+        return None
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, ns, key)
+    if not entry or not entry.get("value"):
+        return _EPOCH
+    return entry["updated_at"]
+
+
 async def uncovered_of(
     repo: CodeRepo,
     org: str,
@@ -442,22 +481,22 @@ async def uncovered_of(
     commit: str,
     paths: list[str],
     *,
-    held_by: str = "",
+    held_to: datetime | None = None,
     unproven: bool = False,
 ) -> set[str]:
     """Of `paths`, the files whose live fast-tier row holds bytes a build at `commit` did
-    not compile (`_untied`); with `held_by`, a watermark key, of the rows no newer than the
-    time it holds to (`file_revisions`). When the deployment mirrors the entry but this
-    host cannot read `commit` in it (`_mirror_for`, or a read of it fails): with
-    `unproven`, an uploaded batch's apply or move, every row indexed at another commit,
-    which nothing here can tie to it (`_mark_stale`, `mark_uncovered`,
+    not compile (`_untied`); with `held_to`, a watermark's stamp (`watermark_stamp`), of
+    the rows written no later than it (`file_revisions`). When the deployment mirrors the
+    entry but this host cannot read `commit` in it (`_mirror_for`, or a read of it
+    fails): with `unproven`, an uploaded batch's apply or move, every row indexed at
+    another commit, which nothing here can tie to it (`_mark_stale`, `mark_uncovered`,
     `scip_apply._mark_unlisted`); without it, none of them. None either when no mirror
     of the entry exists: the rows read by their age alone."""
     git_dir = await _mirror_for(org, ns, commit) if paths else None
     if git_dir is None or not (git_dir or unproven):
         return set()
     with own_write_reads():
-        revisions = await repo.file_revisions(org, ns, paths, held_by=held_by)
+        revisions = await repo.file_revisions(org, ns, paths, held_to=held_to)
     if git_dir and (untied := await _untied(git_dir, commit, revisions)) is not None:
         return untied
     return {p for p, (at, _) in revisions.items() if at and at != commit} if unproven else set()
@@ -515,6 +554,7 @@ async def mark_uncovered(
     *,
     until: datetime,
     unproven: bool = False,
+    held_to: datetime | None = None,
 ) -> None:
     """Before `tier`'s watermark moves to `commit`, stamped `until`, mark stale each file of
     the tier with compiler rows whose fast-tier row the move reads as current, newer than
@@ -526,7 +566,10 @@ async def mark_uncovered(
     end first (`end_tied_marks`). With `unproven`, an uploaded batch's move, which can
     run on a host without the batch's commit, a row nothing here can tie to `commit` is
     marked too (`uncovered_of`); a native pass built from the mirror, so its move finds
-    it. The rows are read `MARKS_PAGE` at a time."""
+    it. With `held_to`, the stamp the batch's apply tied the rows up to
+    (`watermark_stamp`), the rows are read from the earlier of it and the watermark's
+    stamp, which a pass that found its tier current may have moved past rows since
+    (`restamp_current`). The rows are read `MARKS_PAGE` at a time."""
     await end_tied_marks(repo, org, ns, tier)
     key = _WATERMARKS[tier]
     after = ""
@@ -541,6 +584,7 @@ async def mark_uncovered(
                 after=after,
                 until=until,
                 other_than=commit,
+                held_to=held_to,
             )
         if uncovered := await uncovered_of(repo, org, ns, commit, page, unproven=unproven):
             with own_write_reads():
@@ -643,9 +687,11 @@ async def _mark_stale(
     applied: set[str],
     *,
     unproven: bool = False,
+    held_to: datetime | None = None,
 ) -> None:
     """One `set_states` call over `tier`'s marks only (`SCIP_STALE_PREFIX`): each skipped
-    file marked at `commit`, as is each file this delta applied whose fast-tier row holds
+    file marked at `commit`, as is each file this delta applied whose fast-tier row,
+    written no later than `held_to` (the watermark's stamp, read here when None), holds
     bytes the build did not compile, or, with `unproven`, an uploaded batch's apply, one
     nothing here can tie to `commit` (`uncovered_of`), and the mark of each other file in
     `refreshed` emptied (this delta applied or deleted it, or the entry no longer keeps
@@ -656,9 +702,10 @@ async def _mark_stale(
     # the rows newer than the watermark this build moves are read when it moves
     # (`mark_uncovered`), up to the stamp it writes: past it they read stale by age
     applied = applied - skipped
-    held_by = _WATERMARKS.get(tier, "")
+    if held_to is None and applied:
+        held_to = await watermark_stamp(repo, org, ns, tier)
     uncovered = await uncovered_of(
-        repo, org, ns, commit, sorted(applied), held_by=held_by, unproven=unproven
+        repo, org, ns, commit, sorted(applied), held_to=held_to, unproven=unproven
     )
     refreshed -= skipped | uncovered
     prefix = f"{SCIP_STALE_PREFIX}{tier}:"

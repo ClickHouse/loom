@@ -1745,8 +1745,11 @@ build ties the rows to the commit it built. An apply checks the fast-tier row of
 it applied, if the row is no newer than the tier's watermark, and each watermark move, an
 uploaded batch's or a native worker's of any tier, checks the rows newer than the watermark
 it replaces and no newer than the stamp it writes, which the move reads current; a row
-newer than that stamp reads stale by its age, and the next move checks it. A
-row indexed at a commit the build's commit does not contain (a later one, another line's,
+newer than that stamp reads stale by its age, and the next move checks it. An uploaded
+batch reads the watermark's stamp once, before it applies: its apply checks the rows no
+newer than that stamp, and its move the rows newer than it, or than the watermark's stamp
+when that is earlier, so a pass that moves the stamp forward between the two (above)
+leaves no row unchecked. A row indexed at a commit the build's commit does not contain (a later one, another line's,
 or one this host's mirror does not hold), with a blob other than the file's at the
 build's commit, is marked stale (`scip_stale:<tier>:<path>`, value `revision:` and that
 commit). The mark ends when an apply of the file finds its row covered, or when a later

@@ -7,6 +7,7 @@ an older commit applied."""
 from __future__ import annotations
 
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -82,7 +83,7 @@ class _Marks:
         }
 
     async def file_revisions(
-        self, org: str, ns: str, paths: list[str], *, held_by: str = ""
+        self, org: str, ns: str, paths: list[str], *, held_to: datetime | None = None
     ) -> dict[str, tuple[str, str]]:
         self.reads.append(paths)
         return {p: self.rows[p] for p in paths if p in self.rows}

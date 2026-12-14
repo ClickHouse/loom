@@ -212,14 +212,15 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
 @pytest.fixture(autouse=True)
 def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
     """A compiler-tier apply ties the fast tier's rows of the files it applied to its
-    commit (`scip_delta.uncovered_of`), and so does each watermark move for the rows it
-    reads current (`mark_uncovered`), after ending the marks a row no longer earns
-    (`end_tied_marks`). The unit fakes hold no fast-tier revisions and no mirror, so none
-    of them runs unless a test is marked `revision_marks` and answers them. No
-    `monkeypatch`: requesting it would set it up ahead of the settings guard."""
+    commit (`scip_delta.uncovered_of`), up to the stamp of the tier's watermark
+    (`watermark_stamp`), and so does each watermark move for the rows it reads current
+    (`mark_uncovered`), after ending the marks a row no longer earns (`end_tied_marks`).
+    The unit fakes hold no fast-tier revisions and no mirror, so none of them runs unless
+    a test is marked `revision_marks` and answers them. No `monkeypatch`: requesting it
+    would set it up ahead of the settings guard."""
     from server.code.app.index import scip_delta
 
-    names = ("uncovered_of", "mark_uncovered", "end_tied_marks")
+    names = ("uncovered_of", "mark_uncovered", "end_tied_marks", "watermark_stamp")
     before = {name: getattr(scip_delta, name) for name in names}
     if not request.node.get_closest_marker("revision_marks"):
 

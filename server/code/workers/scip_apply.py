@@ -89,7 +89,12 @@ async def run_pass() -> CodeScipApplyResult:
 
 
 async def _run(result: CodeScipApplyResult) -> None:
-    from server.code.app.index.scip_delta import DELTA_VERSIONS, ScipDelta, apply_delta
+    from server.code.app.index.scip_delta import (
+        DELTA_VERSIONS,
+        ScipDelta,
+        apply_delta,
+        watermark_stamp,
+    )
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
@@ -130,9 +135,14 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            # it can run on a host without the batch's commit (`uncovered_of`)
-            stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
-            if not await _publish(repo, batch, delta, tier=tier):
+            # The apply ties the rows written up to the stamp, the move the rows after it,
+            # though a pass moves the stamp between them (`watermark_stamp`). It can run on
+            # a host without the batch's commit (`uncovered_of`).
+            held_to = await watermark_stamp(repo, org, ns, tier)
+            stats = await apply_delta(
+                repo, org, ns, delta, tier=tier, unproven=True, held_to=held_to
+            )
+            if not await _publish(repo, batch, delta, tier=tier, held_to=held_to):
                 held.add(watermark)
                 result.batches_held += 1
                 continue  # pending: the next pass applies it again
@@ -164,7 +174,14 @@ async def _run(result: CodeScipApplyResult) -> None:
                 logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
 
 
-async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *, tier: str) -> bool:
+async def _publish(
+    repo: CodeRepo,
+    batch: PendingScipBatch,
+    delta: ScipDelta,
+    *,
+    tier: str,
+    held_to: datetime | None = None,
+) -> bool:
     """Move the batch's producer's watermark and record the batch applied. The batch first
     takes and releases its namespace's file-rows fence (`file_rows_fence`), after which
     every file row insert admitted before it has landed or can no longer land, and a row
@@ -177,7 +194,9 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
     A native pass that read the watermark before the batch moved it, to build or to
     restamp it, writes one version past what it read (`read_watermark`,
-    `restamp_current`), so the batch's move stands. False, the batch left pending, when it
+    `restamp_current`), so the batch's move stands. Its reads take the rows from
+    `held_to`, the stamp its apply tied the rows up to, when a restamp moved the stamp
+    past it since (`mark_uncovered`). False, the batch left pending, when it
     cannot take the fence or its work in the fence runs past the fence's deadline, before
     or after the watermark moved: each pass applies its delta again until one records it
     applied."""
@@ -193,7 +212,7 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                     settled = naive_utc_now_seconds() - CLOCK_MARGIN
                 if tier == "go":
                     await end_tied_marks(repo, org, ns, tier)
-                    await _mark_unlisted(repo, org, ns, delta)
+                    await _mark_unlisted(repo, org, ns, delta, held_to=held_to)
                     await stack.enter_async_context(file_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
@@ -202,10 +221,12 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
                 # a file row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
-                await _mark_unlisted(repo, org, ns, delta, since=settled)
+                await _mark_unlisted(repo, org, ns, delta, since=settled, held_to=held_to)
             else:
                 holds_to = settled
-                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, unproven=True)
+                await mark_uncovered(
+                    repo, org, ns, tier, commit, until=holds_to, unproven=True, held_to=held_to
+                )
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
@@ -235,7 +256,13 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
 
 
 async def _mark_unlisted(
-    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    delta: ScipDelta,
+    *,
+    since: datetime | None = None,
+    held_to: datetime | None = None,
 ) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
@@ -248,7 +275,9 @@ async def _mark_unlisted(
     before this batch applied. A delta that applies the file ends the mark, and a mark in
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
-    again since is marked too. The paths are read `MARKS_PAGE` at a time."""
+    again since is marked too. With `held_to`, the stamp the batch's apply tied the rows
+    up to, the rows are read from the earlier of it and the watermark's stamp
+    (`mark_uncovered`). The paths are read `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
@@ -267,6 +296,7 @@ async def _mark_unlisted(
                 limit=MARKS_PAGE,
                 after=after,
                 since=since,
+                held_to=held_to,
             )
             uncovered = await uncovered_of(
                 repo, org, ns, delta.commit, [p for p in page if p in held], unproven=True
