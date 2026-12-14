@@ -11,6 +11,7 @@ import {
   DOCS_LINK,
   groupAdminItems,
   NavBadge,
+  NavDot,
   railGroups,
   reviewEntry,
   SETTINGS_ITEM,
@@ -140,6 +141,7 @@ export default function MoreSheet({ onClose }: { onClose: () => void }) {
                   <Icon name={m.icon} size="md" color={active ? "var(--color-accent)" : undefined} aria-hidden="true" />
                   <span className="min-w-0 text-xs font-medium">{m.label}</span>
                   {!!m.badge && <NavBadge count={m.badge} tone={m.badgeTone ?? "default"} collapsed={false} />}
+                  {m.dot && <NavDot label={m.dot} collapsed={false} />}
                 </a>
               );
             })}

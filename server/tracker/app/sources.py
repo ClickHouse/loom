@@ -15,12 +15,14 @@ import asyncio
 import dataclasses
 import logging
 import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth import authz
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import accounts_change, to_its_end_within_claims
 from server.auth.single_user import acting_subject
+from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, ValidationError, caller_text
 from server.identity.api.models import NamespaceDeleteInput
 from server.identity.app import namespace as namespace_ops
@@ -145,6 +147,17 @@ async def _creator_grants(org: str) -> GrantMap | None:
 
 CONTRACT_SNAPSHOT_KEY = "qa_contract_snapshot"  # storage key
 FRESHNESS_SNAPSHOT_KEY = "qa_freshness_snapshot"
+FEED_STATE_KEY = "feed"  # storage key
+# How a failed feed run ended. The row and the wire carry one of these, never an
+# exception's text: a refusal can name a key file, a host or a repository.
+FEED_ERROR_CODES: tuple[str, ...] = (
+    "credential",
+    "provider",
+    "capacity",
+    "refused",
+    "timeout",
+    "internal",
+)
 
 
 async def _published(
@@ -200,6 +213,81 @@ async def _publish(org: str, ns: str, key: str, view: dict[str, Any]) -> None:
 def _source_ns(name: str) -> str:
     """The `code_index_state` namespace a source's org-level rows live under."""
     return f"tracker-source:{name}"
+
+
+async def record_feed_run(org: str, name: str, *, provider: str, ok: bool, error: str = "") -> None:
+    """Store how the source's last feed run ended: one row per source, replaced by the
+    next run of any of its repositories. `error` is "" for a run that ended without one,
+    else a code of `FEED_ERROR_CODES`. A failed write raises: the caller decides what an
+    unreported run means."""
+    import json
+
+    from server.code.app.reads import code_index
+
+    # The check keeps an exception's text out of the row whatever a caller passes.
+    if error not in (("",) if ok else FEED_ERROR_CODES):
+        raise ValueError("unknown feed error code")
+    value = {
+        "provider": provider,
+        "last_run_at": utc_now().replace(microsecond=0).isoformat(),
+        "ok": ok,
+        "error": error,
+    }
+    await code_index().set_state(
+        org,
+        _source_ns(name),
+        FEED_STATE_KEY,
+        json.dumps(value),
+        detail="the last tracker feed run",
+    )
+
+
+def _feed_view(entry: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The stored feed report as a row serves it: its four keys, typed, and nothing else
+    of the stored value. None when no run was reported: no row, an emptied one, or a
+    value that is not a JSON object."""
+    import json
+
+    raw = str((entry or {}).get("value") or "")
+    if not raw:
+        return None
+    try:
+        stored = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(stored, dict):
+        return None
+    return {
+        "provider": str(stored.get("provider") or ""),
+        "last_run_at": str(stored.get("last_run_at") or ""),
+        "ok": stored.get("ok") is True,
+        "error": str(stored.get("error") or ""),
+    }
+
+
+async def _feed_views(org: str, names: list[str]) -> dict[str, dict[str, Any] | None] | None:
+    """Each source's feed report, in one state read for the whole listing. None when the
+    read failed: the rows then carry no `feed`, which says not known, where a `feed` of
+    None says no run was reported."""
+    from server.code.app.reads import code_index
+
+    try:
+        states = await code_index().all_state_many([(org, _source_ns(n)) for n in names])
+    except Exception as e:  # noqa: BLE001 — the listing must not fail on the feed report
+        degradations.partial("tracker", "feed_unread", e)
+        return None
+    return {n: _feed_view(states.get((org, _source_ns(n)), {}).get(FEED_STATE_KEY)) for n in names}
+
+
+async def _forget_feed(org: str, name: str) -> None:
+    """Empty a retired source's feed report with a newer empty row, which reads as no
+    run reported; a later source of the same name starts without it."""
+    from server.code.app.reads import code_index
+
+    try:
+        await code_index().set_state(org, _source_ns(name), FEED_STATE_KEY, "")
+    except Exception as e:  # noqa: BLE001 — the source is retired either way
+        logger.warning("tracker.source.remove: feed report of %s/%s not cleared: %s", org, name, e)
 
 
 async def _contract_view(
@@ -383,12 +471,13 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
     eps = sources.endpoints()
     entries = sources.namespace_entries()
     names = sorted(entries)
-    rows, grants, creator_grants = await asyncio.gather(
+    source_names = sorted(set(eps) | {e.source for e in entries.values()})
+    rows, grants, creator_grants, feeds = await asyncio.gather(
         _directory_rows(input.org, names),
         _caller_grants(input.org, subject, names),
         _creator_grants(input.org),
+        _feed_views(input.org, source_names),
     )
-    source_names = sorted(set(eps) | {e.source for e in entries.values()})
     out: list[dict[str, Any]] = []
     for name in source_names:
         ep = eps.get(name)
@@ -419,6 +508,8 @@ async def handle_tracker_source_list(input: TrackerSourceListInput) -> TrackerSo
                 # mapping (no secret in it: table and column names), or loom's views
                 "mode": "mapping" if (ep is not None and ep.mapping_json) else "views",
                 "mapping": _mapping_view(ep.mapping_json if ep is not None else ""),
+                # The last feed run (None: none was reported); left out when unread.
+                **({} if feeds is None else {"feed": feeds.get(name)}),
             }
         )
     return TrackerSourceListOutput(
@@ -1156,6 +1247,7 @@ async def handle_tracker_source_remove(
     deactivated = await registry_sources.deactivate_source(input.org, name)
     await registry_sources.refresh_db_sources(force=True)
     await qa_intel.forget(name)
+    await _forget_feed(input.org, name)
     retired: list[str] = []
     for ns in sorted(src.namespaces):
         try:
@@ -1180,6 +1272,7 @@ __all__ = [
     "handle_tracker_source_list",
     "handle_tracker_source_remove",
     "handle_tracker_source_rotate",
+    "record_feed_run",
     "source_add_audit_subject",
     "source_rotate_audit_subject",
 ]

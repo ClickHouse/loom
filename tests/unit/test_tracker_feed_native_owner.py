@@ -8,6 +8,7 @@ import pytest
 from server.cli import _ch
 from server.cli import tracker_feed as cli
 from server.core import background
+from server.core.github_values import FeedInputError
 from server.core.model_work_gate import ModelChangeInProgress
 from server.insights.app import provider_command as command
 from tests.unit.test_cli_native_first_error import FIRST
@@ -21,7 +22,7 @@ def tracker(native, monkeypatch):
     from server.tracker.app import github_feed as feed
     from server.tracker.store import github_feed as store
 
-    state = SimpleNamespace(native=native, strict=True, keepers=[])
+    state = SimpleNamespace(native=native, strict=True, keepers=[], reported=[])
     record = SimpleNamespace(connected=False)
     endpoint = SimpleNamespace(host="record.example", database="record", port=8443, secure=True)
     owner = "00000000-0000-0000-0000-000000000001"
@@ -134,6 +135,13 @@ def tracker(native, monkeypatch):
         await work()
         return {"synced": 1, "unchanged": 2}
 
+    async def report(args, client, owner_uuid, failure):
+        assert (args.source, owner_uuid) == ("registered", owner)
+        assert client is record and record.connected
+        owned()
+        state.reported.append(failure)
+        native.event("report")
+
     actual_keeper = command._keep_overrides
     monkeypatch.setattr(command, "_keep_overrides", keeper)
     monkeypatch.setattr(settings, "tracker_org", "team")
@@ -143,6 +151,7 @@ def tracker(native, monkeypatch):
     monkeypatch.setattr(hosts, "vet_host", vet)
     monkeypatch.setattr(ch, "ExternalCHClient", lambda **kwargs: record)
     monkeypatch.setattr(cli, "_validate_writer", validate)
+    monkeypatch.setattr(cli, "_report", report)
     monkeypatch.setattr(feed, "initialize", initialize)
     monkeypatch.setattr(feed, "configure", configure)
     monkeypatch.setattr(feed, "sync", sync)
@@ -198,6 +207,12 @@ def test_tracker_run_owns_acceptance_all_work_and_record_close_until_certified(t
     assert events.index("configuration") < events.index("acceptance") < events.index("owner")
     assert events.index("owner") < events.index("record-connect") < events.index("work-enter")
     assert events.index("work") < events.index("record-close") < events.index("stop")
+    if mode == "sync":
+        # The run is reported once its work is done, on the record still open.
+        assert events.index("work") < events.index("report") < events.index("record-close")
+        assert tracker.reported == [None]
+    else:
+        assert "report" not in events and tracker.reported == []
     assert events[-3:] == ["pg", "certificate", "ch"]
     assert events.count("certificate") == 1 and tracker.native.gate.quiescent
     assert tracker.keepers
@@ -241,6 +256,39 @@ def test_tracker_run_preserves_work_failure_through_both_failed_closes(
     events = state.native.events
     assert events.index("work") < events.index("record-close") < events.index("pg")
     assert events[-2:] == ["pg", "ch"] and events.count("record-close") == 1
+    if first_class is ValueError:
+        # A failed run is reported with its failure, before the record closes.
+        assert events.index("work") < events.index("report") < events.index("record-close")
+        assert state.reported == [first]
+    else:
+        # A cancellation or an exit is no run outcome: the row keeps the run before it.
+        assert "report" not in events and state.reported == []
+    assert_closed(state)
+
+
+def test_a_failing_report_keeps_the_runs_first_failure(cleanup_tracker):
+    state = cleanup_tracker
+    first = ValueError("feed work")
+    state.native.errors.update(work=first, report=OSError("report"))
+    with pytest.raises(ValueError) as caught:
+        asyncio.run(cli._run(state.args("sync")))
+    assert caught.value is first
+    events = state.native.events
+    assert events.index("work") < events.index("report") < events.index("record-close")
+    assert events.count("report") == events.count("record-close") == 1
+    assert_closed(state)
+
+
+def test_a_run_refused_before_its_source_is_known_reports_nothing(cleanup_tracker):
+    state = cleanup_tracker
+    first = FeedInputError("feed requires a registered source exposing the contract views")
+    state.native.errors.update(registered=first)
+    with pytest.raises(FeedInputError) as caught:
+        asyncio.run(cli._run(state.args("sync")))
+    assert caught.value is first
+    events = state.native.events
+    assert "registered" in events and "report" not in events and state.reported == []
+    assert "record-connect" not in events
     assert_closed(state)
 
 

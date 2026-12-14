@@ -357,6 +357,17 @@ First step: set `LOOM_SELF_SIGNUP_NEW_ORG=false` (a runtime override), which sto
 sign-ups at once and leaves every existing org serving, then list the new orgs with
 `org.list(origin="self_service")`.
 
+## LoomJitOrgFlood
+
+Platform sign-ins created more personal orgs in the last hour than `jitOrgsPerHour` (500),
+faster than any real onboarding: scripted sign-ins with many addresses the identity
+provider verified. The limit per address holds each sender, and nothing limits the
+deployment as a whole.
+
+First step: set `LOOM_OIDC_JIT_ORG_MODE=fixed` and restart the first cell, which stops new
+personal orgs and leaves every existing org serving, then list the new orgs with
+`org.list(origin="jit")`.
+
 ## LoomRetentionRestampBehind
 
 A table's oldest retention change is not on the rows written before it after two days.

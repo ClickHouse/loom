@@ -494,8 +494,19 @@ async def _web_gate(request: Request, call_next: Any) -> Response:
     call without a token can act as the single user
     (`server.auth.single_user.bind_http_socket`)."""
     bind_http_socket(request.scope.get("server"))
-    org = org_host.org_of(request.headers.get("host", ""))
+    host = request.headers.get("host", "")
+    org = org_host.org_of(host)
     if org is None:
+        if request.url.path == "/oauth/sso" and org_host.awaited(host):
+            # A new org's first sign-in, sent here before this cell's registry holds it.
+            from server.auth.oauth import html_page
+
+            return html_page(
+                "Sign in to Loom",
+                "<h2>Your org is being set up</h2><p>This page reloads in a moment.</p>",
+                503,
+                headers={"Retry-After": "2", "Refresh": "2"},
+            )
         return _refused(
             421, code="MISDIRECTED_REQUEST", message="this server serves no org at this host"
         )
@@ -592,6 +603,7 @@ from server.auth import scim_routes as _scim_routes  # noqa: E402
 from server.auth import self_signup as _self_signup  # noqa: E402
 from server.identity.app import agent_claim as _agent_claim  # noqa: E402
 from server.identity.app import claim_release as _claim_release  # noqa: E402
+from server.identity.app import org_find as _org_find  # noqa: E402
 from server.identity.app import org_signup as _org_signup  # noqa: E402
 from server.identity.app import password_link as _password_link  # noqa: E402
 from server.identity.app import scim_groups as _scim_groups  # noqa: E402
@@ -607,6 +619,7 @@ _password_link.attach(app)
 _agent_claim.attach(app)
 _org_claims.attach(app)
 _org_signup.attach(app)
+_org_find.attach(app)
 # SCIM Groups, pushed per org with an org admin's token; ahead of the Users
 # routes, whose catch-all would answer its paths.
 _scim_groups.attach(app)

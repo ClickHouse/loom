@@ -156,6 +156,18 @@ async def test_no_repo_keeps_the_full_listing(plane) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_listing_says_whether_the_page_manages_repositories(plane, monkeypatch) -> None:
+    """The dashboard offers a configured entry's retirement only where `code.repo.remove`
+    takes it: with self-service off it refuses one with REPO_FROM_CONFIG."""
+    from server.code.api.models_repos import CodeReposInput
+    from server.settings import settings
+
+    assert (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).self_service is True
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    assert (await repos_mod.handle_code_repos(CodeReposInput(org=ORG))).self_service is False
+
+
+@pytest.mark.asyncio
 async def test_a_field_list_without_the_newer_row_fields_still_gets_them(plane) -> None:
     """A client does not name `tier_health`, `groups`, `default_branch` or `documents`: a
     replica of a build before the field would refuse it during a rolling upgrade. The

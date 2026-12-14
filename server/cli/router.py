@@ -1,5 +1,6 @@
-"""`loom router serve` and `loom router migrate`: the router in front of a deployment's
-cells, and its directory's schema (docs/architecture/cells.md, "The router").
+"""`loom router serve`, `loom router migrate` and `loom router identity check-key`: the
+router in front of a deployment's cells, its directory's schema and the email-to-org
+index's lookup keys (docs/architecture/cells.md, "The router").
 
 The router reads and writes only its directory (`LOOM_ROUTER_PG_DSN`), never a cell's
 stores, so neither command connects to ClickHouse or to a memory authority.
@@ -119,6 +120,49 @@ def _cmd_migrate(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_key(args: argparse.Namespace) -> int:
+    from server.router import directory, identity
+
+    if refusal := _refusal():
+        print(f"loom router identity check-key: {refusal}", file=sys.stderr)
+        return 2
+    keys = identity.keyring()
+    if args.key_id not in keys:
+        print(f"loom router identity check-key: no key {args.key_id} is set", file=sys.stderr)
+        return 2
+    if args.key_id == max(keys):
+        print(
+            f"loom router identity check-key: key {args.key_id} is the newest, which every "
+            "row is written under: add a newer key first",
+            file=sys.stderr,
+        )
+        return 2
+
+    async def _count() -> int:
+        try:
+            return await identity.rows_under(args.key_id)
+        finally:
+            await directory.close()
+
+    try:
+        held = asyncio.run(_count())
+    except directory.DirectoryUnavailable as e:
+        print(f"loom router identity check-key: {e.reason}", file=sys.stderr)
+        return 2
+    if held:
+        print(
+            f"loom router identity check-key: {held} rows are held under key {args.key_id}: "
+            "run `loom identity reindex` on every cell, then try again",
+            file=sys.stderr,
+        )
+        return 1
+    print(
+        f"no row is held under key {args.key_id}: remove it from "
+        "LOOM_ROUTER_IDENTITY_LOOKUP_KEYS on every router replica"
+    )
+    return 0
+
+
 def _add_router_parser(sub: Any) -> None:
     p = sub.add_parser("router", help="The router in front of a deployment's cells.")
     rsub = p.add_subparsers(dest="router_cmd", required=True)
@@ -132,3 +176,13 @@ def _add_router_parser(sub: Any) -> None:
     serve.set_defaults(func=_cmd_serve)
     migrate = rsub.add_parser("migrate", help="Apply the directory's pending migrations.")
     migrate.set_defaults(func=_cmd_migrate)
+    identity = rsub.add_parser("identity", help="The email-to-org index's lookup keys.")
+    isub = identity.add_subparsers(dest="router_identity_cmd", required=True)
+    check = isub.add_parser(
+        "check-key",
+        help="Check that no row of the email-to-org index is held under a lookup key, so "
+        "it can be removed from LOOM_ROUTER_IDENTITY_LOOKUP_KEYS; fails while rows "
+        "remain (run `loom identity reindex` on every cell first) and for the newest key.",
+    )
+    check.add_argument("key_id", type=int, help="the key's id in LOOM_ROUTER_IDENTITY_LOOKUP_KEYS")
+    check.set_defaults(func=_cmd_check_key)

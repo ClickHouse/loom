@@ -389,6 +389,9 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
     }
     documents = AsyncMock(return_value=report)
     monkeypatch.setattr(feed, "documents", documents)
+    # Only a sync reports how it ended.
+    run_report = AsyncMock()
+    monkeypatch.setattr(cli, "_report", run_report)
     # The command takes no application value and reads no key file.
     application = Mock()
     monkeypatch.setattr(cli, "_application", application)
@@ -404,6 +407,7 @@ def test_documents_passes_its_flags_to_the_feed_and_prints_the_report(
         record, org="team", owner_uuid="owner", repo=repo, allowed_repos=allowed, rebuild=rebuild
     )
     application.assert_not_called()
+    run_report.assert_not_awaited()
     assert capsys.readouterr().out == (
         '{"repositories": {"team/project": {"documents": 3, "rebuild_cursor": 500}}, '
         '"schema_version": 4}\n'

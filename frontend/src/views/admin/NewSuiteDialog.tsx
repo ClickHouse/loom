@@ -8,7 +8,7 @@ import { Alert, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { caseErrors, documentProblem, sameCase, SUITE_NAME } from "../../lib/suiteChanges";
+import { caseErrors, documentProblem, sameCase, sameOrigin, SUITE_NAME } from "../../lib/suiteChanges";
 import { useSuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 import { CaseFields, described, discardTyped, finished, NEW_CASE } from "./SuiteCaseForm";
@@ -63,7 +63,12 @@ export function NewSuiteDialog({
 
   // Typed text is dropped only on a yes: by Escape, a click beside the dialog or Close,
   // and by leaving the page. Cancel says so itself.
-  const typed = name !== "" || covered || first.case_id !== "" || !sameCase(first, NEW_CASE);
+  const typed =
+    name !== "" ||
+    covered ||
+    first.case_id !== "" ||
+    !sameCase(first, NEW_CASE) ||
+    !sameOrigin(first.origin, NEW_CASE.origin);
   // Once the suite is created nothing typed is unsent: opening its page asks nothing.
   const created = useRef(false);
   const discard = () => (created.current ? Promise.resolve(true) : discardTyped("for the new suite"));

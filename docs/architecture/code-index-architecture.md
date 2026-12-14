@@ -65,8 +65,9 @@ Repository entries come from two sources, merged:
 
 A `loom.code_repos` row's `row_kind` says what it is:
 
-- `page`: a branch added from the page. It keeps an operator entry off its namespace,
-  removed or not.
+- `page`: a branch added from the page, or a retired operator entry: `code.repo.remove`
+  and `code.repo.remove_all` write a removed `page` row for the entry's namespace. Either
+  keeps an operator entry off its namespace, removed or not.
 - `access`: an operator entry's classification and join policy.
 - `''`: a row written before the column, read as the access row of an operator entry's
   namespace and as a branch added from the page elsewhere.
@@ -78,10 +79,14 @@ modules that decide access read `config_entries()`, which lists the entries befo
 read with none org-readable (`tests/unit/test_repo_snapshot_contract.py`). An op that
 needs the full list answers 503 in that window; memory reads, search and
 `memory.for_file` answer without code links. A code call naming no namespace defaults to
-`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page. Retiring
-an entry (`code/app/index/retire.py`) deactivates its rows, runs an erasure saga over
-every `code_*` table for the namespace, and removes the mirror when no other entry uses
-it on the host that served the call; every other host's sweep removes its own copy.
+`LOOM_CODE_NAMESPACE` only when no member added that namespace from the page or retired
+it. Retiring an entry (`code/app/index/retire.py`) deactivates its rows, registers an
+erasure saga over what Loom stores in the namespace (its `code_*` rows and any memories
+and documents; not the copies an external trace backend holds, which `erasure.request`
+with scope `namespace` erases), and then removes the mirror when no other entry uses it on
+the host that served the call; every other host's sweep removes its own copy. An operator
+entry is retired only when its namespace's directory row has `kind = code`: the
+configuration may name a namespace that held memories before the index.
 
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone
@@ -444,7 +449,8 @@ cause disclosed when the compiler tier cannot rule it out.
 adds, removes or re-signs a symbol changes the edges of untouched files that name it.
 `code/app/index/dependents.py` re-extracts only those files' edges at the same
 commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation. A
+`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
+every `code_ingest` pass while reconciliation is off. A
 reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write it records those files' symbols in their own
@@ -721,7 +727,9 @@ batch finds it, so when the `symbol` stage moved, a caller that sorts before a d
 the walk adds or removes resolves against the table from before that change. A walk that
 re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
 stages over the same files, which re-resolves their call sites and declined sites,
-writing no chunks and embedding nothing. The stamp and every stage key move only when the
+writing no chunks and embedding nothing for a file unchanged since its last ingest (one
+whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
+families completes at once. The stamp and every stage key move only when the
 second walk completes, so a stamp that moves again re-plans from the stamps the namespace
 last converged on; during the second walk `code.impact` reads the symbols as current,
 because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,
@@ -754,15 +762,18 @@ scope refuses — a branch a worker of an earlier build bootstrapped under `.loo
 before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
 since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
 exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
-with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
-`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
-each page. When the budget ends the scan it saves the last path read in the namespace's state
-(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
-path starts again from the first, so a large namespace is covered across passes. A reconcile
+with no commit walk. A scan starts once per `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` after the
+last one finished (`retire_scan_done_at`) and reads the rows in ordered pages of `path`, each
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` rows. A pass retires at most that many paths, and checks
+its budget before each page and each batch. When the budget runs out, or a batch is retired
+or cut short by that cap, the retirement stops for this pass: the scan saves the start of the
+page it was on in the namespace's state (`retire_scan_after`),
+and the next pass resumes there, so a large namespace is covered across passes. A tombstone
+that fails is counted in the pass's errors, and the next scan retries its path. A reconcile
 that still finds such a row reports it `dropped` and judges
 it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
 generated stays: ingest keeps its declarations. A worker of an earlier build that is still
-running can index a retired path again, and the next pass of a current worker retires it again.
+running can index a retired path again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -827,8 +838,8 @@ copied to the branch, a cleared one included. An operator source is its own root
 rows are written with the source's rows read first and `qa_branch_of` last, so a failure
 leaves the branch following nothing.
 
-`code.repo.remove` empties whichever of the two rows holds a value before the namespace's
-detached purge. Registering a namespace empties any row a removed one of the same name
+`code.repo.remove` and `code.repo.remove_all` empty whichever of the two rows holds a
+value before the namespace's detached purge. Registering a namespace empties any row a removed one of the same name
 left and drops the name from its own process's snapshot, so the new namespace follows
 neither. An emptied `qa_binding` reads as cleared until an admin of the tracker links it.
 A namespace that had no `qa_binding` row gets none, so the operator's map still reaches an

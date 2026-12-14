@@ -11,12 +11,12 @@ Knowledge reads get the same split: `knowledge.search`, `knowledge.query` and
 `knowledge.citations.check` have their own buckets, the other read-only knowledge ops
 but `knowledge.inspect`, `knowledge.schema_checks.list` (each reads the whole
 namespace) and `knowledge.grep` (it scans the text of the documents of the namespaces
-it names) draw on `knowledge.read`, as do the reads that change nothing and are not
-`read_only` because they read above the viewer floor or are not idempotent: the suite
-and corrections reads, a worker account's listing and the assignment preview, and the
-listings `knowledge.reports.list`, `knowledge.gaps.list`,
+it names) draw on `knowledge.read`, `knowledge.reports.list` among them, as do the reads
+that change nothing and are not `read_only` because they read above the viewer floor or
+are not idempotent: the suite and corrections reads, a worker account's listing and the
+assignment preview, and the listings `knowledge.gaps.list`,
 `knowledge.query_history.list`, `knowledge.source.worker_profiles` and
-`knowledge.source.push_status`. A burst of them leaves `knowledge.add` full.
+`knowledge.source.push_status`. A burst of the listings leaves `knowledge.add` full.
 `knowledge.dedup_list` reads the whole namespace too and stays in `knowledge.add`.
 """
 
@@ -188,14 +188,13 @@ def test_knowledge_query_draws_from_its_own_read_bucket() -> None:
 # viewer floor: the suites reads, knowledge.gaps.list, knowledge.query_history.list and
 # knowledge.source.worker_profiles (admin), the corrections reads and a worker account's
 # listing (writer). Not idempotent, so that an answer is never replayed: the assignment
-# preview and knowledge.source.push_status (admin), and knowledge.reports.list (viewer).
+# preview and knowledge.source.push_status (admin).
 _UNMARKED_READS = frozenset(
     {
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.gaps.list",
         "knowledge.query_history.list",
-        "knowledge.reports.list",
         "knowledge.source.push_status",
         "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_profiles",
@@ -221,10 +220,10 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     buckets, as a worker subject's claim and commit have theirs) and the three kept in
     the tight bucket (inspect and schema_checks.list, which read the whole namespace, and
     grep, which scans the text of the documents of the namespaces it names) draws on
-    knowledge.read, and so do the reads `_UNMARKED_READS` names: the suites reads, the
-    gaps, query-history and worker-profile listings, a source's push status and the
-    assignment preview (admin floor), the corrections reads and a worker account's
-    listing (writer floor), and the reports list, which is not idempotent. Every other
+    knowledge.read, the reports list among them, and so do the reads `_UNMARKED_READS`
+    names: the suites reads, the gaps, query-history and worker-profile listings, a
+    source's push status and the assignment preview (admin floor), and the corrections
+    reads and a worker account's listing (writer floor). Every other
     knowledge op stays in knowledge.add, knowledge.dedup_list among them (it reads the
     whole namespace): a new read the set does not name fails here, not in production as
     a read that spends the write bucket."""

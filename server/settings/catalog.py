@@ -328,6 +328,15 @@ class AuthSettings(BaseModel):
     oidc_jit_org: str = ""
     # Comma-separated email domains JIT provisioning admits; empty admits any verified email.
     oidc_jit_email_domains: str = ""
+    # Where a first platform sign-in lands: `fixed` in oidc_jit_org (with oidc_jit_provision
+    # on); `personal` in the org of the email's account, else in a new org of the person's
+    # own, found through the router's email-to-org index (docs/architecture/cells.md,
+    # "Platform sign-in"). `personal` needs LOOM_CELL, LOOM_CELL_ROUTER_URL,
+    # LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
+    oidc_jit_org_mode: Literal["fixed", "personal"] = "fixed"
+    # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
+    # that stopped at its budget with orgs of the round left (1 to 3600).
+    identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
     # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the
     # token has none) whose members sign in as platform_admin, with the reach
     # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
@@ -478,6 +487,25 @@ class AuthSettings(BaseModel):
     # The operator credential itself, for the CLI that calls the router's operator API:
     # `lco_` then `openssl rand -hex 64` (`loom cell credential new --operator`). "" = none.
     router_operator_token: Annotated[str, Field(pattern=r"^(?:lco_[0-9a-f]{128})?$")] = ""
+    # JSON {key id: key}: the router's keys of the email-to-org index, which stores an HMAC
+    # of each email under the highest id and reads under every id. Ids are 1 to 32767, keys
+    # at least 32 characters (`openssl rand -hex 32`). To rotate, add a key, run `loom
+    # identity reindex` on every cell, check `loom router identity check-key <old id>`
+    # and remove it. "" = no index: platform sign-ins under `personal` answer 503.
+    router_identity_lookup_keys: Annotated[str, JsonObject] = ""
+
+    @field_validator("router_identity_lookup_keys")
+    @classmethod
+    def _check_identity_keys(cls, value: str) -> str:
+        """Ids that fit the index's smallint and keys long enough for an HMAC. The error
+        never echoes a key."""
+        entries = json.loads(value) if value.strip() else {}
+        for key_id, key in entries.items():
+            if not (key_id.isascii() and key_id.isdigit() and 1 <= int(key_id) <= 32767):
+                raise ValueError("a key id is a whole number from 1 to 32767")
+            if not isinstance(key, str) or len(key) < 32:
+                raise ValueError(f"key {key_id} is not text of at least 32 characters")
+        return value
 
     def jwt_secret_is_dev_default(self) -> bool:
         """Whether the root secret is the checked-in dev default — the value
@@ -1750,9 +1778,11 @@ class CodeSettings(BaseModel):
     # interval, compare every path's chunk commit with the branch head and
     # re-ingest up to `code_reconcile_heal_per_pass` stale paths.
     code_reconcile_enabled: bool = True
-    # Seconds between reconciliation runs per namespace.
+    # Seconds between reconciliation runs per namespace, and between the retirement scans
+    # of the paths an entry's rules refuse, which run with reconciliation on or off.
     code_reconcile_interval_seconds: int = 3600
-    # Stale paths re-ingested per run.
+    # Stale paths re-ingested per run; also the rows a retirement scan reads a page and the
+    # refused paths one ingest pass retires, with reconciliation on or off.
     code_reconcile_heal_per_pass: int = 200
     # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale,
     # missing or gone, up to the count owed; the queued dependents drain takes the rest.
@@ -3444,7 +3474,9 @@ class MemorySettings(BaseModel):
     # Seconds between embedder calibration probes.
     recalibration_interval_seconds: int = 7 * 24 * 3600
     # Calibrate a code namespace once it is embedded and has no calibration under the
-    # served embedder (a first embed, or an embedder change); one namespace a pass.
+    # served embedder (a first embed, or an embedder change), or holds one recorded as
+    # taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp);
+    # a row from before the record is kept. One namespace a pass.
     code_calibration_enabled: bool = False
     # Seconds between code calibration passes.
     code_calibration_interval_seconds: int = 3600
@@ -5128,8 +5160,10 @@ class ObservabilitySettings(BaseModel):
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
     # tuned for local CH) at the comparison site, and sets the entity identity read's
     # timeout (50 ms times this; past it a read matches names as written and lists
-    # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
-    # RTT and name-matching reads keep their clusters.
+    # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
+    # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
+    # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
+    # clusters and reads name changed upstreams.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -7154,8 +7188,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Three ClickHouse reads (~3 s over 330k functions) and the sampling; the probes'
-    # embedding calls are provider waits, which the budget does not judge
+    # Four ClickHouse reads, two writes and the sampling. A remote embedder's probe
+    # calls are provider waits, which the budget does not judge; the local embedder runs
+    # in process, so under it raise `latency_budget_overrides` for code.calibrate.
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
@@ -7228,6 +7263,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
+    # one retirement per branch the caller administers
+    "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
@@ -8159,6 +8196,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "namespaces": precedents of named namespaces too, one more search a namespace, run
+    # side by side. Not measured.
+    "decision.precedents": {"namespaces": 1200},
     # "anchored": a write whose anchors were resolved on a repository's code index: the
     # parse, the reads of the parse record, the stored anchors and the index, and one
     # insert per table, on top of the write. Not measured.

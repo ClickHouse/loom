@@ -2107,7 +2107,7 @@ CLI's `ingest-transcript` calls), `conversation.save_message`, the `title` and
 `metadata` of `conversation.create` and `conversation.update`,
 `memory.set_from_messages`, `session.brief_save`, `observe.record`,
 `observe.crystallize`, `working_memory.set`, `working_memory.append`, `run.begin`,
-`run.complete`, `code.outcome`, `cost.record_turns` and `ui.vitals`, and every read a
+`run.complete`, `decision.record`, `code.outcome`, `cost.record_turns` and `ui.vitals`, and every read a
 hook sends with a session's prompt, files or transcript (`context.pack`, `code.search`,
 `code.impact`, `memory.for_file`, `namespace.validate`). Framework callbacks also send
 the latest user message through `memory.search` and persist conversation items through

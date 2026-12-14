@@ -645,6 +645,10 @@ HTTP 503, raised as `server.memory.store.pg_memory.IdempotencyFenced`. 503 — t
 
 HTTP 400, raised as `server.core.errors.IdentityIncompleteError`. A scoped token was presented without org+namespace in the request body. Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
+#### `IDENTITY_INDEX_OFF`
+
+Raised in `server/router/identity.py`.
+
 #### `INDEXED_ELSEWHERE`
 
 Raised in `server/code/app/admin.py`, `server/code/app/ingest.py`, `server/code/app/repo_admin.py`.
@@ -847,7 +851,7 @@ HTTP 404, raised as `server.core.errors.OrgNotFoundError`. 404 — the org a cal
 
 #### `ORG_NOT_PLACED`
 
-Raised in `server/router/orgs.py`.
+Raised in `server/router/identity.py`, `server/router/orgs.py`.
 
 #### `ORG_NOT_SUSPENDED`
 
@@ -970,6 +974,10 @@ Raised in `server/code/app/repo_admin.py`.
 Raised in `server/code/app/repo_admin.py`.
 
 #### `REPO_FROM_CONFIG`
+
+Raised in `server/code/app/repo_admin.py`.
+
+#### `REPO_NAMESPACE_SHARED`
 
 Raised in `server/code/app/repo_admin.py`.
 

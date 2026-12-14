@@ -279,6 +279,8 @@ export interface TrackerSourceFixture {
   breaker: { state: string; consecutive_failures: number };
   freshness: Record<string, unknown>;
   namespaces: TrackerSourceNamespaceFixture[];
+  /** The last feed run; `null` for none reported. Absent as a server a release behind. */
+  feed?: { provider: string; last_run_at: string; ok: boolean; error: string } | null;
 }
 
 export const TRACKER_PUBLIC_NS = "tracker-clickhouse";

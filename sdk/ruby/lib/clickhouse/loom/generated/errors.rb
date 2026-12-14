@@ -510,6 +510,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `IDENTITY_INDEX_OFF`: Server code
+    class IdentityIndexOff < Error
+      CODE = "IDENTITY_INDEX_OFF"
+    end
+
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
@@ -918,6 +923,11 @@ module ClickHouse
     # `REPO_FROM_CONFIG`: Server code
     class RepoFromConfig < Error
       CODE = "REPO_FROM_CONFIG"
+    end
+
+    # `REPO_NAMESPACE_SHARED`: Server code
+    class RepoNamespaceShared < Error
+      CODE = "REPO_NAMESPACE_SHARED"
     end
 
     # `REPO_NOT_INDEXED`: Server code
@@ -1338,6 +1348,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
@@ -1420,6 +1431,7 @@ module ClickHouse
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
+      "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
       "REQUEST_DEADLINE" => RequestDeadline,

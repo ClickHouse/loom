@@ -13,11 +13,12 @@ the deciding run relied on. Handlers: server/memory/app/decision.py.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName
 from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
@@ -86,6 +87,9 @@ class DecisionRecordInput(BaseModel):
     source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # The file path, document id or URL this decision was taken from, cited on its hits.
     source_resource_id: str = ""
+    # How the person answered, `in_session` for a question your person answered in this
+    # session (needs your own run in `run_id`); any other value is not stored as given.
+    answered_via: str = Field(default="", max_length=32, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionRecordOutput(BaseModel):
@@ -115,12 +119,23 @@ class DecisionRecordOutput(BaseModel):
     # and new decision text clears every note on the decision's own row. A read in the
     # next few seconds may still show a note listed here.
     notes_settled: list[SettledNote] = Field(default_factory=list)
+    # How the answer came, as stored: `in_session` when the call's run is the caller's own,
+    # `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; ''
+    # otherwise.
+    answered_via: str = ""
+    # The person the decision is for, set by the server (the run's person for an
+    # `in_session` decision); '' for anyone.
+    addressed_to: str = ""
+    # Request fields not applied: `answered_via` when it was not stored as sent.
+    ignored_args: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
 
 
 class DecisionRow(BaseModel):
     memory_key: str
+    # The namespace the decision is recorded in.
+    namespace: str = ""
     category: str = ""
     scenario: str = ""
     reasoning: str = ""
@@ -137,6 +152,16 @@ class DecisionRow(BaseModel):
     stage: Stage = "decided"
     # Precedent search only: cosine similarity of the decision's statement to the query.
     similarity: float = 0.0
+    # How the answer came: `dashboard`, `cli` or `in_session` (a person answered), `mcp`,
+    # `agent_http` or `http`; '' when not known.
+    answered_via: str = ""
+    # The person the decision was for (`human:…`); '' for anyone.
+    addressed_to: str = ""
+    # The question task this decision answers; '' for none.
+    question_id: str = ""
+    # The id of the record version this row reads; a later decision on the same key
+    # supersedes it, and the version stays readable by this id.
+    record_id: str = ""
 
 
 class DecisionPrecedentsInput(BaseModel):
@@ -151,10 +176,13 @@ class DecisionPrecedentsInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
     with_outcome_only: bool = False
+    # Other namespaces to search besides `namespace`, each one you can read; up to 10.
+    namespaces: Annotated[NamedNamespaces, Field(max_length=10)] = Field(default_factory=list)
 
 
 class DecisionPrecedentsOutput(BaseModel):
-    # Active past decisions, the most similar decision statement first.
+    # Active past decisions of every namespace searched, the most similar decision
+    # statement first, `top_k` in all.
     precedents: list[DecisionRow]
     # The embedder the underlying memory search used.
     embedding_model: str = ""

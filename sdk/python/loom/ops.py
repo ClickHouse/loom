@@ -97,6 +97,7 @@ OpName = Literal[
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
@@ -605,6 +606,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
@@ -1695,6 +1697,19 @@ OPS: dict[str, OpSpec] = {
         30000,
         True,
         False,
+    ),
+    "code.repo.remove_all": OpSpec(
+        "code.repo.remove_all",
+        "CodeRepoRemoveAllInput",
+        "CodeRepoRemoveAllBody",
+        "CodeRepoRemoveAllOutput",
+        True,
+        "admin",
+        "experimental",
+        120000,
+        True,
+        False,
+        client_timeout_s=300,
     ),
     "code.repo.set_access": OpSpec(
         "code.repo.set_access",
@@ -3397,12 +3412,12 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListInput",
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
-        False,
+        True,
         "viewer",
         "experimental",
         200,
         False,
-        False,
+        True,
     ),
     "knowledge.reports.submit": OpSpec(
         "knowledge.reports.submit",
@@ -7223,6 +7238,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
@@ -10113,7 +10129,7 @@ class CodeRepoRemoteBranchesOutput(TypedDict, total=False):
 
 
 class CodeRepoRemoveInput(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: Required[str]
     namespace: Required[str]
@@ -10121,7 +10137,7 @@ class CodeRepoRemoveInput(TypedDict, total=False):
 
 
 class CodeRepoRemoveBody(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -10139,6 +10155,39 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
     erasure_id: NotRequired[str]
     mirror_removed: NotRequired[bool]
     sources_deactivated: NotRequired[list[str]]
+
+
+class CodeRepoRemoveAllInput(TypedDict, total=False):
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
+
+    org: Required[str]
+    namespace: Required[str]
+    confirm: NotRequired[str]
+    namespaces: Required[list[str]]
+
+
+class CodeRepoRemoveAllBody(TypedDict, total=False):
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    confirm: NotRequired[str]
+    namespaces: Required[list[str]]
+
+
+class CodeRepoRemoveAllOutput(TypedDict, total=False):
+    org: Required[str]
+    repo: Required[str]
+    removed: NotRequired[list["CodeRepoRemoveOutput"]]
+    refused: NotRequired[list["CodeRepoRemoveRefused"]]
+
+
+class CodeRepoRemoveRefused(TypedDict, total=False):
+    namespace: Required[str]
+    branch: Required[str]
+    code: Required[str]
+    message: Required[str]
+    retired: NotRequired[bool]
 
 
 class CodeRepoSetAccessInput(TypedDict, total=False):
@@ -10348,6 +10397,7 @@ class CodeReposBody(TypedDict, total=False):
 
 class CodeReposOutput(TypedDict, total=False):
     repos: Required[list["CodeRepoSummary"]]
+    self_service: NotRequired[bool]
 
 
 class CodeRepoSummary(TypedDict, total=False):
@@ -13190,6 +13240,7 @@ class DecisionChainOutput(TypedDict, total=False):
 
 class DecisionRow(TypedDict, total=False):
     memory_key: Required[str]
+    namespace: NotRequired[str]
     category: NotRequired[str]
     scenario: NotRequired[str]
     reasoning: NotRequired[str]
@@ -13203,6 +13254,10 @@ class DecisionRow(TypedDict, total=False):
     made_at: NotRequired[str]
     stage: NotRequired[Literal["decided", "proposed"]]
     similarity: NotRequired[float]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    question_id: NotRequired[str]
+    record_id: NotRequired[str]
 
 
 class ChainNodeRow(TypedDict, total=False):
@@ -13246,6 +13301,7 @@ class DecisionPrecedentsInput(TypedDict, total=False):
     category: NotRequired[str]
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
+    namespaces: NotRequired[list[str]]
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
@@ -13256,6 +13312,7 @@ class DecisionPrecedentsBody(TypedDict, total=False):
     category: NotRequired[str]
     top_k: NotRequired[int]
     with_outcome_only: NotRequired[bool]
+    namespaces: NotRequired[list[str]]
 
 
 class DecisionPrecedentsOutput(TypedDict, total=False):
@@ -13286,6 +13343,7 @@ class DecisionRecordInput(TypedDict, total=False):
     files: NotRequired[Optional[list[str]]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
+    answered_via: NotRequired[str]
 
 
 class DecisionRecordBody(TypedDict, total=False):
@@ -13311,6 +13369,7 @@ class DecisionRecordBody(TypedDict, total=False):
     files: NotRequired[Optional[list[str]]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     source_resource_id: NotRequired[str]
+    answered_via: NotRequired[str]
 
 
 class DecisionRecordOutput(TypedDict, total=False):
@@ -13323,6 +13382,9 @@ class DecisionRecordOutput(TypedDict, total=False):
     upstream_not_live: NotRequired[list["NotLive"]]
     watches_upstream: NotRequired[bool]
     notes_settled: NotRequired[list["SettledNote"]]
+    answered_via: NotRequired[str]
+    addressed_to: NotRequired[str]
+    ignored_args: NotRequired[list[str]]
     next: NotRequired[str]
 
 
@@ -27840,7 +27902,7 @@ class OrgListInput(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 
@@ -27849,7 +27911,7 @@ class OrgListBody(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 

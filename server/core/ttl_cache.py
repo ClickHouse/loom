@@ -175,6 +175,7 @@ CACHE_NAMES = frozenset(
         "memory.code_link_anchors",
         "memory.consumer_closers",
         "memory.coverage_sweep",
+        "memory.decision_schema_fields",
         "memory.definition_names",
         "memory.facts_walks",
         "memory.instruction_refs_org",

@@ -399,7 +399,9 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 
-async def resolve_identity_for_email(email: str, *, org: str = "") -> Identity | None:
+async def resolve_identity_for_email(
+    email: str, *, org: str = "", platform_org: str = ""
+) -> Identity | None:
     """Map an externally-verified email (e.g. an OIDC id_token's) to a loom
     identity. No password — the IdP already authenticated the user. Matches
     active SSO-only accounts (no password) by contact_email, and password
@@ -408,7 +410,9 @@ async def resolve_identity_for_email(email: str, *, org: str = "") -> Identity |
     matching it would hand a stranger's namespace to whoever owns the address
     at the IdP. None when nothing matches. With `org`, for that org's own sign-in
     connection: only `org`'s accounts, and no platform role; else the deployment
-    IdP's view (`sso_links.env_scope`).
+    IdP's view (`sso_links.env_scope`), within `platform_org` alone when a sign-in under
+    `oidc_jit_org_mode=personal` names the org it signs in to, so an email with accounts
+    in several orgs signs in to the one named.
     """
     from server.auth import sso_links
 
@@ -416,7 +420,7 @@ async def resolve_identity_for_email(email: str, *, org: str = "") -> Identity |
     if not ident:  # rows with no email (agents', bots') are nobody's to sign in as
         return None
     ch = get_client()
-    seen = await sso_links.scope(org)
+    seen = await sso_links.scope(org, platform_org=platform_org)
     rows = await ch.query_all(
         f"""
         SELECT namespace, owner_email, org, password_hash, contact_email

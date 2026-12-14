@@ -50,10 +50,11 @@ class DecisionClient:
         files: Sequence[str] | None = None,
         source_resource_id: str = "",
         source_class: SourceClass | None = None,
+        answered_via: str = "",
     ) -> dict[str, Any]:
         """Returns {memory_key, record_id, superseded_prior, edges_written,
         depends_on_linked, depends_on_unknown, upstream_not_live, watches_upstream,
-        notes_settled, next}.
+        notes_settled, answered_via, addressed_to, ignored_args, next}.
 
         `caused_by` and `influenced_by`: what prompted or shaped the decision; never
         flagged. `depends_on`: memory keys of facts that must stay true for the decision
@@ -67,6 +68,9 @@ class DecisionClient:
         before an edit of them. `source_resource_id`: the document, file or URL the
         decision was taken from. `source_class`: "derived", "external" or
         "imported" to declare where it came from; a request may only downgrade.
+        `answered_via`: "in_session" for a question the run's person answered in the
+        session, with `run_id` naming a run of that person; the server stores it only
+        then, and otherwise names it in `ignored_args` and stores how the call came.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -103,6 +107,8 @@ class DecisionClient:
             payload["source_resource_id"] = source_resource_id
         if source_class is not None:
             payload["source_class"] = source_class
+        if answered_via:
+            payload["answered_via"] = answered_via
         return await self._agent.transport.post("/v1/decision.record", payload)
 
     async def precedents(
@@ -112,20 +118,26 @@ class DecisionClient:
         category: str = "",
         top_k: int = 5,
         with_outcome_only: bool = False,
+        namespaces: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Returns {precedents: [DecisionRow...], embedding_model}."""
-        return await self._agent.transport.post(
-            "/v1/decision.precedents",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "agent": "*",
-                "query": query,
-                "category": category,
-                "top_k": top_k,
-                "with_outcome_only": with_outcome_only,
-            },
-        )
+        """Returns {precedents: [DecisionRow...], embedding_model}; each row names its
+        `namespace`. `namespaces`: other namespaces you can read to search too, up to 10;
+        `top_k` counts the precedents of all of them. A server that searches only the
+        agent's namespace raises `NotAppliedError`."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "agent": "*",
+            "query": query,
+            "category": category,
+            "top_k": top_k,
+            "with_outcome_only": with_outcome_only,
+        }
+        if isinstance(namespaces, str):
+            raise TypeError("namespaces takes a list of namespaces, not one string")
+        if namespaces:
+            payload["namespaces"] = list(namespaces)
+        return await self._agent.transport.post("/v1/decision.precedents", payload)
 
     async def chain(
         self,
