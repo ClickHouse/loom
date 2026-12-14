@@ -1601,7 +1601,7 @@ async def _documents(run: _Run) -> None:
         try:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
-                await handle_knowledge_upsert(request)
+                await handle_knowledge_upsert(request, review_route="instance.import")
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing
             # results: nothing of it was stored, so the address is free for a later copy.

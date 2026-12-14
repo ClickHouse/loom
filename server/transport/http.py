@@ -939,6 +939,9 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         bind_http_peer(request.client.host if request.client else "")
         otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
+        # The token's org holds the request's slot and its body's bytes from here, so a
+        # process pool's tenant reserve refuses a heavy org before its body is read.
+        admission.identify(ratelimit.caller_org(auth))
         # The parse runs before the charge: the body carries the class hint, so a bench
         # sweep draws the bench bucket. Nothing before the charge reads a store.
         body = await _parse_body(op, request, request_id)

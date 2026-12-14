@@ -778,8 +778,11 @@ async def admin_tenant_inflight_set(
 
     Body shapes:
       {org, per_process}   — install: at most `per_process` of the org's requests run at
-                             once on each process
+                             once on each process, held to the request pool less its
+                             tenant reserve
       {org, clear: true}   — remove: the deployment's formula applies again
+
+    `applied` is the cap the answering process applies to the org now.
     """
     from server.core import runtime_overrides as ro
     from server.core import tenant_slots
@@ -796,7 +799,11 @@ async def admin_tenant_inflight_set(
         await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
         tenant_slots.set_inflight_cap(input.org, input.per_process)
     return TenantInflightSetOutput(
-        ok=True, org=input.org, per_process=input.per_process, previous=previous
+        ok=True,
+        org=input.org,
+        per_process=input.per_process,
+        previous=previous,
+        applied=tenant_slots.inflight_cap(input.org),
     )
 
 

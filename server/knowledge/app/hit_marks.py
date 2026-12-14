@@ -1,0 +1,228 @@
+"""What a page of knowledge hits says of the code its sections describe: each hit's code
+state, the anchors that left fresh, where its text is fixed and the note that words it,
+and stale hits ranked below their fresh peers by the memory rule
+(`code_change.rank_down`)."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import cast
+
+from server.core import request_work
+from server.core.error_summary import error_summary
+from server.knowledge.api.models_knowledge import _SearchHit
+from server.knowledge.app import marks_read, synced_from
+from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.hit_documents import page_rows, stored_at
+from server.knowledge.app.marks_read import EMPTY_VIEW, Key, SectionView, ServedDocumentMarks
+from server.knowledge.domain import mark_notes
+from server.knowledge.domain.mark_notes import ServedPart
+from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
+from server.knowledge.store.documents import PageDocument
+from server.memory.api.models_crud import CodeLink
+from server.memory.domain import code_change
+from server.memory.domain.use_guidance import document_guidance
+from server.observability import degradations
+from server.settings import settings
+
+
+@dataclass(frozen=True)
+class ServedPage:
+    """What a page's reader is told of its documents' marks, by stored address (None when
+    they could not be read), and the repositories' display names, resolved once."""
+
+    marks: Mapping[Key, ServedDocumentMarks] | None
+    names: Mapping[str, str]
+
+    @classmethod
+    def unread(cls, org: str) -> ServedPage:
+        return cls(None, repo_display_names(org))
+
+
+async def read(org: str, hits: Sequence[_SearchHit], *, op: str) -> ServedPage:
+    """The served marks of the documents `hits` read; unread, after a degradation note
+    in `op`'s name, when the read failed."""
+    try:
+        page = await marks_read.marks_for(org, [stored_at(h) for h in hits])
+    except Exception as e:  # noqa: BLE001 — a failed marks read serves the hits as unknown, never fails the search
+        degradations.partial(op, "marks_unread", error_summary(e))
+        return ServedPage.unread(org)
+    return ServedPage(marks_read.served(page), page.names)
+
+
+def _owner(hit: _SearchHit, row: PageDocument | None, names: Mapping[str, str]) -> TextOwner:
+    if row is None:
+        return LOOM_OWNER
+    return text_owner(
+        source_uri=row["source_uri"],
+        tags=hit.tags,
+        metadata=json_object(row["metadata"]),
+        actor=row["actor"],
+        fmt=hit.format,
+        ingestion_id="",
+        source_link=hit.source_link or "",
+        repo_names=names,
+        synced_name=hit.synced_from.name if hit.synced_from else "",
+    )
+
+
+def _view(
+    hit: _SearchHit, row: PageDocument | None, doc: ServedDocumentMarks | None
+) -> SectionView:
+    if row is None or doc is None:
+        return EMPTY_VIEW
+    return marks_read.section_view(
+        doc, hit.section_path, live_sha256=row["content_sha256"], live_version=row["version"]
+    )
+
+
+def _worst(parts: Sequence[ServedPart]) -> ServedPart | None:
+    """The worst part; of parts in one state, one whose repository the caller reads
+    (it carries the commits a redacted part does not), then the first by path and name."""
+    rank = code_change.STATE_RANK
+
+    def order(p: ServedPart) -> tuple[int, bool, str, str]:
+        place = p.place
+        return (
+            -rank[p.state],
+            not p.change_readable,
+            place.path if place else "",
+            place.name if place else "",
+        )
+
+    return min((p for p in parts if p.state in rank), key=order, default=None)
+
+
+def _moved(p: ServedPart) -> CodeLink | None:
+    if p.place is None or p.was is None or p.place == p.was:
+        return None
+    return CodeLink(
+        code_namespace=p.code_namespace,
+        path=p.place.path,
+        symbol=p.place.name,
+        start_line=p.place.start_line,
+        end_line=p.place.end_line,
+        state=cast(code_change.CodeState, p.state),
+        changed_since=p.latest_commit if p.state in code_change.DEMOTED else "",
+        was_path=p.was.path,
+        was_symbol=p.was.name,
+    )
+
+
+def _set_fields(hit: _SearchHit, view: SectionView, owner: TextOwner) -> None:
+    # a returned part reads fresh: it names nothing to check
+    parts = [
+        p for m in view.marks if m.cause == "code" for p in m.open_parts if p.state != "returned"
+    ]
+    worst = _worst(parts)
+    hit.code_state = "" if view.code_state == "not_applicable" else view.code_state
+    hit.code_changed_since = (
+        worst.latest_commit if worst is not None and worst.state in code_change.DEMOTED else ""
+    )
+    hit.code_rev = worst.anchored_commit if worst is not None else ""
+    hit.code_moved = [link for p in parts if (link := _moved(p)) is not None]
+    hit.stale_anchors = [marks_read.part_out(p) for p in parts]
+    hit.stale_note = mark_notes.hit_note(
+        view.marks,
+        view.checks,
+        owner=owner,
+        mode=mark_notes.write_mode(owner),
+        draft_clears=False,
+    )
+
+
+def apply(
+    hits: list[_SearchHit],
+    found: Mapping[Key, PageDocument],
+    page: ServedPage,
+    *,
+    order: str,
+) -> list[_SearchHit]:
+    """Set each hit's text owner, code fields, note and use guidance; in relevance order,
+    move each hit whose section ranks lower below its fresh peers. A page whose marks
+    were not read serves every hit's code as unknown. Answers the hits in served order."""
+    marks = page.marks
+    demoted: list[bool] = []
+    for hit in hits:
+        key = stored_at(hit)
+        row = found.get(key)
+        owner = _owner(hit, row, page.names)
+        hit.text_owner = owner
+        if marks is None:  # never fresh nor not_applicable: nothing was read
+            hit.code_state = "unknown"
+            hit.use_guidance = document_guidance(
+                hit.source_class, hit._source_state, code_state="unknown"
+            )
+            demoted.append(False)
+            continue
+        view = _view(hit, row, marks.get(key))
+        _set_fields(hit, view, owner)
+        lowering = next((m for m in view.marks if m.demotes), None)
+        hit._lowered_by = lowering.section_key if lowering is not None else None
+        hit.use_guidance = document_guidance(
+            hit.source_class, hit._source_state, code_state=view.code_state
+        )
+        demoted.append(view.demotes)
+    return _demoted(hits, demoted) if order == "relevance" else hits
+
+
+async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_SearchHit]:
+    """`apply` for hits a surface serves as text, whose documents no pass read (`op`, as
+    `context.pack`): their documents and marks read here, and from the same rows whether
+    a worker copy's source is syncing (`synced_from.source_states`); the hits in
+    relevance order. A failed document read serves every hit's code and every copy's
+    source as unknown."""
+    if not hits:
+        return hits
+    try:
+        rows, page = await asyncio.gather(
+            page_rows(org, [stored_at(h) for h in hits]), read(org, hits, op=op)
+        )
+    except Exception as e:  # noqa: BLE001 — a failed document read serves the hits as unknown, never drops them
+        degradations.partial(op, "marks_unread", error_summary(e))
+        rows, page = [], ServedPage.unread(org)
+    found = {(r["namespace"], r["source_uri"]): r for r in rows}
+    states = await synced_from.source_states(org, hits, found)
+    for hit in hits:
+        hit._source_state = states.get(stored_at(hit), "")
+    return apply(hits, found, page, order="relevance")
+
+
+def served_key(hit: _SearchHit) -> tuple[str, str, int]:
+    """How a reply's hit is matched to the render that ranked it (`note_lowered`)."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx)
+
+
+def note_lowered(hits: Sequence[_SearchHit]) -> None:
+    """Hand the request each hit of a render and the section whose open mark ranked it
+    lower: the reply names those it serves on its ledger row
+    (`request_work.note_served_hits`)."""
+    for hit in hits:
+        request_work.note_lowered_hit(served_key(hit), stored_at(hit), hit._lowered_by)
+
+
+@dataclass
+class _Ranked:
+    """What `code_change.rank_down` reads of a row."""
+
+    hit: _SearchHit
+    score_components: dict[str, float] = field(default_factory=dict)
+    _code_ranked_down: bool = False
+    below_threshold: bool = False
+
+
+def _demoted(hits: list[_SearchHit], flags: Sequence[bool]) -> list[_SearchHit]:
+    """`hits` with each flagged one moved below the next unflagged rows, by the memory rule:
+    never past a noise row, never one an exact key placed, scores kept."""
+    rows = [
+        _Ranked(h, {"identifier_match": 1.0} if h.keys_matched else {}, flag, h.noise)
+        for h, flag in zip(hits, flags, strict=True)
+    ]
+    moved = code_change.rank_down(rows, settings.memory_search_code_changed_places, rescore=False)
+    return [r.hit for r in moved]
+
+
+__all__ = ["ServedPage", "apply", "mark_passages", "note_lowered", "read", "served_key"]

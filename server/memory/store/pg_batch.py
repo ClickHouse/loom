@@ -237,9 +237,10 @@ async def _run(batch: _Batch) -> None:
 def _unanswered(error: BaseException) -> bool:
     """Nothing refused a row: ClickHouse did not answer (a state that clears on its own,
     a connection, a timeout), Postgres did not, or a lease ended. Sent alone, each commit
-    would fail the same way, one deadline after another. An erasure holding a refusal
-    lock refused before any insert, and holds back only its own scope's commits."""
-    if isinstance(error, refusals.RefusalLocked):
+    would fail the same way, one deadline after another. An erasure's refusal lock or
+    unfinished ledger row refused before any insert, and holds back only its own scope's
+    commits."""
+    if isinstance(error, (refusals.RefusalLocked, refusals.ErasureUnfinished)):
         return False
     return (
         is_passing_state(error)
@@ -287,7 +288,7 @@ async def _each_alone(
     send: Callable[[_Entry], Awaitable[None]],
     stage: str | None = None,
 ) -> None:
-    """After ClickHouse, or an erasure's refusal lock, refused `entries` sent together:
+    """After ClickHouse, or an erasure's refusal, refused `entries` sent together:
     each one still live sent alone, so one bad row or erased scope holds back only its own
     commit. An error nobody answered fails them all instead, since each would wait out the
     same deadline one after another. `stage` names what failed in the log line; by

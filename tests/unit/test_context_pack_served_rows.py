@@ -469,13 +469,13 @@ def test_a_passage_the_pack_cut_names_no_receipt(monkeypatch: pytest.MonkeyPatch
 def test_two_chunks_of_one_citation_receipt_the_one_printed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Two chunks of one section share a citation and print one line: the receipt names
-    the chunk whose text the line holds."""
+    """Two chunks of one section share a citation and print one line, the first the
+    search served: the receipt names the chunk whose text the line holds."""
     out = _pack_of_passages(
         monkeypatch,
         [
-            _passage("doc://leave", 5, "the lower chunk", 0.4, section="Policy"),
-            _passage("doc://leave", 3, "the chunk printed", 0.9, section="Policy"),
+            _passage("doc://leave", 3, "the chunk printed", 0.4, section="Policy"),
+            _passage("doc://leave", 5, "the lower chunk", 0.9, section="Policy"),
         ],
     )
     assert "the chunk printed" in out.rendered and "the lower chunk" not in out.rendered

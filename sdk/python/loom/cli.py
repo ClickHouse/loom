@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
-copy-rule | proposals | history | corrections | worklist | memory | namespace | instructions |
-repo-group | docs | agent-use`:
+copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
+instructions | repo-group | docs | agent-use`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -48,6 +48,12 @@ marked, `loom corrections show` prints one with its inputs and the review calls 
 caller may make, `loom corrections cancel` ends an open one with a reason, and
 `loom corrections accept` publishes a change plan named by its hash
 (`loom corrections --help`).
+
+`loom reports list` prints a namespace's reports on memories and documents, `loom
+reports show` prints one, `loom reports file` files one and `loom reports evidence` adds
+references to it, and `loom reports take`, `release`, `ask-evidence`, `resolve`,
+`dismiss` and `reopen` settle one under the version they read (`loom reports --help`).
+`loom report`, without the `s`, prints a bug report about Loom itself.
 
 `loom worklist` prints what waits for a person's decision in a namespace, by kind, and
 with `--kind` one kind's rows (`loom worklist --help`).
@@ -142,6 +148,7 @@ from loom import (
     cli_output,
     cli_proposals,
     cli_repo_groups,
+    cli_reports,
     cli_skill,
     cli_worklist,
     credentials,
@@ -179,6 +186,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("proposals", cli_proposals),
     ("history", cli_history),
     ("corrections", cli_corrections),
+    ("reports", cli_reports),
     ("worklist", cli_worklist),
     ("memory", cli_memory),
     ("namespace", cli_namespace),

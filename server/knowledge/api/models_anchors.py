@@ -1,17 +1,22 @@
 """The anchors of a document as writes and reads answer them: the code its sections
-describe, and what is wrong with the anchors it could not track."""
+describe, what is wrong with the anchors it could not track, and the marks on the
+sections whose code changed."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
+from server.knowledge.domain.marks import CloseHow, PartState
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
 CoverageOnly = Literal["", "glob", "file_no_names", "auto_off"]
+# how a close reads on the wire: a stored close, or `interrupted` (history only, never stored)
+ServedCloseHow = CloseHow | Literal["interrupted"]
+ClientChannelIn = Literal["dashboard", "cli", "cli_unattended", "http"]
 
 
 class AnchorWarningOut(BaseModel):
@@ -27,6 +32,8 @@ class AnchorWarningOut(BaseModel):
     section: str = ""
     # A machine detail: the bad rule, the limit, the reference that named no repository.
     detail: str = ""
+    # What is wrong, in one sentence.
+    text: str = ""
 
 
 class AnchorOut(BaseModel):
@@ -102,3 +109,195 @@ class DocumentRulesOut(BaseModel):
     # Who last changed the rules, and when (UTC).
     updated_by: str = ""
     updated_at: datetime | None = None
+
+
+class PlaceOut(BaseModel):
+    """Where the code is (or was): the file's path from the repository root, the
+    definition's qualified name ('' for a file anchor), and its first and last line (0
+    when not known)."""
+
+    path: str
+    name: str = ""
+    start_line: int = 0
+    end_line: int = 0
+
+
+class CloseOut(BaseModel):
+    """How a mark or one of its parts closed."""
+
+    # When it closed, how (text_changed, anchor_changed, auto_anchors_off, confirmed,
+    # replaced, section_removed, document_deleted, source_dropped, rebuilt, moved,
+    # scope_changed: the document stopped naming the repository; interrupted: a write that
+    # would have closed it was cut off and a later state of the section holds), who (an
+    # actor), their kind (person, agent, worker; '' with interrupted, which names no one),
+    # the channel they stated (dashboard, cli, cli_unattended, http, mcp, worker) and their
+    # note.
+    at: datetime
+    how: ServedCloseHow
+    by: str
+    by_kind: Literal["person", "agent", "worker", ""]
+    by_channel: str = ""
+    note: str = ""
+    # The revision that closed it (a text change or a rebuild); 0 otherwise.
+    revision: int = 0
+    # For a repository document's text change: the commit and its author; '' otherwise and
+    # for a caller who cannot read the repository.
+    commit: str = ""
+    commit_author: str = ""
+
+
+class PartOut(BaseModel):
+    """One anchor of a code mark. `key` is opaque: it matches a part across reads."""
+
+    key: str
+    kind: Literal["symbol", "file", "glob", "derived_from"]
+    # How the anchor was declared and the declaration as the text writes it.
+    channel: Literal["frontmatter", "inline", "automatic", ""] = ""
+    declared: str = ""
+    # For a frontmatter anchor, the key that declared it (paths, globs, applyTo,
+    # fileMatchPattern, covers); '' otherwise.
+    declared_in: str = ""
+    state: PartState
+    # The part's repository, and whether you can read the change behind this part.
+    repo: str = ""
+    change_readable: bool = True
+    # For a changed anchor: signature (parameters, return type or declaration head) or body.
+    change_kind: Literal["", "signature", "body"] = ""
+    # The commit the anchor was anchored at, the first and latest commit that changed its
+    # code, and that commit's author; '' for a caller who cannot read the repository.
+    anchored_commit: str = ""
+    first_commit: str = ""
+    latest_commit: str = ""
+    latest_author: str = ""
+    # Where the code is now and where it was anchored; null for a caller who cannot read
+    # the repository.
+    place: PlaceOut | None = None
+    was: PlaceOut | None = None
+    opened_at: datetime
+    # When the code went back to its anchored text while the mark stays open; null
+    # otherwise.
+    returned_at: datetime | None = None
+    # How this anchor's part closed, while the mark itself may stay open; null when open.
+    closed: CloseOut | None = None
+
+
+class MarkOut(BaseModel):
+    """One stale episode of one section for one cause."""
+
+    mark_id: str
+    cause: Literal["code", "source"]
+    # The section's address (its heading, or the heading path joined with " > ", with [n]
+    # for a repeated sibling); '' for the document level. `section_path` is the heading
+    # path.
+    section: str
+    section_path: list[str] = Field(default_factory=list)
+    # The worst state of its open parts; once closed, of the parts its last close closed.
+    state: PartState
+    # Whether it ranks hits on the section lower, and whether it sorts after the other
+    # marks of a stale list (every open part moved, or a body change a repository labels).
+    demotes: bool
+    sorts_last: bool
+    # The repositories of a code mark's open parts (of all its parts once closed), and
+    # whether you can read the change behind every part.
+    repos: list[str] = Field(default_factory=list)
+    change_readable: bool
+    # The commit that first marked it, the latest one and that commit's author; '' for a
+    # caller who cannot read every repository of the mark.
+    first_commit: str = ""
+    latest_commit: str = ""
+    latest_commit_author: str = ""
+    # When it opened and when it last changed.
+    since: datetime
+    changed_at: datetime
+    # The section's body hash on trunk when the mark opened (as knowledge.outline serves
+    # it).
+    section_sha256: str = ""
+    parts: list[PartOut] = Field(default_factory=list)
+    # What changed, where to fix the text and what to check, worded for you.
+    note: str = ""
+    # How a list counts it: possibly_stale (it ranks the section lower: a signature or
+    # demoted body change, a missing or unresolved anchor), code_changed_body (a body
+    # change the repository labels instead of demoting), code_moved (code moved, names to
+    # update), back (the code is back to the text it was written against; not counted).
+    trust: Literal["possibly_stale", "code_changed_body", "code_moved", "back"] = "possibly_stale"
+    # When you cannot read the change behind it: who can check it, worded for people; ''
+    # otherwise.
+    cannot_check_note: str = ""
+    # knowledge.get only: the first line of the section's heading in the text this answer
+    # serves; 0 for the document level and on other reads.
+    line: int = 0
+    # How the mark closed; null while open. Only on a read that asks for history
+    # (knowledge.inspect's stale_history), where a closed mark has no note and its trust
+    # reads `back`.
+    closed: CloseOut | None = None
+
+
+class CheckStateOut(BaseModel):
+    """One repository's check: whether Loom has checked its documents' anchors against
+    its indexed code."""
+
+    # The repository's id (10 hex); the reference as sent when it is unknown.
+    repo: str
+    # `checked` (marks follow the code up to `checked_commit`), `behind` (the check trails
+    # the indexed code by more than 30 minutes), `failing` (the last checks failed),
+    # `backfilling` (existing documents are still being anchored) or `not_checked`.
+    state: Literal["checked", "behind", "failing", "backfilling", "not_checked"]
+    # Why not checked: no_mirror, worker_off, not_indexed (configured, not indexed yet) or
+    # unknown (unknown to this server, or you cannot read it); '' otherwise.
+    reason: Literal["", "no_mirror", "worker_off", "not_indexed", "unknown"] = ""
+    # The state's reason in words, for a client to print as is; '' when checked.
+    reason_text: str = ""
+    # The repository's owner/name and trunk code namespace, the commit checked up to, the
+    # indexed head, how far behind in seconds, and the last error; '' or 0 for a caller who
+    # cannot read the repository.
+    name: str = ""
+    code_namespace: str = ""
+    checked_commit: str = ""
+    indexed_head: str = ""
+    lag_s: int = 0
+    error: str = ""
+    # The repository's own Markdown files are not documents (turn them on with loom docs
+    # enable).
+    documents_off: bool = False
+    # The state in one line.
+    note: str = ""
+
+
+class ConfirmIn(BaseModel):
+    """One section to confirm still holds after its code changed."""
+
+    # The section to confirm: its heading text when unique, else the heading path joined
+    # with " > " (" › " accepted), "[2]" for a second duplicate; "" for the document level.
+    section: str = Field(max_length=1024)
+    # The mark's latest commit as you read it (full sha or 7+ hex characters); the confirm
+    # is refused as a conflict when the code changed again since.
+    seen_commit: str = Field(default="", max_length=40)
+
+
+class MarkRef(BaseModel):
+    """One mark a write settled or left open."""
+
+    mark_id: str
+    # The section's address; "" for the document level.
+    section: str
+    cause: Literal["code", "source"]
+    # The anchors this write settled (marks_cleared) or that stay open (marks_open), as
+    # declared.
+    parts: list[str] = Field(default_factory=list)
+
+
+class ConfirmResultOut(BaseModel):
+    """What one confirm entry did, in the order sent."""
+
+    index: int
+    section: str
+    mark_id: str = ""
+    # cleared: the mark closed; conflict: the code changed again since seen_commit;
+    # skipped: the mark would have closed, but another entry's conflict stopped the call,
+    # so send it again with that one; not_open: the section has no open mark. On a
+    # conflict nothing of the call was written.
+    result: Literal["cleared", "conflict", "skipped", "not_open"]
+    # On a conflict: the commit the mark now names; read that change, then confirm with it.
+    latest_commit: str = ""
+    # The mark's worst state.
+    state: str = ""

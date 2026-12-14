@@ -119,6 +119,8 @@ and releases it with one delete. A wave with a key another holder keeps live is 
 after that read, as that key alone would be, and admission retries it; a wave whose held
 key is stale is taken key by key, which takes that key over. The names are the same
 either way, so an eraser or an older build taking one key sees the wave.
+A deletion takes the gates of its scopes, then their stripes in waves in sorted order,
+keeping the free run of each wave and waiting for a held key alone while it holds the rest.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
 pool during cleanup. Large ClickHouse namespace restores insert bounded batches to
 keep admission inside each batch's lease budget.
@@ -127,7 +129,11 @@ keep admission inside each batch's lease budget.
 A fence's own deadline answers 503 `BACKEND_UNAVAILABLE`; `outcome_unknown` is true
 when an admitted send may have landed, and its holders stay until sends expire.
 A busy fence or an unavailable
-Keeper refuses the write with a retryable 503. The check covers version inserts, not
+Keeper refuses the write with a retryable 503. A forget that meets a fence another write
+left to expire, which frees later than its wait allows, answers 503 `BACKEND_UNAVAILABLE`,
+"another write in this scope may still land; the deletion waits for its hold to expire",
+with `retry_after_s` the seconds until that fence frees (1 to 60). The forget has not run,
+so resending it after that wait is safe. The check covers version inserts, not
 in-place counter updates or redaction mutations. A serving build without these fences
 does not participate; during a rolling upgrade, the guarantee requires every writer to
 run a build that takes them and every older writer's admitted send to have settled.
@@ -523,14 +529,16 @@ sequenceDiagram
    ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads neither. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
-   (the organizations' refusal locks, then the namespaces' and the users', sorted;
-   shared, except a forget's user scope, which it takes exclusively; then the policy
-   scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
-   then heads by key; then deliveries by seq; then the idempotency key's row; then the
-   orgs' `loom.org_usage_counts` rows by org). The organization and namespace refusal
-   locks are not waited for: only an erasure takes them exclusively, and while one holds
-   or waits for them the commit answers 503 POSTGRES_UNAVAILABLE at once
-   (`refusals.RefusalLocked`). Each later lock is waited for at most
+   (the namespaces' refusal locks and the users' `user_erasure` locks, tried together in
+   one statement; then the users' refusal locks, sorted, shared except a forget's user
+   scope, which it takes exclusively; then the policy scopes' advisory locks, sorted and
+   shared; then generation rows by `(org, scope)`; then heads by key; then deliveries by
+   seq; then the idempotency key's row; then the orgs' `loom.org_usage_counts` rows by
+   org). The namespace and `user_erasure` locks are not waited for: only an erasure page
+   takes them exclusively, and while one holds or waits for one of them the commit
+   answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
+   the organization's refusal lock: erasure pages order among themselves on it
+   ([erasure](#erasure)). Each later lock is waited for at most
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
@@ -724,15 +732,36 @@ its lease. A flush with no document refused makes neither that read nor that sen
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
 the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
-on those stripes meets them busy. A flush that meets one waits at it up to the 60 s write
-limit, and its process, which sends one flush at a time, holds every later commit in its
-queue meanwhile; a commit whose lease runs out there is left to the delivery worker. Under
-load this is how flushes leave writes to the worker. The wait is not cut to the flush's
+on those stripes meets them busy. A deletion of those scopes that meets one waits for it
+as for a write in flight until the stripe has gone unrenewed past its holder's block
+deadline, about a minute at the defaults. From then the deletion releases what it holds,
+so writes are not held back meanwhile; when the stripe expires within its wait it waits
+for that and takes everything again, and otherwise a forget answers 503 with
+`retry_after_s` and an erasure step fails without spending one of the saga's attempts. A
+flush that meets one waits at it up to the 60 s write limit, and its process, which sends
+one flush at a time, holds every later commit in its queue meanwhile; a commit whose lease
+runs out there is left to the delivery worker. Under load this is how flushes leave
+writes to the worker. The wait is not cut to the flush's
 lease: a group's lease is its oldest commit's, often under a second away, and a stripe held
 by a live sender would then fail the whole group. Each commit a flush leaves to the worker
 is logged with the stage and the cause that left it, and each send that leaves its fences to
 expire with the error that left it uncertain. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
+
+The server logs one warning for each memory deletion that these fences refused,
+`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=delete
+passes=<n> slept_s=<s> restarts=<cause>:<id>,…`, and one for each deletion that released
+what it held and took it again, `lease_writes: deletion waited again: passes=<n>
+slept_s=<s> waited_s=<s> restarts=<cause>:<id>,…`. An erasure whose drain failed logs
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not
+counted)`, or `attempt counted`, followed by the fence's kind and id and, for a fence left
+to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
+`<8 hex>/gate` for its gate. The 8 hex characters start the SHA-256 of the scope written as
+compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
+`["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
+`printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
+organization `acme`'s user `'-'` scope. `kind=left_to_expire` names the fence that an
+earlier send's `lease_writes: fences left to expire: … ids=` line left.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
@@ -857,9 +886,11 @@ is refused at commit and reached again on peers read anew, whatever the gap:
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
   not active (a delete or a retirement of a memory the verdict did not read), a row
-  whose scope key is not the write's (for `memory.bulk_set`, the entry's), a row outside
-  the writer's scope (`_writer_scope`) and not pinned, and a vector farther than the
-  check reaches;
+  with no search document (a `sensitivity='high'` row is never a peer and a redacted one
+  holds no value, though the peer read can return either until the retirement of the
+  key's older vector is published), a row whose scope key is not the write's (for
+  `memory.bulk_set`, the entry's), a row outside the writer's scope (`_writer_scope`)
+  and not pinned, and a vector farther than the check reaches;
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
@@ -867,13 +898,19 @@ is refused at commit and reached again on peers read anew, whatever the gap:
   row one of its entries' checks read.
 
 A cleared gap commits at the new generation. A gap that does not clear on the local
-vectors sends the write back to its verdict outside the transaction: `memory.set` waits
-for the gap's rows to be published, measures them on ClickHouse's copy, adds the ones
-within reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on
-them, without reading its peers anew; `memory.bulk_set` starts over at once when the gap
+vectors sends the write back to its verdict outside the transaction: `memory.set`
+measures the gap rows that could be its peers on ClickHouse's copy, adds the ones within
+reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on them,
+without reading its peers anew; `memory.bulk_set` starts over at once when the gap
 changed one of its verdicts' peers, else measures the rows that could be an entry's peer
 the same way and starts over if one is within that entry's reach or holds no live vector
-of the embedder's model to measure (deleted since, or not embedded yet under it).
+of the embedder's model to measure (deleted since, or not embedded yet under it). Before
+measuring, a write waits for every gap revision of the measured keys to be published: a
+revision that copies its key's content (an unpin, a status change) reuses the search
+document of the one before it. Other keys' revisions are not waited for, so another
+writer's unpublished write to another key does not hold the wait, which ends with 503
+`PROJECTION_BEHIND` at the write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS`
+from its first verdict, or from a batch's first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
@@ -1290,18 +1327,32 @@ except a user page's read of its dependents, which scans the consolidated heads 
 namespaces (no index on the tags bounds it).
 Each page is cut from what the scope still holds, with no cursor or list carried
 between pages, so a rerun after a crash resumes where the last committed page left off.
-Each page takes the scope's refusal locks exclusively, and a user erasure the
-organization's too, which every commit of the organization takes shared
-(`refusals.lock_postgres`). Between pages the erasure holds no lock: the organization's
-publishers and a migration's lock wait for at most one page, and the open ledger row
-of the erasure still refuses every commit into its scope. A commit that has not taken
-its refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
-erasure refuses a write of a memory the erasure removed, and a verdict in flight that
-links one is reached again. A ClickHouse send is refused at once the same way: a flush
-whose send an erasure refuses sends each commit alone, so only the erased scope's are
-left to the delivery worker; a delivery pass releases that namespace's claims and goes
-on to the next; and the embedding worker leaves that namespace's stubs for its next
-pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
+Each page takes the scope's refusal locks exclusively (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A namespace page takes its namespaces' locks. A user page
+takes the user's `user_erasure` lock, which every commit of the user's rows tries, reads
+its cut, then takes, in sorted order, the locks of the cut's namespaces, where the
+consolidated rows the user's rows fed are; a commit of another user into another
+namespace is not refused by the page's locks.
+Erasure pages order among themselves on the organization's refusal lock, which no commit
+takes: a namespace page shares it and a user page holds it exclusively, so no other
+erasure removes rows of a user page's cut between its read and its namespace locks.
+Between pages the erasure holds no lock: publishers and a migration's lock wait for at
+most one page. The open ledger row of the erasure refuses every commit it may reach, on a
+page and between pages: a user erasure's, every memory write of the organization
+([memory consent](memory-consent.md)). A commit that has not taken its refusal locks yet
+answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuses a write
+of a memory the erasure removed, and a verdict in flight that links one is reached again.
+A ClickHouse send is refused at once the same way: a flush whose send an erasure refuses
+sends each commit alone, so only the erased scope's are left to the delivery worker; a
+delivery pass releases that namespace's claims and goes on to the next; and the embedding
+worker leaves that namespace's stubs for its next pass. A send the open ledger row refuses
+(`refusals.ErasureUnfinished`) is held back with no attempt counted: the flush sends each
+commit alone; a delivery pass and the embedding worker hold back a namespace the row reaches
+whole, as for the refusal lock. A namespace that only session erasures refuse is held back
+in part: a delivery pass releases each claim the row refuses and publishes the others, and
+the embedding worker sends that namespace's vectors again a session at a time, leaving only
+the refused sessions' stubs for its next pass.
+A commit that holds the locks makes the erasure wait, and the erasure removes what
 that commit wrote in the erased scope. A user's page takes, before the user's own rows,
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the
 same page as its summaries: a later page finds a summary only through the keys the user
@@ -2342,10 +2393,10 @@ its organization's 16 and is held to the end of the commit, so the commits of ev
 namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
 refused under load that a caller has to retry.
 
-The gate bars no latency. A forget keeps out every write its refusal could miss, and the
-refusal binds only the writes of its own namespace and user id, each of which takes one
-stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
-authority a forget therefore takes every stripe of one of the two (`refusals.fence_names`):
+The write-contention gate bars no latency. A forget keeps out every write its refusal
+could miss, and the refusal binds only the writes of its own namespace and user id, each
+of which takes one stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
+authority a forget therefore takes every stripe of one of the two (`refusals.forget_fence`):
 its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
 Writers take what they took before, so a forget of build N-1 or N still waits for the writes
 of either. This helps an organization whose `'-'` writes spread over several namespaces, as

@@ -505,11 +505,14 @@ interface TakenUp {
   everywhere: boolean;
 }
 
-/** Whether `rows` shows that the caller took up no namespace other than `namespace`. A
- *  list that states `in_sessions` for no row says nothing, so the server decides. */
+/** Whether `rows` shows that the caller took up no memory namespace other than `namespace`.
+ *  Only memory rows count: a taken-up collection says nothing of what a context pack reads.
+ *  A list that states `in_sessions` for no memory row says nothing, so the server decides. */
 function tookUpNoOther(rows: MyNamespaceEntry[], namespace: string): boolean {
+  const memory = rows.filter((r) => !r.kind || r.kind === "memory");
   return (
-    rows.some((r) => r.in_sessions != null) && !rows.some((r) => r.namespace !== namespace && r.in_sessions === true)
+    memory.some((r) => r.in_sessions != null) &&
+    !memory.some((r) => r.namespace !== namespace && r.in_sessions === true)
   );
 }
 

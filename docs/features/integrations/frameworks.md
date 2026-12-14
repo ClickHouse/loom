@@ -85,8 +85,17 @@ families.
 
 | Retriever                | `page_content`  | `id`                                                                                | `metadata`                                                                                        |
 | ------------------------ | --------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `LoomKnowledgeRetriever` | the chunk       | `<namespace>/<source_uri>#<chunk_idx>`                                              | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags`                           |
+| `LoomKnowledgeRetriever` | the chunk       | `<namespace>/<source_uri>#<chunk_idx>`                                              | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags` and the stale signal      |
 | `LoomMemoryRetriever`    | the memory text | none: a key is unique per agent, user and session, and a search reads every agent's | `namespace`, `memory_key`, `memory_type`, `similarity`, `source`, `valid_at` when the row has one |
+
+The stale signal is the hit's `code_state`, `stale_note` and `use_guidance`, each only
+when the hit carries it: whether the code a section describes changed since it was
+written, what changed and where to fix the text
+([living documents](../living-documents.md#what-a-search-hit-says)), and what to check
+before relying on the chunk
+([using retrieved guidance](../memory/history-and-provenance.md#using-retrieved-guidance)).
+The LangChain.js, LlamaIndex and DSPy retrievers and the Python Google ADK memory service
+carry it too.
 
 | Field                                         | Retriever | Default                                   | Effect                                                                               |
 | --------------------------------------------- | --------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -104,9 +113,9 @@ as its `store` for long-term memory.
 
 Install the TypeScript SDK and its framework peer with
 `npm install @clickhouse/loom@1.4.1 '@langchain/core@^1.0.0'`.
-The TypeScript retrievers extend `BaseRetriever` from `@langchain/core` and take the same
-options in camelCase, with the memory retriever's user, session, run and agent in one
-`scope`:
+The TypeScript retrievers extend `BaseRetriever` from `@langchain/core`, return the same
+documents and take the same options in camelCase, with the memory retriever's user,
+session, run and agent in one `scope`:
 
 ```ts
 import {
@@ -165,8 +174,9 @@ For retrieval, call `await LoomRetriever(loom_agent, similarity_top_k=3).aretrie
 `retrieve` (and a sync query engine) needs a `SyncAgent`; `aretrieve` also accepts a
 `SyncAgent`. A node's text is the chunk, its id `<namespace>/<source_uri>#<chunk_idx>`,
 its score the similarity, and its metadata `source_uri`, `chunk_idx`, `section` (when
-the chunk has one), `namespace` and `tags`, of which only `source_uri` and `section` reach
-the text a synthesizer sends the model. A query engine takes the retriever with
+the chunk has one), `namespace`, `tags` and the [stale signal](#langchain). Of these,
+`source_uri`, `section`, `code_state` and `stale_note` reach the text a synthesizer sends
+the model; the stale signal is not embedded. A query engine takes the retriever with
 `RetrieverQueryEngine.from_args(LoomRetriever(agent), llm=...)` and the LLM you use.
 
 | `LoomRetriever` argument | Default | Effect                                                                        |
@@ -334,10 +344,10 @@ The adapter does not use `dspy.configure(rm=...)` and `dspy.Retrieve`: DSPy 3.5'
 own retrievers (`dspy.retrievers.Embeddings`) are plain callables that a program calls or
 hands to `dspy.ReAct` as a tool.
 
-| Retriever                | passage         | source                                 | `metadata`                                                                                        |
-| ------------------------ | --------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `LoomKnowledgeRetriever` | the chunk       | `<namespace>/<source_uri>#<chunk_idx>` | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags`                           |
-| `LoomMemoryRetriever`    | the memory text | `<namespace>/<memory_key>`             | `namespace`, `memory_key`, `memory_type`, `similarity`, `source`, `valid_at` when the row has one |
+| Retriever                | passage         | source                                 | `metadata`                                                                                                 |
+| ------------------------ | --------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `LoomKnowledgeRetriever` | the chunk       | `<namespace>/<source_uri>#<chunk_idx>` | `source_uri`, `chunk_idx`, `similarity`, `section`, `namespace`, `tags` and the [stale signal](#langchain) |
+| `LoomMemoryRetriever`    | the memory text | `<namespace>/<memory_key>`             | `namespace`, `memory_key`, `memory_type`, `similarity`, `source`, `valid_at` when the row has one          |
 
 `scores` is each hit's similarity, rounded to four places. The retrievers take the same
 search fields as the LangChain retrievers above (`k`, default 3, `search_tags`,
@@ -987,7 +997,7 @@ responses through the retained families. Exact deletion remains a reference oper
 | `add_session_to_memory` | the text of the session's events, without the ones a rewind took back, sent to `memory.set_from_messages` (400 messages a call, the op's cap); Loom extracts the facts and resolves duplicates and conflicts. A session added again is extracted again, so a callback that runs every turn, as `after_agent_callback` does, saves that turn's events, as in the example                                                                                                                                                               |
 | `add_events_to_memory`  | the same for the events given, such as the latest turn; a call without a `session_id` raises `ValueError`, since Loom files a turn's verbatim chunks by session. A turn saved before a later rewind keeps its memories: the app deletes its facts by the ids a search returns, and its verbatim passages stay until [erasure](../memory/retention-and-erasure.md) removes them                                                                                                                                                        |
 | `add_memory`            | one `memory.set` per entry with text (an entry without text is skipped) under `<key_prefix>/<first 20 hex of sha256(user and text)>`, its `timestamp` as the memory's `valid_at` when it is ISO 8601 (one without a zone is read as local time, as ADK writes its own)                                                                                                                                                                                                                                                                |
-| `search_memory`         | `memory.search` of the user's memories, followed by `knowledge.search` for remaining slots; with `honour_abstain`, leaves out memories below Loom's floor and abstaining memory results; each entry's `custom_metadata` carries `similarity` and `source`, and its `timestamp` is `valid_at` when the row has one                                                                                                                                                                                                                     |
+| `search_memory`         | `memory.search` of the user's memories, followed by `knowledge.search` for remaining slots; with `honour_abstain`, leaves out memories below Loom's floor and abstaining memory results; each memory entry's `custom_metadata` carries `similarity` and `source`, and its `timestamp` is `valid_at` when the row has one. A knowledge entry's `custom_metadata` carries `source: "knowledge"`, `source_uri`, `chunk_idx` and the [stale signal](#langchain)                                                                           |
 | `delete_memory`         | the entry id carries its key, session, writer and searched version. `memory.delete_version` deletes that exact row only; a rewritten or missing version is a no-op. Passages, summaries, knowledge hits and facts without writer/version metadata have no deletion id. Use [erasure](../memory/retention-and-erasure.md) for their content. A call without an id does nothing. Adding the session again can extract the fact again; [`blacklist.add`](../memory/conflicts-and-refusal.md#refusal-the-blacklist) refuses future writes |
 
 Events keep their text parts only: the model's thoughts and tool calls and results are not

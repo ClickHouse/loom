@@ -5200,9 +5200,14 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
             "channel": "",
             "section": "",
             "detail": "tag",
+            "text": f"repository `repo:{_NO_REPO}` is unknown to this server, or you cannot read it",
         }
     ]
-    alike = [{**w, "declared": f"repo:{r.rid}"} for w in unknown]
+    # the same warning and sentence, naming the repository as the document declares it
+    alike = [
+        {**w, "declared": f"repo:{r.rid}", "text": w["text"].replace(_NO_REPO, r.rid)}
+        for w in unknown
+    ]
     over = {**at, "source_uri": read_uri, "tags": tagged}
     assert _anchor_warnings(base, writer, "knowledge.upsert", over) == alike
     outline = _post(base, writer, "knowledge.outline", {**at, "source_uri": read_uri})
@@ -5245,7 +5250,11 @@ def test_an_unreadable_repository_answers_anchor_warnings_and_the_outline_as_an_
         for ref in (r.name, "acme/nothing")
     }
     assert [
-        {**w, "declared": w["declared"].replace(r.name, "acme/nothing")} for w in by_name[r.name]
+        {
+            k: v.replace(r.name, "acme/nothing") if k in ("declared", "text") else v
+            for k, v in w.items()
+        }
+        for w in by_name[r.name]
     ] == by_name["acme/nothing"]
 
     # The outline of the reader's record: states and declarations, no code detail.

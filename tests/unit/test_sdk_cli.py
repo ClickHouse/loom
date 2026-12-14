@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 from loom import Agent, cli, cli_output, ops
-from loom.cli_fields import ANY_OP_KEYS, FieldForm, build_body, forms
+from loom.cli_fields import ANY_OP_KEYS, FieldError, FieldForm, build_body, forms, with_flags
 from loom.errors import AuthInsufficient
 
 
@@ -698,6 +698,22 @@ def test_leftover_tokens_of_a_command_that_declares_an_op_are_typed(capsys) -> N
         with pytest.raises(SystemExit) as e:
             cli._take_tokens(parser, argparse.Namespace(cmd="proposals", **declared), extra)
         assert e.value.code == 2 and words in capsys.readouterr().err
+
+
+def test_a_name_set_by_a_flag_and_by_a_token_is_refused() -> None:
+    """Fails when a token replaces what a flag set, when a list token adds to a flag's
+    list, when the refusal does not name the field, or when an argument is changed."""
+    flags, tokens = {"limit": 5, "states": ["open"]}, {"kinds": ["missing"]}
+    assert with_flags(flags, tokens) == {"limit": 5, "states": ["open"], "kinds": ["missing"]}
+    assert with_flags({}, {}) == {} and with_flags(flags, {}) is not flags
+    for clash, name in (({"limit": 6}, "limit"), ({"states": ["taken"]}, "states")):
+        with pytest.raises(FieldError) as refused:
+            with_flags(flags, {**tokens, **clash})
+        assert str(refused.value) == f"{name} is set by a flag and by a field; give it once"
+    # The first clash in the order of the flags is the one named.
+    with pytest.raises(FieldError, match="^limit is set"):
+        with_flags(flags, {"states": ["taken"], "limit": 6})
+    assert (flags, tokens) == ({"limit": 5, "states": ["open"]}, {"kinds": ["missing"]})
 
 
 REFUSED = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "nope"}}

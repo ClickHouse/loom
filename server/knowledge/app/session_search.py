@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 
 from server.auth.context import current_auth
 from server.auth.own_namespace import creator_owns
-from server.core import bm25
+from server.core import bm25, scan_slots
 from server.core.ch import get_client
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import ReadFilters
@@ -151,7 +151,9 @@ def leg_window(top_k: int) -> int:
 
 
 async def search(q: SessionQuery) -> SessionPage:
-    with traced("session_search", mode=q.mode):
+    # Under the Postgres authority every ClickHouse read of the search counts on one of the
+    # org's scan slots, as a memory search's do.
+    with traced("session_search", mode=q.mode), scan_slots.counting(q.org):
         reach = await session_reach(q.org, q.namespaces)
         everyone, mine_only = reach.split(mine=q.mine)
         if not everyone and not mine_only:
