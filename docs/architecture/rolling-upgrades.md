@@ -5740,7 +5740,7 @@ behind does not check:
      without a cursor or observable evidence can escape the fence. N-1 records no
      per-path repair row for a heal or repair, so an N-1 repair's tombstones keep the
      pair unstable until an N repair or a new commit. N writes one row for each path a
-     repair reached into `loom.code_repair_done` (migration `235_code_repair_done.sql`),
+     repair reached into `loom.code_repair_done` (migration `237_code_repair_done.sql`),
      which N-1 never reads, so a repair of any size adds nothing to N-1's
      `code.index_status`; a tombstone is settled only by the row of its own path. A
      reconcile that left a path missing or gone, or whose `ls-tree` of the head failed
