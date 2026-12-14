@@ -2,12 +2,15 @@
 
   loom worklist --namespace team
   loom worklist --namespace team --kind conflict --limit 20
+  loom worklist --namespace team --kind upstream_changed
+  loom worklist --namespace team --upstream runbooks/deploy
   loom worklist --namespace team --json
 
 Without `--kind` the command prints each kind `namespace.worklist` read for you, in the
 server's fixed order: its name, how many things of it wait (`at least N` when the read
-stopped at a scan cap), the role and the operation that settle it, and under it why its
-rows wait. Nothing is listed.
+stopped at a scan cap) and, for `upstream_changed`, on how many changed upstream keys,
+the role and the operation that settle it, and under it why its rows wait. Nothing is
+listed.
 
 A kind that was not read is printed under `not listed` with its cause and never with a
 number: `not shown to your role` names the role that lists it, and `could not be read`
@@ -20,6 +23,16 @@ never prints a value. A row of `evidence_changed` prints after its key whether t
 document it cites changed (`source_changed`) or is gone (`source_gone`). Anything else
 that waits prints its label, its state, what it names and for how long it has waited.
 
+`--kind upstream_changed` lists the memories resting on an upstream key that changed
+after they were written or confirmed, under one header per upstream key: the key, how it
+changed, when and by whom, how many memories rest on it and the key that replaced it.
+Each memory prints its key, the relation of its link, its writer and how many rows of
+other writers at its key the same settle covers. Under a memory whose upstream was
+retired or expired, a `remove:` line is a ready `loom call memory.link` that removes the
+link, for when the memory no longer rests on that upstream; it names the namespace and
+each of `--org`, `--server` and `--profile` given here, each argument shell-quoted.
+`--upstream KEY` lists the memories resting on that one key.
+
 `--json` prints the operation's answer.
 
 Exit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server
@@ -31,6 +44,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shlex
 import sys
 from collections.abc import Mapping
 from typing import Any
@@ -39,6 +53,9 @@ from loom.cli_curator import _line, _session, _session_options
 from loom.cli_proposals import _age
 
 OP = "namespace.worklist"
+UPSTREAM = "upstream_changed"
+# An upstream that left, or whose claim ended, may no longer hold what rests on it.
+_REMOVABLE = ("retired", "expired")
 
 
 def add_parser(sub: Any) -> None:
@@ -50,6 +67,9 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--namespace", required=True, help="the namespace to read")
     p.add_argument("--kind", metavar="K", help="also list this kind's rows")
+    p.add_argument(
+        "--upstream", metavar="KEY", help=f"list the {UPSTREAM} rows resting on this key"
+    )
     p.add_argument(
         "--limit", type=int, metavar="N", help="list at most N rows (default: the operation's)"
     )
@@ -63,9 +83,12 @@ def _mappings(value: object) -> list[Mapping[str, Any]]:
 
 def _kind_lines(kind: Mapping[str, Any]) -> list[str]:
     """One kind: its name, its total, who settles it with which operation, then why."""
-    total = _line(kind.get("total", 0))
+    floor = "at least " if kind.get("capped") else ""
+    total = f"{floor}{_line(kind.get('total', 0))} waiting"
+    if kind.get("groups_total") is not None:
+        total += f" on {floor}{_line(kind['groups_total'])} changed upstreams"
     return [
-        f"{_line(kind.get('kind'))}: {'at least ' if kind.get('capped') else ''}{total} waiting,"
+        f"{_line(kind.get('kind'))}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')}"
         f" ({_line(kind.get('settle_op') or '-')})",
         f"  {_line(kind.get('reason') or '-')}",
@@ -117,7 +140,67 @@ def _entry_line(entry: Mapping[str, Any]) -> str:
     return "  " + "  ".join(cells)
 
 
-def render(answer: Mapping[str, Any], kind: str | None) -> str:
+def _link_command(args: argparse.Namespace, fields: Mapping[str, str | bool]) -> str:
+    """A `loom call memory.link` that runs in the namespace read here: each argument
+    shell-quoted, and a text that starts with `@` sent as JSON, which `loom call` would
+    read as a file."""
+    words = ["loom", "call", "memory.link", "--namespace", args.namespace]
+    for flag in ("org", "server", "profile"):
+        if value := getattr(args, flag):
+            words += [f"--{flag}", value]
+    for name, value in fields.items():
+        as_json = isinstance(value, bool) or value.startswith("@")
+        words.append(f"{name}:={json.dumps(value)}" if as_json else f"{name}={value}")
+    return " ".join(shlex.quote(w) for w in words)
+
+
+def _upstream_lines(
+    args: argparse.Namespace, read: Mapping[str, Any], entries: list[Mapping[str, Any]]
+) -> list[str]:
+    """The `upstream_changed` entries under one header per upstream key, in the
+    server's order, each memory with its relation and writer, and a `remove:` command
+    under a memory whose upstream left or expired."""
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for e in entries:
+        groups.setdefault(str((e.get("upstream") or {}).get("key")), []).append(e)
+    floor = "at least " if read.get("capped") else ""
+    lines = [
+        f"{UPSTREAM}: {len(groups)} of {floor}{_line(read.get('groups_total') or 0)}"
+        " changed upstreams"
+    ]
+    for key, members in groups.items():
+        first = members[0]
+        up = max((e["upstream"] for e in members), key=lambda u: str(u.get("changed_at")))
+        head = f"  {_line(key)} {_line(up.get('change'))} {str(up.get('changed_at'))[:10]}"
+        # A retired or expired upstream names no writer.
+        if up.get("changed_by"):
+            head += f" by {_line(up['changed_by'])}"
+        head += f": {_line(first.get('upstream_dependents_flagged'))} memories rest on it"
+        if successor := up.get("successor"):
+            head += f"; replaced by {_line(successor.get('key'))}"
+        lines.append(head)
+        for e in members:
+            change = e["upstream"]
+            line = f"    {_line(e.get('target_key'))}  {_line(change.get('relation'))}"
+            line += f"  by {_line(e.get('agent') or '-')}"
+            # Two users' copies at one key are two entries, told apart by the user.
+            if e.get("user_id") not in (None, "", "-"):
+                line += f" user {_line(e['user_id'])}"
+            if others := change.get("also_settles_other_writers"):
+                line += f"  (+{_line(others)} rows of other writers at this key)"
+            lines.append(line)
+            if change.get("change") in _REMOVABLE:
+                fields: dict[str, str | bool] = {
+                    "from_key": str(e.get("target_key")),
+                    "to_key": key,
+                    "relation": str(change.get("relation")),
+                    "tombstone": True,
+                }
+                lines.append(f"      remove: {_link_command(args, fields)}")
+    return lines
+
+
+def render(answer: Mapping[str, Any], kind: str | None, args: argparse.Namespace) -> str:
     """The worklist as lines: every kind that was read, the kinds that were not, then
     the rows of `kind` when one was named."""
     kinds = _mappings(answer.get("kinds"))
@@ -131,6 +214,8 @@ def render(answer: Mapping[str, Any], kind: str | None) -> str:
         return "\n".join(lines)
     items = [i for i in _mappings(answer.get("items")) if i.get("kind") == kind]
     entries = [e for e in _mappings(answer.get("entries")) if e.get("kind") == kind]
+    if kind == UPSTREAM:
+        return "\n".join(lines + _upstream_lines(args, read, entries))
     listed = len(items) + len(entries)
     lines.append(f"{_line(kind)}: {listed} of {_line(read.get('total', 0))} listed")
     recorded = answer.get("served_recorded") is not False
@@ -154,13 +239,17 @@ async def _call(
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom worklist`; a request that fails raises, as every command's does."""
+    # An upstream key names its kind; with another `--kind` the server refuses the call.
+    kind = args.kind or (UPSTREAM if args.upstream else None)
     # An empty list counts every kind and lists none.
-    body: dict[str, Any] = {"kinds": [args.kind] if args.kind else []}
+    body: dict[str, Any] = {"kinds": [kind] if kind else []}
+    if args.upstream:
+        body["upstream_key"] = args.upstream
     if args.limit is not None:
         body["limit"] = args.limit
     answer = asyncio.run(_call(args, base_url, body))
-    print(json.dumps(answer, indent=2, default=str) if args.json else render(answer, args.kind))
-    if args.kind and args.kind in (answer.get("unknown_kinds") or []):
-        print(f"loom worklist: the server does not know the kind {args.kind!r}", file=sys.stderr)
+    print(json.dumps(answer, indent=2, default=str) if args.json else render(answer, kind, args))
+    if kind and kind in (answer.get("unknown_kinds") or []):
+        print(f"loom worklist: the server does not know the kind {kind!r}", file=sys.stderr)
         return 1
     return 0

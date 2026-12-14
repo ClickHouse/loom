@@ -253,8 +253,8 @@ class MemoryHealthInput(_Identity):
     silent_after_days: int = Field(default=30, ge=1, le=3650)
     # How many entries `top_recalled` lists.
     top_k: int = Field(default=10, ge=1, le=50)
-    # True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are
-    # filled, and every other count is 0.
+    # True skips the scan of the live rows: only `staleness.event_*`,
+    # `staleness.upstream_*` and `conflicted` are filled, and every other count is 0.
     events_only: bool = False
     # How many ISO weeks, this one included, `user_corrections` reports (1-12).
     correction_weeks: int = Field(default=12, ge=1, le=12)
@@ -315,6 +315,17 @@ class MemoryHealthStaleness(BaseModel):
     # Whether out-of-date checks run for each repository the namespace's memories name
     # that the caller may read, and for the request's X-Loom-Repo repository; at most 20.
     event_coverage: list[EventCoverage] = Field(default_factory=list)
+    # Memories that rest on a memory that changed after they were written or last
+    # confirmed, one count a memory and edge, inside the caller's read scope; null when
+    # the count could not be read.
+    upstream_flagged: int | None = None
+    # True when `upstream_flagged` is a lower bound: the count stopped at its time or at
+    # 1,000.
+    upstream_flagged_lower_bound: bool = False
+    # Whether the namespace may hold a `depends_on` or `derived_from` edge that raises
+    # these notes: false means it holds none, so no memory of it can be counted; null
+    # when that could not be read.
+    upstream_edges: bool | None = None
 
 
 class MemoryHealthFootprint(BaseModel):

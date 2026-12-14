@@ -919,7 +919,9 @@ The `review` kind is the items under
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
-([below](#memories-contradicted-by-users-in-the-worklist)), the `stale_section` kind the
+([below](#memories-contradicted-by-users-in-the-worklist)), the `upstream_changed` kind
+the memories resting on a memory that changed since
+([below](#changed-upstreams-in-the-worklist)), the `stale_section` kind the
 document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
 the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
@@ -930,7 +932,8 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, stale document sections, reports, stale verifications, reviews,
+changed evidence, changed upstreams, stale document sections, reports, stale
+verifications, reviews,
 proposals, drafted answers, skill drafts, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
@@ -1141,6 +1144,60 @@ A fact leaves the kind when a writer reads the document and saves the fact's tex
 (`settle_op: memory.update_by_id`, `settle_role: writer`), changed or not: the save
 stands behind the text as it is. A deleted fact is not listed.
 
+#### Changed upstreams in the worklist
+
+The `upstream_changed` kind lists the memories that rest on another memory that changed
+after they were written or last confirmed. A memory rests on another through a
+`depends_on` or `derived_from` link (`memory.link`) from its key to the other's, the
+upstream; a run's reflection links do not count. The upstream changed when one of its
+rows was revised, superseded, retired or expired after the resting row last stood behind
+it: when the link was written, when the row's current text was first written, or when the
+row was verified, whichever is latest.
+
+Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
+row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
+newest change (`revised`, `superseded`, `retired` or `expired`), `waiting_since` when it
+happened, and `upstream` that change as `memory.get` lists it in `upstream_changes`: the
+upstream row, the link's relation, who changed it, the row that replaced it, and
+`also_settles_other_writers`, the live rows at the resting key that someone other than
+the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
+upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
+upstream key raised in the read. A row resting on two changed upstreams, or on one by two
+relations, is two entries, and two users' copies at one key are an entry each.
+
+Entries come grouped by upstream key: the keys by their newest change, newest first, and
+a page takes one entry of every key before a second of any, so a page of 100 over 120
+changed keys lists one entry of each of the 100 newest. Within a key, entries follow the
+upstream version their row stood behind, then the memory key. The kind's `groups_total`
+counts the changed upstream keys. `upstream_key` lists the memories resting on one key;
+it is taken only with `kinds: ["upstream_changed"]` and refused with any other `kinds`
+(422 `VALIDATION_FAILED`, reason `field_not_allowed`).
+
+The read walks the namespace's counted links in windows of 100,000 link rows, keeps the
+upstream keys whose rows changed after the first link into them (at most 2,000 a
+window), and judges the rows resting on those, inside the reader's scope on both sides.
+It stops at the namespace's end or after 2.5 seconds; one that stopped early, or whose
+2,000 filled, is `capped`, and its `total` and `groups_total` are floors. A row whose
+history cannot be read whole is neither listed nor counted, and `degraded` names
+`upstream_unavailable`. A call that lists the kind reads with sequential consistency, so
+a list read after a settle answered shows it settled on any replica; one that only
+counts it reads plainly. Since `also_settles_other_writers` is the caller's own count,
+the read is shared only by the calls of one caller.
+
+A writer settles a note by writing the link again (`memory.link` with the same
+`from_key`, `to_key` and `relation`), which settles it for every row at the resting key;
+when the upstream was replaced at another key, the link should point at the replacement
+instead. Revising the resting memory (`memory.update_by_id`) or verifying it
+(`memory.verify`) settles it too. Nothing done to the upstream settles a note.
+
+`memory.health` counts the notes in `staleness.upstream_flagged`. It first reads whether
+the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
+after that one statement. Otherwise it counts plainly for what is left of the op's
+budget, at most 120 milliseconds, and a count cut short is a floor
+(`upstream_flagged_lower_bound`). A count that failed is null, and so is
+`upstream_edges` when its read failed. `memory.backlinks` answers `dependents_total`: the
+counted links into its key whose source key holds a live memory the reader can see.
+
 #### Stale document sections in the worklist
 
 The `stale_section` kind lists the namespace's document sections with an open mark that
@@ -1303,6 +1360,8 @@ loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
 loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # the disputed names
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
+loom worklist --namespace <ns> --kind upstream_changed     # the memories resting on a changed upstream, by upstream
+loom worklist --namespace <ns> --upstream <key>            # the memories resting on one changed upstream
 loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
@@ -1312,7 +1371,12 @@ loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corre
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,
 and `--json` prints the operation's answer. A row of `evidence_changed` prints its
-`state` after its key.
+`state` after its key. Under `upstream_changed` each upstream key is a header with its
+change, its date, who made it and how many memories rest on it; each memory under it
+prints its key, its link's relation and its writer, and under a memory whose upstream
+was retired or expired a `remove:` line is a ready `loom call memory.link ...
+tombstone:=true` that removes the link, naming the namespace and each `--org`,
+`--server` and `--profile` given.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow

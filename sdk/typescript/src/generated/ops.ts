@@ -9502,6 +9502,7 @@ export interface MemoryBacklinksOutput {
   digests?: BacklinkDigest[];
   links_in?: BacklinkEdge[];
   links_out?: BacklinkEdge[];
+  dependents_total?: number;
   evidence_count?: number;
   related?: BacklinkRelated[];
 }
@@ -10783,6 +10784,9 @@ export interface MemoryHealthStaleness {
   event_flagged_lower_bound?: boolean;
   event_flagged_rows?: EventStaleSample[];
   event_coverage?: EventCoverage[];
+  upstream_flagged?: number | null;
+  upstream_flagged_lower_bound?: boolean;
+  upstream_edges?: boolean | null;
 }
 
 export interface EventStaleSample {
@@ -14007,6 +14011,7 @@ export interface NamespaceWorklistInput {
   window_days?: number;
   limit?: number;
   kinds?: string[] | null;
+  upstream_key?: string | null;
 }
 
 export interface WorklistKind {
@@ -14018,6 +14023,7 @@ export interface WorklistKind {
   settle_role: string;
   listing_role?: string;
   capped?: boolean;
+  groups_total?: number | null;
 }
 
 export interface WorklistItem {
@@ -14062,6 +14068,11 @@ export interface WorklistEntry {
   steward?: string | null;
   responsible?: string | null;
   steward_problem?: string | null;
+  user_id?: string | null;
+  session_id?: string | null;
+  upstream?: UpstreamChange | null;
+  upstream_changed_rows?: number | null;
+  upstream_dependents_flagged?: number | null;
 }
 
 export interface WorklistNotListed {
@@ -18542,7 +18553,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.tune", group: "namespace", method: "tune", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "namespace.tune_apply", group: "namespace", method: "tuneApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "namespace.validate", group: "namespace", method: "validate", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: true },
-  { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true },
+  { name: "namespace.worklist", group: "namespace", method: "worklist", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"upstream_key": ""} },
   { name: "observe.crystallize", group: "observe", method: "crystallize", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false },
   { name: "observe.record", group: "observe", method: "record", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "ops.capabilities", group: "ops", method: "capabilities", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 100, audit: false, readOnly: true },

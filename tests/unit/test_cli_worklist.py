@@ -3,19 +3,21 @@ role, the kinds that were not listed with their cause, and one kind's rows.
 
 These tests fail when the command lists rows nobody asked for, sends a limit of its own,
 prints a number for a kind that was not read, prints a value or an id of a row, hides a
-scan cap, and when an unknown kind or a refusal exits 0.
+scan cap, and when an unknown kind or a refusal exits 0; and when an upstream change is not
+printed under its upstream, or a printed command does not run where the row is.
 """
 
 from __future__ import annotations
 
 import json
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_proposals
+from loom import cli, cli_fields, cli_proposals
 
 from server.cli.login import SDK_COMMANDS
 from server.identity.api.models_worklist import (
@@ -26,6 +28,7 @@ from server.identity.api.models_worklist import (
     WorklistKind,
     WorklistNotListed,
 )
+from server.memory.api.models_upstream import SuccessorRef, UpstreamChange
 from server.memory.domain.worklist import KINDS, SERVED_COVERS
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
@@ -118,6 +121,10 @@ class _Server:
                     reason=f"Why a {kind} waits.",
                     settle_op="knowledge.reports.decide",
                     settle_role="writer",
+                    capped=kind == self.capped,
+                    groups_total=len({e.upstream.key for e in self.entries if e.upstream})
+                    if kind == "upstream_changed"
+                    else None,
                 )
                 for kind in dict.fromkeys(e.kind for e in self.entries)
             ],
@@ -329,3 +336,151 @@ def test_a_refusal_exits_1_with_the_servers_message(
     code, out, err = _run(capsys)
     assert (code, out) == (1, "")
     assert err.startswith("loom worklist: ") and "narrowed to one user" in err
+
+
+def _upstream_entry(
+    key: str, upstream_key: str, change: str = "revised", **more: Any
+) -> WorklistEntry:
+    """An `upstream_changed` entry: the row at `key` rests on `upstream_key`."""
+    change_fields = {
+        "relation": more.pop("relation", "depends_on"),
+        "changed_by": more.pop(
+            "changed_by", None if change in ("retired", "expired") else "human:ana"
+        ),
+        "successor": more.pop("successor", None),
+        "also_settles_other_writers": more.pop("others", 0),
+    }
+    return WorklistEntry(
+        kind="upstream_changed",
+        target_kind="memory",
+        target_key=key,
+        agent=more.pop("agent", "sre-agent"),
+        ref=MEMORY_ID,
+        revision=None,
+        state=change,
+        label=key,
+        waiting_since=AT,
+        user_id=more.pop("user_id", "-"),
+        session_id="-",
+        upstream=UpstreamChange(
+            key=upstream_key,
+            memory_id="up-1",
+            agent="docs",
+            user_id="-",
+            session_id="-",
+            change=change,
+            changed_at=AT,
+            since=AT,
+            **change_fields,
+        ),
+        upstream_changed_rows=1,
+        upstream_dependents_flagged=more.pop("flagged"),
+    )
+
+
+UPSTREAM_ENTRIES = [
+    _upstream_entry("decisions/db", "runbooks/deploy", flagged=2),
+    _upstream_entry("decisions/cache", "runbooks/deploy", flagged=2, user_id="ada", others=1),
+    _upstream_entry(
+        "ops/deploy $env",
+        "policy/old",
+        "retired",
+        relation="derived_from",
+        flagged=2,
+        successor=SuccessorRef(
+            key="policy/new", memory_id="up-2", agent="docs", user_id="-", session_id="-"
+        ),
+    ),
+    _upstream_entry("@inbox/triage", "policy/old", "retired", flagged=2),
+]
+
+
+def test_upstream_changes_print_under_their_upstream_with_a_command_that_removes_the_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(
+        monkeypatch, tmp_path, _Server(entries=UPSTREAM_ENTRIES, capped="upstream_changed")
+    )
+    code = cli.main(
+        ["worklist", "--kind", "upstream_changed", "--namespace", "team", "--org", "acme"]
+        + ["--server", "http://example.invalid"]
+    )
+    out, err = capsys.readouterr()
+    assert (code, err) == (0, "")
+    assert server.calls == [{"org": "acme", "namespace": "team", "kinds": ["upstream_changed"]}]
+    lines = out.split("\n")
+    # The summary line names the changed upstreams, a floor when the walk was capped.
+    assert (
+        "upstream_changed: at least 4 waiting on at least 2 changed upstreams,"
+        " settled by writer (knowledge.reports.decide)"
+    ) in lines
+    remove = (
+        "loom call memory.link --namespace team --org acme --server http://example.invalid {}"
+        " to_key=policy/old"
+        " relation={} tombstone:=true"
+    )
+    assert lines[-10:] == [
+        "upstream_changed: 2 of at least 2 changed upstreams",
+        "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
+        "    decisions/db  depends_on  by sre-agent",
+        "    decisions/cache  depends_on  by sre-agent user ada"
+        "  (+1 rows of other writers at this key)",
+        # A retired upstream names no writer, and names what replaced it.
+        "  policy/old retired 2027-01-12: 2 memories rest on it; replaced by policy/new",
+        "    ops/deploy $env  derived_from  by sre-agent",
+        "      remove: " + remove.format("'from_key=ops/deploy $env'", "derived_from"),
+        "    @inbox/triage  depends_on  by sre-agent",
+        # A key that starts with `@` is sent as JSON, which `loom call` reads as no file.
+        "      remove: " + remove.format("'from_key:=\"@inbox/triage\"'", "depends_on"),
+        "",
+    ]
+    removes = [line.split("remove: ", 1)[1] for line in lines if "remove: " in line]
+    assert removes == [
+        remove.format("'from_key=ops/deploy $env'", "derived_from"),
+        remove.format("'from_key:=\"@inbox/triage\"'", "depends_on"),
+    ]
+    # Each command, as a shell splits it, sends the row's key as it is to its namespace.
+    bodies = []
+    for command in removes:
+        words = shlex.split(command)
+        assert words[:7] == ["loom", "call", "memory.link", "--namespace", "team", "--org", "acme"]
+        bodies.append(cli_fields.build_body("memory.link", words[9:]))
+    assert bodies == [
+        {
+            "from_key": "ops/deploy $env",
+            "to_key": "policy/old",
+            "relation": "derived_from",
+            "tombstone": True,
+        },
+        {
+            "from_key": "@inbox/triage",
+            "to_key": "policy/old",
+            "relation": "depends_on",
+            "tombstone": True,
+        },
+    ]
+
+
+def test_an_upstream_key_lists_its_kind_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(entries=UPSTREAM_ENTRIES[:2]))
+    code, out, err = _run(capsys, "--upstream", "runbooks/deploy", "--limit", "5")
+    assert (code, err) == (0, "")
+    assert server.calls == [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "kinds": ["upstream_changed"],
+            "upstream_key": "runbooks/deploy",
+            "limit": 5,
+        }
+    ]
+    assert out.split("\n")[-5:] == [
+        "upstream_changed: 1 of 1 changed upstreams",
+        "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
+        "    decisions/db  depends_on  by sre-agent",
+        "    decisions/cache  depends_on  by sre-agent user ada"
+        "  (+1 rows of other writers at this key)",
+        "",
+    ]

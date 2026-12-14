@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, NamedTuple, cast
@@ -101,7 +101,7 @@ _UNKNOWN: Final = RowNotes("unknown")
 
 
 @dataclass
-class _Progress:
+class Progress:
     """What one namespace's read learned before it ended: the row keys with a watched
     edge, once read, and why a row answered unknown."""
 
@@ -126,7 +126,7 @@ async def notes_for_rows(
         by_ns.setdefault(ref.namespace, []).append(ref)
     if not by_ns:
         return {}
-    progress = {ns: _Progress() for ns in by_ns}
+    progress = {ns: Progress() for ns in by_ns}
     out: dict[RowRef, RowNotes] = {}
 
     async def one(namespace: str, refs: list[RowRef]) -> None:
@@ -160,7 +160,7 @@ async def _namespace_notes(
     refs: list[RowRef],
     scope: ReadFilters,
     with_others: bool,
-    progress: _Progress,
+    progress: Progress,
 ) -> dict[RowRef, RowNotes]:
     edges = [
         e
@@ -170,7 +170,23 @@ async def _namespace_notes(
     progress.edge_keys = {e.from_key for e in edges}
     if not edges:
         return {}
-    keys = sorted(progress.edge_keys | {e.to_key for e in edges})
+    asked = [r for r in refs if r.memory_key in progress.edge_keys]
+    return await edge_notes(org, namespace, edges, asked, scope, with_others, progress)
+
+
+async def edge_notes(
+    org: str,
+    namespace: str,
+    edges: Sequence[Edge],
+    refs: Sequence[RowRef] | None,
+    scope: ReadFilters,
+    with_others: bool,
+    progress: Progress,
+) -> dict[RowRef, RowNotes]:
+    """The notes of `refs` (rows at the `from_key` of `edges`) on those counted edges;
+    with no `refs`, of every live row at those keys inside `scope`. The rows' histories
+    and the upstream keys' are read in one statement."""
+    keys = sorted({e.from_key for e in edges} | {e.to_key for e in edges})
     (versions, cut), heads = await asyncio.gather(
         upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
         upstream_reads.pg_head_versions(org, namespace, keys, scope=scope),
@@ -181,9 +197,9 @@ async def _namespace_notes(
     edges_of: dict[str, list[Edge]] = {}
     for e in edges:
         edges_of.setdefault(e.from_key, []).append(e)
-    asked = [r for r in refs if r.memory_key in progress.edge_keys]
-    dependents = list(dict.fromkeys(asked + (_other_rows(asked, states) if with_others else [])))
     now = datetime.now(UTC)
+    asked = list(refs) if refs is not None else _live_rows(namespace, edges_of, states, now)
+    dependents = list(dict.fromkeys(asked + (_other_rows(asked, states) if with_others else [])))
     same = SameClaims()
     found: dict[RowRef, RowNotes] = {}
     for attempt in range(_TEXT_ROUNDS + 1):
@@ -262,6 +278,27 @@ def _states(versions: Mapping[str, list[Version]]) -> tuple[_States, dict[str, l
         for c in fixes:
             corrections.setdefault(c.memory_id, []).append(c)
     return states, corrections
+
+
+def _live_rows(
+    namespace: str, keys: Collection[str], states: _States, now: datetime
+) -> list[RowRef]:
+    """The rows live now at `keys`, one a writer identity."""
+    return list(
+        dict.fromkeys(
+            RowRef(namespace, *vs[-1].identity)
+            for key in keys
+            for vs in states.get(key, {}).values()
+            if alive(vs[-1], now)
+        )
+    )
+
+
+def held_keys(versions: Mapping[str, list[Version]], now: datetime) -> set[str]:
+    """The keys of `versions` (as `upstream_reads.ladder_versions` reads them) that hold a
+    row live at `now`."""
+    states, _ = _states(versions)
+    return {r.memory_key for r in _live_rows("", versions, states, now)}
 
 
 def _other_rows(refs: Sequence[RowRef], states: _States) -> list[RowRef]:
@@ -417,6 +454,36 @@ def _with_successors(
     return replace(note, changes=tuple(filled(c) for c in note.changes))
 
 
+def change_entry(note: Note, c: Change, others: Mapping[tuple[str, str], int]) -> UpstreamChange:
+    """One change of `note` as the wire lists it; `others` is the row's `RowNotes.others`."""
+    return UpstreamChange(
+        key=c.row.memory_key,
+        memory_id=c.row.memory_id,
+        agent=c.row.agent,
+        user_id=c.row.user_id,
+        session_id=c.row.session_id,
+        relation=cast(Relation, c.edge.relation),
+        change=c.kind,
+        changed_at=c.changed_at,
+        changed_by=c.changed_by or None,
+        successor=SuccessorRef(
+            key=c.successor.memory_key,
+            memory_id=c.successor.memory_id,
+            agent=c.successor.agent,
+            user_id=c.successor.user_id,
+            session_id=c.successor.session_id,
+        )
+        if c.successor
+        else None,
+        since=note.since,
+        version_then=str(c.then.version) if c.then else None,
+        version_then_at=c.then.stamped_at if c.then else None,
+        version_then_by=(c.then.actor or None) if c.then else None,
+        version_now=str(c.row.version),
+        also_settles_other_writers=others.get((c.edge.to_key, c.edge.relation), 0),
+    )
+
+
 def change_entries(notes: RowNotes) -> tuple[list[UpstreamChange], int]:
     """A row's changes as `memory.get` lists them: newest first, at most `GET_CHANGES`, and
     how many more there are."""
@@ -425,35 +492,7 @@ def change_entries(notes: RowNotes) -> tuple[list[UpstreamChange], int]:
         key=lambda nc: nc[1].changed_at,
         reverse=True,
     )
-    entries = [
-        UpstreamChange(
-            key=c.row.memory_key,
-            memory_id=c.row.memory_id,
-            agent=c.row.agent,
-            user_id=c.row.user_id,
-            session_id=c.row.session_id,
-            relation=cast(Relation, c.edge.relation),
-            change=c.kind,
-            changed_at=c.changed_at,
-            changed_by=c.changed_by or None,
-            successor=SuccessorRef(
-                key=c.successor.memory_key,
-                memory_id=c.successor.memory_id,
-                agent=c.successor.agent,
-                user_id=c.successor.user_id,
-                session_id=c.successor.session_id,
-            )
-            if c.successor
-            else None,
-            since=n.since,
-            version_then=str(c.then.version) if c.then else None,
-            version_then_at=c.then.stamped_at if c.then else None,
-            version_then_by=(c.then.actor or None) if c.then else None,
-            version_now=str(c.row.version),
-            also_settles_other_writers=notes.others.get((c.edge.to_key, c.edge.relation), 0),
-        )
-        for n, c in flat[:GET_CHANGES]
-    ]
+    entries = [change_entry(n, c, notes.others) for n, c in flat[:GET_CHANGES]]
     return entries, max(0, len(flat) - GET_CHANGES)
 
 

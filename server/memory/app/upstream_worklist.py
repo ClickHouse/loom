@@ -1,0 +1,307 @@
+"""The worklist's `upstream_changed` kind and the count `memory.health` reports: the rows
+that rest on a memory that changed after they were written or last confirmed
+(`server.memory.domain.upstream`), found by a walk over the namespace's counted edges;
+and the memories that rest on one key, which `memory.backlinks` counts.
+
+`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows, in key order from
+the namespace's first key: where a window ends, then its counted edges. Of the upstream
+keys a window's edges point at, it keeps those whose rows changed state after the first
+edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest first), and
+judges the rows resting on them `BATCH` keys at a time with the reads every upstream note
+makes (`upstream.edge_notes`), inside the reader's scope on both sides. Given an upstream
+key it reads only the edges into that key. The walk stops at the namespace's end, at its
+slice or, counting, at `COUNT_STOP` notes; one that stopped early, or whose prefilter
+filled, is `capped`, and its counts are floors. A row whose history cannot be read whole
+is neither listed nor counted, and the answer's `degraded` names it.
+
+The lister reads with sequential consistency, so a list read after a settle answered shows
+it settled on any replica; the count `memory.health` reports, and the all-kinds page's,
+read plainly. Nothing is kept: every call reads again.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Final, Literal, NamedTuple
+
+from server.core.ch import plain_reads, sequential_reads, statement_timeout, stops_when_cut
+from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE, error_code
+from server.core.datetimes import to_naive_utc
+from server.core.errors import BackendTimeoutError
+from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.app import upstream
+from server.memory.domain.upstream import Change, Edge, Note, counted
+from server.memory.domain.worklist import UPSTREAM_CHANGED, Caller, Entry
+from server.memory.store import operator_edges, upstream_reads
+from server.observability import degradations
+from server.observability.budgets import request_time_left_s
+
+# not a setting: the edge rows one window spans
+SCAN_ROWS: Final = 100_000
+# not a setting: the changed upstream keys one window evaluates
+SCAN_UPSTREAMS: Final = 2_000
+# not a setting: the upstream keys one evaluation round reads
+BATCH: Final = 200
+# not a setting: the lister's slice, inside namespace.worklist's 3 s budget
+SLICE_S: Final = 2.5
+# not a setting: the notes a count stops at
+COUNT_STOP: Final = 1_000
+# not a setting: the longest memory.health's count runs, and what it leaves of the op's
+# budget
+HEALTH_SLICE_S: Final = 0.120
+HEALTH_MARGIN_S: Final = 0.020
+
+Mode = Literal["list", "count"]
+
+
+class Flagged(NamedTuple):
+    """One note: the dependent row, its note on one edge, and per edge the other writers'
+    live rows at its key with an open note (`RowNotes.others`)."""
+
+    row: upstream.RowRef
+    note: Note
+    others: dict[tuple[str, str], int]
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    """What one walk found, and whether it stopped short of the whole namespace."""
+
+    flagged: list[Flagged]
+    capped: bool
+
+    @property
+    def groups(self) -> int:
+        """The upstream keys with an open note."""
+        return len({f.note.edge.to_key for f in self.flagged})
+
+
+def _out_of_time(e: BaseException) -> bool:
+    """The walk's slice ended: its own deadline, the client's or ClickHouse's."""
+    return isinstance(e, TimeoutError | BackendTimeoutError) or (
+        error_code(e) == TIMEOUT_EXCEEDED_CODE
+    )
+
+
+async def evaluate(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    slice_s: float,
+    mode: Mode,
+    op: str,
+    upstream_key: str | None = None,
+) -> Evaluation:
+    """The notes of the namespace's rows inside `scope`, or of the rows resting on
+    `upstream_key`, found within `slice_s` seconds; `op` names the read in `degraded`. A
+    read that fails raises."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + slice_s
+
+    def left() -> float:
+        if (s := deadline - loop.time()) <= 0:
+            raise TimeoutError
+        return s
+
+    flagged: list[Flagged] = []
+    progress = upstream.Progress()
+    capped = False
+    try:
+        with sequential_reads() if mode == "list" else plain_reads(), stops_when_cut():
+            async with asyncio.timeout(slice_s):
+                capped = await _walk(
+                    org, namespace, scope, mode, upstream_key, left, flagged, progress
+                )
+    except Exception as e:
+        if not _out_of_time(e):
+            raise
+        capped = True
+    if progress.unknown_reason:
+        degradations.partial(op, "upstream_unavailable", progress.unknown_reason)
+    return Evaluation(flagged, capped)
+
+
+async def _walk(
+    org: str,
+    namespace: str,
+    scope: ReadFilters,
+    mode: Mode,
+    upstream_key: str | None,
+    left: Callable[[], float],
+    flagged: list[Flagged],
+    progress: upstream.Progress,
+) -> bool:
+    """Add the notes of each window to `flagged`, one window after another; whether a
+    prefilter filled or the count stopped, so the walk saw less than every note."""
+    capped = False
+    after: str | None = ""
+    while after is not None:
+        if upstream_key is None:
+            with statement_timeout(left()):
+                end = await operator_edges.window_end(org, namespace, after=after, rows=SCAN_ROWS)
+            with statement_timeout(left()):
+                edges = await operator_edges.counted_edge_window(
+                    org, namespace, after=after, end=end
+                )
+        else:
+            end = None
+            with statement_timeout(left()):
+                edges = [
+                    e
+                    for e in await operator_edges.edges_into(org, namespace, [upstream_key])
+                    if counted(e)
+                ]
+        into: dict[str, list[Edge]] = {}
+        for e in edges:
+            into.setdefault(e.to_key, []).append(e)
+        since = {key: min(e.written_at for e in es) for key, es in into.items()}
+        with statement_timeout(left()):
+            changed = await upstream_reads.changed_upstreams(
+                org, namespace, since, scope=scope, limit=SCAN_UPSTREAMS
+            )
+        capped |= len(changed) >= SCAN_UPSTREAMS
+        keys = [key for key, _ in changed]
+        for start in range(0, len(keys), BATCH):
+            batch = [e for key in keys[start : start + BATCH] for e in into[key]]
+            with statement_timeout(left()):
+                found = await upstream.edge_notes(
+                    org, namespace, batch, None, scope, True, progress
+                )
+            flagged += [
+                Flagged(ref, note, dict(notes.others))
+                for ref, notes in found.items()
+                for note in notes.notes
+            ]
+            if mode == "count" and len(flagged) >= COUNT_STOP:
+                return True
+        after = end
+    return capped
+
+
+def _newest(f: Flagged) -> Change:
+    return max(f.note.changes, key=lambda c: c.changed_at)
+
+
+def _spread(flagged: Sequence[Flagged], limit: int) -> list[Entry]:
+    """At most `limit` entries, spread across the upstream keys: the keys by their newest
+    change, newest first, then by key; each key gives one entry, then a second each, and
+    so on. A key's entries come together, by the upstream version their row stood behind,
+    then by memory key."""
+    groups: dict[str, list[Flagged]] = {}
+    for f in flagged:
+        groups.setdefault(f.note.edge.to_key, []).append(f)
+    order = sorted(
+        groups, key=lambda k: (-max(_newest(f).changed_at for f in groups[k]).timestamp(), k)
+    )
+    for key in order:
+        groups[key].sort(
+            key=lambda f: ((t.version if (t := _newest(f).then) else 0), f.row.memory_key)
+        )
+    ranked = [
+        (turn, rank, f) for rank, key in enumerate(order) for turn, f in enumerate(groups[key])
+    ]
+    taken = sorted(ranked, key=lambda r: (r[0], r[1]))[:limit]
+    taken.sort(key=lambda r: (r[1], r[0]))
+    return [_entry(f, len(groups[f.note.edge.to_key])) for _, _, f in taken]
+
+
+def _entry(f: Flagged, flagged_in_group: int) -> Entry:
+    """The entry of one note: the dependent row as its target, the edge's newest change
+    as its `upstream`."""
+    change = _newest(f)
+    return Entry(
+        kind=UPSTREAM_CHANGED,
+        target_kind="memory",
+        target_key=f.row.memory_key,
+        agent=f.row.agent,
+        ref=f.note.dependent.memory_id,
+        revision=None,
+        state=change.kind,
+        label=f.row.memory_key,
+        waiting_since=to_naive_utc(change.changed_at),
+        user_id=f.row.user_id,
+        session_id=f.row.session_id,
+        upstream=upstream.change_entry(f.note, change, f.others).model_dump(),
+        upstream_changed_rows=len(f.note.changes),
+        upstream_dependents_flagged=flagged_in_group,
+    )
+
+
+class UpstreamRead(tuple[int, bool, list[Entry]]):
+    """The kind's answer with the changed upstream keys it counted (`Counted.groups`)."""
+
+    groups: int
+
+
+async def list_upstream_changed(
+    org: str, namespace: str, limit: int, caller: Caller, *, upstream_key: str | None = None
+) -> UpstreamRead:
+    """The notes of the namespace's rows, each an entry, spread across the upstream keys:
+    their count, whether the walk was capped, and at most `limit` entries; a `limit` of 0
+    counts only, reading plainly. `also_settles_other_writers` counts the rows the caller
+    did not write, so the read is the caller's own."""
+    found = await evaluate(
+        org,
+        namespace,
+        scope=request_scope(),
+        slice_s=SLICE_S,
+        mode="list" if limit else "count",
+        op="namespace.worklist",
+        upstream_key=upstream_key,
+    )
+    answer = UpstreamRead((len(found.flagged), found.capped, _spread(found.flagged, limit)))
+    answer.groups = found.groups
+    return answer
+
+
+class UpstreamCount(NamedTuple):
+    """`memory.health`'s count: the notes (None when the count failed), whether that is a
+    floor, and whether the namespace may hold a counted edge (None when that read
+    failed)."""
+
+    flagged: int | None
+    lower_bound: bool
+    edges: bool | None
+
+
+async def count_upstream_flagged(org: str, namespace: str, *, scope: ReadFilters) -> UpstreamCount:
+    """The notes of the namespace's rows inside `scope`, read plainly: 0 after one
+    statement where no counted edge exists, else a count bounded by what is left of
+    `memory.health`'s budget, at most `HEALTH_SLICE_S`, and a floor when cut."""
+    try:
+        with plain_reads():
+            edges = await operator_edges.any_counted_edge(org, namespace)
+    except Exception as e:  # noqa: BLE001 — the count is one part of the report
+        degradations.partial("memory.health", "upstream_unavailable", type(e).__name__)
+        return UpstreamCount(None, False, None)
+    if not edges:
+        return UpstreamCount(0, False, False)
+    slice_s = min(HEALTH_SLICE_S, request_time_left_s("memory.health") - HEALTH_MARGIN_S)
+    if slice_s <= 0:
+        return UpstreamCount(0, True, True)
+    try:
+        found = await evaluate(
+            org, namespace, scope=scope, slice_s=slice_s, mode="count", op="memory.health"
+        )
+    except Exception as e:  # noqa: BLE001 — the count is one part of the report
+        degradations.partial("memory.health", "upstream_unavailable", type(e).__name__)
+        return UpstreamCount(None, False, True)
+    return UpstreamCount(len(found.flagged), found.capped, True)
+
+
+async def dependents_total(org: str, namespace: str, key: str, *, scope: ReadFilters) -> int:
+    """The counted edges into `key` whose `from_key` holds a live row inside `scope`: the
+    edges into the key, then the versions at their source keys."""
+    edges = [e for e in await operator_edges.edges_into(org, namespace, [key]) if counted(e)]
+    if not edges:
+        return 0
+    versions, _ = await upstream_reads.ladder_versions(
+        org, namespace, sorted({e.from_key for e in edges}), scope=scope
+    )
+    held = upstream.held_keys(versions, datetime.now(UTC))
+    return sum(e.from_key in held for e in edges)

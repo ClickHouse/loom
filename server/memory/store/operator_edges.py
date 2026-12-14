@@ -6,11 +6,14 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 `memory.export_evidence kind=edges` handler reads through here. The writers
 (`memory.link`, the digest chain, trajectory notes) insert in their own modules.
 
-The table is partitioned by the month of `created_at`, and `FINAL` merges one
-partition's rows only: an edge written again in a later month keeps a row in each.
-The watched-edge read (`counted_edges`) therefore reads the tombstones too and keeps
-each edge's newest row, so a re-link or a tombstone in another month reads as the
-last write.
+The table is partitioned by the month of `created_at`; a `FINAL` read merges an edge's
+rows across the partitions, so a re-link or a tombstone written in a later month reads
+as the edge's last write. The watched-edge read out of keys (`counted_edges`) also reads
+the tombstones and keeps each edge's newest row itself.
+
+The worklist walks a namespace's watched edges in windows of edge rows in key order
+(`window_end`, then `counted_edge_window`), and `memory.health` asks first whether the
+namespace holds one at all (`any_counted_edge`).
 """
 
 from __future__ import annotations
@@ -67,6 +70,17 @@ _WATCHED_EDGES_SQL = """
         """
 
 
+def _edge(r: dict[str, Any]) -> Edge:
+    return Edge(
+        from_key=str(r["from_key"]),
+        to_key=str(r["to_key"]),
+        relation=str(r["relation"]),
+        written_at=as_aware_utc(r["created_at"]),
+        author=str(r["author"] or ""),
+        run_id=str(r["run_id"] or "-"),
+    )
+
+
 def _newest_live_edges(rows: Sequence[dict[str, Any]]) -> list[Edge]:
     """Each edge's newest row as an `Edge`, unless that row is a tombstone."""
     newest: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -74,18 +88,7 @@ def _newest_live_edges(rows: Sequence[dict[str, Any]]) -> list[Edge]:
         key = (str(r["from_key"]), str(r["to_key"]), str(r["relation"]))
         if key not in newest or r["created_at"] >= newest[key]["created_at"]:
             newest[key] = r
-    return [
-        Edge(
-            from_key=key[0],
-            to_key=key[1],
-            relation=key[2],
-            written_at=as_aware_utc(r["created_at"]),
-            author=str(r["author"] or ""),
-            run_id=str(r["run_id"] or "-"),
-        )
-        for key, r in newest.items()
-        if r["tombstoned_at"] is None
-    ]
+    return [_edge(r) for r in newest.values() if r["tombstoned_at"] is None]
 
 
 async def counted_edges(
@@ -103,3 +106,104 @@ async def counted_edges(
     }
     rows = await query_all_sliced(ch or _default_client(), _WATCHED_EDGES_SQL, params, "keys")
     return _newest_live_edges(rows)
+
+
+# The live watched edges into a key list: `to_key` has a bloom index.
+_EDGES_INTO_SQL = """
+        SELECT from_key, to_key, relation, created_at, author, run_id
+        FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND to_key IN {keys:Array(String)}
+          AND relation IN {watched:Array(String)}
+          AND tombstoned_at IS NULL
+        """
+
+
+async def edges_into(
+    org: str, namespace: str, to_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The live `depends_on` and `derived_from` edges into `to_keys`; a run reflection's
+    included (`upstream.counted` tells it apart)."""
+    if not to_keys:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(to_keys)),
+        "watched": sorted(WATCHED),
+    }
+    rows = await query_all_sliced(ch or _default_client(), _EDGES_INTO_SQL, params, "keys")
+    return [_edge(r) for r in rows]
+
+
+# The `from_key` of the edge row `rows` past `after`, whatever its relation, read in key
+# order with no FINAL: where a window of the namespace's edge rows ends.
+_WINDOW_END_SQL = """
+        SELECT from_key FROM loom.operator_edges
+        WHERE org = {org:String} AND namespace = {ns:String} AND from_key > {after:String}
+        ORDER BY from_key, to_key, relation
+        LIMIT 1 OFFSET {rows:UInt32}
+        """
+
+
+async def window_end(
+    org: str, namespace: str, *, after: str, rows: int, ch: _CHClient | None = None
+) -> str | None:
+    """The `from_key` of the edge row `rows` past `after`, so a window `(after, end]` holds
+    at most `rows` edge rows plus that key's others; None when fewer rows are left."""
+    found = await (ch or _default_client()).query_all(
+        _WINDOW_END_SQL, {"org": org, "ns": namespace, "after": after, "rows": int(rows)}
+    )
+    return str(found[0]["from_key"]) if found else None
+
+
+# The counted edges of one window of `from_key`s. A LIMIT would not bound it: FINAL over
+# the month partitions reads the whole key range before it limits, so the range is.
+_WINDOW_SQL = """
+        SELECT from_key, to_key, relation, created_at, author, run_id
+        FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND from_key > {after:String}/*end*/
+          AND relation IN {watched:Array(String)}
+          AND tombstoned_at IS NULL
+          AND from_key != concat('reflection:', run_id)
+        """
+
+
+async def counted_edge_window(
+    org: str, namespace: str, *, after: str, end: str | None, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The live counted edges whose `from_key` is past `after` and, with an `end`, at or
+    before it: a run reflection's left out."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "after": after,
+        "watched": sorted(WATCHED),
+    }
+    bound = ""
+    if end is not None:
+        bound, params["end"] = " AND from_key <= {end:String}", end
+    rows = await (ch or _default_client()).query_all(_WINDOW_SQL.replace("/*end*/", bound), params)
+    return [_edge(r) for r in rows]
+
+
+# Whether the namespace holds a counted edge. `relation` is LowCardinality, so the
+# PREWHERE reads a byte or two a row and the read stops at the first counted edge. No
+# FINAL: a false is exact, and a true may come from a tombstoned edge's older row a merge
+# has not replaced yet, which only costs the caller its bounded count.
+_ANY_COUNTED_SQL = """
+        SELECT 1 AS found FROM loom.operator_edges
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND relation IN {watched:Array(String)}
+        WHERE tombstoned_at IS NULL AND from_key != concat('reflection:', run_id)
+        LIMIT 1
+        """
+
+
+async def any_counted_edge(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether the namespace may hold a counted edge: False only when it holds none."""
+    found = await (ch or _default_client()).query_all(
+        _ANY_COUNTED_SQL, {"org": org, "ns": namespace, "watched": sorted(WATCHED)}
+    )
+    return bool(found)
