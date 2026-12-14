@@ -314,7 +314,7 @@ async def begin_erasure(
             # Before its checkpoint, so no session delete runs without a lasting record:
             # the ledger drops the saga's rows 7 days after its request, and
             # `loom restore-carry export` refuses a session this row names that no
-            # `erasure.completed` row of the session follows.
+            # receipt closes (`restore_carry._SESSIONS_OPEN`).
             await audit_started(input, row, erasure_id, strict=True)
         await checkpoint(
             row=row,

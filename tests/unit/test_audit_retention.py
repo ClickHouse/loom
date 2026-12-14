@@ -272,11 +272,14 @@ async def test_each_pass_notes_the_audit_logs_retention_around_its_alter(
     assert (rows[-1].step, rows[-1].after) == (SEEN, 3)
     assert audit_retention.kept_from(rows, 3, rows[-1].at + DAY) == rows[-1].at
     assert len(await run(3)) == len(rows)
-    # An issued row whose ALTER never went: the next pass closes the stretch at 3 days.
-    await audit_retention.note_issued(ch, 14)
-    await audit_retention.note_seen(ch)
+    # An issued row whose ALTER never went, and passes that send it again: one row, and
+    # no proof until the next is due; the stretch holds at 3 days.
+    for _ in range(3):
+        await audit_retention.note_issued(ch, 14)
+        await audit_retention.note_seen(ch)
     rows = await audit_retention.notes(ch)
-    assert [(n.step, n.after, n.held) for n in rows[-2:]] == [(ISSUED, 14, None), (LANDED, 3, 3)]
+    assert [(n.step, n.after, n.held) for n in rows[-2:]] == [(SEEN, 3, None), (ISSUED, 14, None)]
+    assert audit_retention.kept_from(rows, 3, rows[-1].at + DAY) == rows[-2].at
     # Set by hand to 1 day between passes, then 30: the row that read 1 names a change no
     # row records, so the stretch's shortest is not known and the bound is its landing.
     await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 1 DAY")
@@ -418,7 +421,8 @@ async def test_days_two_rows_read_where_nothing_named_them_get_a_seen_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On clickhouse-local: 30 days proved, then 14 set by hand, which two `issued` rows
-    read before any pass checked the TTL. Neither explains it: a `seen` row follows."""
+    of passes over each other read before any pass checked the TTL. Neither explains it:
+    a `seen` row follows. A later pass sends the same change with no row of its own."""
     _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
     await retention_overrides.apply(
@@ -426,7 +430,9 @@ async def test_days_two_rows_read_where_nothing_named_them_get_a_seen_row(
     )
     await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 14 DAY")
     await audit_retention.note_issued(ch, 30)
-    await audit_retention.note_issued(ch, 30)
+    # A pass over it at the same time, which read the record before the first row.
+    await audit_retention._write(ch, {"step": ISSUED, "before_days": 14, "after_days": 30})
+    await audit_retention.note_issued(ch, 30)  # a later pass's: one is written
     await audit_retention.note_seen(ch)
     rows = await audit_retention.notes(ch)
     assert [(n.step, n.before, n.after) for n in rows[1:]] == [

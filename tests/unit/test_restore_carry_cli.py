@@ -352,7 +352,7 @@ def _record(
         "deployment_id": deployment,
         "exported_at": _iso(NOW),
         "erasures_from": _iso(NOW - timedelta(days=89)),
-        "sessions_from": None,
+        "sessions_from": _iso(EPOCH + timedelta(days=7)),
         "receipts_from": _iso(receipts_from),
     }
     end = {"kind": "end", "entries": len(entries)}
@@ -962,7 +962,7 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     point = datetime(1999, 12, 31, tzinfo=UTC)
     header, *entries = out.read_text().splitlines()
     held = json.loads(header) | {"erasures_from": _iso(point - timedelta(days=1))}
-    held |= {"sessions_from": None}  # the store's audit log proved from before the point
+    held |= {"sessions_from": _iso(point - timedelta(days=1))}  # proved from before it
     out.write_text("\n".join([json.dumps(held), *entries]) + "\n")
     grant = _grants(datetime(1999, 1, 1))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
@@ -1867,6 +1867,13 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert read.kind == "raw_stream"
     assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7}
 
+    # A record not whole bounds nothing: every start the log holds is read, from the epoch.
+    for changes in ([], [_change(NOW - timedelta(days=2), LANDED, 0, held=0)]):
+        stale = _store(started=[row("e-s", "o")], changes=changes)
+        assert asyncio.run(restore_carry.export(stale, out, orgs={"o"})) == 2
+        assert f"e-s (o {scope}, started " in capsys.readouterr().err
+        (read,) = stale.statements("event_type = 'erasure.started'")
+        assert read.params["since"] == datetime(1970, 1, 1)
     # A suspended org's request is refused: the line says so.
     suspended = _store(started=[row("e-s", "o")], states={"o": "suspended"})
     assert asyncio.run(restore_carry.export(suspended, out)) == 2

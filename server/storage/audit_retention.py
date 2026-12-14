@@ -152,10 +152,14 @@ async def notes(ch: Any) -> list[Note]:
 
 async def note_issued(ch: Any, days: int) -> None:
     """Before an ALTER that gives the audit log a delete retention of `days` (0 for none):
-    an `issued` row when that differs from the one its TTL carries. Raises when the TTL
-    cannot be read or the row is not written: the ALTER waits."""
+    an `issued` row when that differs from the one its TTL carries, and no row since the
+    last proof names the same change, as one a failed ALTER left. Raises when the TTL or
+    the record cannot be read or the row is not written: the ALTER waits."""
     before = await _read_days(ch)
-    if before != days:
+    if before == days:
+        return
+    _, since = _since_proof(await notes(ch))
+    if not any((n.before, n.after) == (before, days) for n in since):
         await _write(ch, {"step": ISSUED, "before_days": before, "after_days": days})
 
 
@@ -173,7 +177,9 @@ async def note_seen(ch: Any) -> None:
     proof, held = _since_proof(rows)
     now = await server_now(ch)
     proved = proof.after if proof is not None and now - proof.at < FRESH else None
-    if proof is not None and not held and days == proved and now - proof.at < PROVE_EVERY:
+    # No change since the proof: none, or `issued` rows whose ALTER has not landed.
+    unchanged = days == proved and all(n.before == proved for n in held)
+    if proof is not None and unchanged and now - proof.at < PROVE_EVERY:
         return
     named = _named(proved, held)
     # With no proof left, the days the rows since read are all the record knows.
@@ -185,15 +191,18 @@ async def note_seen(ch: Any) -> None:
     await _write(ch, subject)
 
 
-def held_from(rows: list[Note], installed: int, at: datetime) -> datetime:
-    """`kept_from` when the record is whole at `at`, else `at` itself: whole while its
-    newest proof is younger than `FRESH`, since a row leaves no earlier than a day after
-    it was written and none written after that proof can have left. An older one may
-    outlive rows written after it, whose parts merged away first."""
+def whole(rows: list[Note], at: datetime) -> bool:
+    """Whether the record is whole at `at`: its newest proof is younger than `FRESH`, and
+    a row leaves no earlier than a day after it was written, so none written after that
+    proof can have left. An older one may outlive rows written after it, whose parts
+    merged away first."""
     proof, _ = _since_proof(rows)
-    if proof is None or at - proof.at >= FRESH:
-        return at
-    return kept_from(rows, installed, at)
+    return proof is not None and at - proof.at < FRESH
+
+
+def held_from(rows: list[Note], installed: int, at: datetime) -> datetime:
+    """`kept_from` when the record is `whole` at `at`, else `at` itself."""
+    return kept_from(rows, installed, at) if whole(rows, at) else at
 
 
 def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
@@ -304,4 +313,5 @@ __all__ = [
     "note_seen",
     "notes",
     "server_now",
+    "whole",
 ]

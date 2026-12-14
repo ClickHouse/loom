@@ -500,7 +500,7 @@ async def test_a_session_saga_writes_its_started_row_before_its_in_progress_row(
     monkeypatch: pytest.MonkeyPatch, scope_type: str
 ) -> None:
     """A session saga's `erasure.started` row outlives its ledger rows, and
-    `loom restore-carry export` refuses a session it names that no receipt follows: it is
+    `loom restore-carry export` refuses a session it names that no receipt closes: it is
     written before the in_progress row, and a request whose row is not written fails
     with no ledger row to run. Another scope's row stays on the fail-open writer, after
     the in_progress row: the strict one refusing does not stop it."""
