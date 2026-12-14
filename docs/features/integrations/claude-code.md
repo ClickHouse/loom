@@ -323,8 +323,9 @@ trusted, no switch gets an answer: `loom: off-record` takes effect only when the
 the end of the reply finds the line, after what the agent's tool calls sent before then,
 and `loom: on-record` does nothing, so the session stays off until you trust the prompt
 hook and type it again. Until the tool hold is trusted, the agent is only told at each
-prompt not to call Loom tools. The `hooks` row of `loom-status` names a Loom hook Codex has
-not run. When Loom gives no answer to a switch, Loom's MCP primer has the agent tell you
+prompt not to call Loom tools. Until the start hook is trusted, a fork or a `/clear` of an
+off session starts on the record. The `hooks` row of `loom-status` names a Loom hook Codex
+has not run. When Loom gives no answer to a switch, Loom's MCP primer has the agent tell you
 that it has not taken effect and that the hooks may be untrusted (`/hooks`) or the
 plugin too old.
 

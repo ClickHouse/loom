@@ -281,12 +281,15 @@ and the capture at the end of the reply keeps it as a span (`noteLineSpans`): th
 goes off with no answer, after what its tool calls sent before then. An `on-record` line
 never closes a span, and the capture hooks return while the session is off, so it stays
 off until the prompt hook is trusted and `loom: on-record` is typed again: the safe side.
-An untrusted tool hold lets the agent call Loom tools while off.
+An untrusted tool hold lets the agent call Loom tools while off. An untrusted start hook
+writes no record, so a fork or a `/clear` of an off session starts on the record.
 Each Codex hook touches a marker per script and event under `~/.loom/state/hooks/`;
 `loom-status` compares the markers of the scripts one event starts together and warns
 about one that has not run since its neighbours did. The tool hold runs only before a
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
-the hold has not run since.
+the hold has not run since. The start hook runs before a session's first prompt and
+writes its record, so a prompt hook that finds the session with no record marks it, and
+`loom-status` warns when the start hook has not run since.
 
 The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
 `no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
