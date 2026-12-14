@@ -10161,6 +10161,7 @@ class CodeRepoRemoveRefused(TypedDict, total=False):
     branch: Required[str]
     code: Required[str]
     message: Required[str]
+    retired: NotRequired[bool]
 
 
 class CodeRepoSetAccessInput(TypedDict, total=False):
@@ -10370,6 +10371,7 @@ class CodeReposBody(TypedDict, total=False):
 
 class CodeReposOutput(TypedDict, total=False):
     repos: Required[list["CodeRepoSummary"]]
+    self_service: NotRequired[bool]
 
 
 class CodeRepoSummary(TypedDict, total=False):

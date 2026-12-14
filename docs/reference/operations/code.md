@@ -1591,7 +1591,7 @@ Retire the listed `namespaces`, branches of one repository, in one call.
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `repo` | `str` | The retired repository's owner/name. |
 | `removed` | `list[CodeRepoRemoveOutput]` | One entry per retired branch, as `code.repo.remove` answers it. |
-| `refused` | `list[CodeRepoRemoveRefused]` | The listed namespaces that were not retired, or not wholly, with why. |
+| `refused` | `list[CodeRepoRemoveRefused]` | The listed namespaces that were not retired, or retired and not erased (`retired`), with why. |
 
 ## `code.repo.set_access`
 
@@ -1748,6 +1748,7 @@ List readable repositories and permitted request-only or adoption metadata.
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `repos` | `list[CodeRepoSummary]` | Readable entries and permitted request-only or adoption metadata, narrowed to the `repo` / `repos` match when either was given; [] when none. |
+| `self_service` | `bool` | Whether this deployment adds and retires repositories from the page (LOOM_CODE_SELF_SERVICE_ENABLED). |
 
 ## `code.review_brief`
 

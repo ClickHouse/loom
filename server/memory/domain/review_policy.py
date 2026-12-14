@@ -496,6 +496,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "code.repo.add",
             "code.repo.add_branch",
             "code.repo.remove",
+            "code.repo.remove_all",
             "code.repo.set_access",
             "code.repo.set_documents",
             "code.repo.set_source",

@@ -856,6 +856,27 @@ async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> 
 
 
 @pytest.mark.asyncio
+async def test_remove_all_near_its_write_deadline_retires_no_branch(widgets, monkeypatch) -> None:
+    """Each branch is checked before its registry row, as `code.repo.remove` is: with a
+    minute or less to the write deadline every branch stays listed, to retry, and nothing
+    is erased."""
+    from server.core import write_deadline
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    write_deadline.start()
+    clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)
+    try:
+        out = await admin.handle_code_repo_remove_all(_remove_all())
+    finally:
+        write_deadline.clear()
+    assert out.removed == [] and widgets.sagas == []
+    assert {(r.code, r.retired) for r in out.refused} == {("REQUEST_DEADLINE", False)}
+    assert sorted(r.namespace for r in out.refused) == sorted(WIDGETS)
+
+
+@pytest.mark.asyncio
 async def test_remove_all_needs_the_repository_name(widgets) -> None:
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove_all(_remove_all(confirm="code-widgets"))
@@ -877,6 +898,7 @@ async def test_remove_all_answers_a_branch_the_caller_does_not_administer_as_mis
             "branch": "",
             "code": "NOT_A_REPO",
             "message": f"{ns} is not a branch index of acme/widgets",
+            "retired": False,
         }
         for ns in ("code-clickhouse", "code-widgets-1-2")
     ]
@@ -925,6 +947,7 @@ async def test_remove_all_reports_a_branch_it_could_not_retire(widgets, monkeypa
         "INTERNAL_ERROR",
     )
     assert "server address" not in refused.message  # an internal error's text stays in the log
+    assert not refused.retired  # still listed, to retry
 
 
 @pytest.mark.asyncio
@@ -990,23 +1013,31 @@ async def test_an_operator_entry_on_a_shared_namespace_is_refused(plane, monkeyp
 
 
 def test_the_remove_all_audit_row_names_what_it_retired_and_refused() -> None:
+    """A branch retired and not erased is recorded apart from a refused one: it is gone."""
     subject = admin.repo_remove_all_audit_subject(
         CodeRepoRemoveAllInput(
-            org=ORG, namespace="code-w", confirm="acme/w", namespaces=["code-w", "code-w-1-2"]
+            org=ORG,
+            namespace="code-w",
+            confirm="acme/w",
+            namespaces=["code-w", "code-w-1-2", "code-w-26-1", "code-w-26-2"],
         ),
         {
             "org": ORG,
             "repo": "acme/w",
             "removed": [{"namespace": "code-w-1-2"}, {"namespace": "code-w"}],
-            "refused": [{"namespace": "code-w-26-1"}],
+            "refused": [
+                {"namespace": "code-w-26-1", "retired": False},
+                {"namespace": "code-w-26-2", "retired": True},
+            ],
         },
     )
     assert subject == {
         "org": ORG,
         "namespace": "code-w",
         "confirm": "acme/w",
-        "namespaces": ["code-w", "code-w-1-2"],
+        "namespaces": ["code-w", "code-w-1-2", "code-w-26-1", "code-w-26-2"],
         "removed": ["code-w-1-2", "code-w"],
+        "retired_not_erased": ["code-w-26-2"],
         "refused": ["code-w-26-1"],
     }
 
@@ -1065,7 +1096,7 @@ async def test_remove_all_reports_every_branch_when_the_erasure_cannot_start(
         ("code-widgets-1-2", "INTERNAL_ERROR"),
         ("code-widgets", "INTERNAL_ERROR"),
     ]
-    assert all("erasure.request" in r.message for r in out.refused)
+    assert all("erasure.request" in r.message and r.retired for r in out.refused)
     assert "server address" not in out.model_dump_json()
 
 
@@ -1084,7 +1115,7 @@ async def test_remove_all_reports_a_retired_branch_whose_erasure_did_not_start(
     monkeypatch.setattr(erasure_mod, "run_erasure_detached", _down)
     out = await admin.handle_code_repo_remove_all(_remove_all())
     assert out.removed == [] and len(out.refused) == 3
-    assert {r.message for r in out.refused} == {admin._RETIRED_NOT_ERASED}
+    assert {(r.message, r.retired) for r in out.refused} == {(admin._RETIRED_NOT_ERASED, True)}
     assert "retry shortly" not in out.model_dump_json()
 
 
@@ -1106,6 +1137,10 @@ async def test_remove_all_reports_a_branch_that_failed_after_its_registry_row(
     out = await admin.handle_code_repo_remove_all(_remove_all())
     assert [r.namespace for r in out.removed] == ["code-widgets-26-1", "code-widgets"]
     [refused] = out.refused
-    assert (refused.namespace, refused.message) == ("code-widgets-1-2", admin._RETIRED_NOT_ERASED)
+    assert (refused.namespace, refused.message, refused.retired) == (
+        "code-widgets-1-2",
+        admin._RETIRED_NOT_ERASED,
+        True,
+    )
     # Erased by hand: the saga covers only what it retired wholly.
     assert _erased(widgets) == ["code-widgets-26-1", "code-widgets"]

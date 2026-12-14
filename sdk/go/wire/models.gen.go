@@ -2721,6 +2721,7 @@ type CodeRepoRemoveRefused struct {
 	Branch    string `json:"branch"`
 	Code      string `json:"code"`
 	Message   string `json:"message"`
+	Retired   *bool  `json:"retired,omitempty"`
 }
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
@@ -2868,6 +2869,7 @@ type CodeReposOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Repos       []CodeRepoSummary  `json:"repos"`
+	SelfService *bool              `json:"self_service,omitempty"`
 }
 
 // CodeReviewBriefInput is the request to code.review_brief.

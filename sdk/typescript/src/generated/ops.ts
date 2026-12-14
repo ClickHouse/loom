@@ -2124,6 +2124,7 @@ export interface CodeRepoRemoveRefused {
   branch: string;
   code: string;
   message: string;
+  retired?: boolean;
 }
 
 export interface CodeRepoRemoveAllOutput {
@@ -2318,6 +2319,7 @@ export interface CodeRepoDocuments {
 
 export interface CodeReposOutput {
   repos: CodeRepoSummary[];
+  self_service?: boolean;
 }
 
 export interface CodeReviewBriefInput {

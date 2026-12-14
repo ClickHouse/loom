@@ -1627,9 +1627,10 @@ has a gold question set; it is never run in CI, whose embedder is fake
   in another code namespace that quoted its memories. The bare mirror is deleted when no
   other branch uses it. An operator-configured entry is retired the same way and stays
   retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove the entry
-  there. With self-service off it is refused with `REPO_FROM_CONFIG`. **Retire every
-  branch…** (`code.repo.remove_all`) retires each branch its confirmation names that the
-  maintainer administers, and lists any it could not. With
+  there. With self-service off it is refused with `REPO_FROM_CONFIG`, and the page does
+  not offer it. **Retire every branch…** (`code.repo.remove_all`) retires each branch its
+  confirmation names that the maintainer administers, and lists any it could not, or
+  retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
   `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
   or the SDK) are still served; the other replicas then sweep their copy of the mirror

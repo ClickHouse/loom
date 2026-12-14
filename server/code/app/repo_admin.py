@@ -576,11 +576,13 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
 
 
 def repo_remove_all_audit_subject(input: CodeRepoRemoveAllInput, response: Any) -> dict[str, Any]:
-    """What a repository's retirement records: the request and the namespaces it retired
-    and refused, which the anchor alone does not name."""
+    """What a repository's retirement records: the request and the namespaces it retired,
+    retired and did not erase, and refused, which the anchor alone does not name."""
     subject = input.model_dump(mode="json")
     subject["removed"] = [r["namespace"] for r in response["removed"]]
-    subject["refused"] = [r["namespace"] for r in response["refused"]]
+    refused = response["refused"]
+    subject["retired_not_erased"] = [r["namespace"] for r in refused if r.get("retired")]
+    subject["refused"] = [r["namespace"] for r in refused if not r.get("retired")]
     return subject
 
 
@@ -693,9 +695,7 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
         except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
             logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
-            out.refused.append(
-                _refusal(branch.namespace, branch.git_branch, e, message=_RETIRED_NOT_ERASED)
-            )
+            out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
             continue
         out.removed.append(done)
     if out.removed:
@@ -705,7 +705,8 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
 
 async def _erase_retired(out: CodeRepoRemoveAllOutput, *, requester: str) -> None:
     """Start one erasure saga over every branch `out` retired and name it on each. When it
-    cannot start, every one of them moves to `refused`: retired, and not erased."""
+    cannot start, every one of them moves to `refused` as `retired`: retired, and not
+    erased."""
     from server.erasure.app.namespace_purge import erase_namespaces_detached
 
     namespaces = [r.namespace for r in out.removed]
@@ -718,9 +719,7 @@ async def _erase_retired(out: CodeRepoRemoveAllOutput, *, requester: str) -> Non
         )
     except Exception as e:  # noqa: BLE001 — the branches retired so far must be reported
         logger.warning("code.repo.remove_all: erasure of %s not started: %s", namespaces, e)
-        out.refused.extend(
-            _refusal(r.namespace, r.branch, e, message=_RETIRED_NOT_ERASED) for r in out.removed
-        )
+        out.refused.extend(_refusal(r.namespace, r.branch, e, retired=True) for r in out.removed)
         out.removed = []
         return
     for r in out.removed:
@@ -736,21 +735,22 @@ _RETIRED_NOT_ERASED = (
 
 
 def _refusal(
-    namespace: str, branch: str, e: Exception, *, message: str = ""
+    namespace: str, branch: str, e: Exception, *, retired: bool = False
 ) -> CodeRepoRemoveRefused:
-    """A branch `code.repo.remove_all` did not wholly retire: the error's code, and
-    `message`, else a refusal's own message, else a generic one, so an internal error's
-    text stays in the log. Without `message` the branch is still listed, to retry."""
+    """A branch `code.repo.remove_all` did not wholly retire: the error's code, and a
+    refusal's own message, else a generic one, so an internal error's text stays in the
+    log. A `retired` branch is no longer listed: its message names erasure.request, never
+    the error's own retry text. Otherwise the branch is still listed, to retry."""
     detail = e.to_detail() if isinstance(e, LoomServerError) else {}
+    message = _RETIRED_NOT_ERASED if retired else detail.get("message")
     return CodeRepoRemoveRefused(
         namespace=namespace,
         branch=branch,
         code=str(detail.get("code") or "INTERNAL_ERROR"),
-        message=message
-        or str(
-            detail.get("message")
-            or "the retirement did not finish: the server log names the step; retry"
+        message=str(
+            message or "the retirement did not finish: the server log names the step; retry"
         ),
+        retired=retired,
     )
 
 

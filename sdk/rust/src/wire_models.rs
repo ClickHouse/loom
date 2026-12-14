@@ -18150,6 +18150,8 @@ pub struct CodeRepoRemoveRefused {
     pub branch: String,
     pub code: String,
     pub message: String,
+    #[serde(default = "default_code_repo_remove_refused_retired")]
+    pub retired: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -18990,6 +18992,8 @@ pub struct CodeRepoSummary {
 #[non_exhaustive]
 pub struct CodeReposOutput {
     pub repos: Vec<CodeRepoSummary>,
+    #[serde(default = "default_code_repos_output_self_service")]
+    pub self_service: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91067,6 +91071,9 @@ fn default_code_repo_remove_all_output_removed() -> Vec<CodeRepoRemoveAllOutputC
 {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_code_repo_remove_refused_retired() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_repo_remove_all_output_refused() -> Vec<CodeRepoRemoveRefused> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91184,6 +91191,9 @@ fn default_code_repo_documents_notice() -> String {
 }
 fn default_code_repo_documents_enable_effects() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repos_output_self_service() -> bool {
+    serde_json::from_str("true").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")

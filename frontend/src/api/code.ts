@@ -200,12 +200,15 @@ export async function removeCodeRepo(org: string, namespace: string): Promise<Co
   return post<CodeRepoRemoveResult>("/v1/code.repo.remove", { org, namespace, confirm: namespace });
 }
 
-/** A branch `code.repo.remove_all` did not retire, with the code a single removal answers. */
+/** A branch `code.repo.remove_all` did not retire, or `retired` and did not erase, with the
+ *  code a single removal answers. */
 export interface CodeRepoRemoveRefused {
   namespace: string;
   branch: string;
   code: string;
   message: string;
+  /** Retired and not erased: no longer listed, its rows wait for `erasure.request`. */
+  retired: boolean;
 }
 export interface CodeRepoRemoveAllResult {
   org: string;

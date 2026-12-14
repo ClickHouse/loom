@@ -926,6 +926,27 @@ describe("RepositoryCard: the branch table", () => {
     expect(within(menu).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
   });
 
+  it("offers no retirement of a configured branch where the page manages no repository", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onRemoveAll = vi.fn();
+    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    render(
+      <RepositoryCard
+        card={card}
+        busy={null}
+        code={{ ...a.code, onRemoveAll, retiresConfigured: false }}
+        record={a.record}
+        defaultOpen
+      />,
+    );
+    const menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+    await user.keyboard("{Escape}");
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
+  });
+
   it("no Add branch for a reader or where the page cannot add", async () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], []);
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();

@@ -14880,6 +14880,11 @@ fn code_repos() {
     let value: clickhouse_loom::CodeReposOutput = serde_json::from_str("{\"repos\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["self_service"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "code.repos:self_service"
+    );
 }
 #[test]
 fn code_repo_add() {

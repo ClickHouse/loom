@@ -401,22 +401,42 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
     : base;
 }
 
-/** The branches **Remove repository…** retires: those the caller administers, under the
- *  name the first of them is written with, which is the call's anchor. The server
- *  matches the repository's name exactly; a card groups names case-blind. */
-export function retireAllTargets<T extends { repo: string; my_role?: string }>(branches: readonly T[]): T[] {
-  const anchor = branches.find((b) => b.my_role === "admin");
-  if (!anchor) return [];
-  return branches.filter((b) => b.my_role === "admin" && b.repo === anchor.repo);
+/** Whether the page can retire `b`: a branch added from the page always, a configured one
+ *  only where the page manages repositories (`code.repos`' `self_service`); with that off
+ *  the server refuses it (REPO_FROM_CONFIG). */
+export function pageCanRetire(b: { source?: string }, selfService: boolean): boolean {
+  return selfService || b.source === "registry";
+}
+
+/** The branches **Remove repository…** retires: those the caller administers and the page
+ *  can retire, under the name the first of them is written with, which is the call's
+ *  anchor. The server matches the repository's name exactly; a card groups names
+ *  case-blind. */
+export function retireAllTargets<T extends { repo: string; my_role?: string; source?: string }>(
+  branches: readonly T[],
+  selfService = true,
+): T[] {
+  const mine = branches.filter((b) => b.my_role === "admin" && pageCanRetire(b, selfService));
+  const anchor = mine[0];
+  return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
+}
+
+/** The namespaces a repository's retirement took off the list: those it erases, and those
+ *  it retired and could not erase. */
+export function retiredBy(out: {
+  removed: readonly { namespace: string }[];
+  refused: readonly { namespace: string; retired?: boolean }[];
+}): string[] {
+  return [...out.removed, ...out.refused.filter((r) => r.retired)].map((r) => r.namespace);
 }
 
 /** The toast after a repository's retirement: what was retired, then each branch that was not wholly. */
 export function retireAllSummary(out: {
   repo: string;
   removed: readonly { namespace: string }[];
-  refused: readonly { namespace: string; message: string }[];
+  refused: readonly { namespace: string; message: string; retired?: boolean }[];
 }): string {
-  const n = out.removed.length;
+  const n = retiredBy(out).length;
   const done = `Retired ${n} ${n === 1 ? "branch" : "branches"} of ${out.repo}`;
   if (out.refused.length === 0) return `${done} · ${n === 1 ? "its" : "their"} rows are purging in the background`;
   // The server's message says whether a branch was left listed or retired and not erased.

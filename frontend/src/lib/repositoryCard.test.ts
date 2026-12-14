@@ -7,6 +7,7 @@ import {
   buildRecordFacet,
   leavable,
   maintainsOutOfScope,
+  pageCanRetire,
   primaryAction,
   retireAllMessage,
   retireAllSummary,
@@ -397,10 +398,24 @@ describe("retireAllMessage and retireAllSummary", () => {
     expect(
       retireAllSummary({
         repo: "acme/w",
-        removed: [{ namespace: "code-w" }, { namespace: "code-w-2" }],
-        refused: [{ namespace: "code-w-1-2", message: "retired, and not erased" }],
+        removed: [{ namespace: "code-w" }],
+        refused: [{ namespace: "code-w-1-2", message: "refused", retired: false }],
       }),
-    ).toBe("Retired 2 branches of acme/w · code-w-1-2: retired, and not erased");
+    ).toBe("Retired 1 branch of acme/w · code-w-1-2: refused");
+  });
+
+  it("counts a branch retired and not erased as retired", () => {
+    // The erasure did not start: the server answers every retired branch in `refused`.
+    expect(
+      retireAllSummary({
+        repo: "acme/w",
+        removed: [],
+        refused: [
+          { namespace: "code-w-2", message: "retired, and not erased", retired: true },
+          { namespace: "code-w", message: "retired, and not erased", retired: true },
+        ],
+      }),
+    ).toBe("Retired 2 branches of acme/w · code-w-2: retired, and not erased; code-w: retired, and not erased");
   });
 
   it("retires the branches the caller administers, under the anchor's exact name", () => {
@@ -413,5 +428,17 @@ describe("retireAllMessage and retireAllSummary", () => {
     ];
     expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
     expect(retireAllTargets([b("code-w", "acme/w", "writer")])).toEqual([]);
+  });
+
+  it("leaves out a configured branch where the page manages no repository", () => {
+    const branches = [
+      { namespace: "code-w", repo: "acme/w", my_role: "admin", source: "config" },
+      { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin", source: "registry" },
+    ];
+    expect(retireAllTargets(branches, false).map((r) => r.namespace)).toEqual(["code-w-1-2"]);
+    expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
+    expect(pageCanRetire({ source: "config" }, false)).toBe(false);
+    expect(pageCanRetire({ source: "registry" }, false)).toBe(true);
+    expect(pageCanRetire({ source: "config" }, true)).toBe(true);
   });
 });

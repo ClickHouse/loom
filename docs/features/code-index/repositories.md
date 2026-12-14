@@ -183,10 +183,14 @@ Rules:
   `NOT_A_REPO`, as a namespace that is no branch of the repository is, and a role that
   cannot be verified refuses the call before anything is retired. A branch that cannot
   be retired is listed in `refused` with the code `code.repo.remove` would answer, and
-  the others are retired. One erasure saga purges every retired branch; if it cannot
-  start, each of them is listed in `refused`, and `erasure.request` erases it. The
-  dashboard offers it as **Remove repository…** in the repository's menu and **Retire
-  every branch…** on the Access tab, and sends the namespaces its confirmation names.
+  the others are retired. One erasure saga purges every retired branch. A branch retired
+  and not erased, because a step after its registry row failed or the saga could not
+  start, is listed in `refused` with `retired: true`: it is no longer listed, and
+  `erasure.request` erases it. The audit row names it under `retired_not_erased`, apart
+  from `removed` and `refused`. The dashboard offers the op as **Remove repository…** in
+  the repository's menu and **Retire every branch…** on the Access tab, sends the
+  namespaces its confirmation names, and counts a branch retired and not erased as
+  retired.
 - Adding the repository again from the page re-indexes it from scratch under the
   namespace the page derives for the repository and branch. When that is the retired
   namespace, the retirement ends there; an entry retired under another name stays
@@ -194,7 +198,9 @@ Rules:
 - With self-service off no registry is read: `code.repo.remove` refuses an operator
   entry with `REPO_FROM_CONFIG`, and an entry retired earlier is listed and indexed
   again. Remove a retired entry from the configuration before switching self-service
-  off.
+  off. `code.repos` answers `self_service: false`, and the dashboard then offers no
+  retirement of an operator entry: **Retire…** says the deployment's configuration
+  manages it.
 - `LOOM_CODE_SELF_SERVICE_ENABLED=false` removes the feature (`SELF_SERVICE_OFF`).
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,
   `code.repo.add` and `code.repo.add_branch` to platform admins, beyond the role each op

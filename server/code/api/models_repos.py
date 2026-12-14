@@ -213,6 +213,10 @@ class CodeReposOutput(BaseModel):
     # Readable entries and permitted request-only or adoption metadata, narrowed to
     # the `repo` / `repos` match when either was given; [] when none.
     repos: list[CodeRepoSummary]
+    # Whether this deployment adds and retires repositories from the page
+    # (LOOM_CODE_SELF_SERVICE_ENABLED). Off: `code.repo.add` refuses with SELF_SERVICE_OFF,
+    # and `code.repo.remove` refuses an operator entry with REPO_FROM_CONFIG.
+    self_service: bool = True
 
 
 class CodeRepoAddInput(BaseModel):
@@ -534,6 +538,9 @@ class CodeRepoRemoveRefused(BaseModel):
     # Why, for a person: a refusal's own message, a generic one for an internal error, or
     # "retired, and not erased" for a branch left unlisted with its rows to erase.
     message: str
+    # True for a branch retired and not erased: it is no longer listed, so a retry cannot
+    # reach it, and its rows wait for `erasure.request`. False: still listed, to retry.
+    retired: bool = False
 
 
 class CodeRepoRemoveAllOutput(BaseModel):
@@ -542,7 +549,8 @@ class CodeRepoRemoveAllOutput(BaseModel):
     repo: str
     # One entry per retired branch, as `code.repo.remove` answers it.
     removed: list[CodeRepoRemoveOutput] = Field(default_factory=list)
-    # The listed namespaces that were not retired, or not wholly, with why.
+    # The listed namespaces that were not retired, or retired and not erased (`retired`),
+    # with why.
     refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
 
 

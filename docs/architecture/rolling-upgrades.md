@@ -5454,8 +5454,10 @@ full stop covers it.
      entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
      that a member added the namespace from the page. N-1's `code.repo.remove` refuses
      an operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
-     `code.repo.remove_all`: send either call again through N. No gate holds the
-     rollout, and a rollback keeps the entry retired.
+     `code.repo.remove_all`: send either call again through N. N-1's `code.repos`
+     answers no `self_service`, which the dashboard reads as on, so it offers the
+     retirement and N-1 refuses it as above. No gate holds the rollout, and a rollback
+     keeps the entry retired.
      `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
      not check this rule.
 

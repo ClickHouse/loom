@@ -68,7 +68,7 @@ import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
 import {
-  listCodeRepos,
+  listCodeReposPage,
   codeRefresh,
   codeSearch,
   codeSymbol,
@@ -126,9 +126,11 @@ import {
   buildCards,
   CONFIGURED_NOTE,
   leavable,
+  pageCanRetire,
   retireAllMessage,
   retireAllSummary,
   retireAllTargets,
+  retiredBy,
   retireMessage,
   type CodeFacet,
 } from "../lib/repositoryCard";
@@ -178,15 +180,16 @@ const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ 
 
 const short = (sha: string) => (sha || "").slice(0, 12);
 
-/** Repositories whose retirement is running, by org/repo. A retirement can run for
- *  minutes, and a second one would race it; the list and a repository page unmount each
- *  other, so the set outlives both. */
+/** Repositories with a retirement running, a branch's or the whole repository's, by
+ *  org/repo. A repository's retirement can run for minutes, and another one of its branches
+ *  would race it; the list and a repository page unmount each other, so the set outlives
+ *  both. */
 const retiringRepos = new Set<string>();
 
-/** Whether `repo` is being retired already, saying so when it is. */
+/** Whether a retirement of `repo` is running already, saying so when it is. */
 function retiringAlready(org: string, repo: string): boolean {
   if (!retiringRepos.has(`${org}/${repo}`)) return false;
-  toast(`${repo} is being removed already`, "error");
+  toast(`A retirement of ${repo} is running; try again once it ends`, "error");
   return true;
 }
 
@@ -212,6 +215,8 @@ function Mono({ children, className = "" }: { children: React.ReactNode; classNa
 export function CodeView() {
   const identity = useIdentity();
   const [repos, setRepos] = useState<CodeRepoSummary[] | null>(null);
+  // Whether the page retires a configured index here (`code.repos`' `self_service`).
+  const [selfService, setSelfService] = useState(true);
   const [error, setError] = useState<string | null>(null);
   // The open repository is the address's (`?repo=`), read on every render: Back from a
   // session's timeline lands on the repository and its tab, also after a reload of it.
@@ -223,8 +228,8 @@ export function CodeView() {
   const seen = useRef<CodeRepoSummary[] | null>(null);
   const load = useCallback(
     (signal?: AbortSignal, live: () => boolean = () => true) => {
-      listCodeRepos(identity.org, { signal })
-        .then((rows) => {
+      listCodeReposPage(identity.org, { signal })
+        .then(({ repos: rows, self_service }) => {
           if (!live()) return;
           for (const f of stageFlips(seen.current, rows)) {
             if (f.to === "ready") toast(`${f.repo} @ ${f.branch} is ready to search`, "ok");
@@ -232,6 +237,7 @@ export function CodeView() {
           }
           seen.current = rows;
           setRepos(rows);
+          setSelfService(self_service !== false);
           setError(null);
         })
         .catch((e) => {
@@ -290,6 +296,7 @@ export function CodeView() {
       <RepoDetail
         repo={current}
         siblings={siblings}
+        selfService={selfService}
         onBack={() => select(null)}
         onSwitch={(ns) => select(ns, true)}
         onJoined={load}
@@ -297,7 +304,15 @@ export function CodeView() {
     );
   }
 
-  return <RepositoriesHome repos={repos} error={error} onOpen={(ns) => select(ns)} onChanged={load} />;
+  return (
+    <RepositoriesHome
+      repos={repos}
+      selfService={selfService}
+      error={error}
+      onOpen={(ns) => select(ns)}
+      onChanged={load}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -493,11 +508,14 @@ function useSandboxProblem(): { problem: "warn" | "error" | null; recheck: () =>
 
 function RepositoriesHome({
   repos,
+  selfService = true,
   error,
   onOpen,
   onChanged,
 }: {
   repos: CodeRepoSummary[] | null;
+  /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
+  selfService?: boolean;
   error: string | null;
   onOpen: (ns: string) => void;
   onChanged: () => void;
@@ -606,6 +624,7 @@ function RepositoriesHome({
     }
   };
   const removeBranch = async (b: CodeRepoSummary) => {
+    if (retiringAlready(b.org, b.repo)) return;
     if (
       !(await confirmAction({
         title: `Retire ${b.repo} @ ${b.branch}?`,
@@ -615,16 +634,18 @@ function RepositoriesHome({
       }))
     )
       return;
-    try {
-      const out = await removeCodeRepo(b.org, b.namespace);
-      toast(`Retired ${out.repo} @ ${out.branch} · its rows are purging in the background`, "ok");
-      onChanged();
-    } catch (e) {
-      toastError(`Couldn't retire ${b.namespace}`, e);
-    }
+    await retireRepoOnce(b.org, b.repo, async () => {
+      try {
+        const out = await removeCodeRepo(b.org, b.namespace);
+        toast(`Retired ${out.repo} @ ${out.branch} · its rows are purging in the background`, "ok");
+        onChanged();
+      } catch (e) {
+        toastError(`Couldn't retire ${b.namespace}`, e);
+      }
+    });
   };
   const removeRepository = async (g: CodeFacet) => {
-    const mine = retireAllTargets(g.branches);
+    const mine = retireAllTargets(g.branches, selfService);
     const anchor = mine[0];
     if (!anchor || retiringAlready(anchor.org, anchor.repo)) return;
     const ok = await confirmAction({
@@ -719,6 +740,7 @@ function RepositoriesHome({
       onReindex: setReindexing,
       onRemove: (b) => void handlers.current.removeBranch(b),
       onRemoveAll: (g) => void handlers.current.removeRepository(g),
+      retiresConfigured: selfService,
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
@@ -726,7 +748,7 @@ function RepositoriesHome({
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
-    [canAdd, tracker.sources, tracker.selfService, requestJoin],
+    [canAdd, selfService, tracker.sources, tracker.selfService, requestJoin],
   );
   const cardRecord = useMemo<RecordActionProps>(
     () => ({
@@ -1834,12 +1856,14 @@ type CodeTab = (typeof CODE_TABS)[number];
 function RepoDetail({
   repo,
   siblings,
+  selfService = true,
   onBack,
   onSwitch,
   onJoined,
 }: {
   repo: CodeRepoSummary;
   siblings: CodeRepoSummary[];
+  selfService?: boolean;
   onBack: () => void;
   onSwitch: (ns: string) => void;
   onJoined: () => void;
@@ -1936,6 +1960,7 @@ function RepoDetail({
             id={id}
             siblings={siblings}
             repo={repo}
+            selfService={selfService}
             onChanged={onJoined}
             onRetired={() => {
               onJoined();
@@ -3304,12 +3329,15 @@ export function AccessTab({
   id,
   siblings = [],
   repo: repoRow,
+  selfService = true,
   onRetired,
   onChanged,
 }: {
   id: CodeId;
   siblings?: CodeRepoSummary[];
   repo?: CodeRepoSummary;
+  /** Whether the page retires a configured index here (`code.repos`' `self_service`). */
+  selfService?: boolean;
   onRetired?: () => void;
   /** The repository list's re-read, after a retirement that left this branch. */
   onChanged?: () => void;
@@ -3368,8 +3396,13 @@ export function AccessTab({
 
   const me = whoami?.subject;
   const myGrant = grants?.find((g) => g.subject === me);
-  // The branches a "Retire every branch" retires: this one and the others the caller maintains.
-  const retirable = siblings.filter((b) => b.namespace === id.namespace || b.my_role === "admin");
+  // The branches a "Retire every branch" retires: this one and the others the caller
+  // maintains, each one the page can retire.
+  const retirable = siblings.filter(
+    (b) => (b.namespace === id.namespace || b.my_role === "admin") && pageCanRetire(b, selfService),
+  );
+  // A configured index where the page manages no repository is the deployment's alone.
+  const retiresThis = !!repoRow && pageCanRetire(repoRow, selfService);
   // A restricted repository's gate refuses a maintainer's token that does not name it, or
   // whose claim is below admin, and an admin claim with no direct grant (`restrictedMisses`).
   const repoName = repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : id.namespace;
@@ -3908,7 +3941,8 @@ export function AccessTab({
 
       {/* 4. Retire — the one irreversible verb, last, red, and
              behind a confirmation that spells out what goes. An operator-configured
-             entry also says its configuration still lists it. */}
+             entry also says its configuration still lists it, or, where the page
+             manages no repository, who owns it instead. */}
       {(canManage || manageReason) && repoRow && (
         <section
           className="rounded-xl border border-border p-4 flex items-start justify-between gap-4 flex-wrap"
@@ -3917,24 +3951,39 @@ export function AccessTab({
           <div className="min-w-0">
             <div className="text-sm font-medium">Retire this index</div>
             <p className="mt-1 text-xs text-text-muted max-w-xl">
-              Removes the index of{" "}
-              <b>
-                {repoRow.repo} @ {repoRow.branch}
-              </b>
-              : readers lose access, tokens naming it stop working, everything in its namespace (the index, and any
-              memories and documents there) is erased in the background, which you can follow under Audit log → Erasures
-              {repoRow.source === "registry" ? ", and the mirror is deleted when no other branch uses it" : ""}. Adding
-              it again re-indexes from scratch.
-              {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}
+              {retiresThis ? (
+                <>
+                  Removes the index of{" "}
+                  <b>
+                    {repoRow.repo} @ {repoRow.branch}
+                  </b>
+                  : readers lose access, tokens naming it stop working, everything in its namespace (the index, and any
+                  memories and documents there) is erased in the background, which you can follow under Audit log →
+                  Erasures
+                  {repoRow.source === "registry" ? ", and the mirror is deleted when no other branch uses it" : ""}.
+                  Adding it again re-indexes from scratch.
+                  {repoRow.source !== "registry" && ` ${CONFIGURED_NOTE}`}
+                </>
+              ) : (
+                <>
+                  This index comes from the deployment's configuration. An operator retires it by removing its entry and
+                  swapping; the page cannot.
+                </>
+              )}
             </p>
           </div>
-          <Unavailable reason={manageReason} tip="Irreversible; a confirmation follows">
+          {/* A configured index where the page manages none is the deployment's: off, with its tip. */}
+          <Unavailable
+            reason={retiresThis ? manageReason : null}
+            tip={retiresThis ? "Irreversible; a confirmation follows" : "Managed by the deployment config"}
+          >
             <Button
               type="danger"
               htmlType="button"
               iconLeft="trash"
-              disabled={!manageReason && busy !== null}
+              disabled={!retiresThis || (!manageReason && busy !== null)}
               onClick={async () => {
+                if (retiringAlready(id.org, repoRow.repo)) return;
                 if (
                   !(await confirmAction({
                     title: `Retire ${repoRow.repo} @ ${repoRow.branch}?`,
@@ -3945,18 +3994,19 @@ export function AccessTab({
                 )
                   return;
                 setBusy("retire");
-                try {
-                  const out = await removeCodeRepo(id.org, id.namespace);
-                  toast(
-                    `Retired ${out.repo} @ ${out.branch} · ${out.purged_tables} tables purging as erasure ${out.erasure_id.slice(0, 8)}${out.mirror_removed ? " · mirror removed" : ""}`,
-                    "ok",
-                  );
-                  onRetired?.();
-                } catch (err) {
-                  toastError("Couldn't retire the repository", err);
-                } finally {
-                  setBusy(null);
-                }
+                await retireRepoOnce(id.org, repoRow.repo, async () => {
+                  try {
+                    const out = await removeCodeRepo(id.org, id.namespace);
+                    toast(
+                      `Retired ${out.repo} @ ${out.branch} · ${out.purged_tables} tables purging as erasure ${out.erasure_id.slice(0, 8)}${out.mirror_removed ? " · mirror removed" : ""}`,
+                      "ok",
+                    );
+                    onRetired?.();
+                  } catch (err) {
+                    toastError("Couldn't retire the repository", err);
+                  }
+                });
+                setBusy(null);
               }}
             >
               Retire…
@@ -3988,9 +4038,11 @@ export function AccessTab({
                         retirable.map((b) => b.namespace),
                       );
                       toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
-                      // The page leaves only an index that is gone; otherwise it re-reads its siblings.
-                      if (out.removed.some((r) => r.namespace === id.namespace)) onRetired?.();
-                      else if (out.removed.length > 0) onChanged?.();
+                      // The page leaves only an index that is gone, erased or not; otherwise it
+                      // re-reads its siblings.
+                      const gone = retiredBy(out);
+                      if (gone.includes(id.namespace)) onRetired?.();
+                      else if (gone.length > 0) onChanged?.();
                     } catch (err) {
                       toastError(`Couldn't remove ${repoRow.repo}`, err);
                     }
