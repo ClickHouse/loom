@@ -2000,13 +2000,15 @@ The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
-- **Learnings**: learnings proposed for promotion, shown when one waits for review.
-- **Auto-resolved**: memories Loom retired on its own, each with an Undo, shown when the
-  namespace holds a retirement from the last 30 days or, with a notice saying why, when
-  the dashboard does not know that the caller's role reaches viewer.
+- **Learnings**: learnings proposed for promotion. The tab shows when one waits for
+  review.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo. The tab shows
+  when the page's check finds a retirement from the last 30 days that the caller reads
+  or, with a notice saying why, when the caller's role, once read, is not known to reach
+  viewer.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
   coexist, each with whether it applies only to the text it was allowed for or to any
-  text, shown when the namespace holds one.
+  text. The tab shows when the namespace holds an exception.
 - **Proposals**: facts on trial, each accepted or rejected.
 - **Skills**: for an admin, the skill drafts that wait for review.
 - **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
@@ -2054,10 +2056,11 @@ The Review queue's tabs, in tab-bar order:
 - **Curator**: what the namespace needs from a person.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
 
-Learnings, Auto-resolved and Exceptions are checked each time the page loads a
-namespace, and Exceptions again after an allow decision (**Allow both**, or **Both still
-hold** on a restatement); they are not tracked live, so a tab whose last item goes stays
-until the next check. The later paragraphs of this section describe the Skills, Reports,
+Learnings, Auto-resolved and Exceptions are checked each time the page loads a namespace
+(Auto-resolved takes the sidebar's answer when it is under 25 seconds old), and
+Exceptions again after an allow decision (**Allow both**, or **Both still hold** on a
+restatement); they are not tracked live, so a tab whose last item goes stays until the
+next check. The later paragraphs of this section describe the Skills, Reports,
 Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
