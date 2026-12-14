@@ -266,14 +266,41 @@ class SessionProtectionTest < LoomTest
       seen = @server.requests.size
       queue.call(@server)
 
-      error = raised do
+      # In a handler: the refusal is raised after the client's own rescue has ended, so
+      # the caller's error is the one Ruby would attach.
+      error = raised_in_a_handler do
         retrying(session_protection: store, **(options || {})).memory.set(memory_key: "k", value: "v")
       end
 
-      assert_withheld(error, *[word].compact)
+      assert_withheld(error, *[word, "handler words"].compact)
       assert_equal 1, store.marks, name
       assert_equal :protected, store.state, name
       assert_equal 1, @server.requests.size - seen, name
+    end
+  end
+
+  # The rows refused at the three places a refusal starts: the answer's check, the
+  # network failure after its head, and the answer that is not HTTP.
+  REFUSED_AT = ["an HTML page with 502", "a chunked body cut off after its head",
+                "a first line that is not HTTP"].freeze
+
+  # A store's error that is not a StandardError leaves the client as the store raised
+  # it. The store runs while no error is being handled, so it gets no cause.
+  def test_an_error_that_leaves_the_store_during_a_refusal_has_no_cause
+    REFUSED_AT.each do |name|
+      queue, word = UNCHECKABLE.fetch(name)
+      store = Store.new
+      store.mark_error = NotImplementedError.new("store words")
+      queue.call(@server)
+
+      error = assert_raises(NotImplementedError, name) do
+        retrying(session_protection: store).memory.set(memory_key: "k", value: "v")
+      end
+
+      assert_equal "store words", error.message, name
+      assert_nil error.cause, name
+      refute_includes error.full_message(highlight: false), word, name
+      assert_equal 1, store.marks, name
     end
   end
 

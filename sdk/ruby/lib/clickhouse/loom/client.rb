@@ -67,6 +67,10 @@ module ClickHouse
                        SocketError, Net::OpenTimeout].freeze
       NETWORK_ERRORS = [SystemCallError, SocketError, IOError, Timeout::Error, Net::ProtocolError,
                         OpenSSL::SSL::SSLError].freeze
+      # What an attempt returns for an answer a client with a store could not read. The
+      # answer is refused by the caller of the attempt, after the attempt's rescue ended.
+      UNCHECKED = Object.new.freeze
+      private_constant :UNCHECKED
 
       # The bound identity sent with every call ("org", "namespace", "agent"; blank ones left out).
       attr_reader :identity
@@ -275,6 +279,8 @@ module ClickHouse
           state[:sent] += 1
           response = attempt(op, spec, body, headers, policy, state)
           next if response.nil?
+          # Here and not in the attempt's rescue: no error is current while the store runs.
+          refuse_answer if response.equal?(UNCHECKED)
 
           # Before the answer is decoded, kept as a refusal or put in an error.
           observe_answer(response)
@@ -314,9 +320,11 @@ module ClickHouse
         marked = begin
           carries_mark?(response)
         rescue StandardError
-          refuse_answer
+          nil
         end
-        # Outside the rescue: a mark the store did not confirm is not tried twice.
+        # After the rescue: no error is current while the store runs, and a mark the store
+        # did not confirm is not tried twice.
+        refuse_answer if marked.nil?
         @protection.mark! if marked
       end
 
@@ -337,8 +345,10 @@ module ClickHouse
       end
 
       # Withholds an answer that could not be checked. It may have carried mirrored text,
-      # so the store is marked; whether the store confirms changes nothing here. The
-      # error has no cause: the one being rescued quotes the answer.
+      # so the store is marked; whether the store confirms changes nothing here. Called
+      # after the rescue that found the answer unreadable has ended: the error rescued
+      # there quotes the answer, and Ruby attaches the current error as the cause of
+      # anything raised meanwhile, an error that leaves the store included.
       def refuse_answer
         begin
           @protection.mark!
@@ -421,7 +431,8 @@ module ClickHouse
         out
       end
 
-      # The answer of one attempt, or nil after a connection failure the policy resends.
+      # The answer of one attempt, nil after a connection failure the policy resends, or
+      # UNCHECKED for an answer a client with a store could not read.
       def attempt(op, spec, body, headers, policy, state)
         state[:attempt_started] = now
         state[:answering] = false
@@ -430,7 +441,7 @@ module ClickHouse
         post(op, body, headers, state)
       rescue *NETWORK_ERRORS => e
         # An answer whose head arrived and whose body did not cannot be checked.
-        refuse_answer if @protection && state[:answering]
+        return UNCHECKED if @protection && state[:answering]
         # A TLS failure (certificate verification stays on) does not pass by resending.
         raise Error.network(op, e) if e.is_a?(OpenSSL::SSL::SSLError)
 
@@ -447,7 +458,7 @@ module ClickHouse
         unreadable = state[:answering] || e.is_a?(Net::HTTPBadResponse) || e.is_a?(Net::HTTPHeaderSyntaxError)
         raise unless @protection && unreadable
 
-        refuse_answer
+        UNCHECKED
       end
 
       def resend_after_answer?(response, error, spec, policy, state)
