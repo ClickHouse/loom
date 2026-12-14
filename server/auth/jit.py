@@ -1,6 +1,7 @@
 """Just-in-time accounts for OIDC sign-in: a verified email with no account
 in `oidc_jit_org` gets a personal namespace, and an existing one is never
-rebuilt (that would hand back its data and an admin grant). An org's own sign-in
+rebuilt (that would hand back its data and an admin grant). A name holding
+state with no account is passed over for the same reason. An org's own sign-in
 connection provisions in its own org, for the domains it lists, and tags the account
 `sso_links.ORG_SSO_TAG`; the deployment's IdP provisions in no org with a serving
 connection. A sign-in on an org host names its org (`platform_org`): under
@@ -17,6 +18,7 @@ the wrong org."""
 from __future__ import annotations
 
 import enum
+import functools
 import hashlib
 import itertools
 import logging
@@ -259,7 +261,9 @@ async def _provision_jit(
         await identity_index.removed(ident, org)
         return None
     owner = admission == "owner"
-    found, name = await free_name(org, ident, base, admin=owner)
+    found, name = await free_name(
+        org, ident, base, held=functools.partial(holds_state, org), admin=owner
+    )
     if found is Name.THEIRS:
         return await _resolve_as_written(ident, connection_org, platform_org)
     if found is Name.NONE_FREE:
@@ -358,7 +362,9 @@ async def free_name(
     would sign in as that org's admin. With `admin` the new account becomes the
     org's admin anyway (a personal org's owner), so such a row is no obstacle,
     and a retry takes the name and row its failed write left. With `held`, a
-    name with no registry row that `held` answers True for is passed too."""
+    name with no registry row that `held` answers True for is passed too, as a
+    taken name is: JIT and the IdP owner redeem pass `holds_state`, so both give
+    an email the same name."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
@@ -369,6 +375,15 @@ async def free_name(
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
     return Name.NONE_FREE, ""
+
+
+async def holds_state(org: str, namespace: str) -> bool:
+    """Whether `namespace`, which has no registry row, holds state a new account under it
+    would inherit: data, a live grant on it, a webhook, an open erasure and the like
+    (`NamespaceDirectory.in_use`). Raises when that cannot be read."""
+    from server.auth.directory import directory
+
+    return await directory().in_use(org, namespace)
 
 
 def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:

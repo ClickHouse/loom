@@ -1753,6 +1753,12 @@ included. An auto-registered row written before first writes checked for use may
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
+JIT sign-in and an IdP owner redeem pass over a name in use to the next name of their walk,
+through one check (`jit.holds_state`), so both give an email the same name. JIT reads it
+under the email's claim, and a sign-in whose check cannot be read is refused and can be
+retried. A grant made to the name as a subject before the first sign-in is not use of the
+name: under both, it stays the person's.
+
 Two kinds of use leave nothing to find. A flat token minted for a name
 (`loom mint-token --namespaces <name>`) authorizes it without a row until its first
 write, and a code-plane or tracker entry in the configuration is read from the replica's
