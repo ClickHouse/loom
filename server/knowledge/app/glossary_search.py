@@ -42,6 +42,7 @@ from server.knowledge.app import source_publication
 from server.knowledge.app.knowledge_search import resolve_search, run_checked_search
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import prepare
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.search_order import check_glossary
 from server.memory.app.search.term_leg import NamedDefinitions, named_definitions
@@ -216,8 +217,17 @@ def _answered(
     results: list[_SearchHit] | None = None,
 ) -> KnowledgeSearchOutput:
     glossary = GlossaryResult(status=status, definitions=receipts or [])
-    served = output.results if results is None else results
-    return output.model_copy(update={"results": served, "glossary": glossary})
+    if results is None:
+        return output.model_copy(update={"glossary": glossary})
+    # The note speaks of the hits served: an added passage may name code, a dropped one
+    # may have been the only one that did.
+    return output.model_copy(
+        update={
+            "results": results,
+            "glossary": glossary,
+            "code_note": mark_notes.once_per_reply(results),
+        }
+    )
 
 
 def other_names(query: str, names: list[str]) -> list[str]:

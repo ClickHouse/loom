@@ -471,3 +471,35 @@ async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.Monkey
     plan = ReadPlan(org="o")
     checked = await knowledge_search._run_search(request, plan)
     assert checked.output.query_vec == [0.1, 0.2]
+
+
+async def test_the_code_note_speaks_of_the_hits_served(
+    searched: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `code_note` still describes the ordinary page: an added passage that
+    names code must bring the note, and dropping the only hit that named code must take
+    it away."""
+    _arr_defined(monkeypatch)
+
+    async def coded(input: Any, output: Any, names: list[str], room: int) -> list[Any]:
+        hit = _hit("spelled-1", name="annual recurring revenue")
+        hit.code_state = "changed"
+        return [hit]
+
+    monkeypatch.setattr(glossary_search, "_added", coded)
+    plain = _page(_hit("direct-1", lexical=1.0))
+    got: Any = await glossary_search.search(
+        _input(query="what is our ARR", glossary=True, top_k=4), lambda _: _async(plain)
+    )
+    assert plain.code_note == "" and got.code_note
+
+    _passes_add(monkeypatch, "spelled-2")
+    weak = _hit("vector-1")
+    weak.code_state = "changed"
+    full = _page(_hit("direct-1", lexical=1.0), weak)
+    full.code_note = "stale"
+    got = await glossary_search.search(
+        _input(query="what is our ARR", glossary=True, top_k=2), lambda _: _async(full)
+    )
+    assert [h.source_uri for h in got.results] == ["direct-1", "spelled-2"]
+    assert got.code_note == ""
