@@ -265,8 +265,9 @@ turn the server may have stored (no answer, an error, or an answer that ignored 
 import wrote to, the `--profile` it was given and, when it is not the token's, the
 `--org`, so the command reaches the batch from any shell. It carries no token: run it
 signed in as you were for the import. `--undo` with the batch id removes the turns that
-run wrote. Alone it counts them and the sessions it changes, which include those a
-stopped `--apply` emptied but left titled; `--apply` removes them and blanks those titles:
+run wrote. Alone it counts them and the sessions it changes, which include up to 10 that
+a stopped `--apply` emptied but left titled; `--apply` removes them and blanks every such
+title:
 
 ```console
 $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
