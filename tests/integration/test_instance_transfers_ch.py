@@ -73,7 +73,8 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
         yield client
     await client.disconnect()
     if pg.enabled():
-        await pg.close_pool()  # this loop's: each test runs on its own
+        # A later test opens its own pool: on another loop, or on a database of its own.
+        await pg.close_pool()
 
 
 async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[str, Any]:
@@ -173,7 +174,9 @@ async def _versions(ch: Any, ids: list[str]) -> dict[str, list[int]]:
     return {r["id"]: sorted(r["v"]) for r in rows}
 
 
-async def test_an_org_exports_downloads_uploads_and_imports(ch: Any) -> None:
+async def test_an_org_exports_downloads_uploads_and_imports(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     src, dst = unique_org("xsrc"), unique_org("xdst")
     alice = await _account(ch, src, "alice")
 
@@ -247,11 +250,21 @@ async def test_an_org_exports_downloads_uploads_and_imports(ch: Any) -> None:
     # The bundle the import applied holds what landed in the target: the saga's step for
     # the target org drops it.
     assert dst in {r["org"] for r in await _named(ch, uploaded.id)}
+    leases: list[float] = []
+
+    async def wait_out(left: list[float]) -> None:
+        leases.extend(left)
+
+    if pg.enabled():
+        # The runs the step fences have all ended: the real wait would sleep out the send
+        # bound for nothing.
+        monkeypatch.setattr(pg, "wait_out", wait_out)
     await drop_instance_transfers(dst, dst, ch=ch)
     assert await store.held_parts(uploaded.id) == []
     gone = await h.read(uploaded.id)
     if pg.enabled():
         assert gone is None  # the job is deleted
+        assert len(leases) == 3 and max(leases) <= 0  # the upload's and both imports'
     else:
         assert gone is not None and gone["status"] == "deleted"
 
