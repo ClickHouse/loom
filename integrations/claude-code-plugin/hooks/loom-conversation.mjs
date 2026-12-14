@@ -28,11 +28,11 @@ import {
   resolveScope,
   resolveServerUrl,
   resolveToken,
-  userRowText,
   runHookMain,
   scheduleExit,
   toolImageTurn,
   truncate,
+  userRowText,
 } from "../lib/loom-client.mjs";
 import { appendInOrder, dispatchFlush } from "../lib/flush-job.mjs";
 import { readRecording } from "../lib/recording.mjs";

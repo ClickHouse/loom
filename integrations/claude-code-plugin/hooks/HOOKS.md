@@ -1873,9 +1873,11 @@ section.`` The words claim no more than the match: what the file
     command (`checkoutPython`), and the command is at most 200 characters.
   - **The person did not rule the run out.** The latest prompt does not end
     by saying not to run tests (`declinesTests`); the transcript is read
-    for that only when there is a line to send. The file then stays
-    unasked, so its next change after a prompt that takes that back gets
-    the line.
+    for that only when there is a line to send. The prompt is read without
+    the client blocks that open it, such as an IDE's open-file block, and a
+    shell line typed at the prompt or its output is not a prompt. The file
+    then stays unasked, so its next change after a prompt that takes that
+    back gets the line.
 
   **A pytest command is the checkout's.** `pytest <path>` is printed as
   `<python> -m pytest <options> <path>`, each part read from the file
@@ -2793,10 +2795,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   prompt that begins with markup is passed over with it), and the client's
   report of a failed request (`isApiErrorMessage`), after which no Stop
   runs. A prompt typed after an IDE's open-file or selection block counts:
-  the block is left out, as conversation capture, session memory and the
-  session brief leave it out of the prompt they keep. The turn is open when that row is a tool call, the text before
-  one, a tool result, a prompt, or a reply with no text; it is finished
-  when the row's message stopped with `end_turn`, or the row has text and
+  the block is left out, as conversation capture, session memory, the
+  session brief and the test gate leave it out of the prompt they read.
+  The turn is open when that row is a tool call, the text before one, a
+  tool result, a prompt, or a reply with no text; it is finished when the
+  row's message stopped with `end_turn`, or the row has text and
   no tool call and its message did not stop for one. The row must also be
   recent: its `timestamp` within 15 minutes before the hook runs
   (`OPEN_TURN_WINDOW_MS` in `lib/working-memory.mjs`; a row with no

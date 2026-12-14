@@ -1546,6 +1546,15 @@ test("only the last sentence of the person's latest prompt can rule the tests ou
   ];
   assert.equal(declinesTests([said("Fix f."), ...later]), false);
   assert.equal(declinesTests([said("Fix f. Do not run the tests."), ...later]), true);
+  // A prompt after an IDE's open-file block is read without the block, and a
+  // shell line typed at the prompt does not take a decline back.
+  const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
+  const decline = "Fix f. Do not run the tests.";
+  assert.equal(declinesTests([said([{ type: "text", text: ide }, { type: "text", text: decline }])]), true);
+  assert.equal(declinesTests([said(`${ide}\n${decline}`)]), true);
+  const shell = [said("<bash-input>ls</bash-input>"), said("<bash-stdout>a.py</bash-stdout><bash-stderr></bash-stderr>")];
+  assert.equal(declinesTests([said(decline), ...shell]), true);
+  assert.equal(declinesTests([said(decline), said("<command-name>/review</command-name><command-args>f</command-args>")]), false);
 });
 
 test("the tree's newest change is unknown when a file or the listing cannot be read", () => {

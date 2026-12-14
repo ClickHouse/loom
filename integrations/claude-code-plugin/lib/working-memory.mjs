@@ -42,18 +42,19 @@ export function blockKeyFor(project) {
 
 /** A row the client wrote for a local slash command, not a request: the
  *  command's echo when it ran with no arguments (`/clear`, `/model`) and its
- *  output. A command with arguments (`/<skill> <args>`) is a request. */
+ *  error output (its output and caveat are blocks `userRowText` strips). A
+ *  command with arguments (`/<skill> <args>`) is a request. */
 function isLocalCommandEcho(text) {
-  if (/^<local-command-(?:stdout|stderr|caveat)>/.test(text)) return true;
+  if (text.startsWith("<local-command-stderr>")) return true;
   // The echo starts with either tag, depending on the client version.
   if (!/^<command-(?:name|message)>/.test(text)) return false;
   const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(text);
   return !args || !args[1].trim();
 }
 
-/** First user prompt in transcript JSONL objects, without the client blocks
- *  that open it (`userRowText`), sidechains, rows the client injected and
- *  local-command echoes skipped; "". */
+/** First user prompt in transcript JSONL objects, read without the client
+ *  blocks that open it (`userRowText`); sidechains, rows the client injected
+ *  and local-command echoes are skipped. "" when there is none. */
 export function firstUserPrompt(objs) {
   for (const o of objs || []) {
     // isMeta rows are text the client injected (the local-command caveat).

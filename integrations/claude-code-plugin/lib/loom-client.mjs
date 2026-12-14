@@ -1031,7 +1031,8 @@ export function contentText(content) {
  *  each text without the client blocks that open it (`typedText`), so an
  *  IDE's open-file or selection block or a system reminder before the prompt
  *  neither hides the prompt nor joins it. A row the client wrote (`isMeta`)
- *  reads as written, so one that opens with a tag still does. */
+ *  reads as written: one that opens with a tag still opens with it, and the
+ *  readers pass it over. */
 export function userRowText(o) {
   return readContent(o?.message?.content, o?.isMeta ? asWritten : typedText).trim();
 }
