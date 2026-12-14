@@ -834,16 +834,16 @@ contradiction while on trial stores it `conflicted`, and it waits on the **Confl
 unless every row it contradicted has been retired since.
 An administrator, and a writer in a namespace that is their own, can also tick rows and
 decide them in one call. **Reject…** takes any number of the listed rows: its plan shows
-each row's key, proposer and preview, takes one optional reason for all of them, and sends
-the hashes the list served. **Accept…** takes at most 20: its plan reads each text whole,
-shows it with format and bidirectional control characters drawn as code points, says which
-proposals land in Conflicts, leaves out a text it could not read or whose hash would name
-another proposal of its key, or none, and sends the hash of each read. Each plan shows,
-beside each key, the hash its decision sends: the first 12 digits, with the whole hash in a
-tooltip and behind a copy control. A row with no hash is left out of the call and says why.
-A `high` row has no checkbox and is decided from its own review. A batch takes one row of a
-key: while one proposal of a key is selected, the checkbox of another proposal of that key
-is unavailable.
+each row's key, proposer and preview, takes one optional reason for all of them, leaves out
+a row whose hash another listed proposal of its key lists, and sends the hashes the list
+served. **Accept…** takes at most 20: its plan reads each text whole, shows it with format
+and bidirectional control characters drawn as code points, says which proposals land in
+Conflicts, leaves out a text it could not read or whose hash would name another proposal of
+its key, or none, and sends the hash of each read. Each plan shows, beside each key, the
+hash its decision sends: the first 12 digits, with the whole hash in a tooltip and behind a
+copy control. A row with no hash is left out of the call and says why. A `high` row has no
+checkbox and is decided from its own review. A batch takes one row of a key: while one
+proposal of a key is selected, the checkbox of another proposal of that key is unavailable.
 The result counts the proposals decided and gives one line for each one left
 pending, worded from its `code`, or with its `reason` sentence when the dashboard does
 not know the code or the server sends none.

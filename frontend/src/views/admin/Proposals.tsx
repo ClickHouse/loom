@@ -903,7 +903,7 @@ export function ProposalsPanel() {
                     count: selected.size,
                     onClear: selection.clear,
                     all: {
-                      total: selection.selectable,
+                      total: selection.selectableCount,
                       checked: selection.allSelected,
                       onToggle: selection.toggleAll,
                     },
@@ -1424,11 +1424,15 @@ function BatchDialog({
     };
   }, [plan, org, namespace]);
 
+  // Why a rejection leaves a row out: another listed row of its key lists the same hash,
+  // which names that row for a writer, whose decision the server makes among their own
+  // session memories, and neither row for anyone else.
+  const rejectMiss = (p: MemoryProposal) => (plan ? hashMiss(plan.rows, p, p.content_sha256) : null);
   // The hash a row shows and its decision sends: of a rejection the one the list served, of
   // an acceptance the one its full read served. "" while that read is out, when it failed,
-  // and for a row listed with no hash.
+  // for a row listed with no hash and for a rejection left out.
   const hashOf = (p: MemoryProposal): string => {
-    if (!accept) return p.content_sha256;
+    if (!accept) return rejectMiss(p) ? "" : p.content_sha256;
     const read = reads[p.memory_id];
     return (!read?.error && read?.row?.content_sha256) || "";
   };
@@ -1553,6 +1557,8 @@ function BatchDialog({
                   {!accept ? (
                     hash ? (
                       <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    ) : rejectMiss(p) ? (
+                      <p className="m-0 mt-1 text-sm">Left out. {rejectMiss(p)}</p>
                     ) : (
                       <p className="m-0 mt-1 text-sm">
                         Left out. The list served no hash for this proposal. Decide it from its review.

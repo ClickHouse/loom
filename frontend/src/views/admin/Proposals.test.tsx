@@ -1447,6 +1447,26 @@ describe("a batch of proposals", () => {
     );
   });
 
+  it("leaves out of the rejection a row whose hash another listed proposal of its key lists", async () => {
+    // Fails when a rejection sends a listed hash that another row of the key lists too: for a
+    // writer the server rejects that row, and for anyone else neither.
+    await show([P, { ...TWIN, content_sha256: P.content_sha256 }, SECOND]);
+    await userEvent.click(siblings()[0]);
+    await pick("standup_time");
+    const dialog = await plan("Reject");
+    expect(item(dialog, "deploy_window")).toHaveTextContent(`Left out. ${HASH_LISTED_ELSEWHERE}`);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Reject 1 proposal" }));
+    await waitFor(() =>
+      expect(api.decideProposals).toHaveBeenCalledWith(
+        SCOPE,
+        ["standup_time"],
+        "reject",
+        { standup_time: SECOND.content_sha256 },
+        "",
+      ),
+    );
+  });
+
   it("a Shift-click over the sibling of a selected row leaves it out", async () => {
     // Fails when a range takes both rows of a key.
     await show([P, TWIN, THIRD, SECOND]);

@@ -11,7 +11,7 @@ export interface RowSelection {
   /** Every row on the page is selected (and there is one); with `groupOf`, one of each group. */
   allSelected: boolean;
   /** How many rows the select-all checkbox takes: every row, with `groupOf` one of each group. */
-  selectable: number;
+  selectableCount: number;
   /** Select every row on the page, with `groupOf` one of each group, or clear them all once
    *  they are. */
   toggleAll: () => void;
@@ -101,8 +101,8 @@ export function useRowSelection(
     setPicked((prev) => new Set([...prev].filter((k) => !out.has(k))));
   }, []);
 
-  const selectable = useMemo(() => new Set(keys.map(groupOf)).size, [keys, groupOf]);
-  const allSelected = keys.length > 0 && selected.size === selectable;
+  const selectableCount = useMemo(() => new Set(keys.map(groupOf)).size, [keys, groupOf]);
+  const allSelected = keys.length > 0 && selected.size === selectableCount;
   const toggleAll = useCallback(() => {
     anchor.current = null;
     const all = keysRef.current;
@@ -115,5 +115,5 @@ export function useRowSelection(
   const escape = useMemo(() => ({ Escape: clear }), [clear]);
   useKeyboard(escape, enabled && selected.size > 0);
 
-  return { selected, toggle, allSelected, selectable, toggleAll, clear, drop };
+  return { selected, toggle, allSelected, selectableCount, toggleAll, clear, drop };
 }

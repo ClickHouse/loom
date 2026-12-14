@@ -2413,23 +2413,25 @@ their own, each row has a checkbox, except a sensitive row, which says why and i
 from its own review. Each of several pending proposals under one key is decided from its own
 row, in its review or in a batch: a review and an acceptance send the hash of the full read,
 a batch rejection the hash the list served. While another proposal holds the key, a review
-or an **Accept…** plan whose hash would name another proposal, or none ([deciding proposals
-from a script](memory/writing.md#deciding-proposals-from-a-script)), offers no decision and
-says why, or leaves the text out, and a text whose full-read hash is not its listed one is
-rejected from its checkbox. The check compares the hashes the list served for the key, also
-for a writer, whose decision the server makes among their own session memories alone, and
-does not see a proposal whose hash the tab does not hold. A batch holds one row of a key:
-each row of a key that several rows with a checkbox hold says so under its key, and while
-one of them is selected, the checkboxes of the others are unavailable. The select-all
-checkbox takes one row of each key. A link that names a key several pending proposals hold
-opens none of them and says how many hold it. While rows are selected the toolbar holds
-**Reject…** and **Accept…**, and each opens a plan before anything is sent:
+whose hash would name another proposal, or none ([deciding proposals from a
+script](memory/writing.md#deciding-proposals-from-a-script)), offers no decision and says
+why, and an **Accept…** plan leaves such a text out. A text whose full-read hash is not its
+listed one can then be rejected only from its checkbox, or decided once it is the key's only
+proposal. The check compares the hashes the list served for the key, also for a writer,
+whose decision the server makes among their own session memories alone, and does not see a
+proposal whose hash the tab does not hold. A batch holds one row of a key: each row of a key
+that several rows with a checkbox hold says so under its key, and while one of them is
+selected, the checkboxes of the others are unavailable. The select-all checkbox takes one
+row of each key. A link that names a key several pending proposals hold opens none of them
+and says how many hold it. While rows are selected the toolbar holds **Reject…** and
+**Accept…**, and each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
   rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
   hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
-  served no hash for shows none and is left out, with the reason. The plan, like the
+  served no hash for, or whose hash another listed proposal of its key lists, shows none and
+  is left out, with the reason. The plan, like the
   review's reason field, says that the tab cannot undo a rejection and that an API call puts
   a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
