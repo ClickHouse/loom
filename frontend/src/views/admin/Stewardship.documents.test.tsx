@@ -177,6 +177,23 @@ describe("a document in the register", () => {
     expect(vi.mocked(confirmAction).mock.calls[1][0].message).toMatch(/^The memory stays as it is\./);
   });
 
+  it("shows a document's open marks, and none for a count of 0 or one not read", async () => {
+    vi.mocked(listStewardship).mockResolvedValue({
+      ...LIST,
+      items: [
+        item({ open_marks: 2 }),
+        item({ target_key: "handbook/fresh.md", open_marks: 0 }),
+        item({ target_key: "handbook/unread.md", open_marks: null }),
+      ],
+    });
+    seed("viewer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    const [marked] = within(table).getAllByRole("row", { name: new RegExp(URI.replace(".", "\\.")) });
+    expect(within(marked).getByText("Open marks: 2")).toBeVisible();
+    expect(within(table).getAllByText(/^Open marks:/)).toHaveLength(1);
+  });
+
   // Fails when an unavailable document is explained in a memory's words.
   it("an unavailable document says why in a document's words", async () => {
     seed("viewer");

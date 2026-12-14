@@ -37,6 +37,7 @@ from server.memory.api.models_common import (
     without_unscoped_fields,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_upstream import UpstreamChange
 from server.memory.domain import memory_stage
 from server.memory.domain.code_change import CodeState
 from server.memory.domain.delete_marks import caller_trace
@@ -163,6 +164,10 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
         # A memory that names no PR or issue, and every bulk_get entry, pays no tokens for it.
         if not self.events:
             data.pop("events", None)
+        # A row whose upstream did not change, and every bulk_get entry, pays nothing either.
+        if not self.upstream_changes:
+            data.pop("upstream_changes", None)
+            data.pop("upstream_changes_more", None)
         without_unscoped_fields(data)
         # The verdict and its item fields only on an answer for another time; the
         # coverage on the answer itself, not on an entry of a bulk read.
@@ -263,6 +268,12 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     # or kept its line: each ref's repository, file, commit, state and whether it is at the
     # memory's current version. Left out when there is none.
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
+    # The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that
+    # changed after it was written or last confirmed: at most 10, newest change first,
+    # one per edge and changed row. Left out when none changed.
+    upstream_changes: list[UpstreamChange] = Field(default_factory=list)
+    # How many more changes there are than `upstream_changes` lists.
+    upstream_changes_more: int = 0
     # For a `status='superseded'` row, the memory_id of the row
     # that replaced it ('' otherwise) — the bundle turns it into a
     # `supersedes` edge on the newer row.
@@ -1209,6 +1220,9 @@ class MemoryGetByIdOutput(PastTimeItem):
             without_past_time_fields(data, "coverage", "status")
         if not self.instruction_refs:
             data.pop("instruction_refs", None)
+        if not self.upstream_changes:
+            data.pop("upstream_changes", None)
+            data.pop("upstream_changes_more", None)
         return data
 
     # False when no live row carries this id in the org, the caller cannot read its
@@ -1279,6 +1293,10 @@ class MemoryGetByIdOutput(PastTimeItem):
     # The repositories whose instruction files carry this memory, or whose review declined
     # or kept its line, as on memory.get. Left out when there is none.
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
+    # The upstream changes, as on memory.get. Left out when none changed.
+    upstream_changes: list[UpstreamChange] = Field(default_factory=list)
+    # How many more changes there are than `upstream_changes` lists.
+    upstream_changes_more: int = 0
 
 
 class MemoryUpdateByIdInput(BaseModel):

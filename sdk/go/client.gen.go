@@ -1439,6 +1439,9 @@ type ExtractionQueueRow = wire.ExtractionQueueRow
 // ExtractionTotals is a model used by Loom operations.
 type ExtractionTotals = wire.ExtractionTotals
 
+// ExtractorRoute is a model used by Loom operations.
+type ExtractorRoute = wire.ExtractorRoute
+
 // FactRow is a model used by Loom operations.
 type FactRow = wire.FactRow
 
@@ -1582,6 +1585,9 @@ type HelpSearchInput = wire.HelpSearchInput
 
 // HelpSearchOutput is the response from help.search.
 type HelpSearchOutput = wire.HelpSearchOutput
+
+// HiddenPassageOut is a model used by Loom operations.
+type HiddenPassageOut = wire.HiddenPassageOut
 
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow = wire.HookDocumentRow
@@ -4418,6 +4424,9 @@ type StoredFindingCode = wire.StoredFindingCode
 // StoredFindingDay is a model used by Loom operations.
 type StoredFindingDay = wire.StoredFindingDay
 
+// SuccessorRef is a model used by Loom operations.
+type SuccessorRef = wire.SuccessorRef
+
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
 
@@ -4768,6 +4777,12 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UpstreamChange is a model used by Loom operations.
+type UpstreamChange = wire.UpstreamChange
+
+// UpstreamFlag is a model used by Loom operations.
+type UpstreamFlag = wire.UpstreamFlag
 
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung

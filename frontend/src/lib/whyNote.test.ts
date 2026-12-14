@@ -45,6 +45,12 @@ describe("signed / whyTerms", () => {
     expect(terms.map(termText)).toEqual(["+2", "-3", "+0.25"]);
   });
 
+  it("names the places a memory whose upstream changed moved down, after a stale memory's", () => {
+    const terms = whyTerms({ upstream_changed_places: -3, code_changed_places: -3, semantic: 0.25 });
+    expect(terms.map((t) => t.label)).toEqual(["code changed", "upstream changed", "semantic"]);
+    expect(terms.map(termText)).toEqual(["-3", "-3", "+0.25"]);
+  });
+
   it("shows an unknown component under its own spelling rather than hiding it", () => {
     expect(whyTerms({ brand_new_term: 0.2 })).toEqual([{ label: "brand new term", value: 0.2 }]);
   });

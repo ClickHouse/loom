@@ -18,11 +18,13 @@ import { ListTime } from "../../../components/ui/ListTime";
 import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
+import { docsText } from "../../../lib/docsText";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
 import { useLastPageFocus } from "../../../lib/useLastPageFocus";
+import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
   LIST_ALL,
@@ -51,8 +53,9 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate, a skill draft opens its skill's page on Changes, and a correction opens its
- * record on the queue's Corrections tab. A kind the answer did not read for the caller is
+ * candidate, a skill draft opens its skill's page on Changes, a correction opens its
+ * record on the queue's Corrections tab, and a possibly stale section opens its document in
+ * the Library at the section's callout. A kind the answer did not read for the caller is
  * one line with no number. Under the sections one line names the newest correction the
  * card's read found, where it found the kind listed. The card settles nothing: it links to
  * where a person does.
@@ -202,6 +205,17 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: (state) => revisionState(state).label,
     fact: (e) => (e.revision === null ? null : `revision ${e.revision}`),
   },
+  stale_section: {
+    label: docsText("ui.worklist.stale_section"),
+    // The document in the Library, at the callout of the section's mark.
+    link: (e) => ({
+      view: "knowledge",
+      query: { doc: e.target_key, mark: e.ref },
+      name: docsText("ui.worklist.open_section", { section: e.label, uri: e.target_key }),
+    }),
+    // The worst state of the mark's open anchors.
+    stateWords: stateWord,
+  },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
   // A memory two or more people said is wrong in sessions that were served it.
   user_contradicted: { label: "Contradicted by the user", opens: "drawer" },
@@ -216,6 +230,14 @@ export const kindWords = (kind: string) => sentenceCase(kind.replace(/_/g, " ").
 export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWords(kind);
 
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
+
+/** Opens an entry's address: a Library document through the store, which opens it once the
+ *  page lists it; any other address by a navigation. */
+function openLink({ view, query }: EntryLink) {
+  const store = useStore.getState();
+  if (view === "knowledge" && query.doc) store.openDocument(query.doc, { mark: query.mark });
+  else store.navigate(view, { query });
+}
 
 /** The rows a kind shows at rest: the count the assistant's connection lists, so the card
  *  and an answer show the same head of a kind. "Show the other N listed" shows the rest of
@@ -758,7 +780,7 @@ function EntryRow({
             type="button"
             size="sm"
             className="min-h-9 max-w-full pointer-coarse:min-h-11"
-            onClick={() => useStore.getState().navigate(link.view, { query: link.query })}
+            onClick={() => openLink(link)}
             aria-label={link.name}
           >
             <span className="break-all text-left">{label}</span>

@@ -689,14 +689,20 @@ def check_outs(views: Iterable[CheckView]) -> list[CheckStateOut]:
     return [check_out(v) for v in views]
 
 
-def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
+def section_lines(
+    text: str, index: SectionIndex | None, *, hidden: Sequence[tuple[int, int]] = ()
+) -> dict[str, int]:
     """section key -> the line its heading starts on in `text`, from the record `index`
     when it is current for `text` (`ServedDocumentMarks.trusted`); {} for None. The
-    preamble's is line 1. One pass over `text`: the sections are in document order."""
+    preamble's is line 1. `hidden`: the ranges of `text` the read left out
+    (`hidden_text.Served.cuts`, in order): lines count the text served, and a heading
+    inside one gets 0. One pass over `text`: the sections are in document order."""
     if index is None:
         return {}
     out: dict[str, int] = {}
     line, counted = 1, 0
+    cuts = iter(hidden)
+    cut = next(cuts, None)
     for sec in index.sections:
         if not sec.path:  # the preamble
             out[sec.key] = 1
@@ -704,7 +710,10 @@ def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
         at = heading_start(text, sec.start)
         line += text.count("\n", counted, at)
         counted = at
-        out[sec.key] = line
+        while cut is not None and cut[1] <= at:  # a cut wholly before the heading
+            line -= text.count("\n", *cut)
+            cut = next(cuts, None)
+        out[sec.key] = 0 if cut is not None and cut[0] < at else line
     return out
 
 

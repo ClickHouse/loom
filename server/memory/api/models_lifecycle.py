@@ -577,6 +577,9 @@ class _StackEntry(BaseModel):
     # Not on the wire: the scope label a printed line of a pinned or recent entry carries,
     # such as `(this session only)`; "" for a row that applies everywhere.
     _scope_label: str = PrivateAttr(default="")
+    # Not on the wire: the newest change of a memory a pinned or recent entry rests on
+    # (`upstream.row_flags`), which its printed line names; its guidance says it changed.
+    _upstream_change: Any = PrivateAttr(default=None)
 
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]

@@ -52,6 +52,9 @@ class SessionInfo:
     first_ts: str
     last_ts: str
     project_hash: str = ""  # Gemini CLI: sha256 of the project root
+    # `path` is a store of many sessions (Cursor's state.vscdb, an opencode database),
+    # whose change time is not this session's
+    shared_store: bool = False
 
 
 @dataclass(frozen=True)

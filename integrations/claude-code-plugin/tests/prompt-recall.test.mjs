@@ -317,6 +317,8 @@ test("renderRecall names the records it gave with all of their text, which the f
   const pack = memories([
     ["memory:ns/whole", line("whole", said)],
     ["memory:ns/unkeyed", line("unkeyed", said, "")],
+    // A served label before the text is no part of it.
+    ["memory:ns/rests", line("rests", `(upstream changed: assumption/pg revised 3 Dec) ${said}`)],
     // The server cut the stored text at its excerpt's length: the string does not close.
     ["memory:ns/long", line("long", said.slice(0, -9))],
     // A value that is no string, and a record whose text follows a note.
@@ -325,8 +327,8 @@ test("renderRecall names the records it gave with all of their text, which the f
     ["memory:ns/fix", LINKED],
   ]);
   const { whole, seen } = renderRecall(pack, [], { maxChars: 4000 });
-  assert.deepEqual(whole, ["memory:ns/whole", "memory:ns/unkeyed"]);
-  assert.equal(seen.length, 6, "every record was shown");
+  assert.deepEqual(whole, ["memory:ns/whole", "memory:ns/unkeyed", "memory:ns/rests"]);
+  assert.equal(seen.length, 7, "every record was shown");
   // A record left to the file hook is one line at the prompt: the read of its file prints it.
   const left = linked([["memory:ns/fix", line("fix", JSON.stringify(LINKED))]], PLACES, "why is a row lost?");
   assert.deepEqual(renderRecall(left.pack, [], { defer: left.defer }).whole, []);

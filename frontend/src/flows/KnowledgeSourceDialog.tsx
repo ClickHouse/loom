@@ -28,11 +28,14 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
+import { docsText } from "../lib/docsText";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -240,6 +243,8 @@ function SourceRegistration({
   const closed = destination?.closed ?? null;
   // No form, so no account to read for it.
   const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
+  // A shared source's documents may describe a repository the person reads.
+  const repos = useReadableRepos(org, form.credentialMode === "shared");
   // The rule is kept with the check that answered it: null when the server stated none.
   const [checked, setChecked] = useState<{
     fingerprint: string;
@@ -390,6 +395,9 @@ function SourceRegistration({
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
+        // A server a release behind adds the source without the repository it ignored.
+        const [unsaved] = notApplied(out, ["repo"]);
+        if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         onOpenChange(false);
       }
     } catch (e) {
@@ -481,6 +489,7 @@ function SourceRegistration({
         busy={busy !== null || assigning !== null}
         allowShared={allowShared}
         destination={destination}
+        repos={repos}
       />
       {worker && (
         <Suspense fallback={<Loading layout="inline" label="Loading the form" />}>

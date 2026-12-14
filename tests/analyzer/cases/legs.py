@@ -371,6 +371,21 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
 
 
+async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of upstream notes: the watched edges out of keys, and the versions of
+    keys without their text."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import operator_edges, upstream_reads
+
+    scope = (
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
+    await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+
+
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a read of memory at another time, whole-namespace and narrowed."""
     from server.identity.domain.read_scope import ReadFilters
@@ -1110,6 +1125,7 @@ def cases() -> list[Case]:
             },
         ),
         Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
+        Case("memory_repo.upstream", MR, _upstream_reads, {"narrowed": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,

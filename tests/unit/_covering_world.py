@@ -23,7 +23,7 @@ from server.knowledge.domain.anchor_check import CheckState
 from server.knowledge.domain.mark_notes import CheckView, ServedMark
 from server.knowledge.domain.section_split import hashed_sections, text_sha256
 from server.knowledge.domain.sections import SectionCol
-from server.knowledge.store.documents import PageDocument
+from server.knowledge.store.documents import PageDocument, SectionSlice
 from server.knowledge.store.pg_documents import Serving
 
 ORG = "acme"
@@ -121,11 +121,12 @@ class World:
     definitions: list[Definition] = field(default_factory=list)  # the index's, any order
     definitions_cut: bool = False  # a read held more rows than these collapse to
     unreadable: set[str] = field(default_factory=set)
-    # the documents' parse records and texts, the indexed files, the check views a
-    # document's marks name, whether the caller administers the trunk and whether the
-    # repository's Markdown files are documents
+    # the documents' parse records, texts and hidden spans, the indexed files, the check
+    # views a document's marks name, whether the caller administers the trunk and whether
+    # the repository's Markdown files are documents
     indexes: dict[tuple[str, str], SectionIndex] = field(default_factory=dict)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
+    hidden_json: dict[tuple[str, str], str] = field(default_factory=dict)  # by document
     files: dict[str, IndexedFile] = field(default_factory=dict)
     checks: dict[str, CheckView] = field(default_factory=dict)
     admin: bool = False
@@ -221,10 +222,13 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
         world.calls.append(("file_definitions", (path, kw)))
         return [d for d in world.definitions if d.path == path]
 
-    async def section_slice(org: str, ns: str, uri: str, start: int, end: int) -> str | None:
+    async def section_slice(
+        org: str, ns: str, uri: str, start: int, end: int
+    ) -> SectionSlice | None:
         world.calls.append(("section_slice", (ns, uri, start, end)))
         text = world.texts.get((ns, uri))
-        return None if text is None else text[start:end]
+        hidden = world.hidden_json.get((ns, uri), "")
+        return None if text is None else SectionSlice(text[start:end], hidden)
 
     async def indexed_files(org: str, ns: str, paths: list[str]) -> dict[str, IndexedFile]:
         return {p: world.files[p] for p in paths if p in world.files}

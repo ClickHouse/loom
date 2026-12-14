@@ -26,11 +26,11 @@ import { ListTime, LoadingSkeleton } from "../components/ui";
 
 const RepoDocAddDialog = lazy(() => import("../flows/RepoDocDialogs").then((m) => ({ default: m.RepoDocAddDialog })));
 const RepoDocViewer = lazy(() => import("../flows/RepoDocDialogs").then((m) => ({ default: m.RepoDocViewer })));
+// The repository's Markdown files as documents, under the list while the option is on.
+const RepoDocumentsPanel = lazy(() => import("./RepoDocumentsPanel").then((m) => ({ default: m.RepoDocumentsPanel })));
 
 export const REPO_DOCS_HINT =
   "Your agents working in this repository's checkout find these with Loom search, and the orientation they get for the repository lists them.";
-/** Said under the list while the repository's Markdown files are documents. */
-export const FILES_NOT_LISTED = "Markdown files of this repository are searched as documents and are not listed here.";
 const FIELDS = ["source_uri", "title", "description", "ingested_at", "has_blob", "original_filename"];
 // What the ingest pass tags a document it made from one of the repository's files: the list
 // leaves those out, since the pass would write a removed one again.
@@ -64,7 +64,7 @@ export function RepoDocsList({
   /** The caller may write the docs namespace: add and remove. */
   writable: boolean;
   busy: boolean;
-  /** The repository's Markdown files are documents too, which this list leaves out. */
+  /** The repository's Markdown files are documents too: listed apart, under this list. */
   filesAreDocuments?: boolean;
 }) {
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -208,7 +208,11 @@ export function RepoDocsList({
         </ul>
       )}
       {state.kind === "ready" && state.more && <p className="text-xs text-text-muted">Showing the first {LIMIT}.</p>}
-      {state.kind === "ready" && filesAreDocuments && <p className="text-xs text-text-muted">{FILES_NOT_LISTED}</p>}
+      {filesAreDocuments && state.kind !== "refused" && (
+        <Suspense fallback={null}>
+          <RepoDocumentsPanel org={org} namespace={docsNamespace} />
+        </Suspense>
+      )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {writable && state.kind !== "refused" && (
           <Button type="empty" htmlType="button" iconLeft="plus" disabled={busy} onClick={() => setAdding(true)}>

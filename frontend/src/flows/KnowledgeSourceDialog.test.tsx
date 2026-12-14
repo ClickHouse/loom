@@ -16,9 +16,11 @@ import {
   syncKnowledgeSourceNow,
   updateKnowledgeSource,
 } from "../api/knowledgeSources";
+import type { CodeRepoSummary } from "../api/code";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
+import { sharedCodeRepos } from "../lib/sharedReads";
 import {
   sourceAddBody,
   type AccessRule,
@@ -53,6 +55,10 @@ vi.mock("../components/Toast", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../components/Toast")>();
   return { ...actual, toast: vi.fn() };
 });
+vi.mock("../lib/sharedReads", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/sharedReads")>()),
+  sharedCodeRepos: vi.fn(async () => []),
+}));
 
 const SECRET = "secret-value-7f3a";
 const KEY = `{"type": "service_account", "private_key": "${SECRET}"}`;
@@ -113,6 +119,14 @@ const addResult = (dryRun: boolean, stated: { access_rule?: AccessRule | null } 
   dry_run: dryRun,
   ...stated,
 });
+
+const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
+  ({
+    namespace: `code-${name}`,
+    repo: `acme/${name}`,
+    repo_key: `github.com/acme/${name}`,
+    ...over,
+  }) as CodeRepoSummary;
 
 function renderAdd(onAdded = vi.fn()) {
   render(<AddSourceDialog open onOpenChange={() => {}} {...NS} label="Acme/x" noun="repository" onAdded={onAdded} />);
@@ -310,6 +324,50 @@ describe("AddSourceDialog", () => {
     expect(add).toBeDisabled();
     fireEvent.click(add);
     expect(addKnowledgeSource).toHaveBeenCalledTimes(1);
+  });
+
+  // A shared source's documents describe a repository the person reads: each is tagged with
+  // it, so the names it writes as code become anchors there (FR-1).
+  it("sends the repository a shared source's documents describe, and none by default", async () => {
+    vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api"), codeRepo("secret", { readable: false })]);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
+    renderAdd();
+    await fill();
+    const select = await screen.findByLabelText("Repository its documents describe");
+    expect(select).toHaveTextContent("None");
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    expect(sentBody(0)).not.toHaveProperty("repo");
+    await userEvent.click(select);
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    expect(within(options).queryByText("acme/secret")).toBeNull();
+    await userEvent.click(within(options).getByText("acme/api"));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(addKnowledgeSource).toHaveBeenCalledTimes(2));
+    expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: true });
+    expect(await axeViolations(document.body)).toEqual([]);
+    // A connected account's source takes no repository here.
+    fireEvent.click(screen.getByRole("radio", { name: "My connected account" }));
+    expect(screen.queryByLabelText("Repository its documents describe")).toBeNull();
+  });
+
+  it("says the repository was not saved when the server added the source without it", async () => {
+    vi.mocked(sharedCodeRepos).mockResolvedValue([codeRepo("api")]);
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => ({
+      ...addResult(dryRun),
+      ...(dryRun ? {} : { ignored_args: ["repo"] }),
+    }));
+    const onAdded = renderAdd();
+    await fill();
+    await userEvent.click(await screen.findByLabelText("Repository its documents describe"));
+    const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+    await userEvent.click(within(options).getByText("acme/api"));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("design-docs", undefined, true));
+    expect(sentBody(1)).toMatchObject({ repo: "github.com/acme/api", dry_run: false });
+    expect(toast).toHaveBeenCalledWith("repo was not saved: this server does not support it.", "info");
   });
 
   it("keeps the form-changed line for a form that changed, not for a missing rule", async () => {

@@ -287,7 +287,8 @@ async def needs(org: str, cur: Currency | None, doc: ReconcileRow, rules: _Rules
         return True
     if cur["parse_version"] < anchor_grammar.PARSE_VERSION:
         return True
-    if cur["inputs_sha256"] != anchor_grammar.row_inputs(doc["tags"], doc["auto_anchors_off"]):
+    inputs = anchor_grammar.row_inputs(doc["tags"], doc["auto_anchors_off"], doc["hidden_json"])
+    if cur["inputs_sha256"] != inputs:
         return True
     if cur["rules_digest"] != await rules.digest(doc["namespace"], cur["repo_ids"]):
         return True
@@ -337,6 +338,7 @@ def _waves(docs: Sequence[ReconcileRow]) -> Iterator[list[ReconcileRow]]:
 async def _wave(org: str, docs: list[ReconcileRow], result: AnchorPassResult) -> int:
     """Plan the claimed documents over the wave's shared reads, then insert every plan
     made at once; a plan that fails is noted on the pass."""
+    # not served: re-parses with the row's hidden ranges (`hidden_text.row_ranges`)
     keys = [(d["namespace"], d["source_uri"]) for d in docs]
     async with mark_writes.claimed_wave(org, keys) as held:
         rows: list[DocumentRow] = []

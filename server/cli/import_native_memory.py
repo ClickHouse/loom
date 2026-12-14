@@ -593,17 +593,6 @@ def _hooks_namespace(args: argparse.Namespace, home: Path, claims: dict[str, Any
     return hooks.plugin_for(str(_project(args))) or "default"
 
 
-def _remote(project: Path) -> str:
-    """The plugin's `resolveRemote` without its index cache: `LOOM_REPO_REMOTE`, the
-    `upstream` remote, `origin`, else the first remote with a URL."""
-    if override := os.environ.get("LOOM_REPO_REMOTE", "").strip():
-        return override
-    for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):
-        if url := _git(["config", "--get", f"remote.{name}.url"], project):
-            return url
-    return ""
-
-
 def project_scope(project: Path, me: str) -> tuple[str, str]:
     """The key scope of a project's notes imported by the token subject `me`, and the tag
     they carry. The scope is the main checkout's name and 8 hex of `me` and the checkout's
@@ -615,7 +604,7 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]
     scope = f"{slug(Path(root).name or 'default')}-{digest}"
-    if tag := repo_tag(_remote(project)):
+    if tag := repo_tag(native_memory.checkout_remote(project, os.environ)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"

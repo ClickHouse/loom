@@ -23,15 +23,22 @@ deciding only inside the row's own span. Every other version drops the prefix an
 the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
 one writes an ordinary row.
 
-No caller may write any of the four prefixes.
+memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
+object naming the source row's id and key (`MOVE_MARK`). The upstream rule reads the
+source's history through it, so a move neither raises nor settles an upstream note.
+
+No caller may write any of the four prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
+
+import json
 
 DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
+MOVE_MARK = "\nmoved:"
 
 
 def delete_version_trace(version: int) -> str:
@@ -78,11 +85,30 @@ def is_amend(trace: str | None) -> bool:
     return (trace or "").startswith(AMEND_TRACE)
 
 
+def moved_from(trace: str | None) -> tuple[str, str] | None:
+    """The `(memory_id, memory_key)` of the source row the trace's last move marker names;
+    None for a trace with no well-formed marker."""
+    trace = trace or ""
+    at = trace.rfind(MOVE_MARK)
+    if at < 0:
+        return None
+    try:
+        source = json.loads(trace[at + len(MOVE_MARK) :])
+    except ValueError:
+        return None
+    if not isinstance(source, dict):
+        return None
+    memory_id, key = source.get("id"), source.get("key")
+    return (memory_id, key) if isinstance(memory_id, str) and isinstance(key, str) else None
+
+
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
     for reserved in (DELETE_VERSION_TRACE, COPY_RULE_TRACE, CORRECTION_TRACE, AMEND_TRACE):
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
+    if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:
+        raise ValueError(f"`source_trace` may not hold the move marker {MOVE_MARK.strip()!r}")
     return trace
 
 

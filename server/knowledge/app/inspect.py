@@ -1127,6 +1127,7 @@ class _Inspect:
     async def history(self, doc: InspectDocument) -> None:
         """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
         first, at most `HISTORY_MAX`, as the caller may read them."""
+        # not served: the row's owner alone
         i = self.inp
         key = (i.namespace, i.source_uri)
         page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
@@ -1147,6 +1148,7 @@ class _Inspect:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
         version read, live: a document rewritten or deleted since in the authority is not
         listed, and `skipped` counts it. A failed read lists ClickHouse's rows as read."""
+        # not served: which listed rows their heads serve; the listing shows no text
         if not pg.enabled() or self.pg_not_answered:
             # Down already: said once, not asked again.
             return rows

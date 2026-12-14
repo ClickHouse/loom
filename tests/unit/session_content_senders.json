@@ -527,6 +527,7 @@
     "sdk/typescript/src/integrations/langgraph.ts": "a3eee534dfc5ff4e2e2791997b39b7b8779714cf4f28df384d2eae13ed4a0766",
     "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
     "sdk/typescript/src/integrations/openai-agents.ts": "f185d90da6512833c590c4729aaf2bfb140ff469e4864fad6d761e29a66c1b0a",
-    "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e"
+    "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e",
+    "server/cli/_ingest_extract.py": "70a9e81613c1cc6b876c4e0ccdbc06845365273a1ffb86751eaaff4afc339b57"
   }
 }

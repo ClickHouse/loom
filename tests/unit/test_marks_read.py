@@ -26,8 +26,9 @@ from server.knowledge.app.marks_read import (
     SectionIndex,
     ServedDocumentMarks,
 )
-from server.knowledge.domain import mark_notes, marks, sections
+from server.knowledge.domain import hidden_text, mark_notes, marks, sections
 from server.knowledge.domain.anchor_check import CheckState
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store.document_marks import OpenRead
@@ -282,6 +283,29 @@ def test_section_lines_start_a_setext_heading_at_its_title() -> None:
     )
     lines = marks_read.section_lines(text, index)
     assert [lines[s.key] for s in keyed] == [5, 10]
+
+
+def test_section_lines_count_the_text_served_without_hidden_passages() -> None:
+    """Fails when a heading after a hidden passage is numbered in the stored text, not in
+    the text `knowledge.get` serves. The first passage's cut takes the separator after
+    it and ends at the heading; the second's takes the one before it."""
+    r = hidden_text.join_parts(
+        [
+            Part("Hidden lead.", "vanish"),
+            Part("# A"),
+            Part("A."),
+            Part("Hidden.", "low_contrast"),
+            Part("# B"),
+            Part("B."),
+        ]
+    )
+    served = hidden_text.served(r.content, hidden_text.spans_json(r.spans, checked=True))
+    shape = hidden_text.blank_ranges(r.content, [(s.start, s.end) for s in r.spans])
+    keyed = sections.keyed(URI, r.content, [], shape=shape)
+    assert [end for _, end in served.cuts] == [r.content.index("# A"), r.spans[1].end]
+    lines = marks_read.section_lines(r.content, _index(secs=tuple(keyed)), hidden=served.cuts)
+    served_lines = served.text.split("\n")
+    assert [served_lines[lines[s.key] - 1] for s in keyed if s.path] == ["# A", "# B"]
 
 
 def test_section_lines_empty_when_record_not_current() -> None:

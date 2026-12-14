@@ -32,7 +32,7 @@ from tests.unit.test_chunk_terms_view import (
     _chunks_table,
     _hex,
     _random_text,
-    _statements,
+    postings_schema,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -46,7 +46,7 @@ POSTINGS_RANKING = "FROM loom.chunk_terms WHERE org = {org:String} AND namespace
 _INSERT = (
     "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
     "embedding_model, embedding_dim, embedding, doc_version, user_id, session_id, tags, "
-    "chunk_metadata, source_class, ingested_at, doc_metadata) VALUES "
+    "chunk_metadata, source_class, ingested_at, doc_metadata, hidden) VALUES "
 )
 _COMPLETE = (
     "INSERT INTO loom.chunk_vector_state (org, namespace, slot, value) "
@@ -101,6 +101,7 @@ def _chunk(
     dated: str = "",
     model: str = MODEL,
     vector: tuple[float, float, float, float] = (0.1, 0.2, 0.3, 0.4),
+    hidden: int = 0,
 ) -> str:
     """One loom.chunks row as VALUES text; the text goes as hex, so a control byte is
     stored as written."""
@@ -110,7 +111,7 @@ def _chunk(
     return (
         f"('o', '{ns}', '{uri}', {idx}, unhex('{_hex(text)}'), unhex('{_hex(context)}'), "
         f"'{model}', 4, {list(vector)}, {version}, '{user_id}', '{session_id}', {tag_list}, "
-        f"'{meta}', '{source_class}', now() - INTERVAL {age_days} DAY, '{doc}')"
+        f"'{meta}', '{source_class}', now() - INTERVAL {age_days} DAY, '{doc}', {hidden})"
     )
 
 
@@ -120,9 +121,8 @@ def _db(
     """The chunk table holding `before`, then the postings table and its view, the
     retirements and the state table, then `after`: the first chunks have no posting,
     the second the view's."""
-    parts = _statements()
     setup = [_chunks_table(), *([_INSERT + ", ".join(before)] if before else [])]
-    setup += [parts["table"], parts["view"], ddl("chunk_supersessions")]
+    setup += [*postings_schema(), ddl("chunk_supersessions")]
     setup += [ddl("chunk_vector_state")]
     setup += [_INSERT + ", ".join(after)] if after else []
     return _Kept(tmp_path, *setup)
@@ -544,7 +544,7 @@ async def test_shared_only_reads_the_flag_and_no_row_of_loom_chunks_in_the_ranki
     page = await lexical_leg.rank(_q(["deploy"], shared_only=True), ch=ch)
     assert sorted(h.source_uri for h in page.hits) == ["shared", "tagged"]
     [ranking] = [sql for sql, _params in ch.sent if "lexical_bits FROM" in sql]
-    assert "AND shared = 1 GROUP BY version_id, chunk_idx" in ranking
+    assert "AND shared = 1 AND hidden = 0 GROUP BY version_id, chunk_idx" in ranking
     assert "loom.chunks" not in ranking and not re.search(
         r"\b(content|context|embedding)\b", ranking
     )
@@ -556,10 +556,36 @@ async def test_shared_only_reads_the_flag_and_no_row_of_loom_chunks_in_the_ranki
     assert [h.source_uri for h in page.hits] == ["tagged"]
     [ranking] = [sql for sql, _params in ch.sent if "lexical_bits FROM" in sql]
     assert (
-        "AND shared = 1 AND (version_id, chunk_idx) IN (SELECT sipHash64(namespace, "
+        "AND shared = 1 AND hidden = 0 AND (version_id, chunk_idx) IN (SELECT sipHash64(namespace, "
         "source_uri, doc_version), chunk_idx FROM loom.chunks WHERE org = {org:String}"
     ) in ranking
     assert "hasAny(tags, {tags:Array(String)})" in ranking
+
+
+async def test_a_hidden_chunk_takes_no_place_of_a_default_ranking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, counted: dict[str, list[Any]]
+) -> None:
+    """Five hidden chunks score above the two visible ones, and the page asks for two.
+    Fails when the view writes no flag on a hidden chunk's postings or the ranking does
+    not read it: the hidden chunks would fill the window, each costs a row read, and
+    enough of them return the page short as `lexical_page_short`. A search with
+    `include_hidden` ranks them from the same postings."""
+    hidden = [_chunk(f"hidden{i}", "deploy " * 5, hidden=1) for i in range(5)]
+    visible = [_chunk(f"doc{i}", "deploy " * (2 - i) + "filler " * 6) for i in range(2)]
+    ch = _db(tmp_path, after=[*hidden, *visible])
+    ch.create(_COMPLETE.format(ns="n"))
+    _serve(monkeypatch, ch)
+    page = await lexical_leg.rank(_q(["deploy"], top_k=2), ch=ch)
+    assert _keys(page.hits) == [("doc0", 0, 7), ("doc1", 0, 7)]
+    [ranking] = [sql for sql, _params in ch.sent if "lexical_bits FROM" in sql]
+    assert "AND hidden = 0 GROUP BY version_id, chunk_idx" in ranking
+    assert not counted["short"] and not ch.text_statements()
+
+    ch.sent.clear()
+    page = await lexical_leg.rank(_q(["deploy"], top_k=2, include_hidden=True), ch=ch)
+    assert len(page.hits) == 2 and all(h.source_uri.startswith("hidden") for h in page.hits)
+    [ranking] = [sql for sql, _params in ch.sent if "lexical_bits FROM" in sql]
+    assert "hidden = 0" not in ranking and not ch.text_statements()
 
 
 async def test_a_filter_or_a_withheld_source_makes_the_ranking_take_a_key_set(
