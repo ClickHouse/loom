@@ -69,7 +69,8 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     repository's design decisions and constraints that govern the PR's files. `tier`
     selects sections (trivial: paths + symbols; standard: + tests, settings, history,
     risk, rationale; full: + blame, qa); `sections` narrows further; a positive
-    `token_budget` limits the returned rows."""
+    `token_budget` limits the returned rows; `order: reading` adds the served symbol rows
+    as steps in call order."""
 
     # The PR to brief; 0 = find it by `merge_sha`. Required with `open`. A PR merged
     # after the commit the namespace indexes answers `missing`, as an unknown PR.
@@ -96,7 +97,8 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # Which sections: trivial (paths, symbols), standard (+ tests,
     # settings, history, risk, rationale) or full (+ blame, qa).
     tier: Literal["trivial", "standard", "full"] = "standard"
-    # Estimated-token cap on served sections; 0 (default) is unlimited.
+    # Estimated-token cap on served sections, the reading order's steps included; 0
+    # (default) is unlimited.
     token_budget: int = Field(default=0, ge=0)
     # Whether a brief this call builds on a miss is stored for the next reader (the
     # default), and whether a stored brief of an older payload version is rebuilt: a read
@@ -116,12 +118,19 @@ class CodeReviewBriefInput(_CodeIdentity, _PrPostImage):
     # in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside
     # the indexed head; false by default, not with `open`.
     history_at_merge: bool = False
+    # `stored` (default) serves the symbols section as built; `reading` adds its rows as
+    # `sections.symbols.steps` in call order, then the PR's test files, each file's first
+    # step with up to 3 decisions and 3 conventions.
+    order: Literal["stored", "reading"] = "stored"
 
 
 class CodeReviewBriefOutput(BaseModel):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return _drop_unset_overlay(handler(self))
+        data = _drop_unset_overlay(handler(self))
+        if data.get("order") == "stored":
+            data.pop("order")  # the stored order is the default: the answer names no order
+        return data
 
     # The brief's answer, read off its sections before any of them: gaps (act on
     # `verdict_causes`) | no_source_change | nothing_to_check (each source line it
@@ -211,7 +220,20 @@ class CodeReviewBriefOutput(BaseModel):
     # budget drops `definitions` and counts each row it trims in its file's group, adding a
     # group without `definitions` for a file not there yet), `collapsed` ({registration |
     # factory | constructor | one_line: count}) for the wiring the PR adds that it lists as
-    # counts, not rows, and marks a function an open PR's overlay adds `via: added`.
+    # counts, not rows, and marks a function an open PR's overlay adds `via: added`. With
+    # `order: reading`, `symbols` adds `order: reading`, `steps` ([{step, kind: symbol |
+    # test, path, qualified_name, start_line, end_line (0: unknown), depth, role: entry |
+    # callee | test, called_by, decisions: [CodeDecisionRef], conventions: [{rule,
+    # verdict, line}]}], over the rows served; a file's decisions and conventions are on its
+    # first step only) and `reading_causes` (what the order did not read or serve:
+    # `ids_unread`, `edges_unread`, `edges_cut`, `conventions_timed_out`,
+    # `conventions_failed`, `conventions_unknown:<n>`, `decisions_unread`,
+    # `decisions_paths_left:<n>`, `not_ordered:<n>`, `step_refs_cut:<n>`, `steps_cut:<n>`);
+    # its `tokens` and `tokens_used` count the steps, which a positive `token_budget`
+    # covers.
     sections: dict[str, dict[str, Any]] = Field(default_factory=dict)
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
+    # The order the symbols section was served in: `reading` when the request asked for it
+    # and the section was served (its `steps`), else `stored`, which is left off the wire.
+    order: Literal["stored", "reading"] = "stored"

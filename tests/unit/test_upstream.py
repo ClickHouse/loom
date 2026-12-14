@@ -9,15 +9,21 @@ from typing import Any
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.domain.upstream import (
+    Change,
     Edge,
+    KeepArgs,
+    Note,
     SameClaims,
+    Successor,
     Version,
     changes,
     content_run,
     counted,
     event_times,
+    keep_args,
     lineage,
     reference_time,
+    rows_at,
     version_ref,
 )
 
@@ -253,3 +259,101 @@ def test_a_moved_row_carries_its_source_history() -> None:
     assert kinds(changes(EDGE, at(0), alone, SameClaims(), NOW)) == [("revised", at(30))]
     carried = {"up": lineage([moved], by_key), "other": [other]}
     assert changes(EDGE, at(0), carried, SameClaims(), NOW) == []
+
+
+OLD, NEW = "assumption/pg", "assumption/postgres"
+
+
+def by_key(*versions: Version) -> dict[str, dict[str, list[Version]]]:
+    """Each key's rows, by memory id, as states."""
+    out: dict[str, dict[str, list[Version]]] = {}
+    for mid, states in rows(*versions).items():
+        out.setdefault(states[0].memory_key, {})[mid] = states
+    return out
+
+
+def moved(minutes: float, *, keep_redirect: bool = True) -> list[Version]:
+    """Row `up` at the old key, written before the edge and moved to the new key as row
+    `mv` at `minutes`: the destination names the source, and the source names it back
+    through `duplicate_of`, as a redirect or as a tombstone."""
+    retired = {"status": "duplicate"} if keep_redirect else {"tombstoned_at": at(minutes + 0.01)}
+    return [
+        v(-10),
+        v(minutes, mid="mv", key=NEW, moved_from=("up", OLD)),
+        v(minutes + 0.01, duplicate_of="mv", **retired),
+    ]
+
+
+def test_a_move_out_of_the_key_neither_raises_nor_settles() -> None:
+    for keep_redirect in (True, False):
+        states = by_key(*moved(5, keep_redirect=keep_redirect))
+        found = rows_at(OLD, states)
+        assert list(found) == ["mv"] and [s.memory_key for s in found["mv"]] == [OLD, NEW]
+        assert changes(EDGE, at(0), found, SameClaims(), NOW) == []
+
+
+def test_a_revision_at_the_new_key_reads_revised_under_it() -> None:
+    states = by_key(*moved(5), v(9, "h2", mid="mv", key=NEW, actor="human:eli"))
+    found = changes(EDGE, at(0), rows_at(OLD, states), SameClaims(), NOW)
+    assert kinds(found) == [("revised", at(9))]
+    assert found and found[0].row.memory_key == NEW and found[0].changed_by == "human:eli"
+
+
+def test_a_change_before_the_move_stays_and_names_the_new_key() -> None:
+    history = [v(-10), v(3, "h2"), v(5, "h2", mid="mv", key=NEW, moved_from=("up", OLD))]
+    states = by_key(*history, v(5.01, "h2", status="duplicate", duplicate_of="mv"))
+    found = changes(EDGE, at(0), rows_at(OLD, states), SameClaims(), NOW)
+    assert kinds(found) == [("revised", at(3))]
+    assert found and found[0].row.memory_key == NEW
+
+
+def test_a_row_moved_twice_is_followed_to_its_last_key() -> None:
+    last = "assumption/postgres-v2"
+    states = by_key(
+        *moved(5),
+        v(7, mid="mv2", key=last, moved_from=("mv", NEW)),
+        v(7.01, mid="mv", key=NEW, status="duplicate", duplicate_of="mv2"),
+        v(9, "h2", mid="mv2", key=last),
+    )
+    found = rows_at(OLD, states)
+    assert [s.memory_key for s in found["mv2"]] == [OLD, NEW, last, last]
+    assert kinds(changes(EDGE, at(0), found, SameClaims(), NOW)) == [("revised", at(9))]
+
+
+def test_a_dedup_or_a_restored_source_is_not_followed() -> None:
+    # a duplicate whose canonical names no move leaves the key: retired, with its canonical
+    canonical = v(-20, mid="c", key=NEW)
+    states = by_key(v(-10), v(5, status="duplicate", duplicate_of="c"), canonical)
+    found = changes(EDGE, at(0), rows_at(OLD, states), SameClaims(), NOW)
+    assert kinds(found) == [("retired", at(5))] and found and found[0].successor_id == "c"
+    # a source standing again stays at its key
+    restored = by_key(*moved(5), v(8))
+    assert sorted(rows_at(OLD, restored)) == ["up"]
+
+
+def _change(minutes: float, successor: Successor | None = None) -> Change:
+    row = v(minutes)
+    return Change(EDGE, row, "superseded", at(minutes), None, row, successor=successor)
+
+
+def test_the_keep_call_moves_to_the_newest_successor_at_another_key() -> None:
+    there = Successor("assumption/pg-v2", "s2", "a", "-", "-")
+    here = Successor("assumption/pg", "s3", "a", "-", "-")
+    note = Note(dep(0), EDGE, at(0), (_change(10, there), _change(20, here)))
+    assert keep_args("n", note) == KeepArgs(
+        "n", "decisions/db", "assumption/pg", "depends_on", "assumption/pg-v2"
+    )
+    in_place = Note(dep(0), EDGE, at(0), (_change(20, here),))
+    assert keep_args("n", in_place).successor_key is None
+
+
+def test_a_settled_note_lists_each_edge_change_once_with_every_row() -> None:
+    from server.memory.app.upstream_settle import settled_notes
+
+    changed = (_change(10), _change(20))
+    a, b = dep(0), v(0, "d1", mid="dep-b", key="decisions/db", agent="b")
+    out = settled_notes([Note(a, EDGE, at(0), changed), Note(b, EDGE, at(0), changed)])
+    assert [(n.upstream_key, n.change, n.changed_at) for n in out] == [
+        ("assumption/pg", "superseded", at(20))
+    ]
+    assert [r.agent for r in out[0].rows] == ["a", "b"]

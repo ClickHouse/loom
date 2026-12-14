@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
@@ -43,8 +43,8 @@ import { TipTarget } from "../../components/ui/TipTarget";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { TableSkeleton } from "../../components/Skeleton";
+import { ProposalChecks, requiredHold } from "../../components/SuiteChecksPanel";
 import type { SuiteResults } from "../../api/suiteResults";
-import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
 import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
@@ -62,12 +62,20 @@ const HEADERS = [
 // For a caller who can decide: the rows lead with their checkbox.
 const SELECT_HEADERS = [{ label: <span className="sr-only">Select</span>, width: "40px" }, ...HEADERS];
 
-const SHARED_KEY =
-  "More than one proposal holds this key; a decision names only the key, so it cannot choose between them.";
 // The list serves neither the text nor the hash of a sensitive row.
 const SENSITIVE_ALONE = "Sensitive proposals are decided one at a time.";
 // The server passes a sensitive row over, so its review opens no request for it.
 const SENSITIVE_UNASKED = "A sensitive proposal is not sent to a model.";
+// A decision takes one pending row per key and call.
+const ONE_PER_BATCH = "More than one proposal holds this key; a batch takes one of them.";
+// Among several pending rows of a key the server names one by the hash the list serves,
+// and a review and an acceptance send the hash of the full read.
+const HASH_LISTED_ELSEWHERE =
+  "Another pending proposal of this key holds this text, so a decision cannot name this one.";
+// The tab cannot tell a value whose two hashes differ from a list read before the text
+// changed, so the words ask for a fresh list first.
+const HASH_NOT_LISTED =
+  "This text does not match the list. Refresh the list; if it still differs, reject it from its checkbox, or decide it once it is the key's only proposal.";
 
 // The server keeps at most this much of a rejection's reason.
 const REASON_MAX = 512;
@@ -134,10 +142,26 @@ interface Review extends Read {
   citations?: CitationRead;
 }
 
-/** A decision on the selected rows, as the list held them when its plan opened. */
+/** A decision on the selected rows, as the list held them when its plan opened, and every
+ *  row the list held then. */
 interface Batch {
   decision: "accept" | "reject";
   proposals: MemoryProposal[];
+  rows: MemoryProposal[];
+}
+
+/** Why a decision sent with `sha`, the hash it would send for `proposal`, cannot name it
+ *  while another row of `rows` holds its key; null where it can. Among several pending rows
+ *  of a key the server names one by the hash the list serves: a hash another row lists
+ *  names that row, or neither, and a hash no pending row stores names none. A pending row
+ *  the list does not hold can still match. */
+function hashMiss(rows: MemoryProposal[], proposal: MemoryProposal, sha: string | undefined): string | null {
+  const others = rows.filter((p) => p.memory_id !== proposal.memory_id && p.memory_key === proposal.memory_key);
+  if (!sha || others.length === 0) return null;
+  if (others.some((p) => p.content_sha256 === sha)) return HASH_LISTED_ELSEWHERE;
+  // The list serves no hash for a sensitive row, so its own hash is not compared: a read
+  // whose hash is not the stored one answers `changed`.
+  return proposal.content_sha256 && proposal.content_sha256 !== sha ? HASH_NOT_LISTED : null;
 }
 
 /** The read behind a review and behind each text of an acceptance: the complete row of
@@ -151,13 +175,6 @@ async function readProposal(scope: Scope, proposal: MemoryProposal): Promise<Rea
   } catch {
     return { error: "Could not read the full proposal. Close and try again." };
   }
-}
-
-/** Why a row is decided from its own review and takes no checkbox; null where it takes one.
- *  `perKey` counts the listed proposals of each key. */
-function aloneReason(proposal: MemoryProposal, perKey: Map<string, number>): string | null {
-  if (proposal.sensitivity === "high") return SENSITIVE_ALONE;
-  return (perKey.get(proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
 }
 
 /** Whether `proposal` is a session memory waiting for its writer's review: one the session
@@ -567,8 +584,12 @@ export function ProposalsPanel() {
     [identity.org, identity.namespace, linked],
   );
 
+  // Why the review holds no decision on the text it read: the hash it would send names
+  // another row of the key, or none.
+  const hashReason = review && !review.error ? hashMiss(rows ?? [], review.proposal, review.row?.content_sha256) : null;
+
   const decide = async (decision: "accept" | "reject") => {
-    if (!review?.row?.content_sha256) return;
+    if (!review?.row?.content_sha256 || hashReason) return;
     const key = review.proposal.memory_key;
     // The hash served with the text on screen goes with either decision.
     const read = { [key]: review.row.content_sha256 };
@@ -607,43 +628,60 @@ export function ProposalsPanel() {
     setReload((n) => n + 1);
   };
   const held = busy || reading;
-  // memory.proposal_decide names a proposal by key and decides the newest row of it, so a
-  // key more than one proposal holds cannot be decided for one of them.
-  const perKey = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const p of rows ?? []) counts.set(p.memory_key, (counts.get(p.memory_key) ?? 0) + 1);
-    return counts;
-  }, [rows]);
-  const shared = review !== null && (perKey.get(review.proposal.memory_key) ?? 0) > 1 ? SHARED_KEY : null;
-  const rejectReason = decideReason ?? shared;
   // A required suite whose results, read for the text under review, are not satisfied:
   // the server refuses that accept. Before the read answers, and when it fails, Accept
   // stays available and the server decides.
   const unmet = review?.row?.content_sha256 === checksRead?.sha ? requiredHold(checksRead?.results ?? null) : null;
   const checksReason = unmet ? `A required suite's checks are not satisfied: ${unmet}` : null;
-  const keepReason = acceptReason ?? shared ?? checksReason;
+  const rejectReason = decideReason ?? hashReason;
+  const keepReason = acceptReason ?? hashReason ?? checksReason;
   const unread = !review?.row || !!review.error;
 
   // A batch names each row by the hash served with it, so it takes the rows the caller can
-  // decide whose text and hash the list serves, one per key. Checkboxes show on the same
-  // condition; the server authorizes the call whatever the page offers.
+  // decide whose text and hash the list serves. Checkboxes show on the same condition; the
+  // server authorizes the call whatever the page offers.
   const canDecide = decideReason === null;
-  const batchable = useMemo(
-    () => (canDecide ? (rows ?? []).filter((p) => aloneReason(p, perKey) === null).map((p) => p.memory_id) : []),
-    [rows, perKey, canDecide],
+  // The key of each row a batch can take, by the row's id.
+  const batchKeys = useMemo(
+    () =>
+      new Map(
+        (canDecide ? (rows ?? []) : []).filter((p) => p.sensitivity !== "high").map((p) => [p.memory_id, p.memory_key]),
+      ),
+    [rows, canDecide],
   );
-  const inBatch = useMemo(() => new Set(batchable), [batchable]);
+  const batchable = useMemo(() => [...batchKeys.keys()], [batchKeys]);
+  const keyOf = useCallback((id: string) => batchKeys.get(id) ?? id, [batchKeys]);
   const [batch, setBatch] = useState<Batch | null>(null);
   // Counts the plans opened: each starts with no reason typed, no text read and no result.
   const [batchNo, setBatchNo] = useState(0);
   // The selected rows a request for the model's opinions was opened on, in the list's order.
   const [asking, setAsking] = useState<string[] | null>(null);
   const askReason = callReason("curator.opinions_request", roleRead, whoami, identity.namespace);
+  // A decision takes one pending row per key and call, so a batch holds one row per key.
   // Escape clears the selection only while no dialog is over the list.
   const selection = useRowSelection(batchable, {
     enabled: review === null && batch === null && asking === null,
+    groupOf: keyOf,
   });
   const selected = selection.selected;
+  // The line under a row's key, by its id: a sensitive row has no checkbox, and a row whose
+  // key another row with a checkbox holds says a batch takes one of them. It stands whether
+  // or not a row is ticked, so a tick moves no row, and it describes a checkbox that is
+  // unavailable.
+  const notes = useMemo(() => {
+    const perKey = new Map<string, number>();
+    for (const key of batchKeys.values()) perKey.set(key, (perKey.get(key) ?? 0) + 1);
+    const out = new Map<string, string>();
+    for (const p of canDecide ? (rows ?? []) : []) {
+      if (p.sensitivity === "high") out.set(p.memory_id, SENSITIVE_ALONE);
+      else if ((perKey.get(p.memory_key) ?? 0) > 1) out.set(p.memory_id, ONE_PER_BATCH);
+    }
+    return out;
+  }, [rows, canDecide, batchKeys]);
+  // A row's checkbox is unavailable while another row of its key is selected.
+  const selectedKeys = useMemo(() => new Set([...selected].map(keyOf)), [selected, keyOf]);
+  const untickable = (p: MemoryProposal) => !selected.has(p.memory_id) && selectedKeys.has(p.memory_key);
+  const whyId = useId();
   // The bar stays over the skeleton, the rows and a failed read. An empty answer takes it
   // away, unless it holds the Mine switch, which lists the other set.
   const barShown = !!error || rows?.length !== 0 || offersMine === true;
@@ -677,7 +715,7 @@ export function ProposalsPanel() {
     if (!retryShown && lost && focused.current?.isConnected === false) panel.current?.focus({ preventScroll: true });
   }, [retryShown]);
   const openBatch = (decision: Batch["decision"]) => {
-    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)) });
+    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)), rows: rows ?? [] });
     setBatchNo((n) => n + 1);
   };
   const batchAnswered = (decided: string[]) => {
@@ -778,8 +816,7 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
-          {/* The request dialog opens over the review, on this one proposal: a row with no
-              checkbox is asked about from here. */}
+          {/* The request dialog opens over the review, on this one proposal. */}
           <Unavailable reason={askReason ?? (review?.proposal.sensitivity === "high" ? SENSITIVE_UNASKED : null)}>
             <Button
               type="secondary"
@@ -868,7 +905,11 @@ export function ProposalsPanel() {
                 ? {
                     count: selected.size,
                     onClear: selection.clear,
-                    all: { total: batchable.length, checked: selection.allSelected, onToggle: selection.toggleAll },
+                    all: {
+                      total: selection.selectableCount,
+                      checked: selection.allSelected,
+                      onToggle: selection.toggleAll,
+                    },
                     actions: [
                       {
                         label: `${words.reject.verb}…`,
@@ -951,12 +992,14 @@ export function ProposalsPanel() {
                       ? [
                           {
                             // The checkbox is a 44 px target under a touch pointer (styles.css).
-                            className: inBatch.has(p.memory_id) ? "row-check-cell" : undefined,
+                            className: batchKeys.has(p.memory_id) ? "row-check-cell" : undefined,
                             // Never a tab stop: Space on the row's key reaches it.
-                            label: inBatch.has(p.memory_id) ? (
+                            label: batchKeys.has(p.memory_id) ? (
                               <Checkbox
                                 checked={selected.has(p.memory_id)}
+                                disabled={untickable(p)}
                                 aria-label={`Select ${p.memory_key}`}
+                                aria-describedby={untickable(p) ? `${whyId}-${p.memory_id}` : undefined}
                                 onClick={(e) => selection.toggle(p.memory_id, e.shiftKey)}
                               />
                             ) : null,
@@ -989,8 +1032,10 @@ export function ProposalsPanel() {
                           <ReplacesLines proposal={p} clamp className="mt-1 text-text-muted" />
                           {hasAdvice(p) && <ProposalAdvice proposal={p} className="mt-1" />}
                           <ProposalCitations check={p.citation_check} />
-                          {canDecide && !inBatch.has(p.memory_id) && (
-                            <div className="mt-1 text-xs text-text-muted">{aloneReason(p, perKey)}</div>
+                          {notes.has(p.memory_id) && (
+                            <div id={`${whyId}-${p.memory_id}`} className="mt-1 text-xs text-text-muted">
+                              {notes.get(p.memory_id)}
+                            </div>
                           )}
                           <ProposalOpinion opinion={opinions.get(p.memory_id)} />
                         </div>
@@ -1320,11 +1365,12 @@ const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-m
 const HASH_SHOWN = 12;
 
 /** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
- *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
- *  is bound to the hashes of those reads, and leaves out a text it could not read. A plan
- *  shows the decision, the key, the proposer, the hash the decision sends and the text, and
- *  an acceptance also what a keep records and replaces. A row with no hash is left out of
- *  the call and says why. */
+ *  list showed it, is bound to the listed hashes, and leaves out a row whose listed hash
+ *  another listed row of its key lists. An acceptance reads each text whole,
+ *  is bound to the hashes of those reads, and leaves out a text it could not read or whose
+ *  hash would name another listed row of its key, or none. A plan shows the decision, the
+ *  key, the proposer, the hash the decision sends and the text, and an acceptance also what
+ *  a keep records and replaces. A row with no hash is left out of the call and says why. */
 function BatchDialog({
   batch,
   scope,
@@ -1365,25 +1411,35 @@ function BatchDialog({
   const cancel = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
 
-  // An acceptance reads every text whole as its plan opens, through the review's read.
+  // An acceptance reads every text whole as its plan opens, through the review's read. A
+  // text whose hash would name another listed row of its key, or none, is left out like one
+  // not read.
   const { org, namespace } = scope;
   useEffect(() => {
     if (plan?.decision !== "accept") return;
     let live = true;
     for (const p of plan.proposals)
-      void readProposal({ org, namespace }, p).then(
-        (read) => live && setReads((prev) => ({ ...prev, [p.memory_id]: read })),
-      );
+      void readProposal({ org, namespace }, p).then((read) => {
+        const error = read.error ?? hashMiss(plan.rows, p, read.row?.content_sha256) ?? undefined;
+        if (live) setReads((prev) => ({ ...prev, [p.memory_id]: { ...read, error } }));
+      });
     return () => {
       live = false;
     };
   }, [plan, org, namespace]);
 
+  // Why a rejection leaves a row out, by its id: another listed row of its key lists the
+  // same hash, so the server may decide that row instead, or neither. Read once per plan.
+  const rejectLeftOut = useMemo(
+    () => new Map((plan?.proposals ?? []).map((p) => [p.memory_id, hashMiss(plan?.rows ?? [], p, p.content_sha256)])),
+    [plan],
+  );
+  const rejectMiss = (p: MemoryProposal) => rejectLeftOut.get(p.memory_id) ?? null;
   // The hash a row shows and its decision sends: of a rejection the one the list served, of
   // an acceptance the one its full read served. "" while that read is out, when it failed,
-  // and for a row listed with no hash.
+  // for a row listed with no hash and for a rejection left out.
   const hashOf = (p: MemoryProposal): string => {
-    if (!accept) return p.content_sha256;
+    if (!accept) return rejectMiss(p) ? "" : p.content_sha256;
     const read = reads[p.memory_id];
     return (!read?.error && read?.row?.content_sha256) || "";
   };
@@ -1508,6 +1564,8 @@ function BatchDialog({
                   {!accept ? (
                     hash ? (
                       <p className="m-0 mt-1 whitespace-pre-wrap break-words text-sm">{p.value_preview}</p>
+                    ) : rejectMiss(p) ? (
+                      <p className="m-0 mt-1 text-sm">Left out. {rejectMiss(p)}</p>
                     ) : (
                       <p className="m-0 mt-1 text-sm">
                         Left out. The list served no hash for this proposal. Decide it from its review.

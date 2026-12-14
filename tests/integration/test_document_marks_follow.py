@@ -147,7 +147,8 @@ async def test_a_class_anchor_marks_an_edit_of_a_method_its_section_cites_alone(
     indexed: Anchored,
 ) -> None:
     """The section anchors the class and cites its `total`: an edit of `tax` raises
-    nothing, an edit of `total` a body change on the class anchor."""
+    nothing, an edit of `total` a body change on the class anchor and on the automatic
+    anchor `total`, written as code, draws."""
     await indexed.commit({INVOICE: INVOICE_CODE})
     await indexed.write(
         "# Guide\n\n## Invoices\n\n<!-- loom:covers src/invoice.py#Invoice -->\n\n"
@@ -163,12 +164,20 @@ async def test_a_class_anchor_marks_an_edit_of_a_method_its_section_cites_alone(
     await indexed.follow()
     marks = await indexed.marks()
     assert set(marks) == {"Invoices"}
-    (part,) = marks["Invoices"].parts
-    assert (part["state"], part["change_kind"], part["latest_commit"]) == (
-        "changed",
-        "body",
-        edited,
-    )
+    assert len(marks["Invoices"].parts) == 2
+    parts = {p["channel"]: p for p in marks["Invoices"].parts}
+    assert set(parts) == {"inline", "automatic"}
+    for channel, name in (
+        ("inline", "src.invoice::Invoice"),
+        ("automatic", "src.invoice::Invoice::total"),
+    ):
+        part = parts[channel]
+        assert (part["place"]["name"], part["state"], part["change_kind"]) == (
+            name,
+            "changed",
+            "body",
+        )
+        assert part["latest_commit"] == edited
 
 
 async def test_deleting_the_cited_function_opens_a_missing_part(indexed: Anchored) -> None:

@@ -72,6 +72,13 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom rechunk --org ORG --namespace NS`** re-runs every live document through
   `knowledge.upsert` from its stored content, so documents pick up the current chunking,
   chunk context and vectors (`--source-uri` for one document). Dry run until `--apply`.
+  The deployment's operator runs it, like every command on this page.
+  `knowledge.update_metadata` with `reindex=true` rewrites one text document the same
+  way through the API, and the chunk findings of
+  [`knowledge.inspect`](../features/knowledge.md#inspecting-a-namespaces-documents) name
+  it before this command. Without `--source-uri` the command also rewrites each ingested
+  file as a text document: in a namespace that holds ingested files, run it for one text
+  document at a time.
 - **`loom lexical-stats-rebuild --org ORG --namespace NS`** recomputes the BM25 document
   frequencies, and the spelling counts of memory search's query spelling, from live rows.
   The views that fold them see only inserts, so supersession, tombstones and bulk deletes
@@ -86,11 +93,13 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom lexical-postings-status --org ORG`** prints the state of each namespace's
   postings (`none`, `filling` or `complete`), the largest namespace first, and
   **`loom lexical-postings-reset --org ORG --namespace NS`** asks the worker that fills
-  them to delete one namespace's postings and write them again. The reset writes a
-  request and deletes nothing itself; no chunk changes, and search returns the same
-  results throughout. A namespace is ranked from its postings once they are `complete`
-  and from chunk text until then, so searches of a reset namespace cost more until the
-  worker has refilled it
+  them to delete one namespace's postings and write them again. The deployment's
+  operator runs both, like every command on this page. No operation requests a reset, so
+  the `lexical_ranks_from_text` finding of `knowledge.inspect` sends a namespace's
+  readers to the operator. The reset writes a request and deletes nothing itself; no
+  chunk changes, and search returns the same results throughout. A namespace is ranked
+  from its postings once they are `complete` and from chunk text until then, so searches
+  of a reset namespace cost more until the worker has refilled it
   ([the lexical index of a namespace](../features/knowledge.md#searching)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
   `set_from_messages` transcripts through a running server's current extractor into
@@ -219,8 +228,7 @@ idempotent.
 those whose ledger row says `purge` false, and a single namespace's that completed before
 the ledger kept a census, which recorded the `purge` asked for and tombstoned anyway. With
 `--completed-since` it takes only those whose census ran since then. For each it counts, in
-the tables the census counts and, for a namespace, the entity alias map
-(`loom.entity_canonical_map`), the rows of the scope stamped (`tombstoned_at`, a document's
+the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a document's
 `superseded_at`, a chunk's `doc_superseded_at`) at or before the saga's census, and with
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,

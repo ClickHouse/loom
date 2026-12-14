@@ -626,8 +626,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_RECONCILE_ENABLED` | `bool` | `True` |  | Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths. |
-| `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconciliation runs per namespace. |
-| `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Stale paths re-ingested per run. |
+| `LOOM_CODE_RECONCILE_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between reconciliation runs per namespace, and between the retirement scans of the paths an entry's rules refuse, which run with reconciliation on or off. |
+| `LOOM_CODE_RECONCILE_HEAL_PER_PASS` | `int` | `200` |  | Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off. |
 | `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE` | `float` | `0.5` |  | Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are stale, missing or gone, up to the count owed; the queued dependents drain takes the rest. 0 = the drain may take the whole budget. |
 | `LOOM_CODE_RECONCILE_MAX_COMMITS` | `int` | `1000` |  | Max distinct chunk commits a run compares; past it the stale set is a floor (`truncated`). |
 | `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED` | `bool` | `True` |  | When the recorded parser/chunker/grammar stamp differs from the running process, re-chunk the namespace in paced batches per ingest pass. A first observation is recorded, never acted on. |
@@ -761,6 +761,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_SEARCH_RRF_LEXICAL_WEIGHT_RESPONSIBILITY` | `float` | `1.0` |  | Lexical list's RRF weight for a responsibility question (vector = 1.0). 1.0 = equal weights. |
 | `LOOM_CODE_SEARCH_ABSTAIN_CARD_BELOW` | `float` | `0.0` |  | A prose question whose nearest file card's cosine is below this abstains `off_domain`; independent of the card leg. 0 = off. |
 | `LOOM_CODE_SEARCH_ABSTAIN_CONFIDENCE_BELOW` | `float` | `0.35` |  | The abstain score below which a code.search result is flagged `low_calibrated_confidence` (still returned). The score is not `retrieval_confidence`: it blends the top cosine, its margin over the second hit, route agreement and the pool size. The deployment sets 0.30. |
+| `LOOM_CODE_CALIBRATE_PROBES` | `int` | `200` |  | Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus. |
 | `LOOM_CODE_SEARCH_MEDIUM_RISK_FROM` | `float` | `0.35` |  | The `retrieval_confidence` from which a code.search result reads `retrieval_risk` "medium"; below it the result reads "high". In the measurement behind the default about half of the prompts sent to another repository's index scored under it. |
 | `LOOM_CODE_SEARCH_LOW_RISK_FROM` | `float` | `0.7` |  | The `retrieval_confidence` from which a code.search result reads `retrieval_risk` "low": the best cosine is close to that of a confident hit. A prompt about other code usually scores lower, but about one in five sent to another repository's index still read low. With `LOOM_PROMPT_PACK_MIN_CONF` unset the coding-agent plugins send their prompt pointers from it and, for a bug report, below it the first pick of an answer the pick model words `high` or `medium`. |
 | `LOOM_CODE_SEARCH_HYDE_KINDS` | `str` | `'responsibility'` |  | The question kinds the hypothetical answer votes on. |
@@ -893,7 +894,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_MUTATION_WAIT_S` | `int` | `3600` |  | Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation. |
 | `LOOM_ERASURE_EVENT_DRAIN_TIMEOUT_S` | `float` | `5.0` |  | Seconds erasure waits for this replica's buffered events before deleting them; a timeout leaves the saga retryable. Must be positive and finite. |
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
-| `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). |
+| `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. |
 
 ### Org deletion
 
@@ -922,6 +923,7 @@ Fact extraction from messages and observed events.
 | `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` | `'request_time' \| 'none'` | `'request_time'` | live | The observation date a write is anchored to when the caller sends none. "request_time" = today's UTC date, so valid_at is never NULL for a live agent; "none" = undated. |
 | `LOOM_MEMORY_CAPTURE_STRUCTURED_ANSWERS` | `bool` | `True` | live | Capture long / structured / enumerated assistant answers whole (not clipped at EXCERPT_LIMIT) so a positional follow-up resolves: at write time the prompt gains a structured-answer block and assistant-answer facts get a higher content_excerpt ceiling. The value column is untouched; takes effect only on (re-)ingest. |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS` | `bool` | `False` | live | Whether extraction files an assistant's rules about itself as learnings to review; a request can only turn it off. Turn on once every replica's build erases loom.learnings_supporters. |
+| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` | `bool` | `False` | live | Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`); false refuses it. Turn on once every replica and worker runs a build that takes it. |
 | `LOOM_MEMORY_EXTRACT_SESSION_CAPTURES` | `bool` | `True` | live | Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a capture makes no model call, so no model extracts a fact from its turns (the lowest cost). |
 | `LOOM_MEMORY_USER_CORRECTIONS_ENABLED` | `bool` | `True` | live | Whether session captures that declare it (the coding plugins) record user corrections; false records none anywhere, whatever a namespace's `user_corrections` switch says. |
 | `LOOM_MEMORY_EXTRACT_COMPACT_PROMPT_MAX_CHARS` | `int` | `1200` | live | Current messages totalling at most this many characters are extracted with the compact system prompt (every rule, the schema anchors a short statement can match, no structured-answer block); longer ones keep the full prompt. 0 turns it off. |
@@ -1299,7 +1301,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_RECALIBRATION_ENABLED` | `bool` | `True` |  | Periodically re-run the embedder calibration probe so thresholds follow a silently revised embedder. Fake providers skip. |
 | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | `int` | `604800` |  | Seconds between embedder calibration probes. |
-| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass. |
+| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp); a row from before the record is kept. One namespace a pass. |
 | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between code calibration passes. |
 | `LOOM_REPAIR_SLICE_ROWS` | `int` | `50000` | live | Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan scan, the entity extractor's backlog read and the integrity census walk every org's memories in slices of this many rows of the sort key, one slice a pass or step. |
 | `LOOM_REPAIR_WALK_INTERVAL_SECONDS` | `int` | `1800` | live | Seconds from the start of one repair walk to the start of the next. A walk over a small table ends within a few passes and the next waits out the rest; a longer walk starts the next at once. 0 = at once. |
@@ -1545,7 +1547,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_PROFILE_SEARCH_EMBED_CAP` | `int` | `8` | live | The most sections one search embeds on the fly. |
 | `LOOM_MEMORY_RETRIEVAL_EMPTY_BLOCK_RETRIES` | `int` | `3` |  | Retries of a vector read that ClickHouse answers with an empty-block error (code 10 on a part still being written) before the search fails. |
 | `LOOM_MEMORY_RETRIEVAL_EMPTY_BLOCK_RETRY_SLEEP_S` | `float` | `0.2` |  | Seconds before the first retry of an empty retrieval block (`memory_retrieval_empty_block_retries`); each later one waits one more step of it. |
-| `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS` | `int` | `5000` |  | Most exposure rows one usage-fold pass reads to credit acted-on memories; the watermark holds until a pass drains below it. |
+| `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS` | `int` | `5000` |  | Most acted pairs one usage-fold pass reads; a full page moves the watermark to the second before its last write, past that second when one second fills the page (its pairs beyond the limit go uncredited), never past the write lag behind the pass clock. |
 
 ## MemoryAsk
 
@@ -1894,7 +1896,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OTEL_SERVICE_NAME` | `str` | `'loom'` |  | The OTel resource `service.name` stamped on every span, log and metric. |
 | `LOOM_OTEL_ENVIRONMENT` | `str` | `'dev'` |  | The OTel resource `deployment.environment.name` stamped on every span, log and metric. |
 | `LOOM_OTEL_EXCLUDED_URLS` | `str` | `'/v1/health'` |  | Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path. |
-| `LOOM_LATENCY_BUDGET_MULTIPLIER` | `float` | `1.0` |  | Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT. |
+| `LOOM_LATENCY_BUDGET_MULTIPLIER` | `float` | `1.0` |  | Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable) and the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams. |
 | `LOOM_LATENCY_BUDGET_OVERRIDES` | `str` | `''` |  | JSON map {op: ms \| "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in server/settings/catalog.py): an integer replaces that op's budget, "3x" multiplies it. Checked after the per-consumer overrides and `admin/budget.set`; a value that is neither ms nor "<n>x" stops startup, an op this build lacks is logged and ignored. '' = the table as declared. |
 | `LOOM_LATENCY_BUDGET_OVERRIDES_BY_CONSUMER` | `str` | `''` |  | JSON map {consumer: {op \| "*": ms \| "<n>x"}}: an integer is a budget in ms, "3x" multiplies the op's declared budget. Checked after runtime `admin/budget.set` overrides, before per-op ones; malformed = logged once and ignored. '' = none. |
 | `LOOM_WORKER_LEDGER_ROWS` | `bool` | `True` |  | One agent_events row per worker pass that spent something or failed (operation worker.<name>.pass, kind='worker'); loom.worker_status records every pass. |
@@ -2150,7 +2152,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_DURABILITY` | `'synchronous' \| 'local'` | `'synchronous'` |  | What an acknowledged write must survive: synchronous = a standby in another failure domain has flushed it (boot refuses a server with no synchronous standby); local = the primary's disk only (boot warns). |
 | `LOOM_PG_ADMISSION_ROUNDS` | `int` | `3` |  | Passes a writer that reads its heads again makes when a key's head keeps changing between its read and its commit. Past them a write request answers 503 ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for their next pass. |
 | `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` | `int` | `2000` |  | Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock. |
-| `LOOM_PG_ADMISSION_DEADLINE_MS` | `int` | `3000` |  | Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). |
+| `LOOM_PG_ADMISSION_DEADLINE_MS` | `int` | `3000` |  | Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin, merge or background writer) also judges and writes again within it while other commits land in its namespaces, then answers 503 ADMISSION_CONTENDED. |
 | `LOOM_PG_ADMISSION_GAP_ROWS` | `int` | `200` |  | Revisions committed in a write's namespace during its check that its commit reads to clear them; a longer gap sends the write back to its check. |
 | `LOOM_PG_ADMISSION_RECENT_VECTORS` | `int` | `4096` |  | Vectors of this process's recent writes kept to rule out a commit landing in another write's check without reading ClickHouse; at least 1. |
 | `LOOM_PG_LEASE_MARGIN_SECONDS` | `float` | `1.0` |  | Seconds before its lease ends that a publisher stops sending, for clock drift and the time a send takes to leave the process; under Postgres, shorter than both leases (`LOOM_PG_REQUEST_LEASE_SECONDS`, `LOOM_PG_DELIVERY_LEASE_SECONDS`). |
@@ -2207,6 +2209,13 @@ The task inbox workers and what run.complete does to a run's rows.
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_RUN_COMPLETE_RETAIN` | `'keep' \| 'demote' \| 'expire'` | `'keep'` |  | What run.complete does to the rows the run wrote when the call does not say: keep = nothing; demote = scale confidence by the expiry demote factor now; expire = expires_at now + memory_run_complete_expire_days with on_expire=demote. Pinned, verified, promoted, locked, episodic and reflection rows are always kept, and so is everything a run wrote when the server closes it: an MCP session's implicit run, and a run closed as idle. |
 | `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` | `int` | `7` |  | Days until expiry for `memory_run_complete_retain = expire`. |
+
+### Run coordination
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_RUN_STUCK_IDLE_SECONDS` | `int` | `1800` | live | Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off. |
+| `LOOM_RUN_STUCK_FAIL_STREAK` | `int` | `3` | live | Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run. |
 
 ## Tracker
 

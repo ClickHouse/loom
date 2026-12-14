@@ -2,6 +2,7 @@ import { useId, useRef } from "react";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
 import { GatedItem, menuReasons } from "./GatedItem";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
+import { focusGivenBack } from "../../lib/place";
 import { IconButton } from "../IconButton";
 import { MenuTrigger } from "./Menu";
 
@@ -58,8 +59,9 @@ export function RowMenu({ name, items, tabIndex }: RowMenuProps) {
           tabIndex={tabIndex}
           className="list-row-control"
           onFocus={(event) => {
-            // Radix's tooltip skips a focus marked as handled.
-            if (givingBack.current) event.preventDefault();
+            // Radix's tooltip skips a focus marked as handled: the one the closing menu gives
+            // back, and the one a closing dialog gives back when an item of the menu opened it.
+            if (givingBack.current || focusGivenBack()) event.preventDefault();
           }}
         />
       </MenuTrigger>

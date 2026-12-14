@@ -121,9 +121,11 @@ class Operation:
     # namespace only its handler can authorize (`extraction_policy.get`, whose
     # `scope` field says whether the org's row or the namespace's is meant; an op
     # addressed by id or by key, such as `memory.verify`, whose `namespace` a
-    # transport may fill on a call by id). A scoped token has no namespace to
-    # show the transport, so the gate only asks that it hold the role somewhere
-    # in the org; the handler decides, and hides a foreign row as not found.
+    # transport may fill on a call by id); or it lists rows of every namespace
+    # the caller reads and its handler scopes the statement (`audit.list`,
+    # `erasure.list`). A scoped token has no namespace to show the transport, so
+    # the gate only asks that it hold the role somewhere in the org; the handler
+    # decides, and hides a foreign row as not found.
     row_scoped: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
@@ -149,6 +151,10 @@ class Operation:
     # response, when the op picks it (a collection created from its title); None
     # files it under the namespace the gate authorized.
     audit_namespace: Callable[[Any, Any], str] | None = None
+    # The fields of a validated input that only a person may give: MCP refuses a call
+    # for which this answers any, with OP_NOT_ON_MCP naming them, and HTTP serves it.
+    # None: the op has no such field.
+    person_fields: Callable[[Any], tuple[str, ...]] | None = None
     # The op's arguments and answer stay out of every diagnostic, even when the caller
     # opts into capture; its ledger row keeps only a closed outcome status
     # (`server.core.operation_privacy.PRIVATE_STATUSES`). Its answer is fenced per

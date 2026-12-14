@@ -5963,6 +5963,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::RunCompleteOutput>, crate::CallFailure> {
         self.call("run.complete", &request, options)
     }
+    /// Call `run.progress`.
+    pub fn run_progress(
+        &self,
+        request: crate::RunProgressInput,
+    ) -> Result<crate::RunProgressOutput, crate::Error> {
+        self.run_progress_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.progress` with per-request options and metadata.
+    pub fn run_progress_with_options(
+        &self,
+        request: crate::RunProgressInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
+        self.call("run.progress", &request, options)
+    }
     /// Call `run.get`.
     pub fn run_get(
         &self,
@@ -6813,6 +6830,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::CodeRepoRemoveOutput>, crate::CallFailure> {
         self.call("code.repo.remove", &request, options)
     }
+    /// Call `code.repo.remove_all`.
+    pub fn code_repo_remove_all(
+        &self,
+        request: crate::CodeRepoRemoveAllInput,
+    ) -> Result<crate::CodeRepoRemoveAllOutput, crate::Error> {
+        self.code_repo_remove_all_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.remove_all` with per-request options and metadata.
+    pub fn code_repo_remove_all_with_options(
+        &self,
+        request: crate::CodeRepoRemoveAllInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoRemoveAllOutput>, crate::CallFailure> {
+        self.call("code.repo.remove_all", &request, options)
+    }
     /// Call `code.repo.set_access`.
     pub fn code_repo_set_access(
         &self,
@@ -7186,6 +7220,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeSessionTimelineOutput>, crate::CallFailure> {
         self.call("code.session_timeline", &request, options)
+    }
+    /// Call `code.rename_plan`.
+    pub fn code_rename_plan(
+        &self,
+        request: crate::CodeRenamePlanInput,
+    ) -> Result<crate::CodeRenamePlanOutput, crate::Error> {
+        self.code_rename_plan_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.rename_plan` with per-request options and metadata.
+    pub fn code_rename_plan_with_options(
+        &self,
+        request: crate::CodeRenamePlanInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRenamePlanOutput>, crate::CallFailure> {
+        self.call("code.rename_plan", &request, options)
     }
     /// Call `policy.set`.
     pub fn policy_set(

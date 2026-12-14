@@ -103,11 +103,12 @@ The account menu names the organization. Every page has a shareable URL.
 | **Copy rules**               | `/copy-rules`         | A tab of Memories: the namespace's [copy rules](namespaces-and-sharing.md#copy-rules), its saved criteria for copying memories into it from another namespace, each with what it selects, its owner, its revision and its schedule. A rule's owner adds, revises, enables, pauses, schedules, runs and deletes it; a writer previews what a run would propose, and the page lists what each rule's last scheduled run did and the past previews and runs. See [Copy rules](#copy-rules).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Review queue**             | `/admin/review_queue` | Conflicts, learnings, auto-resolved memories, exceptions, proposals, skill drafts, duplicates, definitions, stewardship, schema checks, problem reports, the curator's view and corrections, a tab each ([the Review queue](#the-review-queue)). See [conflicts and refusal](memory/conflicts-and-refusal.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | **Library**                  | `/library`            | Knowledge documents in the namespace, **My files** and the collections: add, preview, edit, move and delete them, and find a passage in them ([the Library](#the-library)). See [knowledge](knowledge.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| **Checks** (in the Library)  | `/library?checks=1`   | The document check of the namespace shown, opened by the Library's **Checks** button (`knowledge.inspect`): broken and unusable anchors, broken links to Loom documents and sources that are gone under Links and anchors, the repositories whose marks were mostly confirmed under Repositories, and near-duplicate sections and documents or sections over their size budget under Content. Each finding lists its places, each opening its document, and **Load more** pages the rest (`finding` with `sample_cursor`). A rule that did not run reads `Not checked:` with its reason, never as clean, and shared boilerplate is dimmed and not counted. **Leave out of content checks**, on each place of a content finding and in a document's preview, keeps that document out of the content checks (`knowledge.update_metadata` with `check: false`; a writer). A repository's card has **Check documents**, which runs the check of its trunk code namespace when pressed, never on its own, and opens it here. See [the document check](living-documents.md#the-document-check).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | **Skills**                   | `/skills`             | The skills the server and your namespaces hold (`skill.list`), each on its own page with its text and files (`skill.get`), a check of a folder against the package rules (`skill.check`), a draft saved from the editor or a folder (`skill.save`), a fork to another namespace (`skill.fork`), a delete (`skill.delete`), and an administrator's review of a draft: publish, send back or archive (`skill.decide`), and which revisions of a skill were fetched (`skill.usage`). See [Skills](#skills).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Conversations**            | `/conversations`      | Stored conversation threads, replayed turn by turn (a writer renames a thread; **Delete my session** deletes one for good, for its writer or an admin), searched by words, an exact phrase or meaning, or only your own sessions, each hit opening the turns around it (`?ref=`), and the saved session briefs, which a writer forgets. See [conversations and sessions](conversations-and-sessions.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Runs**                     | `/runs`               | The run ledger: goal, how it ended, what it relied on and wrote, and in the replay what it recalled, observed and cost, and what it read: the revision of each item and what the agent reported relying on; a writer grades a closed run by whether it held up. The address carries the open run (`?run=<id>`), so a link, a reload and Back reopen it ([a link to a run](runs.md#a-link-to-a-run)), and a run with a session links to that session's code lookups. See [runs](runs.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | **Tasks**                    | `/tasks`              | The task inbox board. Tiles count what needs a person (triage, blocked on a person, failed, leases about to end); rows group as Triage, To do, In progress, Waiting, Closed, as a list or a board, with Accept / Won't do inline; the panel's buttons or a drag onto another group move a task. A [weekly reminder](../architecture/stewardship.md#reminders) shows the counts of the moment it was posted, the accounts that should act and a link to the Stewardship tab, and offers two moves, Dismiss and Cancel. When the namespace had sources with withheld copies it says how many and when the first deletion is due, with a link to the Library's Sources section of that namespace. See [tasks and decisions](tasks-and-decisions.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| **Repositories**             | `/repositories`       | Indexed code repositories, each with Health, Explore, PR packs, Access and Agent use tabs, the open one in `?tab=` (the Health tab: each language's coverage [tier](code-index/overview.md#language-support), the languages searched only as text and the command that re-reads one not re-read yet; [the Agent use tab](code-index/agent-use.md#the-agent-use-tab): how coding agents used the index); a session's code lookups at `/repositories?session=<id>`, opened from the Agent use tab or a run ([a session's timeline](code-index/agent-use.md#a-sessions-timeline)); a PR's change diagram and a symbol's calls diagram to copy as Mermaid ([draw a diagram of a change](../guides/diagram-a-change.md)); the org's repository groups, which their maintainers create and edit, with Request access on a member you cannot read ([repository groups](code-index/repositories.md#repository-groups)); and the org's trackers; a branch's admin re-indexes it after one of its commits. An opened repository lists its documents and their sources, each with its last sync; a source's name opens its settings, who reads its copies, its sync state and the documents it wrote (`knowledge.source.inspect`), and a caller with the role the [sources table](knowledge.md#document-sources) names adds, checks, edits, syncs, rotates and retires a source there. Under the documents, **Markdown files as documents** shows whether the repository's Markdown files are documents too, how many and at which commit; its maintainer turns that on or off and sets the paths, the link template and the anchor options there ([Markdown files as documents](code-index/repositories.md#on-the-repositorys-card)), and its **Documents** panel lists the files with their stale sections by commit ([living documents in the dashboard](living-documents.md#repositories)). Here and in the Library's **Sources**, a source's details and **Add a source** word who reads its copies from the rule the server states, and Add stays off until a check's answer states one ([who reads a source's copies](knowledge.md#who-reads-a-sources-copies)). See [code index](code-index/overview.md) and [tracker](tracker/overview.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Repositories**             | `/repositories`       | Indexed code repositories, each with Health, Explore, PR packs, Access and Agent use tabs, the open one in `?tab=` (the Health tab: each language's coverage [tier](code-index/overview.md#language-support), the languages searched only as text and the command that re-reads one not re-read yet; [the Agent use tab](code-index/agent-use.md#the-agent-use-tab): how coding agents used the index); a session's code lookups at `/repositories?session=<id>`, opened from the Agent use tab or a run ([a session's timeline](code-index/agent-use.md#a-sessions-timeline)); a PR's change diagram and a symbol's calls diagram to copy as Mermaid ([draw a diagram of a change](../guides/diagram-a-change.md)); the org's repository groups, which their maintainers create and edit, with Request access on a member you cannot read ([repository groups](code-index/repositories.md#repository-groups)); and the org's trackers; a branch's admin re-indexes it after one of its commits. An opened repository lists its documents and their sources, each with its last sync; a source's name opens its settings, who reads its copies, its sync state and the documents it wrote (`knowledge.source.inspect`), and a caller with the role the [sources table](knowledge.md#document-sources) names adds, checks, edits, syncs, rotates and retires a source there. Under the documents, **Markdown files as documents** shows whether the repository's Markdown files are documents too, how many and at which commit; its maintainer turns that on or off and sets the paths, the link template and the anchor options there ([Markdown files as documents](code-index/repositories.md#on-the-repositorys-card)), and its **Documents** panel lists the files with their stale sections by commit ([living documents in the dashboard](living-documents.md#repositories)). Here and in the Library's **Sources**, a source's details and **Add a source** word who reads its copies from the rule the server states, and Add stays off until a check's answer states one ([who reads a source's copies](knowledge.md#who-reads-a-sources-copies)). On the Explore tab each result has **Docs covering this file**, and an opened symbol **Docs covering** its name: the document sections that cover it, nearest first (`knowledge.covering`, asked as the namespace picked at the top), each with the anchor that ties it to the code, its mark's class and note, and why coding sessions' file hook does not offer it when it does not; a section opens its document in the Library, and a repository's own file at its code host ([`loom docs covering`](living-documents.md#from-a-terminal-loom-docs-covering)). See [code index](code-index/overview.md) and [tracker](tracker/overview.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | **Settings**                 | `/settings`           | **Tokens** (one form for every token: what it reads, where it saves, its expiry; the setup for each MCP client or a script; the list, with what each token reads); **Memory** (`?tab=memory`: patterns never to save, each added as text to find or as a regular expression, with a sweep of the memories it already matches, seeding memory from a document, and the webhooks that receive its memory changes and their deliveries); **Structure** (`?tab=structure`, on a memory namespace: the record schemas, each one's records, as they stand or as they were at a chosen time, and disagreements with the record each disagreement superseded, the profile schema, the graph ontology and the categories; an admin registers and approves schemas, sets or clears the profile schema and accepts and adds ontology terms, a writer adds categories); and **Models & keys** for a platform admin.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Open **Namespaces in your org**
@@ -294,6 +295,21 @@ source: **Add a source** in their header (its icon alone on a phone) opens the s
 dialog with nothing picked, and **New collection** beside the Destination creates the
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
+
+For the kind **Slack channels** (a namespace admin's shared credential), the form takes
+the channels' links or ids, one per line, the bot token, how many days of earlier
+threads to read, and an optional contact for removal requests, which is added to the
+notice and never sent. A passed **Check** lists each channel by name and shows the
+notice to post in each one, with **Copy notice**; the box that says the members were
+told stays off until a check of the form as it stands passed, and is cleared by any
+change to the channels, the window or the contact. **Add** stays off until the box is
+ticked. A refused check lists one line per channel that cannot be read, with the
+`/invite` command for a channel the app is not in. **Edit items** on a Slack source lists
+its channels to remove, and channel links to add go through the same check, notice and
+box; a link to a channel the source already reads is named, to be removed, before the
+check. The source's details list its channels with the time each is read from, the
+earlier threads it reads, and its notice. See
+[read Slack channels into a namespace](../guides/slack-channels.md).
 
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
@@ -700,6 +716,86 @@ date.
 In the header search, the Recall tab and **Why this result**, an out-of-date hit's suggested
 use names the event as well, such as "Suggested use: recheck source · Out of date: PR #4127
 merged {day}", in place of the bare reason "event recheck needed".
+
+### Upstream changes
+
+A memory that rests on another (a `depends_on` or `derived_from` link) has an upstream note
+once that upstream changes after the memory was written or last confirmed
+([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+The dashboard shows the notes in the Review queue's **Upstream changes** tab and in the
+memory's drawer, and warns before a change that would raise them. Reading the notes takes
+the viewer role; settling one takes the writer role (`memory.link`), and a viewer sees the
+actions unavailable.
+
+**The tab.** The Review queue shows **Upstream changes** when the namespace's
+`memory.health` read counts a flagged memory, when that count could not be read, and when
+the address names the tab (`/admin/review_queue?tab=upstream`). It reads
+`namespace.worklist` with the kind `upstream_changed`: up to 100 memories, one group per
+changed upstream, newest change first, with "3 of 12 changed upstreams" above them and
+"Older ones show here as these are settled." when the list is cut. A group's header names
+the upstream, what happened to it, who did it and when, how many memories rest on it and
+the row that replaced it. Inside a group the memories are split by the text of the upstream
+they last stood behind, and each step has **Compare** (that text beside the text now; an
+expiry has none), **Open upstream**, and, with two memories or more, its actions for all of
+them. Each memory's row has the settles its entry offers, **Edit** and **Open**:
+
+- **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
+- **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
+  the row that replaced it.
+- **Still holds; keep resting on {key}** re-affirms a replaced upstream where it is.
+- **No longer rests on {key}** removes the link.
+
+None of them marks the text verified. A settle over more than one memory, one that also
+settles rows of other writers at the key, and a removal ask first; the confirm says how many
+rows it settles and how many of them other writers wrote. A bulk settle shows its progress,
+then announces "12 re-affirmed, 1 refused" and lists each refusal: the link was removed, or
+what replaced the upstream changed since the page loaded. Settled memories leave the list at
+once, focus moves to the next row's **Open**, and the list is read again in the background.
+**Show only this upstream** lists one group's memories,
+`/admin/review_queue?tab=upstream&upstream=<key>`, with **Back to all upstreams**. A server
+a release behind lists nothing: "This list becomes available when every server runs this
+release."
+
+**The drawer.** A memory with upstream notes has an **Upstream changes** section that names
+each changed upstream, with **Open upstream**, **Compare** and the same settles. **Still
+true** and **Save** on an edit settle every note of the row without a question per
+upstream: Still true's confirm says which notes go, and a line above **Save** says what an
+edit settles (opened with **Edit** from a group of the tab, it names the other upstreams the
+memory rests on). For an upstream replaced at another key, a ticked **Rest on {key} instead
+of {upstream}** re-points the edge first, so its next change is watched. When a re-point
+leaves the edge on the old key because other rows replaced it too, the tab and the section
+offer **Rest on {key} too** for each of them. A row whose upstream notes could not be read
+says "Could not check what this rests on." A superseded memory's status names the row that
+superseded it.
+
+The **Links** section lists what the memory rests on, each link with the day it was last
+confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the
+namespace's memories and links the one picked with `depends_on`; a key the memory already
+rests on cannot be picked, and when that key changed, a link leads to its line in the
+Upstream changes section.
+
+**Elsewhere.** The rail's **Review queue** entry carries a dot while upstream notes wait,
+read with the rail's counts. In a search on the Memories page, a flagged hit carries the
+**Upstream changed** badge, and the assistant's worklist card links each group to its view of the tab.
+
+**Before a change.** Where a memory has others resting on it, the surfaces that change it say
+how many, from `memory.backlinks` (`dependents_total`, at most 20 keys counted for a change
+over many rows):
+
+| Surface                                       | What it says                                                                                 |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| The drawer's edit form                        | "12 memories rest on this; saving new wording flags them."                                   |
+| Delete, in the drawer, Duplicates and Profile | "12 memories rest on this and will be flagged."                                              |
+| Restore a version                             | "12 memories rest on this key; restoring text other than what they stood behind flags them." |
+| Each side of a conflict                       | "12 memories rest on this"                                                                   |
+| **Accept selected** in Conflicts              | how many rest on the memories the decisions retire                                           |
+| A near-duplicate merge                        | how many rest on the memories it deletes                                                     |
+| **Forget memories**                           | how many rest on the rows it retires                                                         |
+| A Repairs rollback                            | how many rest on the rows it changes                                                         |
+
+A count that is not known when a confirm opens is left out rather than waited for, except
+in a Repairs rollback, which reads its count before its confirm opens. A namespace with no
+watched edge reads no count.
 
 ### Skills
 
@@ -1231,26 +1327,33 @@ are not available, with no action.
 
 ### The Library
 
-The Library (`/library`) holds knowledge documents. There you add (a file, which is
-uploaded for the server's extractor, badged beforehand with the format
-`knowledge.formats` says it is read as, and whose ingest is followed to the revision it
-publishes, with **Stop ingestion** while it runs, `knowledge.ingest_cancel`; several
-files at once, picked or dropped, each its own document followed in a list with **Retry
-failed** and **Stop** ([many files](knowledge.md#many-files-from-the-dashboard)); a
-folder, which becomes a collection with its folders nested inside it (on My files or a
-namespace, the person picks a top-level collection or files kept with their folder
-paths) ([a folder](knowledge.md#a-folder-from-the-dashboard)); or pasted text), preview,
-download, edit metadata, move (**Move to…** on a row or a selection, `knowledge.move`,
-to a collection the person adds to, My files or the namespace at the top: [moving
-documents](knowledge.md#moving-documents); beside the tree, a row dragged onto a place,
-with the selection when it is in one, opens **Move to…** set to that place, and only the
-places **Move to…** lists take the drop), delete (the notice it raises carries **Undo**,
-`knowledge.restore`, which restores the document's last deleted revision, whichever
-delete retired it; a bulk delete's notice has none), review the typed tables a
-document's file became from its preview's **Tables** and approve their column types
-(`knowledge.dataset_get`, `knowledge.dataset_approve`), and find a passage inside the
-documents (**Find a passage**, `knowledge.search`; each hit is cited by its revision and
-place, in lines, a key, pages or slides, or rows, and opens its document).
+The Library (`/library`) holds knowledge documents. There a person can:
+
+- add a file, which is uploaded for the server's extractor, badged beforehand with the
+  format `knowledge.formats` says it is read as, and whose ingest is followed to the
+  revision it publishes, with **Stop ingestion** (`knowledge.ingest_cancel`) while it
+  runs;
+- add several files at once, picked or dropped, each its own document followed in a list
+  with **Retry failed** and **Stop** ([many
+  files](knowledge.md#many-files-from-the-dashboard));
+- add a folder, which becomes a collection with its folders nested inside it; on My
+  files or a namespace, the person picks a top-level collection or files kept with their
+  folder paths ([a folder](knowledge.md#a-folder-from-the-dashboard));
+- add pasted text;
+- preview and download a document and edit its metadata;
+- move documents with **Move to…** on a row or a selection (`knowledge.move`), to a
+  collection the person adds to, My files or the namespace at the top ([moving
+  documents](knowledge.md#moving-documents)); beside the tree, a row dragged onto a
+  place, with the selection when it is in one, opens **Move to…** set to that place, and
+  only the places **Move to…** lists take the drop;
+- delete documents: the notice a delete raises carries **Undo** (`knowledge.restore`),
+  which restores the document's last deleted revision, whichever delete retired it; a
+  bulk delete's notice has none;
+- review the typed tables a document's file became from its preview's **Tables** and
+  approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
+- find a passage inside the documents with **Find a passage** (`knowledge.search`): each
+  hit is cited by its revision and place, in lines, a key, pages or slides, or rows, and
+  opens its document.
 
 Where the page is at least 1036 px wide (from a 1280 px window with the sidebar open;
 **Ask AI** beside the page narrows it), a tree beside the documents lists where they can
@@ -1326,19 +1429,20 @@ and **All documents** say nothing of it.
 **Share**, beside **Add document** (its icon alone on a phone), opens the collection's
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
-who**, the same dialog with its controls unavailable. Its menu holds **Budget…**; its
-admins move it under another collection or to the top (`collection.move`; beside the
-tree, dragging it onto a collection it may go inside, or onto **Drop here for the top
-level**, opens that move set to it) and delete it, which erases what it holds
-(`collection.delete`); **New collection** creates one from a title, inside the one shown
-when the person writes there; the server derives its address, and a title already used
-inside the same collection (at the top level, one of the person's own) opens that one
-(with **Choose the address myself**, the title is kept as given) ([names and
-titles](../architecture/sharing.md)). The header's **New** adds to the header's
-namespace, so while the Library shows a collection, or a namespace that holds no
-documents, it offers no **Document**: the Library's own **Add document** adds where the
-Library shows. The select finds a collection by its title, address or description as you
-type.
+who**, the same dialog with its controls unavailable. Besides **Take it up**, the
+collection's menu holds **Budget…**, unavailable below admin, and for its admins
+**Move…** and **Delete collection**: they move it under another collection or to the top
+(`collection.move`; beside the tree, dragging it onto a collection it may go inside, or
+onto **Drop here for the top level**, opens that move set to it) and delete it, which
+erases what it holds (`collection.delete`). **New collection** creates one from a title,
+inside the one shown when the person writes there; the server derives its address, and a
+title already used inside the same collection (at the top level, one of the person's
+own) opens that one (with **Choose the address myself**, the title is kept as given)
+([names and titles](../architecture/sharing.md)). The header's **New** adds to the
+header's namespace, so while the Library shows a collection, or a namespace that holds
+no documents, it offers no **Document**: the Library's own **Add document** adds where
+the Library shows. The select finds a collection by its title, address or description as
+you type.
 
 **Sources**, in the header's actions and counting them (its icon alone on a phone),
 opens the document sources of the shared namespace or collection in view below the
@@ -1347,8 +1451,25 @@ who changes them.
 
 A document's row says whether its sections are possibly stale, with the **Possibly
 stale** and **Mine to act on** filters, and a marked document opens on its text with a
-callout above each marked section ([living documents in the
+callout above each marked section. A row a live document replaces names it (**Replaced
+by …**), property filters and **Hide replaced** narrow the list (`property_equals`,
+`exclude_replaced`), and the document view adds the **Built from**, **Built into** and
+**Properties** panels and **Replaces…**, which sets the documents it replaces
+(`knowledge.update_metadata`) ([living documents in the
 dashboard](living-documents.md#library)).
+
+A document whose original hid text carries a **Hidden text** badge (**New hidden text**
+when a passage arrived after a person's review), one whose extraction did not check for
+it **Not checked for hidden text**, and **Holds hidden text**, in the figures line
+(under the search on a phone), lists only those holding it
+(`knowledge.list holds_hidden_text`; a server a release behind lists
+every document, and the page drops the filter and says so). Its preview reads the
+passages (`knowledge.get include_hidden`): a banner above **Extracted text** lists each
+one with where it sits in the original, and, for someone who can write there, **Show to
+agents** or **Hide from agents** beside each, **Show all to agents** and **Reset**
+(`knowledge.update_metadata hidden_visible`; a choice a server a release behind ignored
+is said not to be available); the text shows each passage dimmed, struck through while
+agents do not read it ([hidden text](knowledge.md#hidden-text)).
 
 See [knowledge](knowledge.md).
 
@@ -1988,65 +2109,79 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-The Review queue's tabs hold conflicts (pairs of memories that disagree, each with a
-suggested decision on request, except a sensitive one), learnings proposed for
-promotion, memories Loom retired on its own (Auto-resolved, each with an Undo),
-exceptions (the pairs of memories, and of definitions, that an admin allowed to coexist,
-each with whether it applies only to the text it was allowed for or to any text),
-proposals (facts on trial, each opened from its key and accepted or rejected;
-`/admin/review_queue?tab=proposals&key=<key>` opens one), the skill drafts that wait for
-review (Skills, for an admin: each opens the skill's page on its changes, where it is
-published or sent back), duplicate memories and documents with the namespace-wide
-repairs and, for one agent, its near-duplicates (**Preview merges** asks the model for
-the merged text of each cluster and writes nothing; **Merge selected** then merges the
-ticked clusters as previewed, with no model call, and a cluster whose memories changed
-since the preview is skipped until it is previewed again), the namespace's definitions
-(Definitions: for every role, the names whose definitions differ, those that need review
-before those marked as alternatives or allowed, each with its definitions side by side
-and the team, product or period each applies to with the reason given, which a writer
-declares in a dialog, and **Scope not valid** on a definition whose stored scope the
-read does not accept; `/admin/review_queue?tab=definitions&term=<name>` filters them to
-the one name, with **Clear the name filter** above the list; for an admin, **Allow
-both** on a name whose two definitions disagree, which records with a reason that both
-apply and holds until either is edited, after which the name reads **Changed since it
-was allowed**, and the shared definitions: whether each is governed, why a lapsed one
-lapsed and what brings it back, and the names another definition serves), who answers
-for each shared memory and document (Stewardship: for every role, each item's steward,
-the state of its review, its last and next review and what keeps the steward from
-acting, with the namespace's counts and filters for the caller's own items, for items
-with a problem and by state; `/admin/review_queue?tab=stewardship&target_kind=<memory or
-document>&target_key=<key>&target_agent=<agent>` lists that item first and marks it
-**Selected**, or says that the item is not under stewardship any more; a writer who is
-signed in as a person records a review from the row, in a dialog that shows the whole
-content and records only the hash of the text shown, for a document says what the review
-covers and what the extraction did not read, and for a correction request asks what is
-wrong and files it as a report on the content read before it records the review; an
-admin names the first steward and the review interval from a memory's More menu or a
-document's row menu in the Library, changes or removes a steward and ends stewardship
-from the row, and names the fallback steward; under it the **Weekly reminder** line
-shows the task inbox the namespace's [weekly
-reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may change
-the namespace's settings picks one of the namespace's inboxes or turns the reminder
-off), the [schema checks](../architecture/schema-checks.md#the-schema-checks-tab)
-attached in the namespace (Schema checks: for every role, each check's item, source,
-state and newest result, with the namespace's count for each state; a state's chip
-filters the list, and `/admin/review_queue?tab=schema_checks&check_state=<states joined
-by commas>` opens it filtered; a row opens its document or its memory with the Schema
-check section open, and an admin detaches a check whose item is gone from its row), the
-problem reports filed about the namespace's knowledge (Reports: every report for an
-admin, and for anyone else the reports they filed, filtered by state, kind and item; a
-row opens the report, where an admin takes, releases, asks for evidence on, resolves,
-dismisses or reopens it and links a related report, and its reporter adds evidence when
-asked), what the namespace needs from a person (Curator: the proposal queue in counts,
-the items under stewardship in counts with the weekly reminder's inbox and newest task,
-the facts to look at again, the startup budget, and the facts to pin or unpin), and the
-recorded investigations of doubtful shared knowledge (Corrections: every correction for
-an admin, and for anyone else their own, filtered to those whose plan awaits review or
-that stopped; a row opens the correction with its inputs, its stages, what each stage
-inspected and what it cost, and its opener or an admin cancels an open one; a
-correction's change plan shows each change beside its citations, an admin who did not
-prepare it accepts it, and its opener or an admin rejects it;
-`/admin/review_queue?tab=corrections&correction=<id>` opens one).
+The Review queue's tabs, in tab-bar order:
+
+- **Conflicts**: pairs of memories that disagree, each with a suggested decision on
+  request, except a sensitive one.
+- **Learnings**: learnings proposed for promotion. The tab shows when the page's check
+  finds one waiting for review.
+- **Auto-resolved**: memories Loom retired on its own, each with an Undo. The tab shows
+  when the page's check finds a retirement from the last 30 days or, with a notice
+  saying why, when the caller's role, once the dashboard's read of it has answered or
+  failed, is not known to reach viewer.
+- **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
+  coexist, each with whether it applies only to the text it was allowed for or to any
+  text. The tab shows when the page's check finds an exception.
+- **Proposals**: facts on trial, each accepted or rejected.
+- **Skills**: for an admin, the skill drafts that wait for review.
+- **Duplicates**: duplicate memories and documents, with the namespace-wide repairs and,
+  for one agent, its near-duplicates. **Preview merges** asks the model for the merged
+  text of each cluster and writes nothing. **Merge selected** then merges the ticked
+  clusters as previewed, with no model call, and a cluster whose memories changed since
+  the preview is skipped until it is previewed again.
+- **Definitions**: the namespace's definitions. For every role, it lists the names whose
+  definitions differ, those that need review before those marked as alternatives or
+  allowed. Each name shows its definitions side by side, each with the team, product or
+  period it applies to and the reason given, which a writer declares in a dialog, and
+  **Scope not valid** on a definition whose stored scope the read does not accept.
+  `/admin/review_queue?tab=definitions&term=<name>` filters the names whose definitions
+  differ to that name, with **Clear the name filter** above that list. For an admin,
+  **Allow both** on a name whose two definitions disagree records with a reason that
+  both apply; this holds until either is edited, after which the name reads **Changed
+  since it was allowed**. An admin also sees the shared definitions: whether each is
+  governed, why a lapsed one lapsed and what brings it back, and the names another
+  definition serves.
+- **Stewardship**: who answers for each shared memory and document. For every role, it
+  shows each item's steward, the state of its review, its last and next review and what
+  keeps the steward from acting, with the namespace's counts and filters for the
+  caller's own items, for items with a problem and by state.
+  `/admin/review_queue?tab=stewardship&target_kind=<memory or document>&target_key=<key>&target_agent=<agent>`
+  lists that item first and marks it **Selected**, or says that the item is not under
+  stewardship any more. A writer who is signed in as a person records a review from the
+  row, in a dialog that shows the whole content and records only the hash of the text
+  shown; for a document, the dialog says what the review covers and what the extraction
+  did not read, and for a correction request it asks what is wrong and files it as a
+  report on the content read before it records the review. An admin names the first
+  steward and the review interval from a memory's More menu or a document's row menu in
+  the Library, changes or removes a steward and ends stewardship from the row, and names
+  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  the task inbox the namespace's [weekly
+  reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
+  change the namespace's settings picks one of the namespace's inboxes or turns the
+  reminder off.
+- **Schema checks**: the [schema
+  checks](../architecture/schema-checks.md#the-schema-checks-tab) attached in the
+  namespace. For every role, it shows each check's item, source, state and newest
+  result, with the namespace's count for each state. A state's chip filters the list,
+  and `/admin/review_queue?tab=schema_checks&check_state=<states joined by commas>`
+  opens it filtered. A row opens its document or its memory with the Schema check
+  section open, and an admin detaches a check whose item is gone from its row.
+- **Reports**: the problem reports filed about the namespace's knowledge.
+- **Curator**: what the namespace needs from a person.
+- **Corrections**: the recorded investigations of doubtful shared knowledge.
+- **Upstream changes**: the memories that rest on a memory that changed, grouped by
+  upstream, with the actions that settle them ([upstream changes](#upstream-changes)).
+
+The Learnings, Auto-resolved and Exceptions checks read only what the caller may read.
+A token narrowed to one session, or to its own user without a pin, is refused the
+Auto-resolved check, which hides the tab; any other token pinned to one user
+(`read_user_id`) sees only that user's retirements among the namespace's 50 newest
+retirement records, so an older one leaves the tab hidden. The three checks run each time the page
+loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
+Exceptions check runs again after an allow decision (**Allow both**, or **Both still
+hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
+stays until the next check. The later paragraphs of this section describe the Skills,
+Reports, Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records
@@ -2387,7 +2522,9 @@ goes off and says that it is not available yet.
 
 In a namespace that is their own, a writer keeps and drops the session memories they wrote
 ([who decides](memory/writing.md#proposals)); any other proposal is left undecided with
-"Only its writer decides this here; an administrator decides the rest." A session memory
+"Only its writer decides this here; an administrator decides the rest." When a session
+memory of theirs holds the key under another text, the server compares the hash with their
+own row, and the answer reads "Changed since you read it. Read it again." A session memory
 whose keep replaces memories its writer saved under the same key says so in its row, its
 review and the accept plan: `Keeping this replaces: "<text>"` for each, up to five, then
 "+N more". A pinned, locked or definition memory is not replaced: it reads
@@ -2417,26 +2554,40 @@ the table reads the next 100 and appends them; past the count the first read too
 toolbar says "the newest 300 proposals, more below". A change of order and a decision read
 the first page again. A server a release behind serves the first page only: the tab
 appends nothing and says "More proposals wait. This deployment lists only the first page
-for now." A key that two proposals hold on two pages is not shown as shared until both
-pages are loaded, and a batch that names it leaves that key undecided.
-For an administrator of the namespace, and for a writer in a namespace that is their own,
-each row has a checkbox, except a sensitive row and a row whose key another listed proposal holds, which say why and are
-decided from their own review. While rows are selected the toolbar holds **Reject…** and
+for now." For an administrator of the namespace, and for a writer in a namespace that is
+their own, each row has a checkbox, except a sensitive row, which says why and is decided
+from its own review. Each of several pending proposals under one key is decided from its own
+row, in its review or in a batch: a review and an acceptance send the hash of the full read,
+a batch rejection the hash the list served. While another proposal holds the key, a review
+whose hash would name another proposal, or none ([deciding proposals from a
+script](memory/writing.md#deciding-proposals-from-a-script)), offers no decision and says
+why, and an **Accept…** plan leaves such a text out. A text whose full-read hash is not its
+listed one may have changed since the list was read: after a fresh list, if it still
+differs, it can be rejected only from its checkbox, or decided once it is the key's only
+proposal. The check compares the hashes the list served for the key, also for a writer,
+whose decision the server makes among their own session memories alone, and does not see a
+proposal whose hash the tab does not hold. A batch holds one row of a key: each row of a key
+that several rows with a checkbox hold says so under its key, and while one of them is
+selected, the checkboxes of the others are unavailable. The select-all checkbox takes one
+row of each key. A link that names a key several pending proposals hold opens none of them
+and says how many hold it. While rows are selected the toolbar holds **Reject…** and
 **Accept…**, and each opens a plan before anything is sent:
 
-- **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
-  kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
-  rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
-  hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
-  served no hash for shows none and is left out, with the reason. The plan, like the
-  review's reason field, says that the tab cannot undo a rejection and that an API call puts
-  a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+- **Reject…** lists every selected row's key, proposer and preview, takes one optional
+  reason kept on each rejected fact, and rejects the rows as listed. Each row shows the hash
+  its rejection sends, the one the list served, cut to 12 digits: the whole hash is its
+  tooltip on hover and on keyboard focus, and **Copy** beside it copies the whole hash. A
+  row the list served no hash for, or whose hash another listed proposal of its key lists,
+  shows none and is left out, with the reason. The plan, like the review's reason field,
+  says that the tab cannot undo a rejection and that an API call puts a rejected fact back
+  in the queue (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
-  and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
-  lands in Conflicts when accepted, and leaves out, by name, a text it could not read. Each
-  row shows the hash of its read, cut and copied the same way, and a row left out shows none.
-  It accepts each text under the hash its row shows.
+  and bidirectional control characters drawn as code points (`U+202E`), marks a proposal
+  that lands in Conflicts when accepted, and leaves out, by name, a text it could not read
+  or whose hash would name another proposal of its key, or none. Each row shows the hash of
+  its read, cut and copied the same way, and a row left out shows none. It accepts each text
+  under the hash its row shows.
 
 The button of a plan counts the rows it sends, and sends each key with the hash its row
 shows. It is unavailable while a text is being read and when every row is left out.
@@ -2467,8 +2618,7 @@ opinions are asked for in that mode, a request that is already queued or running
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 A proposal's review offers **Get an opinion** beside its decisions. It opens the same
-dialog on that one proposal, over the review, which stays open: a row with no checkbox,
-whose key several proposals hold, is asked about from there. It is unavailable, with the
+dialog on that one proposal, over the review, which stays open. It is unavailable, with the
 reason, for a role that cannot file a request and for a sensitive proposal, which is not
 sent to a model.
 

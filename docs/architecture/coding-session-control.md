@@ -57,9 +57,11 @@ configured target that is a link or lies in a linked folder is drift `link` on t
 with the command's line (`link_refused`), and no other drift is reported. Where the config names
 no client it renders no source, so only an orphaned block drifts. A generated block in an
 instruction file that is no client's target is an orphan too, which the command does not
-look for; a file the lint reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
-reported as not linted, with no drift. Before it extracts references it empties the lines
-of a generated block whose source the run lints (`blanked`), so a copy does not repeat the
+look for; a file the lint reads only through `--glob` holds no copy. A file over
+`code_ingest_max_file_bytes` is reported as not linted, with no drift, and so is a source
+over it that is none of the run's files. A configured copy of a source over the cap has no
+drift other than a malformed block. Before it extracts references it empties the lines of
+a generated block whose source the run read (`blanked`), so a copy does not repeat the
 source's stale references.
 
 **One format, four readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
@@ -69,8 +71,10 @@ marker patterns are the plugins' and the server's. `memory.instructions_plan`
 (`server/memory/domain/instruction_lines.py`) reads a generated block's lines as stated
 rules, but for its code fences and comment blocks, and edits none of them. Its learned
 section ends at the header, and a new one goes above the copy wherever the copy sits, so a
-rule it adds stays above the copy. `tests/unit/test_instruction_sync_parity.py` fails
-when the server copy, a shared pattern, a removal or the plan's block markers differ.
+rule it adds stays above the copy. A comment left open above the header ends there, as for
+the client, so the new section goes above that comment.
+`tests/unit/test_instruction_sync_parity.py` fails when the server copy, a shared pattern,
+a removal or the plan's block markers differ.
 
 **Limits.** A copy holds the source's lesson lines, so one lesson marker can sit in two
 files of a commit; `memory.instructions_sync` records the marker at the first of those
@@ -147,16 +151,31 @@ then removes it once the transcript it names is gone, and always after 90 days.
 
 ### Applying a switch
 
-`lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the
-switch words in any case and spacing, then any punctuation and the prompt's text
+`lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the switch
+words in any case and spacing, then any punctuation and the prompt's text
 (`loom: off the record, fix it`), the skill form `/…:loom-switch <word>` or
-`$loom-switch <word>`, and a near miss (`loom: offrecrd`, a one-edit typo of `off` or
-`help`), which is refused rather than passed to the model as text. A one-word form
-(`off`, `on`, `help`) with text after it on its line is refused too, since the line may
-be ordinary text. A `loom:` line that names no switch passes through. Claude Code's
-launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
-(`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
-returns one line for the person and one for the agent.
+`$loom-switch <word>`, and a near miss (`loom: offrecrd`, within two edits of a multi-word
+form or one edit of `off` or `help`), which is refused rather than passed to the model as
+text. A one-word form (`off`, `on`, `help`) with text after it on its line is refused too,
+since the line may be ordinary text, and its refusal quotes the word alone (`"off …"`). Past
+a whole-argument near miss, text after the first one to three words before any punctuation
+refuses the line only when running it would keep or search what the person meant to hide: a
+mistyped off-record form whose first word is `off` or one edit from it and that is no nearer
+an on-record form, a no-recall one edit off whose first word is `no`, either of them also
+typed as one word, or a one-edit typo of `off` (`loom: of-record keep this`,
+`loom: offrecord keep this`). A refusal quotes the mistyped words, never the text after
+them. Lines such as `loom: recall …`, `loom: now recall …`, `loom: ok record …`,
+`loom: No, recall …`, `loom: onrecord …` or `loom: held …` stay text. No send keeps a
+refused line, and the importer reads it the same way. A host cannot rewrite a prompt, so the
+agent still sees a refused line wherever it is not blocked: always in Codex, which cannot
+block a prompt, and in Claude Code when more lines follow. A `loom:` line that names no
+switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`) and the Codex and
+generic prompt hook (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes
+the record and returns one line for the person and one for the agent. An `off-record` that
+neither the record nor an offhold file can hold leaves the session on, so the hooks of the
+prompt's later events, such as its tool calls, would read it on: the prompt is not run.
+Claude Code blocks it, and Codex tells the agent not to carry out the prompt and to reply
+with Loom's line alone.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -184,11 +203,10 @@ response.
 The hooks also return early while off, so the gate is a second wall, not the only one.
 Claude Code's launcher runs only `OFF_RECORDERS` (the ledger at a prompt and at the
 session's end, where capture and session memory also remove the session's local state)
-and only the waited scripts that send nothing (`local`), also at a prompt that carries an
-`off-record` its writer could not record. A PreToolUse hook on the Loom MCP tools
-(`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a word of
-its name: Codex runs it for an MCP tool and honours its deny) denies the agent's own
-calls, and
+and only the waited scripts that send nothing (`local`). A PreToolUse hook on the Loom
+MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a
+word of its name: Codex runs it for an MCP tool and honours its deny) denies the agent's
+own calls, and
 `bin/loom-brief.mjs` refuses with exit code 3. Codex runs that hook only once the person
 trusts it and the generic wiring has none, so under both every prompt of an off session
 also tells the agent not to call the tools.
@@ -199,14 +217,35 @@ Every send of a session's turns, also in a session that never went off, passes t
 filters `keptTurns` (journal and parsed turns) and `keptObjs` (raw transcript rows). They
 drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 `off-record` line that no span accounts for up to the next `on-record` line, every switch
-line and skill echo, and a compaction summary written after the session first went off. A
+line and skill echo, and a compaction summary written after the session first went off.
+The prompt typed after any switch line but `off-record` stays, in a raw row as a copy that
+holds only that text, unless an earlier line or a span holds it off; the span an
+`on-record` closed, matched by its `closes` key, does not hold off that prompt's own text. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
-as far as that span reaches: a bare `on-record` that ended it may leave no row. A turn
-with no time is dropped from a session that ever went off or holds copied history. A
-switch line found in sent turns that no span accounts for (a prompt hook that did not run,
-such as an untrusted Codex hook) becomes a span of the record (`noteLineSpans`). A session
-brief condenses its whole window, so it skips a window that touches a span, and one whose
-unaccounted line could not be kept as a span holds its cursor until it can.
+as far as that span reaches: a bare `on-record` that ended it may leave no row. A
+transcript prompt's switch is read from its text blocks, each without the blocks a client
+writes to open it or in place of a prompt, the ones `loom ingest` strips too, such as an
+IDE's open file, a system reminder or a shell command's output (`promptText`), so neither a
+pasted image nor such a block before the line hides it. The text after them stays as typed,
+so the rest of an `on-record` matches the key its prompt hook stored. A block ends at the
+first closing tag of its name, even one inside its own content, such as a file a shell
+command printed: text left after the strip that still holds such a tag reads as no switch
+unless it is an `off-record` line. A turn with no time is dropped from a session that ever
+went off or holds copied history. A switch line found in sent
+turns that no span accounts for (a prompt hook that did not run, such as an untrusted Codex
+hook) becomes a span of the record (`noteLineSpans`); a line the record accounts for by
+then, such as one another Stop hook kept since this one read the record, is left as the
+record holds it. A session brief condenses its whole
+window, so it skips a window that touches a span, and one whose unaccounted line could not
+be kept as a span holds its cursor until it can. The working-memory note sums up the
+session from its first prompt, so none is written for a session that ever went off. Its
+hook reads only the transcript's first 256 KiB and last MiB and the turn journal's last 400
+rows, and conversation capture or session memory may be off, so it keeps as a span an
+`off-record` line no span accounts for in what it reads, and writes no note while such a
+line cannot be kept. The middle it leaves out of a longer transcript may hold the
+`on-record` that ends such a line, so the line's span is then read from the whole
+transcript, up to 64 MiB, and stays open past that. Once later turns push the line out of
+what the hook reads, the span still stops the note.
 
 ### Lineage at session start
 
@@ -218,20 +257,28 @@ sends anything, by the first rule that matches:
 3. a fork of a session with a readable record takes its lineage, its spans (open ends
    closed at the fork) and its copied-history bound, and is off from the fork when that
    session is;
-4. a fork of an unknown session never sends its copied history;
+4. a fork of an unknown session never sends its copied history, and neither does a session
+   whose transcript fills 32 MiB before a row names another session, or opens but fails
+   to read;
 5. a `/clear` of a session that is off stays off;
 6. otherwise a fresh record.
 
 A fork names its parent in its transcript's first rows (Claude Code's `sessionId`,
-Codex's `session_meta`). A `/clear` names no parent: the start hook reads the session the
-same client process ran before from the MCP project context file
-(`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start publishes for any client,
-before it publishes the new session there. Codex runs a session's start hook with its
-first prompt, not when it resumes the session, so a resumed off session cleared before
-any prompt in that Codex process was never published there, and the session the
-`/clear` starts is on the record. A new record that must hold spans or a
-copied-history bound but cannot be written holds the whole session off through an
-offhold file; when that fails too, the start says the session reads on.
+Codex's `session_meta`). The start reads whole rows until one names a session other than
+its own, up to 32 MiB: Claude Code writes a row's `sessionId` after its message, which a
+pasted image makes megabytes long, and a Codex fork writes its own `session_meta` before
+the copied one, each holding the checkout's instructions. A transcript that fills 32 MiB
+with no such row, or that opens but fails to read, is a fork of an unknown session
+(rule 4): such a fork, or the resume of a long session whose record was lost, sends no
+history from before the start. A
+`/clear` names no parent: the start hook reads the session the same client process ran
+before from the MCP project context file (`$TMPDIR/loom-mcp-project-<12 hex>.json`),
+which every start publishes for any client, before it publishes the new session there.
+Codex runs a session's start hook with its first prompt, not when it resumes the session,
+so a resumed off session cleared before any prompt in that Codex process was never
+published there, and the session the `/clear` starts is on the record. A new record that
+must hold spans or a copied-history bound but cannot be written holds the whole session
+off through an offhold file; when that fails too, the start says the session reads on.
 
 An off session's start sends no request: it does the local setup (the plugin options, the
 pytest result file, the command-convention state), prints the agent's line and the
@@ -245,12 +292,17 @@ and the capture at the end of the reply keeps it as a span (`noteLineSpans`): th
 goes off with no answer, after what its tool calls sent before then. An `on-record` line
 never closes a span, and the capture hooks return while the session is off, so it stays
 off until the prompt hook is trusted and `loom: on-record` is typed again: the safe side.
-An untrusted tool hold lets the agent call Loom tools while off.
+An untrusted tool hold lets the agent call Loom tools while off. An untrusted start hook
+writes no record, so a fork or a `/clear` of an off session starts on the record.
 Each Codex hook touches a marker per script and event under `~/.loom/state/hooks/`;
 `loom-status` compares the markers of the scripts one event starts together and warns
 about one that has not run since its neighbours did. The tool hold runs only before a
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
-the hold has not run since.
+the hold has not run since. The start hook runs with a session's first prompt and writes
+its record, so a prompt hook that finds the session with no record marks that prompt, and
+`loom-status` warns when the start hook has not run since. A later prompt of the session
+leaves the mark: a session started before the hooks were trusted has no record until it
+resumes or compacts.
 
 The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
 `no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
@@ -402,9 +454,17 @@ reads the successor's head and the replaced text's peers together
 (`memory_repo.heads_by_ids`, `conflicts.peer_rows` in the writer's scope), and keeps the
 decided, unpinned rows of other keys at the conflict threshold that the write's own
 verdict did not flag, that do not restate the new value, and whose pair is not allowed
-against the new text (`candidates`, `conflicts.without_exempt`). The policy, threshold
-and allowlist are the ones the write was judged by (`WriteConfig`); the probe reads only
-a field the write did not. Under `append_only` it reads nothing.
+against the new text (`candidates`, `conflicts.without_exempt`). The peers are of the
+replaced value's type (`RestateProbe.retired_type`), the rows a write of that value is
+compared with. When `memory.set` or `memory.bulk_set` changes the key's type, the probe
+also reads the peers of the new type (`successor_type`), whose flags the conflict
+resolver can judge against the successor; rows of any other type are not read. Each
+type's peers are kept at that type's threshold. The policy, allowlist and threshold are
+the ones the write was judged by (`WriteConfig`), a threshold only for the type the
+write was judged at; a batch's probe also takes each type's floor and the namespace row
+the batch read (`RestateProbe.floors`, `namespace_row`). The probe reads the rest. Under
+`append_only` it reads nothing, and a successor with no vector (`high`, `episodic`,
+`profile`) probes nothing (`_disputes`).
 
 **Mark.** `conflicts.mark_restaters` writes each kept row through
 `write_versions_by_ids`, judged, with the successor's content hash as a guard: the row
@@ -452,21 +512,24 @@ all land, and the marks of other restaters run at once. A mark waits for all its
 within one of the lock's waits, each lock for what the ones before it left. A row whose
 lock is not taken in that time is left out of the mark, the probe's other rows are
 flagged, and the rows left out are logged and recorded as a `restates.mark` drop
-(`lock_busy`).
+(`lock_busy`). Under the Postgres authority the lock is the process's alone: a write on
+another replica orders against the mark at the commit, which writes the mark only over
+the heads it read, and a mark refused there is recorded as a drop (`failed`).
 
 **Cost.** A replacement that probes adds one text to its embed request and, before it
 answers, the head read (two statements) and the peer read (two or three), run together.
 When a row is flagged, the mark after the response adds each flagged row's key write
-lock (three statements, taken one after another), the guarded write of the flagged rows
-(about fifteen statements, one insert) and one audit row. Under `append_only` a point
-write still adds the replaced text to its embed request, since it reads the policy
-beside that request, and probes nothing; a batch reads its namespace row before its
-embed request and adds none. `memory.update_by_id` runs the probe's reads beside
-same-key supersession (`update._supersede_and_probe`), and `memory.set` beside its
-projections and chunks. A batch probes at most its conflict-check cap of revisions and
-other-session retirements together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time,
-after the settlement of its own verdicts, which can write the same rows. The retired
-rows' texts take one more embed request after the insert.
+lock (taken one after another; three statements each under the ClickHouse authority,
+none under Postgres), the guarded write of the flagged rows (about fifteen statements,
+one insert) and one audit row. Under `append_only` a point write still adds the replaced
+text to its embed request, since it reads the policy beside that request, and probes
+nothing; a batch reads its namespace row before its embed request and adds none.
+`memory.update_by_id` runs the probe's reads beside same-key supersession
+(`update._supersede_and_probe`), and `memory.set` beside its projections and chunks. A
+batch probes at most its conflict-check cap of revisions and other-session retirements
+together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time, after the settlement of its
+own verdicts, which can write the same rows. The retired rows' texts take one more embed
+request after the insert.
 
 **Failure.** The probe never raises: a failed read leaves the rows unflagged and the
 write's answer as it was, and the response's `degraded` names `restates_unflagged`. A
@@ -597,8 +660,10 @@ A note's text leaves the machine only after three local checks:
   Claude Code folder, other than those whose `main_root` names another project's folder.
   A record without a root, a custom folder and every Codex folder count for all. Any such
   off span that began at or before the note's last change skips it; so does the note's
-  origin session when its record, offhold file or run ledger says off (`off_view`). A
-  record or folder that cannot be read skips every note.
+  origin session when its record, offhold file or run ledger says off (`off_view`), read
+  once per session. A record or folder that cannot be read skips every note. Only the
+  probe budget below bounds the sessions read: a skipped note stays queued, and the next
+  run reads its session again.
 
 The rest are probed with `memory.set` `dry_run`, at most 500 per run in four threads, and
 with `--apply` written with `if_match_sha256` set to the live sha, or `absent` for a new
@@ -614,7 +679,18 @@ reads each key's history, page after page while the oldest version read carries 
 tag: a key changed since the import is kept, one the import revised gets the version
 before it back through `memory.set` with `if_match_sha256` (unless history serves no text
 of that version: a redacted or withheld one), and one it created, or whose earlier text is
-gone, is deleted with `memory.delete_version` at the version it read.
+gone, is deleted with `memory.delete_version` at the version it read. A restore that
+merges into another row writes nothing. The key is then deleted when the answer names the
+other row's key and that key is not in the batch. It is kept when the other key is in the
+batch, since that key's own undo takes the text away; when the answer names no key, since
+the row is then outside the caller's read scope; and when Loom refuses the earlier text
+(`422` `forgotten`), as it does once the batch's other key holding it is deleted. A pin
+also keeps it: a write that does not pin never replaces a pinned key, and Loom refuses one
+whose text is close to a pinned row's without being the same once case and punctuation
+are ignored and whitespace is collapsed. Loom answers either refusal with
+`conflict_verdict: rejected` to a `dry_run` and `409` `PINNED_CONFLICT` to the write.
+Without `--apply` each restore is sent with `dry_run`, so the listing reads the answers
+`--apply` reads, for Loom as it is before any key is undone.
 
 ## Transcript import
 
@@ -700,13 +776,14 @@ ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of t
 type), or a ledger off mark with more spans than the record holds skips the session
 whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
 the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
-span accounts for up to the next `on-record` line (`switch_word`, the plugin's
-`parseSwitch` with its refusals read as text; a span accounts for a line it covers or
+span accounts for up to the next `on-record` line (`switch_word`, which reads a line as
+the plugin's `parseSwitch` does, refusals included; a span accounts for a line it covers or
 starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
 text typed after an `on-record` whose `closes` key matches the span it ended, and strips
-the switch lines and the switch skill's body. A 429 from `run.list` is waited out, up to
-six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
-and `keptTurns` over the cases the Python twins are tested with.
+the switch lines, the lines the plugin refuses and the switch skill's body. A 429 from
+`run.list` is waited out, up to six times. `tests/unit/test_client_state.py` runs the
+plugin's `parseSwitch`, `restKey` and `keptTurns` over the cases the Python twins are
+tested with.
 
 ### Batch and undo
 
@@ -725,5 +802,6 @@ titles a call that stopped after its mutation left (`left_titled_threads`). It a
 `more` while turns or such titles remain.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
-200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.
+200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads,
+and up to ten threads whose titles a stopped call left.
 The op is hidden from MCP: a person undoes an import from the CLI.

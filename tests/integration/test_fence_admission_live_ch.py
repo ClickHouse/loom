@@ -346,19 +346,20 @@ async def test_names_read_live_then_left_to_expire_then_stale(ch: CHClient) -> N
     try:
         for name in names[:20]:
             assert await leases.take(name, ttl_s=5, ch=ch) is not None
-        assert await leases._insert_wave(names[20:], 5, ch, leases.default_holder())
+        keys = leases._Keys(ch)
+        assert await keys.insert_wave(names[20:], 5, leases.default_holder())
         last = time.monotonic()  # every name was renewed by now, the first at `started`
         assert last - started < 1.0
         await _sleep_until(started + 1.0)
-        assert {n: s.live for n, s in (await leases._held(ch, names)).items()} == dict.fromkeys(
+        assert {n: s.live for n, s in (await leases._held(keys, names)).items()} == dict.fromkeys(
             names, True
         )
         await _sleep_until(last + 2.6)
-        held = await leases._held(ch, names)
+        held = await leases._held(keys, names)
         assert sorted(held) == sorted(names)
         assert all(s.expiring and not s.stale and 0.5 < s.left_s < 2.5 for s in held.values())
         await _sleep_until(started + 6.0)
-        held = await leases._held(ch, names)
+        held = await leases._held(keys, names)
         assert sorted(held) == sorted(names)
         assert all(s.stale and not s.expiring for s in held.values())
     finally:

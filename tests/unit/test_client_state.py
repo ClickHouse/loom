@@ -22,6 +22,7 @@ from server.cli import client_state as cs
 from server.cli._ingest_off_record import OffView, kept_turns
 from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts.claude_code import parse_claude_jsonl
+from server.cli._transcripts.model import _PROMPT_BLOCK_NAMES, switch_text
 from tests.unit.transcript_source_fixtures import write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -362,17 +363,46 @@ SWITCH_CASES = [
     ("looming: off", None),
     ("the loom: off-record switch", None),
     ("<task-notification>\nloom: off-record", None),
-    ("loom: offrecrd", None),  # a near miss the plugin refuses is text here
+    ("loom: offrecrd", ("refused", "")),
+    ("loom: offrecrd\nfix it", ("refused", "fix it")),
+    ("loom: of-record keep this", ("refused", "")),
+    ("loom: no-recal why does it fail\nmore", ("refused", "more")),
+    ("loom: of course it fails", ("refused", "")),
+    ("loom: fof keep this", ("refused", "")),  # a transposition is one edit
+    ("loom: hlep", ("refused", "")),
+    ("loom: of-record,keep this", ("refused", "")),
+    ("loom: of the recrd keep this", ("refused", "")),
+    ("loom: no re call why does it fail", ("refused", "")),  # a lead of three words
+    ("loom: no recal, why does it fail?", ("refused", "")),  # two, before punctuation
+    ("loom: offrecord my", ("refused", "")),
+    ("loom: ofrecord keep this", ("refused", "")),  # as near on-record as off-record
+    ("loom: onrecord fix this", None),  # nearer on-record
+    ("loom: ontherecord fix this", None),
+    ("loom: No, recall what we decided", None),
+    ("loom: no. Recall what we decided", None),
+    ("loom: soft record the change", None),
+    ("loom: or record it in the doc", None),
+    ("loom: no record of it in the table", None),
+    ("loom: held up on CI", None),
+    ("loom: I recall we decided to retry", None),
+    ("$loom-switch of-record my salary", ("refused", "")),
+    ("loom: now recall the retry decision", None),
+    ("loom: to recall, we chose Postgres", None),
+    ("loom: ok record this decision", None),
+    ("loom: recall what we decided", None),
+    ("loom: for the record, we deploy on Fridays", None),
+    ("loom: helm chart fails", None),
+    ("/loom-switch nonsense", ("refused", "")),
     ("loom: off-record.", ("off-record", "")),
     ("loom: off the record, keep this between us", ("off-record", "keep this between us")),
     ("loom: off record please\nmore", ("off-record", "please\nmore")),
     ("loom: on-record! back", ("on-record", "back")),
     ("loom: no recall: find it", ("no-recall", "find it")),
-    ("loom: off, thanks", None),  # a one-word form with text after it is refused
-    ("loom: help me", None),
-    ("loom: on second thought", None),
+    ("loom: off, thanks", ("refused", "")),  # a one-word form with text after it
+    ("loom: help me", ("refused", "")),
+    ("loom: on second thought\nmore", ("refused", "more")),
     ("loom: offline", None),
-    ("loom: off-recorder", None),
+    ("loom: off-recorder", ("refused", "")),
     ("", None),
 ]
 
@@ -384,18 +414,33 @@ def test_switch_word_forms(text: str, want: tuple[str, str] | None) -> None:
 
 def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
     """Fails when the plugin's `parseSwitch` reads one of the cases above otherwise: the
-    switch it names (a refusal reads as no switch here) and the rest it keeps."""
+    switch it names or refuses, and the rest it keeps."""
     script = (
         f"import {{ parseSwitch }} from {_lib('session-switches.mjs')};"
         "import { readFileSync } from 'node:fs';"
         "const texts = JSON.parse(readFileSync(0, 'utf8'));"
         "console.log(JSON.stringify(texts.map((t) => {"
         " const s = parseSwitch(t);"
-        " return s.kind && s.kind !== 'refused' ? [s.kind, s.rest] : null; })));"
+        " return s.kind ? [s.kind, s.rest] : null; })));"
     )
     texts = [text for text, _ in SWITCH_CASES]
     plugin = [tuple(r) if r else None for r in _plugin(script, json.dumps(texts), tmp_path)]
     assert dict(zip(texts, plugin, strict=True)) == {t: cs.switch_word(t) for t in texts}
+
+
+def test_near_miss_forms_match_the_plugin() -> None:
+    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS` or `ON_FORMS` literal and the Python
+    tuple differ."""
+    src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
+    pairs = (
+        ("NEAR_FORMS", cs._NEAR_FORMS),
+        ("HELD_FORMS", cs._HELD_FORMS),
+        ("ON_FORMS", cs._ON_FORMS),
+    )
+    for name, forms in pairs:
+        body = re.search(rf"const {name} = \[(.*?)\];", src)
+        assert body is not None, name
+        assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name
 
 
 def test_switch_forms_match_the_plugin() -> None:
@@ -405,6 +450,40 @@ def test_switch_forms_match_the_plugin() -> None:
     assert body is not None
     pairs = re.findall(r'^\s*(?:"([^"]+)"|(\w+)):\s*"([^"]+)",?$', body.group(1), re.M)
     assert {quoted or bare: kind for quoted, bare, kind in pairs} == cs.SWITCH_FORMS
+
+
+def test_prompt_blocks_match_the_importer() -> None:
+    """Fails when the plugin's `promptText` strips other blocks than an import does before
+    it reads a switch, the skill's command echo (`command-*`) aside: the plugin's
+    `isSwitchRow` reads that echo, so a switch behind a block is seen by both or neither."""
+    src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
+    body = re.search(r"const PROMPT_BLOCK_TAGS = \[(.*?)\];", src, re.S)
+    assert body is not None
+    assert set(re.findall(r'"([^"]+)"', body.group(1))) == set(_PROMPT_BLOCK_NAMES.split("|"))
+
+
+PROMPT_CASES = [
+    ["fix the login"],
+    ["<ide_opened_file>/w/a.py</ide_opened_file>\nloom: on-record\nexplain </command-args>"],
+    ["<ide_opened_file>/w/a.py</ide_opened_file>\nloom: off-record\nthe secret"],
+    ["<bash-stdout>a </bash-stdout> b</bash-stdout>\nloom: on-record"],
+    ["<command-name>/loom</command-name>\nloom: no-recall"],
+    ["<system-reminder>r</system-reminder>", "loom: off-record\nthe secret"],
+]
+
+
+def test_prompt_text_agrees_with_the_plugin(tmp_path: Path) -> None:
+    """Fails when an import reads a prompt's switch text otherwise than the plugin's
+    `promptText`: behind an IDE block, after a forged closing tag, or with a command echo."""
+    script = (
+        f"import {{ promptText }} from {_lib('session-switches.mjs')};"
+        "import { readFileSync } from 'node:fs';"
+        "const cases = JSON.parse(readFileSync(0, 'utf8'));"
+        "console.log(JSON.stringify(cases.map((blocks) =>"
+        " promptText(blocks.map((text) => ({ type: 'text', text }))))));"
+    )
+    plugin = _plugin(script, json.dumps(PROMPT_CASES), tmp_path)
+    assert plugin == [switch_text(blocks) for blocks in PROMPT_CASES]
 
 
 REST_CASES = ["", "  ", "fix the login", "  fix\n\tthe   login  ", "naïve café\r\nnext"]
@@ -425,6 +504,16 @@ T0 = 1_765_000_000_000  # ms; turns a minute apart from here
 _ON_KEY = cs.rest_key("fix the login")
 _BODY = f"{cs.SKILL_BODY_MARKER}\nWhat the switches do."
 KEPT_CASES: dict[str, dict[str, Any]] = {
+    # a mistyped off-record with text after it on its line is held; the lines after it run
+    "refused_line_is_held": {
+        "spans": [],
+        "want": [["user", "fix the login"], ["user", "loom: recall what we decided"]],
+        "turns": [
+            ["user", "loom: of-record my salary is 1234", T0],
+            ["user", "loom: of-record keep this\nfix the login", T0 + 60_000],
+            ["user", "loom: recall what we decided", T0 + 120_000],
+        ],
+    },
     # the host stamped the `on-record` prompt 1 s before the end its hook wrote, and the
     # hook stored the key of the text after the switch: that text is kept
     "closing_on_record_keeps_its_text": {
@@ -523,6 +612,8 @@ def test_kept_turns_agree_with_the_plugin(tmp_path: Path, case: str) -> None:
     plugin = [tuple(t) for t in _plugin(script, json.dumps(c), tmp_path)]
     assert [(t.role, t.content) for t in kept] == plugin
     assert plugin, "every case keeps a turn"
+    if "want" in c:
+        assert plugin == [tuple(t) for t in c["want"]]
 
 
 def _claude_row(kind: str, content: Any, **extra: Any) -> dict[str, Any]:
@@ -549,13 +640,17 @@ _SKILL_TAGS = (
     "<skill-format>true</skill-format>"
 )
 _SKILL_BODY = "Base directory for this skill: /s/review\n\n# Review\n\nReview the diff."
+_IDE_FILE = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>"
 _user = partial(_claude_row, "user")
 # Claude Code rows an import reads as the plugin's `transcriptTurns` reads them. Left out
-# are the shapes they read apart on purpose: the person's prompt that opens with `<` (the
-# import strips the tag blocks the client wraps around a prompt and keeps the rest), a
-# compaction summary and the caveat older builds wrote with no tag, which the import
-# leaves out, and a client row that reads as a `loom:` switch, which the import drops as
-# `keptObjs` does.
+# are the shapes they read apart on purpose. The import strips every tag block the client
+# wraps around a prompt and keeps the rest, where the plugin strips the blocks that open a
+# text block: a prompt that, past them, opens with `<` or still holds the closing tag of
+# such a block, which the plugin reads as nothing; a block in a text block of its own
+# between two texts, where the import leaves a blank line; and a block inside one text,
+# which the plugin keeps and the import removes. Also a compaction summary and the caveat
+# older builds wrote with no tag, which the import leaves out, and a client row that reads
+# as a `loom:` switch, which the import drops as `keptObjs` does.
 TURN_ROWS: dict[str, dict[str, Any]] = {
     "text_and_image": _user([_text("  look at this  "), _IMAGE]),
     "image_without_media_type": _user([{"type": "image", "source": {"type": "base64"}}]),
@@ -579,6 +674,20 @@ TURN_ROWS: dict[str, dict[str, Any]] = {
     "bash_input": _user("<bash-input>git status</bash-input>"),
     "bash_output": _user("<bash-stdout>clean</bash-stdout><bash-stderr></bash-stderr>"),
     "prompt": _user("  why is the build red?  "),
+    "ide_block_before_prompt": _user([_text(_IDE_FILE), _text(" fix the bug "), _IMAGE]),
+    "ide_selection_in_prompt": _user(
+        "<ide_selection>The user selected lines 3 to 4 of /w/a.py:\nx = 1</ide_selection>\n"
+        "why is x one?"
+    ),
+    "ide_block_alone": _user([_text(_IDE_FILE)]),
+    "task_notice_then_reminder": _user(
+        "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+        "</task-notification>\n<system-reminder>The task finished.</system-reminder>",
+        origin={"kind": "task-notification"},
+    ),
+    "client_reminder_then_text": _user(
+        "<system-reminder>Remember the plan.</system-reminder>\nKeep going.", isMeta=True
+    ),
     "reply": _claude_row(
         "assistant",
         [
@@ -595,7 +704,7 @@ def test_turn_text_agrees_with_the_plugin(tmp_path: Path) -> None:
     """Fails when an import reads another turn from a Claude Code row than the plugin's
     `transcriptTurns` captures: the image lines, the turn for a tool's images, hook
     feedback, a client row that opens with a tag, a slash command's or skill's body, a goal
-    check-in and the assistant's text."""
+    check-in, a prompt after an IDE's block and the assistant's text."""
     ours: dict[str, list[list[str]]] = {}
     for name, row in TURN_ROWS.items():
         path = tmp_path / f"{name}.jsonl"
@@ -623,5 +732,7 @@ def test_turn_text_agrees_with_the_plugin(tmp_path: Path) -> None:
         "skill_the_model_loaded",
         "goal_check_in",
         "prompt",
+        "ide_block_before_prompt",
+        "ide_selection_in_prompt",
         "reply",
     }

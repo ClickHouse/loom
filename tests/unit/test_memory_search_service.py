@@ -157,21 +157,38 @@ async def test_entity_filter_adds_additive_boost_not_gating() -> None:
     ch.query_all_returns.append([])
     await vector_search(_q(entity_filter=["Alice", "Bob"]), ch=ch)
     sql, params = ch.query_all_calls[0]
-    assert "arrayIntersect(e.entities, {ents:Array(String)})" in sql
+    assert "arrayCount(g -> hasAny(e.entities, g), {ent_groups:Array(Array(String))})" in sql
     where_clause = sql.split("WHERE")[1].split("ORDER")[0]
     assert "hasAny(e.entities" not in where_clause
-    assert params["ents"] == ["alice", "bob"]  # canonical lowercase
+    assert params["ent_groups"] == [["alice"], ["bob"]]  # canonical lowercase
 
 
 @pytest.mark.asyncio
 async def test_no_entity_filter_emits_zero_boost_expr() -> None:
-    """Without entity_filter the SQL must not reference {ents:...} (missing-param)."""
+    """Without entity_filter the SQL must not reference {ent_groups:...} (missing-param)."""
     ch = StubCH()
     ch.query_all_returns.append([])
     await vector_search(_q(entity_filter=[]), ch=ch)
     sql, params = ch.query_all_calls[0]
-    assert "{ents:Array(String)}" not in sql
-    assert "ents" not in params
+    assert "{ent_groups:Array(Array(String))}" not in sql
+    assert "ent_groups" not in params
+
+
+@pytest.mark.asyncio
+async def test_the_entity_boost_counts_a_cluster_once() -> None:
+    """The boost is the share of the filter's entities a row names: the names of one
+    cluster are one group, so a cluster of many names leaves the other asked name its
+    half of the boost. Fails when the boost divides by every bound name."""
+    ch = StubCH()
+    ch.query_all_returns.append([])
+    names = ["alice", "thomas", "tom", "tommy"]
+    groups = [["alice"], ["thomas", "tom", "tommy"]]
+    await vector_search(_q(entity_filter=names, entity_groups=groups), ch=ch)
+    _, params = ch.query_all_calls[0]
+    assert params["ent_groups"] == groups
+    assert dataclasses.replace(_q(), entity_filter=["Bob", "bob"]).entity_groups_lower() == [
+        ["bob"]
+    ]
 
 
 @pytest.mark.asyncio
@@ -194,12 +211,12 @@ async def test_chunk_entity_overlap_uses_noncorrelated_join() -> None:
     assert "= c.parent_memory_key" in sql  # only as the JOIN key, post-grouping
     overlap_block = sql.split("LEFT JOIN", 1)[1].split(") AS eo", 1)[0]
     assert "LIMIT" not in overlap_block
-    assert params["ent_filter"] == ["spotify"]
+    assert params["ent_groups"] == [["spotify"]]
 
 
 @pytest.mark.asyncio
 async def test_chunk_no_entity_filter_emits_no_entity_join() -> None:
-    """No entity_filter: omit the entity-overlap JOIN and {ent_filter:...} param;
+    """No entity_filter: omit the entity-overlap JOIN and {ent_groups:...} param;
     the unconditional parent-date JOIN stays."""
     from server.memory.app.retrieval.chunks import _search_memory_chunks
 
@@ -210,8 +227,8 @@ async def test_chunk_no_entity_filter_emits_no_entity_join() -> None:
     await _search_memory_chunks(ch, q, {"q": q.query_vec})
     sql, params = ch.query_all_calls[1]  # [0] is the stage-1 candidate read
     assert ") AS eo" not in sql
-    assert "{ent_filter:Array(String)}" not in sql
-    assert "ent_filter" not in params
+    assert "{ent_groups:Array(Array(String))}" not in sql
+    assert "ent_groups" not in params
     assert ") AS pd ON pd.pd_memory_key = c.parent_memory_key" in sql
     assert "coalesce(ss.session_date, pd.temporal_anchor, toDateTime(0))" in sql
 
@@ -846,7 +863,7 @@ def _rank_score_expr(sql: str) -> str:
 # query field that makes each one non-trivial.
 _BOOST_FRAGMENTS = {
     "preference (pref_fallback)": "has(e.tags, 'preference')",
-    "entity_boost": "arrayIntersect(e.entities",
+    "entity_boost": "hasAny(e.entities, g)",
     "recency_boost": "0.25 /",
     "confidence prior": "e.confidence",
     "reinforcement_boost": "reinf_cap",
@@ -908,7 +925,7 @@ async def test_bare_ranking_is_noop_for_non_semantic_modes(monkeypatch) -> None:
         await vector_search(q, ch=ch)
         sql, _ = ch.query_all_calls[0]
         expr = _rank_score_expr(sql)
-        assert "arrayIntersect(e.entities" in expr, f"{mode} lost entity_boost"
+        assert "hasAny(e.entities, g)" in expr, f"{mode} lost entity_boost"
         assert "has(e.tags, 'preference')" in expr, f"{mode} lost preference"
         assert "0.25 /" in expr, f"{mode} lost recency_boost"
 
@@ -1120,22 +1137,22 @@ async def test_graph_mode_structural_boosts_ride_under_the_prior_cap() -> None:
     sql, params = ch.query_all_calls[0]
     expr = _rank_score_expr(sql)
     assert "least({prior_cap:Float32}, (" in expr
-    assert "arrayIntersect(e.entities" in expr and "triple_keys" in expr
+    assert "hasAny(e.entities, g)" in expr and "triple_keys" in expr
     assert params["prior_cap"] == 0.08
-    # the query-entity boost (0.5 × overlap with {ents}) is INSIDE the capped
-    # group, not a free term beside cosine.
+    # the query-entity boost (0.5 × the share of {ent_groups} a row names) is INSIDE
+    # the capped group, not a free term beside cosine.
     inside = expr[expr.index("least({prior_cap:Float32}, (") :]
     inside = inside[: inside.index("+ if(has(e.tags")] if "+ if(has(e.tags" in inside else inside
-    assert "{ents:Array(String)}" in inside
+    assert "{ent_groups:Array(Array(String))}" in inside
     head = expr[: expr.index("least({prior_cap:Float32}, (")]
-    assert "{ents:Array(String)}" not in head
+    assert "{ent_groups:Array(Array(String))}" not in head
 
     ch2 = StubCH()
     ch2.query_all_returns.append([])
     await vector_search(dataclasses.replace(base, prior_cap=0.0), ch=ch2)
     sql2, _ = ch2.query_all_calls[0]
     assert "least({prior_cap:Float32}, (" not in _rank_score_expr(sql2)
-    assert "arrayIntersect(e.entities" in _rank_score_expr(sql2)
+    assert "hasAny(e.entities, g)" in _rank_score_expr(sql2)
 
 
 @pytest.mark.asyncio

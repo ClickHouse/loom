@@ -285,10 +285,65 @@ URL, a commit, an error name, a version, a file path) has no other number: it na
 spelling they were stored in: `facts.list` shows `toma` until the triple is written again. `facts.traverse` walks
 from every spelling with edges at once and reports the first of them as `seed`; a node's `path` starts at the spelling
 its first edge is stored on (`mar` for a neighbour of `mar` reached from `Mars`). `facts.path` starts each end from all
-its spellings, and its `path` names the stored nodes. In `memory.search`, an `entity_filter` name also matches the
+its spellings, and its `edges` name the stored nodes. In `memory.search`, an `entity_filter` name also matches the
 other spellings of it that the namespace holds, and so do the subject and category of a computed aggregate. The
 `entity_type` that `facts.related` returns is the type of the canonical form alone: a node stored without the name's
 final "s" (`toma`) gives `Tomas` its neighbours and no type, until a write types `tomas`.
+
+### A name's cluster
+
+Each of those reads, and `memory.related` and `memory.search`, matches a name's cluster in the namespace's identity:
+the stored names the alias map joins to it, followed for at most three hops, together with the identity decisions
+recorded for the namespace (`loom.entity_decisions`). A `same` decision joins two clusters, a `different` decision
+separates two names whatever the map says, and a `not_entity` decision hides a name: a read matches nothing for it,
+and the relations, neighbours and nodes that name it are left out. Memory rows that name a hidden name are still
+served by their text. A map row between two identifiers that name different things (`file-1` and `file-2`, two
+commits) joins nothing until a `same` decision joins them. The identity is read at every call, beside the read's own
+statements; nothing is kept between calls.
+
+The answer names what the identity did in an `identity` list, left out when empty: one entry for each asked name it
+widened to more stored names (its `display_name`, up to 10 of the stored names it matched, the asked name and the
+display name first and the rest by graph degree, their count, and the `same` decision that joined it, if any), and one
+with `hidden: true` for each asked name a person hides. A search lists them per namespace, and each hit that matched
+through another name of the cluster says which in `entity_via`. Under a token whose read scope is narrowed to a user or
+a session, an entry names only the asked name and the stored names the answer's own rows matched. A cluster matches at
+most 256 stored names, the asked name first; past that the read matches the first 256 and lists `identity_capped` in
+`degraded`. When the identity cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a
+ClickHouse across a WAN raises to about 20), the read matches each name as written and lists `identity_unavailable`.
+
+Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
+cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason` naming the
+join. `facts.traverse` reports the names of one cluster as one node, under the cluster's display name, with the stored
+names it reached in `spellings`. Each name a walk or a path reaches brings the other names of its cluster into the
+frontier. `facts.path` reads two names of one cluster as one entity, a zero-hop path, and its `path` names each node by
+its cluster's display name. `memory.related` counts a source entity once, whichever name of its cluster a row shares.
+`facts.list` and `facts.related` give an entity the type that the rows of every name of its cluster the read reached
+voted for most.
+
+### Counts over clusters
+
+`namespace.taxonomy` entities, `namespace.summary` top entities and `memory.outline` hubs list a cluster once, under
+its display name, with the counts or degrees of its names added up, and leave a hidden name out. Each ranks three
+times the entities asked for, reads the identity of those names and keeps the strongest clusters: a name ranked below
+them adds nothing to its cluster's count. A taxonomy community leaves hidden names out of its top entities, and one
+whose label is hidden takes its first remaining top entity as its label, or is left out when none remains.
+
+The `entity_communities` worker, `loom entity-export` and `memory.consolidate` read the namespace's whole identity:
+every join of the alias map and every decision in force, the decisions read with sequential consistency in the
+read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
+ends: a pair inside one cluster is no pair, a pair that names a hidden name is left out, and the weights of the pairs
+between two clusters add up. When its read held every pair of the namespace and none is left between two clusters (each
+names a hidden name or lies inside one cluster), it removes the namespace's communities, as it does when no live row
+names a pair; a read cut at its bound keeps the last pass. `memory.consolidate` reads two rows as sharing an entity when
+they name one cluster under two names, and a hidden name as shared by no row; when the identity cannot be read, it
+compares the names as written and lists `identity_unavailable` in `degraded`. The export writes one node per cluster,
+under its display name, with its other names (GraphML `aliases`, a JSON list; JSON-LD `owl:sameAs`) and the decisions in
+force (GraphML `decisions` on the graph; JSON-LD `loom:decisions`). It leaves hidden names and the pairs inside a
+cluster out, and keeps each triple with its ends named by their clusters. `--no-identity` exports the names as stored.
+
+`namespace.taxonomy` keeps its answer in each process and publishes it for the others, under the namespace's newest
+memory, map and decision versions: a write, a join, a decision or a revoke makes the next call compute it again. The
+versions are read as the decisions are. An answer computed while the identity could not be read is not kept.
 
 ### `facts.list`
 
@@ -341,10 +396,11 @@ loom call facts.list --namespace local as_of="$AS_OF"
 
 ### `facts.traverse`
 
-The walk trims before it expands. Each hop sends the frontier as one query, sums observations per pair inside the
-validity window, drops visited entities, and keeps each parent's `top_k_per_hop` strongest pairs. A hop-h frontier
-has at most K^h entities. Each entity is reported once, at the first hop that reaches it, through its strongest
-parent, so the result draws as a tree.
+The walk trims before it expands. Each hop reads its frontier in parts that each fit one query parameter, sums
+observations per pair inside the validity window, drops visited entities, and keeps each parent's `top_k_per_hop`
+strongest pairs. A hop-h frontier has at most K^h nodes, each with the names of its cluster
+([a name's cluster](#a-names-cluster)). Each entity is reported once, at the first hop that reaches it, through its
+strongest parent, so the result draws as a tree.
 
 One recursive query that expands everything and trims afterwards would materialise the whole neighbourhood; on a large
 namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per hop bounds the cost by the answer size.
@@ -428,8 +484,9 @@ a person asserted (`memory.link`) has no row behind it and is followed as its wr
 as facet edges (`<agent> modifies <file>`, `<agent> about <topic>`) has no row behind it and boosts no row in the
 triple match.
 
-The summary and the outline rank entities first and test the strongest of them: four times the number asked for.
-When fewer than that number pass, they rank further down once, to fifty times it, and answer with what they found.
+The summary and the outline list three times the entities asked for ([counts over clusters](#counts-over-clusters)),
+and test the strongest of them first: four times the number they list. When fewer than the number they list pass,
+they rank further down once, to fifty times it, and answer with what they found.
 An entity is tested on its four strongest pairs. One that has more pairs, none of those four named by a live row, has
 every pair tested in a second read of that entity alone, counted in `loom.memory.graph.support_rereads`
 ([telemetry](observability/telemetry.md#retrieval-quality)).
@@ -475,12 +532,12 @@ Over MCP, call `loom_op` with `op="facts.traverse"`.
 
 ## Maintaining the graph
 
-| Task                                | How                                                                                                                                                         |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                             |
-| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states). |
-| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                         |
-| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                   |
+| Task                                | How                                                                                                                                                                                                      |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Roll back a bad extractor's triples | `facts.expire_by_adapter(adapter_name=…, max_confidence=…)`. The memories stay.                                                                                                                          |
+| Export the graph                    | `loom entity-export --org O --namespace N --format graphml` (or `jsonld`; `--all` adds the facts whose interval ended and the facts no live memory states; `--no-identity` exports the names as stored). |
+| Cluster entities into communities   | Set `LOOM_ENTITY_COMMUNITIES_ENABLED=true` (below).                                                                                                                                                      |
+| See it                              | The dashboard's Graph view ([dashboard](./dashboard.md)).                                                                                                                                                |
 
 The `entity_communities` worker runs label propagation per namespace into `loom.entity_communities`, read by
 `namespace.taxonomy`, graph-mode expansion and `community_id`. It covers namespaces with consolidation on plus those
@@ -563,7 +620,8 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
 - **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
   leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
   lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
-  states the older one is superseded, expires or is deleted.
+  states the older one is superseded, expires or is deleted. Under two names the identity joins, the older value is
+  served with `current: false` ([a name's cluster](#a-names-cluster)); no row is closed.
 
 ## Related
 

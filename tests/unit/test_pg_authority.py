@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import math
 import re
 import time
 import uuid
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -953,6 +954,57 @@ async def test_a_cli_command_checks_the_recorded_authority_before_postgres(
     assert armed == ([("d", 1)] if configured == "postgres" and not refused else [])
 
 
+@pytest.mark.parametrize(
+    ("configured", "recorded", "outcome"),
+    [
+        ("clickhouse", "clickhouse", "unread"),
+        ("postgres", None, "unchecked"),
+        ("postgres", "postgres", "checked"),
+        ("postgres", "clickhouse", "refused"),
+        ("postgres", "migrating", "refused"),
+    ],
+)
+async def test_the_migrations_check_the_recorded_deployment_first(
+    monkeypatch: pytest.MonkeyPatch, configured: str, recorded: str | None, outcome: str
+) -> None:
+    """Before Postgres's migrations and the provider configuration lock, a `loom.leases`
+    row: a deployment's record arms the check and runs it now. A fresh install records
+    none, and ClickHouse-only reads nothing."""
+    from server.core import pg_profile
+    from server.settings import settings
+
+    armed: list[object] = []
+    verified: list[bool] = []
+
+    async def _verify() -> None:
+        verified.append(True)
+
+    monkeypatch.setattr(settings, "storage_authority", configured)
+    monkeypatch.setattr(pg, "expect_deployment", armed.append)
+    monkeypatch.setattr(pg, "verify_deployment", _verify)
+    record = None if recorded is None else {"authority": recorded, "epoch": 3, "deployment_id": "d"}
+    ch = _AuthorityCH(record)
+    reads: list[str] = []
+    real = ch.query_one
+
+    async def _read(sql: str, params: object = None) -> dict[str, object] | None:
+        reads.append(sql)
+        return await real(sql, params)
+
+    ch.query_one = _read  # type: ignore[method-assign]
+    if outcome == "refused":
+        with pytest.raises(pg.AuthorityMismatch):
+            await pg_profile.check_recorded_deployment(ch)
+    else:
+        await pg_profile.check_recorded_deployment(ch)
+    assert (bool(reads), armed, verified) == {
+        "unread": (False, [], []),
+        "unchecked": (True, [], []),
+        "checked": (True, [("d", 3)], [True]),
+        "refused": (True, [], []),
+    }[outcome]
+
+
 @pytest.mark.parametrize("dedicated", [False, True])
 @pytest.mark.parametrize(
     ("held", "refused"),
@@ -1091,19 +1143,23 @@ async def test_a_clickhouse_replica_records_its_authority_once(
 async def test_a_replica_of_the_other_authority_refuses(
     monkeypatch: pytest.MonkeyPatch, authority: dict[str, object]
 ) -> None:
+    """A Postgres replica on a ClickHouse deployment is told how to move it, at the boot's
+    record check and at the deployment check before Postgres's migrations alike."""
     from server.core.pg import AuthorityMismatch
-    from server.core.pg_profile import _require_authority
+    from server.core.pg_profile import _require_authority, check_recorded_deployment
 
     _configure(monkeypatch, "clickhouse")
-    with pytest.raises(AuthorityMismatch, match="postgres"):
+    with pytest.raises(AuthorityMismatch, match="postgres") as refused:
         await _require_authority(
             _AuthorityCH({"authority": "postgres", "epoch": 1, "deployment_id": "d"})
         )
+    assert "authority migrate" not in str(refused.value)
     _configure(monkeypatch, "postgres")
+    clickhouse = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d"}
     with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
-        await _require_authority(
-            _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
-        )
+        await _require_authority(_AuthorityCH(clickhouse))
+    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
+        await check_recorded_deployment(_AuthorityCH(clickhouse))
 
 
 @pytest.mark.asyncio
@@ -5267,28 +5323,17 @@ async def test_a_boot_without_migrations_lists_the_postgres_files_it_skips(
     async def _start() -> list[str]:
         return ["002_more.sql"]
 
-    async def _nothing(ch: Any) -> None:
-        return None
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_profile, "start", _start)
-    monkeypatch.setattr(pg_profile, "require_authority", _nothing)
-
-    async def _deployment_id() -> str:
-        return "dep-1"
-
-    # The boot reads the deployment id both stores record, for the cell fingerprint.
-    monkeypatch.setattr(pg_profile, "deployment_id", _deployment_id)
     monkeypatch.setattr(boot, "SKIPPED_PENDING_MIGRATIONS", ("900_ch.sql",))
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
-    from server.core import cell
 
-    # The boot records the deployment id and the code orgs' reader too: restored after,
-    # as the lists above are.
-    monkeypatch.setattr(cell, "_deployment_id", cell.deployment_id())
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    async def _no_record(ch: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg_profile, "check_recorded_deployment", _no_record)
     for _ in range(2):
-        await boot.require_storage_authority(object())
+        await boot.start_postgres(object())
     assert boot.skipped_migrations() == ("900_ch.sql", "pg:002_more.sql")
 
     async def _drifted() -> list[str]:
@@ -7248,9 +7293,10 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             if "loom.memory_refusals" in sql:
                 return []
-            if "loom.memory_current c" in sql:
-                return [{**head, "content_sha256": "", "row": pg_memory.encode_row(head)}]
-            return [{"org": "o", "scope": "n", "generation": 5}]
+            if sql == pg_memory._JUDGE:
+                stored = pg_memory.encode_row(head)
+                return [{**head, "content_sha256": "", "row": stored, "seq": 5, "generations": [5]}]
+            return [{"written": True, "idempotency_held": False, "org": None}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
             return "pg_try_advisory" in sql
@@ -7269,6 +7315,226 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
         [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}
     )
     assert not committed.targets[0] & pg_memory.OLD_VECTORS
+
+
+class _JudgedConn:
+    """A commit's connection: each judgement reads the next of `generations` for every
+    namespace and finds no head, each write answers the next of `written`, and a gap read
+    finds one revision at its last seq. A judgement that takes no head another holds
+    raises `nowait`'s next error, if any. Every statement is kept with its arguments, in
+    the order sent."""
+
+    def __init__(
+        self,
+        generations: Iterable[int],
+        written: Iterable[bool],
+        nowait: Iterable[Exception | None] = (),
+    ) -> None:
+        self.generations, self.written = iter(generations), iter(written)
+        self.nowait = iter(nowait)
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        self.sent.append((sql, args))
+
+    async def fetchval(self, sql: str, *args: Any) -> bool:
+        self.sent.append((sql, args))
+        return "pg_try_advisory" in sql
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        if sql == pg_memory._JUDGE_NOWAIT and (error := next(self.nowait, None)):
+            raise error
+        if sql in (pg_memory._JUDGE, pg_memory._JUDGE_NOWAIT):
+            # One generation for each namespace, the judgement's last parameter.
+            return [{"generations": [next(self.generations)] * len(args[-1]), "row": None}]
+        if sql == pg_memory._WRITE:
+            return [{"written": next(self.written), "idempotency_held": True, "org": None}]
+        if "FROM loom.memory_revisions" in sql:
+            return [{"row": {"memory_id": f"m{args[3]}"}, "content_key": None}]
+        return []
+
+    def writes(self) -> list[pg_memory._WriteArgs]:
+        fields = len(pg_memory._WriteArgs._fields)
+        return [
+            pg_memory._WriteArgs(*a[:fields]) for sql, a in self.sent if sql == pg_memory._WRITE
+        ]
+
+
+async def _commit_on(
+    monkeypatch: pytest.MonkeyPatch,
+    conn: _JudgedConn,
+    namespaces: tuple[str, ...] = ("n",),
+    **kwargs: Any,
+) -> pg_memory.Committed:
+    """Commit one new row of each of (o, `namespaces`) on `conn`."""
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> Any:
+        yield conn
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    rows = []
+    for ns in namespaces:
+        row = {"org": "o", "namespace": ns, "agent": "a", "user_id": "-", "session_id": "-"}
+        rows.append(row | {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1})
+    return await pg_memory.commit_versions(
+        rows, [{}] * len(rows), writer="human:test", rules={}, **kwargs
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every statement of a commit but its last reads the namespace's generation with no
+    row lock; the last, its one write statement, locks the generation row and advances it
+    beside the heads, the revisions, their deliveries, the idempotency key's state and
+    the usage counters, so the COMMIT is the only round trip made holding the row. Fails
+    when the generation is locked or advanced by a statement of its own."""
+    conn = _JudgedConn([5], [True])
+    await _commit_on(monkeypatch, conn, idempotency=("o", "h", 1))
+    sent = [sql for sql, _ in conn.sent]
+    assert sent[-1] == pg_memory._WRITE
+    for sql in sent[:-1]:
+        assert not re.search(r"(INTO|UPDATE) loom\.scope_generations", sql), sql
+        # A judgement locks heads alone (`c`), not the generation it reads.
+        assert re.findall(r"FOR \w+( OF \w+)?", sql) in ([], [" OF c"]), sql
+    tables = "memory_current|memory_revisions|memory_deliveries|idempotency|org_usage_counts"
+    writes = re.compile(rf"(INTO|UPDATE) loom\.({tables})\b")
+    assert [sql for sql in sent if writes.search(sql)] == [pg_memory._WRITE]
+    assert {m[1] for m in writes.findall(pg_memory._WRITE)} == set(tables.split("|"))
+    [args] = conn.writes()
+    assert (args.judged, args.seqs) == ([5], [6])
+
+
+def _tries(conn: _JudgedConn) -> list[str]:
+    """The judgements, writes and rollbacks `conn` was sent, by name."""
+    names = {
+        pg_memory._JUDGE: "judge",
+        pg_memory._JUDGE_NOWAIT: "judge nowait",
+        pg_memory._WRITE: "write",
+        pg_memory._RETRY: "rollback",
+    }
+    return [names[sql] for sql, _ in conn.sent if sql in names]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit judged generation 5, the one its admission captured, and another commit
+    took 6 before its write, which wrote nothing. The commit, of one namespace, keeps what
+    its write locked and judges again in the same transaction, taking its heads without
+    waiting, checks the gap through 6 and writes its row as revision 7. Fails when a write
+    that missed is taken as done, when the commit lets go of the row it may hold, or when
+    it writes again at the generation it judged first."""
+    gaps: list[list[str]] = []
+
+    def gap_check(rows: list[dict[str, Any]]) -> bool:
+        gaps.append([r["memory_id"] for r in rows])
+        return True
+
+    conn = _JudgedConn([5, 6], [False, True])
+    admission = pg_memory.Admission(generations={("o", "n"): 5}, gap_check=gap_check)
+    committed = await _commit_on(monkeypatch, conn, admission=admission)
+    assert [(args.judged, args.seqs) for args in conn.writes()] == [([5], [6]), ([6], [7])]
+    assert _tries(conn) == ["judge", "write", "judge nowait", "write"]
+    sent = [sql for sql, _ in conn.sent]
+    assert sent.index(pg_memory._SAVEPOINT) < sent.index(pg_memory._JUDGE)
+    assert gaps == [["m6"]]
+    assert committed.seqs == [("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_finds_a_head_held_lets_go_of_its_row_before_it_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After its write missed, the commit judges again holding what it locked, and another
+    transaction holds one of its heads (55P03). It rolls back to the savepoint, letting
+    go of the generation row, before a judgement that waits for the head, so it never
+    waits for a head while holding the row. Fails when the 55P03 is raised, or when the
+    commit waits holding the row."""
+    import asyncpg
+
+    assert pg_memory._JUDGE_NOWAIT.count("FOR UPDATE OF c NOWAIT") == 1
+    held = asyncpg.exceptions.LockNotAvailableError("could not obtain lock on row")
+    conn = _JudgedConn([5, 6], [False, True], nowait=[held])
+    committed = await _commit_on(monkeypatch, conn)
+    assert _tries(conn) == ["judge", "write", "judge nowait", "rollback", "judge", "write"]
+    assert committed.seqs == [("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_of_two_namespaces_that_misses_lets_go_before_it_judges_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch of two namespaces whose write missed may hold one namespace's row and wait
+    for the other's in its next write, so it rolls back to the savepoint, letting go of
+    what it locked, and judges again waiting for its heads. Fails when it keeps them."""
+    conn = _JudgedConn([5, 6], [False, True])
+    committed = await _commit_on(monkeypatch, conn, namespaces=("m", "n"))
+    assert _tries(conn) == ["judge", "write", "rollback", "judge", "write"]
+    assert committed.seqs == [("o", "m", 7), ("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("seq", "guard", "reread"), [(5, False, False), (6, False, True), (6, True, False)]
+)
+async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_again(
+    monkeypatch: pytest.MonkeyPatch, seq: int, guard: bool, reread: bool
+) -> None:
+    """The judgement read generation 5 at its snapshot and locked k's head. A head at seq
+    6 was written after that snapshot, by a commit its lock waited for, so the commit
+    reads the generation again, under the head's lock, and writes at the newer one; a
+    head at seq 5 or below needs no new read. A guard key with no head is not locked, so
+    a newer generation could hide a commit that created it: the commit writes at the
+    generation judged, which on Postgres misses and judges again. Fails when the commit
+    writes at the generation its judgement's snapshot read with every key locked, which then
+    always misses, or reads it again with a key it does not hold."""
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
+    head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": seq}
+
+    class _HeadConn(_JudgedConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            got = await super().fetch(sql, *args)
+            if sql == pg_memory._JUDGE:
+                return [{**got[0], **head, "row": pg_memory.encode_row(head)}]
+            return got
+
+        async def fetchval(self, sql: str, *args: Any) -> Any:
+            if sql == pg_memory._GENERATIONS:
+                self.sent.append((sql, args))
+                return [6]
+            return await super().fetchval(sql, *args)
+
+    conn = _HeadConn([5], [True])
+    head_keys = [("o", "n", "a", "-", "-", "guard")] if guard else []
+    await _commit_on(monkeypatch, conn, admission=pg_memory.Admission(head_keys=head_keys))
+    assert (pg_memory._GENERATIONS in [sql for sql, _ in conn.sent]) is reread
+    [args] = conn.writes()
+    assert (args.judged, args.seqs) == (([6], [7]) if reread else ([5], [6]))
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_write_keeps_missing_answers_contended_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commits keep landing in the namespace between the judgement and the write: past
+    LOOM_PG_ADMISSION_DEADLINE_MS the commit answers ADMISSION_CONTENDED, each try having
+    judged the newer generation, and nothing written."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_admission_deadline_ms", 100)
+    conn = _JudgedConn(itertools.count(5), itertools.repeat(False))
+    started = time.monotonic()
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _commit_on(monkeypatch, conn)
+    assert time.monotonic() - started >= 0.1
+    judged = [args.judged for args in conn.writes()]
+    assert len(judged) >= 2 and judged == [[5 + i] for i in range(len(judged))]
 
 
 @pytest.mark.asyncio

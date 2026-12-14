@@ -46,6 +46,8 @@ Reason = Literal[
     "dispute_unknown",
     # The row was put forward and never decided (`memory_stage`): served, never as a rule.
     "stage_undecided",
+    # A live document replaces this one: read that one instead.
+    "document_replaced",
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
@@ -227,16 +229,53 @@ def guidance_for_row(
     )
 
 
+# worst first: the order `worse_source_state` keeps
+_SOURCE_WORST: tuple[SourceState, ...] = (
+    "missing",
+    "changed",
+    "not_syncing",
+    "unknown",
+    "unchanged",
+    "not_applicable",
+)
+
+
+def worse_source_state(a: SourceState, b: SourceState) -> SourceState:
+    """The worse of two source states."""
+    return min(a, b, key=_SOURCE_WORST.index)
+
+
 def document_guidance(
-    source_class: str, source_state: str = "", *, code_state: str = "not_applicable"
+    source_class: str,
+    source_state: str = "",
+    *,
+    code_state: str = "not_applicable",
+    built_from: SourceState | None = None,
+    replaced: bool = False,
 ) -> UseGuidance:
     """The guidance of a document hit, whose lifecycle and review are not read. With no
     `source_state` from a sync state, only a writer's own document (`asserted`) is known
     to have no source. `code_state`: the state of the code the hit's section describes
-    (`not_applicable` for a section that tracks none)."""
+    (`not_applicable` for a section that tracks none). `built_from`: the state of the
+    documents it was built from (None: built from none), the worse of it and a sync state
+    when the document has both. `replaced`: a live document replaces it."""
     state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
-    return guidance_for_row(
+    if built_from is not None:
+        synced = cast(SourceState, state) if state in get_args(SourceState) else "unknown"
+        state = worse_source_state(built_from, synced) if source_state else built_from
+    guidance = guidance_for_row(
         {"source_class": source_class}, code_state=code_state, source_state=state
+    )
+    if not replaced:
+        return guidance
+    return _decided(
+        guidance.source_class,
+        guidance.lifecycle,
+        guidance.review,
+        guidance.freshness,
+        guidance.dispute,
+        undecided="stage_undecided" in guidance.reasons,
+        replaced=True,
     )
 
 
@@ -251,6 +290,7 @@ def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
         freshness,
         guidance.dispute,
         undecided="stage_undecided" in guidance.reasons,
+        replaced="document_replaced" in guidance.reasons,
     )
 
 
@@ -267,6 +307,7 @@ def with_dispute(
         guidance.freshness,
         state,
         undecided="stage_undecided" in guidance.reasons,
+        replaced="document_replaced" in guidance.reasons,
     )
     decided.definition_dispute = detail
     return decided
@@ -280,9 +321,11 @@ def _decided(
     dispute_state: Dispute,
     *,
     undecided: bool = False,
+    replaced: bool = False,
 ) -> UseGuidance:
     """The step and its reasons for the projected facts: the first rule that applies decides.
-    An `undecided` row adds its reason and leaves the step as the rules decide it."""
+    An `undecided` row adds its reason and leaves the step as the rules decide it; a
+    `replaced` document is to be read again at its replacement."""
     status, proc = lifecycle.status, lifecycle.procedure_status
     rules: list[tuple[bool, NextStep, Reason]] = [
         (
@@ -292,6 +335,7 @@ def _decided(
             "diagnostic_only",
         ),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
+        (replaced, "recheck_source", "document_replaced"),
         (
             freshness.source in {"changed", "missing", "not_syncing"},
             "recheck_source",

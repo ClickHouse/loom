@@ -5,9 +5,11 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
+
+from server.memory.api.models_upstream import UpstreamChange
 
 
 class NamespaceWorklistInput(BaseModel):
@@ -27,6 +29,9 @@ class NamespaceWorklistInput(BaseModel):
     # for an empty list. Every kind is counted either way. A name the server does not
     # know is skipped and returned in `unknown_kinds`.
     kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
+    # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
+    # on this upstream key, each with the whole count of the key's notes.
+    upstream_key: str | None = None
 
 
 class WorklistKind(BaseModel):
@@ -44,6 +49,9 @@ class WorklistKind(BaseModel):
     listing_role: str = "viewer"
     # True when the kind's read stopped at a scan cap: `total` is a floor.
     capped: bool = False
+    # Under `upstream_changed`, the changed upstream keys with an open note, a floor when
+    # `capped`; None under every other kind.
+    groups_total: int | None = None
 
 
 class WorklistItem(BaseModel):
@@ -115,7 +123,8 @@ class WorklistEntry(BaseModel):
     text of the thing it names."""
 
     kind: str
-    # What waits: `memory`, `document`, `definition`, `skill`, `report` or `correction`.
+    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report` or
+    # `correction`.
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.
@@ -143,6 +152,39 @@ class WorklistEntry(BaseModel):
     # `steward_no_grant` or `group_inactive`. '' when nothing does; None when the
     # stewards could not be read.
     steward_problem: str | None = ""
+    # Under `upstream_changed`, the rest of the row's writer identity: with `target_key`
+    # and `agent` it addresses the row that rests on the change, whose id is `ref`. This
+    # field and the three after it are absent under every other kind.
+    user_id: str | None = None
+    session_id: str | None = None
+    # Under `upstream_changed`, the newest change on the edge the entry names: the
+    # upstream row, the edge's relation, what changed, when and by whom, its successor,
+    # and the versions then and now. An entry is one row and edge: key it by `ref`,
+    # `upstream.key` and `upstream.relation`.
+    upstream: UpstreamChange | None = None
+    # Under `upstream_changed`, how many rows at the upstream key changed on this edge.
+    upstream_changed_rows: int | None = None
+    # Under `upstream_changed`, how many entries the upstream key's change raises for the
+    # caller, listed or not, a floor when the kind is `capped`.
+    upstream_dependents_flagged: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_upstream_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # An entry of another kind pays no tokens for the upstream fields.
+        data: dict[str, Any] = handler(self)
+        if self.upstream is None:
+            for name in _UPSTREAM_FIELDS:
+                data.pop(name, None)
+        return data
+
+
+_UPSTREAM_FIELDS = (
+    "user_id",
+    "session_id",
+    "upstream",
+    "upstream_changed_rows",
+    "upstream_dependents_flagged",
+)
 
 
 class WorklistNotListed(BaseModel):
@@ -171,7 +213,11 @@ class NamespaceWorklistOutput(BaseModel):
     # The listed memory rows: kinds in the order of `kinds`; inside a kind the most
     # served key first, then the oldest write.
     items: list[WorklistItem]
-    # The listed things that are not memory rows: kinds in the order of `kinds`.
+    # The listed things that are not memory rows: kinds in the order of `kinds`. Under
+    # `upstream_changed` the entries are spread across the upstream keys: the keys by
+    # their newest change, newest first, then by key, one entry of each key, then a
+    # second each, until the limit; one key's entries together, by the upstream version
+    # their row stood behind, then by key.
     entries: list[WorklistEntry] = Field(default_factory=list)
     # The kinds that were not read for the caller, in the fixed order, each with its
     # cause.

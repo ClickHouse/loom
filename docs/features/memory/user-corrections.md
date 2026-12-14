@@ -43,7 +43,7 @@ misses in `llm_cache_hits` and `llm_cache_misses`. A call that raises stops the 
 when the corrections call is held the fact call stops too and the capture waits whole, and
 when the fact call fails the corrections call stops with it.
 
-The server checks each item before it records anything:
+The server checks the first 10 items of the reply before it records anything:
 
 | Check                                                                         | Dropped as          |
 | ----------------------------------------------------------------------------- | ------------------- |
@@ -66,14 +66,21 @@ times out or answers without a `user_corrections` list writes no row at all, so 
 reads as "no data" rather than as a window with no correction; the capture notes the
 degradation `user_corrections_unread` and writes its facts as usual. A failure to record
 the rows notes `user_corrections_record_failed`, and the capture stands: a read the rows
-need (which memories the session was served, whether the namespace records, the
-blacklist, the deleted values) that fails, or a write that fails or that the refusal
+need (which memories the session was served, the corrections earlier captures recorded
+for the window's turns, whether the namespace records, the blacklist, the deleted values)
+that fails, or a write that fails or that the refusal
 fence refuses after an erasure of their scope.
 
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
 row, so it opens the turn it came from. A replayed or re-extracted window writes the same
-`event_id` again and replaces its rows: a turn counts once.
+`event_id` again and replaces its rows: a turn counts once, and its latest examination
+stands. When the corrections call is shown a turn and lists no item for it, the turn's
+correction from an earlier examination is written again as dismissed by
+`process:user_corrections`, without its text: it is no longer listed, counted, offered or
+marked, and a later call that reports the turn again restores it. A turn the call lists
+keeps its earlier correction even when the item fails a check or is past the first 10. A
+correction a person dismissed stays dismissed.
 
 ## Which memories the corrections call sees
 
@@ -166,7 +173,7 @@ offer is open while:
 
 `memory.user_corrections.list` with `offers_only` answers the caller's open offers (at most
 20, the newest correction first): the offer id (`uc_` and 16 hex), the newest correction's
-subject, what was wrong and what to do instead, the stated memory when there is one, the
+subject, what was wrong, what to do instead and the stated memory it names, if any, the
 count of sessions, the newest five sessions with their date and their run's goal, and
 `reopened_at`, when the caller last reopened it with an undecline. It reads no totals:
 `corrections` and `turns` are 0. Nobody else sees an author's offers, and a token narrowed
@@ -233,12 +240,13 @@ Each replica reads the namespace's contradicted memories (at most 2,000 rows, on
 memory, revision and author) at most once a minute, one read at a time. A search waits for
 it no longer than its own timeout and `memory.for_file` no more than 20 ms past its rows; a
 read that ends later fills the cache for the next request. A dismissal clears that
-replica's cache at once.
+replica's cache at once, and a read already running does not fill it again.
 
 The namespace's worklist lists each memory that two or more people contradicted at the
 revision it holds as the kind `user_contradicted` (Contradicted by the user), newest
 correction first ([the worklist](../namespaces-and-sharing.md#memories-contradicted-by-users-in-the-worklist)).
-Fixing the memory, or dismissing the corrections, removes the entry.
+A row written before content hashes were stored is matched by the time of its revision, as
+for the mark. Fixing the memory, or dismissing the corrections, removes the entry.
 
 ## Dismissing a correction
 

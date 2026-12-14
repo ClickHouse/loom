@@ -32,6 +32,7 @@ import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar, ListToolbarSearch } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { CopyButton } from "../../components/CopyButton";
+import { PageLink } from "../../components/PageLink";
 import { healthProblems, useProblemsNoticeShows } from "../../components/ProblemsBanner";
 import { toastError } from "../../components/Toast";
 import { IconButton } from "../../components/IconButton";
@@ -43,6 +44,7 @@ import { PageContainer } from "../../layout/PageContainer";
 import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { PageHeader, TabTrigger } from "../../components/ui";
 import * as words from "../../lib/auditWords";
+import { REQUEST_LINK } from "../../lib/runsWords";
 
 // Events recorded by the control plane that don't represent a user
 // or agent action — operator observability that pollutes the user-
@@ -75,12 +77,14 @@ function subjectRecord(raw: unknown): Record<string, unknown> {
  *
  * Unknown event types fall through to a generic, readable fallback.
  */
-export function summarize(event_type: string, subject: Record<string, unknown>): string {
+export function summarize(event_type: string, subject: Record<string, unknown>, actor = ""): string {
   // A hashed text value is `{sha256, chars}`: it reads as no value, never "[object Object]".
   const s = (k: string) => {
     const v = subject[k];
     return typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? String(v) : "";
   };
+  const slack = slackAudit(event_type, subject, actor);
+  if (slack) return slack.summary;
 
   switch (event_type) {
     case "namespace.register": {
@@ -240,6 +244,34 @@ export function summarize(event_type: string, subject: Record<string, unknown>):
       return hint ? `${label} — ${hint}` : label;
     }
   }
+}
+
+/** A slack source's attested add or channels added, as its label and summary line; null
+ *  for any other row. "confirmed … were told" words the statement as one: Loom records
+ *  what the person said, not that the members were told. */
+export function slackAudit(
+  event_type: string,
+  subject: Record<string, unknown>,
+  actor: string,
+): { label: string; summary: string } | null {
+  if (subject["members_notified"] !== true) return null;
+  const name = typeof subject["name"] === "string" ? subject["name"] : "";
+  const who = actor || "someone";
+  const count = (k: string) => (Array.isArray(subject[k]) ? (subject[k] as unknown[]).length : 0);
+  const channels = (n: number) => (n === 1 ? "1 channel" : `${n} channels`);
+  if (event_type === "knowledge.source.add" && subject["kind"] === "slack" && subject["dry_run"] !== true)
+    return {
+      label: "Slack source added",
+      summary: `Added Slack source ${name}; ${who} confirmed the members of ${channels(count("items"))} were told`,
+    };
+  if (event_type === "knowledge.source.update" && count("added") > 0) {
+    const n = count("added");
+    return {
+      label: "Slack channels added",
+      summary: `Added ${n === 1 ? "1 Slack channel" : `${n} Slack channels`} to ${name}; ${who} confirmed their members were told`,
+    };
+  }
+  return null;
 }
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
@@ -489,7 +521,9 @@ export function Audit() {
     () =>
       q
         ? loadedRows.filter((r) =>
-            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject))} ${r.event_type}`.toLowerCase().includes(q),
+            `${r.actor} ${summarize(r.event_type, subjectRecord(r.subject), r.actor)} ${r.event_type}`
+              .toLowerCase()
+              .includes(q),
           )
         : loadedRows,
     [loadedRows, q],
@@ -848,11 +882,15 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
   const [expanded, setExpanded] = useState(false);
   // Parsed once, so the summary and the "Details" expansion read the same structured data.
   const parsed = subjectRecord(row.subject);
-  const summary = summarize(row.event_type, parsed);
+  const summary = summarize(row.event_type, parsed, row.actor);
+  const label = slackAudit(row.event_type, parsed, row.actor)?.label;
   const hasSubject = Object.keys(parsed).length > 0;
   // The op refuses an empty actor, and a filter already in force is not offered again.
   const offerActor = !!row.actor && row.actor !== filters.actor;
   const offerEvent = !!row.event_type && row.event_type !== filters.event;
+  // A link moves inside the page's namespace: a row of another one, or of none, names a
+  // request the Runs page would read here, where it served nothing.
+  const { namespace } = useIdentity();
 
   return (
     <div className="min-w-0">
@@ -870,6 +908,7 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
         <div className="mt-2 max-w-full p-2 text-xs text-text-muted bg-surface-2 rounded overflow-x-auto leading-relaxed">
           <div>
             Event type <span className="font-mono">{row.event_type}</span>
+            {label && ` (${label})`}
           </div>
           {row.request_id && (
             <div className="mt-1 flex flex-wrap items-center gap-2">
@@ -882,6 +921,11 @@ function AuditEvent({ row, filters }: { row: AuditEntry; filters: RowFilters }) 
                 ariaLabel={words.COPY_REQUEST_ID}
                 className="shrink-0"
               />
+              {!!namespace && row.namespace === namespace && (
+                <PageLink view="runs" query={{ request: row.request_id }} namespace={namespace} mono={false}>
+                  {REQUEST_LINK}
+                </PageLink>
+              )}
             </div>
           )}
           {hasSubject && <pre className="mt-1 font-mono">{JSON.stringify(parsed, null, 2)}</pre>}

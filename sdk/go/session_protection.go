@@ -67,6 +67,13 @@ const (
 	sessionWalkTextBytes = 4 << 20
 )
 
+// sessionWalkPadding is what a text block may carry around the object it holds: Unicode
+// white space, U+001C to U+001F, U+FEFF and NUL. Every client's walk drops the same
+// characters.
+const sessionWalkPadding = "\x00\t\n\v\f\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680" +
+	"\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+	"\u2028\u2029\u202f\u205f\u3000\ufeff"
+
 // sessionProtection is the in-memory latch over one store. It only moves to protected.
 type sessionProtection struct {
 	store   SessionProtectionStore
@@ -180,7 +187,8 @@ func decodeJSON(raw []byte) (any, error) {
 // level, under result, structuredContent or error.data, in a row of items, or in the
 // JSON object a text block of content holds. It returns
 // ErrSessionProtectionUnavailable for a mark that is not a Boolean, a text block that
-// starts an object and is not one, and an answer past the walk's limits.
+// starts an object after its padding and is not one, and an answer past the walk's
+// limits.
 func markedEnvelope(value any) (bool, error) {
 	stack := []any{value}
 	remaining := sessionWalkNodes
@@ -244,7 +252,7 @@ func markedEnvelope(value any) (bool, error) {
 			if textBytes < 0 {
 				return false, ErrSessionProtectionUnavailable
 			}
-			trimmed := strings.TrimSpace(text)
+			trimmed := strings.Trim(text, sessionWalkPadding)
 			if !strings.HasPrefix(trimmed, "{") {
 				continue
 			}

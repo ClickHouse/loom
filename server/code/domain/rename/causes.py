@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
-
 # The reply's `RenameVerdict` and `RenameTarget.scope` values. Another build's cached plan
 # may hold one this build lacks.
 VERDICTS = frozenset(
@@ -25,6 +23,9 @@ VERDICTS = frozenset(
     }
 )
 SCOPES = frozenset({"module", "member", "nested"})
+# The verdicts whose reply carries the plan's diff, and a patch_command when it edits a
+# file; any other abstains.
+DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(
     {
@@ -60,7 +61,9 @@ CAPPED = frozenset(
     {"files_capped", "edits_capped", "candidates_capped", "bytes_capped", "unresolved_capped"}
 )
 # The plan keeps its diff, but evidence was cut short, so it is never `complete`.
-BLOCKING = frozenset({"candidates_from_index", "edges_capped", "name_too_common"})
+BLOCKING = frozenset(
+    {"candidates_from_index", "edges_capped", "name_too_common", "new_name_too_common"}
+)
 # Stored with the plan: true of every page.
 PLAN_CAUSES = CAPPED | BLOCKING | {"mentions_capped"}
 # Set per reply, never stored: they depend on the page or on include_mentions.
@@ -112,7 +115,8 @@ NEXT_STEP: dict[str, str] = {
     "unbound_import": "This import may not bind the target: its module is not indexed or not"
     " read, hands the name out dynamically, or another binding of the name may replace it;"
     " check what it imports.",
-    "star_import": "A star import may supply the name; import it by name, or rename this site.",
+    "star_import": "A star import may supply the name here, or <new> once renamed; import it"
+    " by name, or rename the site if it is the target, and check this file's uses of <new>.",
     "weak_binding": "Only a low-confidence edge binds this site; check it.",
     "fixture_request": "pytest picks this fixture by name when the test runs; rename the"
     " request if it should keep using the renamed fixture.",
@@ -120,10 +124,8 @@ NEXT_STEP: dict[str, str] = {
     " check it.",
     "rebound_name": "The name is bound here other than by the target's declaration, or as"
     " both a type and a value; rename it in your editor.",
-    "dynamic_scope": "A JavaScript `with`, or `eval`, `exec`, `setattr`, `globals()`, `locals()`,"
-    " `vars()` (bare or through `builtins`), `__dict__`, a frame's `f_globals` or `f_locals`,"
-    " or the module looked up by `__name__` in `sys.modules` may bind names by computed ones"
-    " in this file; rename it in your editor.",
+    "dynamic_scope": "Code in this file may bind names by computed ones (`exec`, `setattr`,"
+    " `globals()`, a JavaScript `with`); rename it in your editor.",
     "structural_member": "An object literal may implement the type; rename the key if it does.",
     "keyword_argument": "A keyword argument may set this field;"
     " rename it if the call builds the owner.",
@@ -147,10 +149,12 @@ NEXT_STEP: dict[str, str] = {
     "shadowing": "Pick another name, or rename the existing <new> first.",
     "candidates_from_index": "The mirror search timed out and the index chose the files,"
     " which can miss some; call again, or grep for the old name after applying.",
-    "edges_capped": "The index holds more call edges than one plan reads;"
+    "edges_capped": "The index holds more edges than one plan reads;"
     " review the diff before applying it.",
-    "name_too_common": f"More than {MAX_SAME_NAME_DEFS} definitions share this name, so only"
+    "name_too_common": "Too many definitions share this name for one edge read, so only"
     " the target's own edges were read; review the diff before applying it.",
+    "new_name_too_common": "Too many definitions share <new> to check each for a collision;"
+    " check the owner's classes and fixtures for <new> before applying.",
     "mentions_capped": "More mentions exist than the reply lists; after applying,"
     " run local_check or grep for the old name.",
     "mentions_unlisted": "Comments, strings or docs still name it;"

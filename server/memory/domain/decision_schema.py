@@ -94,4 +94,21 @@ SCHEMA_FIELDS: list[dict[str, Any]] = [
         "type": "boolean",
         "description": "Whether the realized outcome matched the intent.",
     },
+    # Optional only from here on: `ensure_schema` adds these to a namespace's active schema,
+    # and a build that predates them writes records without them.
+    {
+        "name": "answered_via",
+        "type": "string",
+        "description": "How the answer came: dashboard, cli, in_session, mcp, agent_http or http.",
+    },
+    {
+        "name": "addressed_to",
+        "type": "string",
+        "description": "The person the question was for, human:…; empty when for anyone.",
+    },
+    {
+        "name": "question_id",
+        "type": "string",
+        "description": "The question task this decision answers.",
+    },
 ]

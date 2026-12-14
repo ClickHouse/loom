@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, PartOut, TextOwner, UseGuidance
+from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -62,6 +62,12 @@ class SearchHit:
     # Why the original file hid the chunk's text: `hidden_slide` or `hidden_sheet` on any
     # hit, any other reason only with include_hidden; '' for none.
     hidden: str = ""
+    # The documents this page was built from that changed since (`revised`, `deleted`,
+    # `gone`, or `returned` to the text used), each as its reader may know of it.
+    derived_from_changes: list[DerivedFromOut] = field(default_factory=list)
+    # The live document that replaces this one, as you may know of it ({"readable",
+    # "namespace", "source_uri", "title"}): read that one instead. None when none does.
+    replaced_by: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,8 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         text_owner=payload.get("text_owner") or None,
         use_guidance=payload.get("use_guidance") or None,
         hidden=str(payload.get("hidden") or ""),
+        derived_from_changes=list(payload.get("derived_from_changes") or []),
+        replaced_by=payload.get("replaced_by") or None,
     )
 
 
@@ -140,6 +148,13 @@ def _guard(expected_revision: int | None) -> dict[str, int]:
     """The `expected_revision` of a write, sent only when given, so an unguarded write
     carries no field a server a release behind would name in `ignored_args`."""
     return {} if expected_revision is None else {"expected_revision": expected_revision}
+
+
+def _links(derived_from: list[dict[str, Any]] | None, replaces: list[str] | None) -> dict[str, Any]:
+    """The `derived_from` and `replaces` of a write, each sent only when given: omitted
+    keeps the stored list, `[]` ends every link it declared."""
+    given = {"derived_from": derived_from, "replaces": replaces}
+    return {name: list(value) for name, value in given.items() if value is not None}
 
 
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
@@ -182,11 +197,16 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
+        replaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
         `source_modified_at` is when its source last changed, ISO 8601 with an offset.
         `expected_revision=0` stores only when no document is live at `source_uri`.
+        `derived_from` names the documents it was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), and
+        `replaces` the documents it replaces, as `upsert` takes them.
 
         The answer's `outcome` says what the call did: `published`, or with
         `expected_revision`, `unchanged` (the live document already holds this write)
@@ -206,6 +226,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_links(derived_from, replaces))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -258,12 +279,28 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
+        replaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
         description, tags, metadata, `source_link` and `source_modified_at` are replaced
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
+
+        `derived_from` names the documents this text was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
+        page is marked when one of them changes or is deleted. Omitted keeps the stored
+        list; `[]` ends every link. Sent with the text the document already holds, it
+        still applies: naming a source's live revision clears its mark. Without
+        `expected_revision`, such a rebuild that another write overtook fails with 409;
+        send it again.
+
+        `replaces` names up to 10 documents this one replaces: a source_uri in this
+        namespace, or `knowledge:<namespace>/<source_uri>` in another you can write.
+        Their open marks close, and search and `get` point their readers here. Omitted
+        keeps the stored list; `[]` ends every link it declared. To rename a document,
+        write it at the new address with `replaces=[old]`, then delete the old one.
 
         `expected_revision` stores only over that live revision: the `revision` your
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
@@ -284,6 +321,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_links(derived_from, replaces))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -311,18 +349,24 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
         `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
-        `source_link`, `source_modified_at`.
+        `source_link`, `source_modified_at`, `expected_revision`, and `derived_from` and
+        `replaces` as `upsert` takes them.
         `replace=True` reloads a corpus: each entry replaces the document at its
         `source_uri`, and one its live document already matches is skipped.
         `source_class` declares content that is not the writer's own (`derived`,
         `external` or `imported`). An entry's `expected_revision` stores it only over
-        that live revision, as `upsert`'s does.
+        that live revision, and its `derived_from` names the documents it was built
+        from, as `upsert` takes each.
         Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
-        "unchanged": [source_uri, ...], "outcomes": [...]}: one outcome per entry, in
-        input order (`published`, `unchanged`, `conflict` or `refused`). A result whose
-        `ignored_args` names `replace` came from a server that added the entries without
-        replacing. Raises `OlderReplicaError` when an entry sent `expected_revision` and
-        the answer has no `outcomes`: the server dropped the guard."""
+        "unchanged": [source_uri, ...], "outcomes": [...], "sources_linked": N}: one
+        outcome per entry, in input order (`published`, `unchanged`, `conflict` or
+        `refused`), and how many documents the `derived_from` lists of the entries
+        written or rebuilt name. A result whose `ignored_args` names `replace` came from
+        a server that added the entries without replacing. Raises `OlderReplicaError`
+        when an entry sent `expected_revision` and the answer has no `outcomes`: the
+        server dropped the guard. Raises `NotAppliedError` when an entry sent
+        `derived_from` and the answer has no `sources_linked`: the server stored the
+        entries without their sources."""
         payload = self._scope()
         payload["entries"] = entries
         if replace:
@@ -344,7 +388,9 @@ class KnowledgeClient:
         revision: int | None = None,
         include_hidden: bool = False,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing.
+        """Fetch a single document by source_uri. Returns None when missing, unless a
+        live document replaces the address (a rename): then the answer, with
+        `found: False` and `replaced_by` naming that document as you may know of it.
 
         `lines=(start, end)` returns only those lines of the text (from 1, both
         included, at most 2,000) in `content`, and how many lines the text holds in
@@ -375,7 +421,7 @@ class KnowledgeClient:
             payload["include_hidden"] = True
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
-        if not result.get("found") and not at_a_time:
+        if not result.get("found") and not at_a_time and not result.get("replaced_by"):
             return None
         return result
 
@@ -565,6 +611,9 @@ class KnowledgeClient:
         stale: bool = False,
         repo: str = "",
         mine: bool = False,
+        holds_hidden_text: bool = False,
+        hidden_not_checked: bool = False,
+        exclude_replaced: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -587,7 +636,7 @@ class KnowledgeClient:
         `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
         path order: `rows` holds the documents directly under it and `prefixes` each
         next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
-        does not combine with `order`, `stale` or `mine`.
+        does not combine with `order`, `stale`, `mine` or the hidden-text filters.
 
         `stale=True` keeps the documents with a section that may be stale (its code
         changed, moved or went, or a document it was built from changed); with it,
@@ -601,8 +650,15 @@ class KnowledgeClient:
         `responsible`. `checked` holds the check state of each repository the rows name
         and, with `stale`, of each one the namespaces' documents describe that you can
         read, or of `repo`: answered with no rows too, so an empty list never reads as
-        nothing stale. Raises `NotAppliedError` when the server that answered does not
-        know `delimiter`, `stale`, `repo` or `mine`."""
+        nothing stale.
+
+        `holds_hidden_text=True` keeps the documents holding text their original hid
+        (white text, hidden runs, invisible PDF text); `hidden_not_checked=True` the DOCX,
+        HTML and PDF documents whose latest extraction did not check for it.
+        `exclude_replaced=True` leaves out the documents a live document replaces (a
+        row of one carries `replaced_by` otherwise). Raises `NotAppliedError` when the
+        server that answered does not know `delimiter`, `stale`, `repo`, `mine`,
+        `holds_hidden_text`, `hidden_not_checked` or `exclude_replaced`."""
         payload = self._scope()
         payload.update(
             {
@@ -633,6 +689,12 @@ class KnowledgeClient:
             payload["repo"] = repo
         if mine:
             payload["mine"] = True
+        if holds_hidden_text:
+            payload["holds_hidden_text"] = True
+        if hidden_not_checked:
+            payload["hidden_not_checked"] = True
+        if exclude_replaced:
+            payload["exclude_replaced"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

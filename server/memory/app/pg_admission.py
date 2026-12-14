@@ -195,8 +195,8 @@ async def _gap(
 ) -> tuple[int, list[dict[str, Any]]] | None:
     """(the generation the gap ends at, every row it committed), or None when a
     policy scope moved, the gap is too long to read or a payload of it was cleared. A
-    seq missing from it was erased, or was an erasure's own advance: nothing of it is
-    left to be a peer."""
+    seq missing from it was erased, or was an erasure's or a redaction's own advance:
+    nothing of it is left to be a peer."""
     if set(moved) - {(org, ns)}:
         return None
     through, after = moved[(org, ns)], captured[(org, ns)]

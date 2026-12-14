@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from server.auth.context import current_auth
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import ValidationError
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
@@ -25,7 +26,7 @@ from server.identity.api.models_worklist import (
 from server.identity.app.request_scope import request_scope
 from server.memory.app import worklist
 from server.memory.app.search import pg_validation
-from server.memory.domain.worklist import GRADED_COVERS, SERVED_COVERS, Caller
+from server.memory.domain.worklist import GRADED_COVERS, SERVED_COVERS, UPSTREAM_CHANGED, Caller
 from server.operations.base import Role
 from server.settings import settings
 
@@ -49,6 +50,12 @@ async def caller_on(org: str, namespace: str) -> Caller:
 
 async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceWorklistOutput:
     """List what waits for a person's decision in one namespace, by kind."""
+    if input.upstream_key is not None and input.kinds != [UPSTREAM_CHANGED]:
+        raise ValidationError(
+            f'upstream_key is taken only with kinds: ["{UPSTREAM_CHANGED}"]',
+            reason="field_not_allowed",
+            field="upstream_key",
+        )
     caller = await caller_on(input.org, input.namespace)
     async with pg_validation.published_reads(input.org, [input.namespace]):
         computed_at = naive_utc_now_seconds()
@@ -60,6 +67,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
             request_scope(),
             caller=caller,
             kinds=input.kinds,
+            upstream_key=input.upstream_key,
         )
     return NamespaceWorklistOutput(
         org=input.org,
@@ -76,6 +84,7 @@ async def handle_namespace_worklist(input: NamespaceWorklistInput) -> NamespaceW
                 settle_role=c.kind.settle_role,
                 listing_role=c.kind.listing_role,
                 capped=c.capped,
+                groups_total=c.groups,
             )
             for c in found.kinds
         ],

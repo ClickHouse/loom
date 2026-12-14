@@ -114,6 +114,11 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
+`sub` is never empty or blank and never starts or ends with whitespace. A flat token
+leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at least one
+entry. `loom mint-token` signs no other token, and the server answers one with 401
+`AUTH_INVALID`.
+
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
 verified for a token: the first thing to check when a call is refused. Its `roles` are
 the claim as minted, and its `wielded_roles` the flat roles the checks count: a
@@ -199,9 +204,10 @@ covers it, and `ns_write`, on a token that has one, holds it.
 
 A scoped token called without `org` and `namespace` in the body answers
 400 `IDENTITY_INCOMPLETE`: its authority is per namespace. The exceptions are ops that read
-no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …) and ops
-addressed by a row id: those pass on the token's best namespace role, inside the token's
-own org only. A scoped token's `namespaces` order is the search order across tiers.
+no namespace (`namespace.browse`, `grants.pending_for_me`, `code.repos`, …), ops
+addressed by a row id, and the listings that scope themselves to the token's namespaces
+(`audit.list`, `erasure.list`): those pass on the token's best namespace role, inside the
+token's own org only. A scoped token's `namespaces` order is the search order across tiers.
 
 A token can read a shared namespace and write only its own:
 

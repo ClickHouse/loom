@@ -11,8 +11,9 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
-from server.core import lease_writes, leases, pg, rmt_carry
+from server.core import jobs, lease_writes, leases, pg, rmt_carry
 from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
@@ -33,6 +34,7 @@ from server.erasure.store.predicates import (
     CORRECTION_DECIDED,
     CORRECTION_IDS,
     CORRECTION_PEOPLE,
+    DECISION_REVOKER,
     LABEL_ACTOR,
     MISS_ASKER,
     NS_EQ,
@@ -55,6 +57,7 @@ from server.erasure.store.predicates import (
     session_pred,
 )
 from server.erasure.store.steps_pg import delete_pg_idempotency
+from server.identity.domain import transfer_jobs
 from server.identity.domain.instance_map import DELETED_VERSION
 from server.knowledge.domain.corrections import (
     writer_lease_name as correction_writer_lease_name,
@@ -237,7 +240,10 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Returns the org rows deleted."""
+    replica. Under the Postgres authority a transfer kept as a job is cancelled first, its
+    token raised so its run writes nothing more, and the step waits out that run's lease
+    before it deletes the parts, then deletes the job before the org rows. Returns the org
+    rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
     total = 0
@@ -249,6 +255,11 @@ async def drop_instance_transfers(
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
             params = {"ids": ids, "deleted": DELETED_VERSION}
             named = "transfer_id IN {ids:Array(String)}"
+            job_ids = [UUID(t) for t in ids] if pg.enabled() else []
+            if job_ids:
+                await pg.wait_out(
+                    await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
+                )
             await count_then_mutate(
                 "loom.instance_transfer_parts",
                 count_where=named,
@@ -286,6 +297,8 @@ async def drop_instance_transfers(
                 final=False,
                 ch=ch,
             )
+            if job_ids:
+                await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -931,6 +944,36 @@ async def scrub_schema_checks_by_user(
         return count
 
 
+# The user leaves the identity decisions they made or revoked; every decision stays as it
+# is in force. Each principal takes the sentinel and its words are emptied. A mutation
+# reads every assignment from the row before it, so `reason` is tested on the actor it
+# had; no assignment touches `version` or `revoked_at`, which decide what is in force.
+ENTITY_DECISIONS_SCRUB = (
+    f"UPDATE reason = if({LABEL_ACTOR}, '', reason), "
+    f"actor = if({LABEL_ACTOR}, '{ERASED}', actor), "
+    f"revoke_reason = if({DECISION_REVOKER}, '', revoke_reason), "
+    f"revoked_by = if({DECISION_REVOKER}, '{ERASED}', revoked_by)"
+)
+
+
+async def scrub_entity_decisions_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the identity decisions the user made or revoked under any of
+    their spellings, in every namespace of the org: rewritten in place, so a revoke the
+    user made stays the newest version and an erased admin's `different` still binds."""
+    where = f"org = {{org:String}} AND ({LABEL_ACTOR} OR {DECISION_REVOKER})"
+    return await erasure_mutations.count_then_mutate(
+        "loom.entity_decisions",
+        count_where=where,
+        mutation=ENTITY_DECISIONS_SCRUB,
+        mutation_where=where,
+        params={"org": org, "label_actors": label_actors(spellings)},
+        final=False,
+        ch=ch,
+    )
+
+
 async def delete_skills_by_namespace(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
@@ -1209,6 +1252,40 @@ async def _delete_run_claims(
         where=f"org = {{org:String}} AND {scope_where}",
         params={"org": org, **params},
         ch=ch,
+    )
+
+
+# What Loom keeps about runs beside their run row. Each row carries the run's identity
+# tuple and its person in `actor`; a plugin run's `user_id` is '-', so the `actor` arm of
+# `CODE_CALLER` is what finds a person's rows.
+_RUN_LEDGER_TABLES = ("loom.run_state",)
+
+
+async def delete_run_ledger_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    return await _delete_many(_RUN_LEDGER_TABLES, org, NS_EQ, {"ns": namespace}, ch)
+
+
+async def delete_run_ledger_by_user(
+    org: str, user_id: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The rows of the user's runs: those filed under the user id and those whose person
+    is one of the user's spellings (`CODE_CALLER`)."""
+    params = {"uid": user_id, "label_actors": label_actors(spellings)}
+    return await _delete_many(_RUN_LEDGER_TABLES, org, CODE_CALLER, params, ch)
+
+
+async def delete_run_ledger_by_session(
+    org: str, namespace: str, session_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """The rows of one session's runs."""
+    return await _delete_many(
+        _RUN_LEDGER_TABLES,
+        org,
+        session_pred("session_id"),
+        {"ns": namespace, "sid": session_id},
+        ch,
     )
 
 

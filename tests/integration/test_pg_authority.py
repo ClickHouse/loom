@@ -429,10 +429,11 @@ async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits. The write that creates the key adds its org's usage count, the commit's
-    last statement: one for the commit, whatever the number of heads it adds. A revision
-    changes no count; one that projects entities adds the head read of each of its two
-    graph fences, its probe for rows that restated the replaced value reads the new head
+    then commits: a savepoint, a judgement and one write statement, which also applies the
+    org's usage count when the write creates the key and marks the Idempotency-Key
+    committed. A first write that projects entities marks the projection in flight before
+    it answers (`graph_write_marks.track`); a revision that projects entities adds the head
+    read of each of its two graph fences, its probe for rows that restated the replaced value reads the new head
     (`restates.flag_restaters`), and an Idempotency-Key adds its claim. Each counted write
     waits for the last one's publication, so its commit finds no gap to read. A
     connection's first run of a statement can add the driver's type lookups, and the
@@ -454,9 +455,9 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         counts[keyed].append(_pg_statements(r))
     # Write 0 creates the key and every later one revises it.
     created, *revised = counts[False]
-    assert created == 20, counts
-    assert min(revised) == 22, counts
-    assert min(counts[True]) == 28, counts
+    assert created == 17, counts
+    assert min(revised) == 19, counts
+    assert min(counts[True]) == 24, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text
@@ -506,25 +507,15 @@ async def test_a_bulk_write_of_bytes_another_key_holds_is_judged_on_the_authorit
         if keeper == "undelivered":
             # A's head now holds `value`, its delivery owed for an hour: ClickHouse still
             # shows the other fact.
-            sha = sha256_value(value)
-            seq = await _unpublished(
+            await _unpublished(
                 pg_conn,
                 org,
                 ns,
                 "a",
-                {"value": json.dumps(value), "content_sha256": sha},
+                {"value": json.dumps(value), "content_sha256": sha256_value(value)},
                 pg_memory.MEMORY_ROW,
                 timedelta(hours=1),
             )
-            for table in ("memory_revisions", "memory_current"):
-                await pg_conn.execute(
-                    f"UPDATE loom.{table} SET content_sha256 = $3 "
-                    "WHERE org = $1 AND namespace = $2 AND seq = $4",
-                    org,
-                    ns,
-                    sha,
-                    seq,
-                )
         elif keeper == "deleted":
             gone = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": "a"})
             assert gone.status_code == 200, gone.text
@@ -1016,22 +1007,54 @@ def _live_unpinned(row: Any) -> bool:
 
 
 @pytest.fixture
-async def in_process(process_ch: None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """Writes run in this process against the server's stores, with the key lock off: the
-    commit alone orders them, as between this build and one that takes no lock
-    (rolling-upgrades rule 151). The pool closes after."""
+async def replica(process_ch: None) -> AsyncIterator[None]:
+    """Writes run in this process against the server's stores, as a replica beside the
+    server: the key lock it takes is its own. The pool closes after."""
     from server.core import pg
     from server.memory.app import after_write
-    from server.memory.store import key_write_lock
 
-    monkeypatch.setattr(
-        key_write_lock.key_write_locks, "hold", lambda *args: contextlib.nullcontext()
-    )
     try:
         yield
     finally:
         await after_write.drain(timeout_s=60)
         await pg.close_pool()
+
+
+@pytest.fixture
+def in_process(monkeypatch: pytest.MonkeyPatch, replica: None) -> None:
+    """`replica`, with the key lock off: the commit alone orders this process's writes, as
+    it orders the writes of two replicas, which share no key lock under Postgres
+    (rolling-upgrades rule 151)."""
+    from server.memory.store import key_write_lock
+
+    monkeypatch.setattr(
+        key_write_lock.key_write_locks, "hold", lambda *args: contextlib.nullcontext()
+    )
+
+
+@pytest.mark.usefixtures("replica")
+async def test_a_write_held_at_its_commit_keeps_no_other_replica_from_the_key(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conditional write takes no key lease, so the server, another replica, pins the key
+    while this process holds the write at its commit, key lock and all; a lease would keep
+    the pin waiting until it answered 409. The write then finds the pin's head, starts over
+    and is refused."""
+    from server.core.hashing import sha256_value
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    write = handle_memory_set(
+        _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
+    )
+    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday"))
+    wrote, pinned = await _race(_pause_commit(monkeypatch, _live_unpinned), write, pin)
+    assert pinned.status_code == 200, pinned.text
+    assert wrote == "PINNED_CONFLICT", wrote
+    head = await _head(pg_conn, org, ns, "k")
+    monday = sha256_value("the deploy window is monday")
+    assert (head["content_sha256"], head["pinned"]) == (monday, "1")
 
 
 @pytest.mark.usefixtures("in_process")
@@ -1252,10 +1275,12 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One creator is held inside its commit, its head written but not committed, until the
-    other waits on a lock. No head row existed to lock: the namespace's generation row
-    (`pg_memory._BUMP`) orders them, so the second's recheck finds the first's head and it
-    starts over into its 409. Without that order the second would find no head, wait at
-    its own head upsert and then write over the first."""
+    other waits on a lock. No head row existed to lock: the namespace's generation row,
+    which a commit's write takes only while it holds the generation the commit judged
+    (`pg_memory._WRITE`), orders them. The second's write waits for the first's, finds the
+    generation moved and writes nothing, and its judgement again finds the first's head
+    and it starts over into its 409. Without that order the second would find no head, wait
+    at its own head upsert and then write over the first."""
     from server.core import pg
     from server.core.hashing import sha256_value
     from server.memory.app.write import handle_memory_set
@@ -1265,16 +1290,16 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     transaction = pg.transaction
     reached, release = asyncio.Event(), asyncio.Event()
 
-    class HeldAfterUpsert:
+    class HeldAfterWrite:
         def __init__(self, conn: Any) -> None:
             self.conn = conn
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.conn, name)
 
-        async def execute(self, sql: str, *args: Any) -> Any:
-            out = await self.conn.execute(sql, *args)
-            if sql == pg_memory._UPSERT_HEADS and not reached.is_set():
+        async def fetch(self, sql: str, *args: Any) -> Any:
+            out = await self.conn.fetch(sql, *args)
+            if sql == pg_memory._WRITE and not reached.is_set():
                 reached.set()
                 await release.wait()
             return out
@@ -1282,7 +1307,7 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     @contextlib.asynccontextmanager
     async def held_transaction() -> AsyncIterator[Any]:
         async with transaction() as conn:
-            yield HeldAfterUpsert(conn)
+            yield HeldAfterWrite(conn)
 
     async def lock_waits() -> int:
         return await pg_conn.fetchval(
@@ -2348,6 +2373,18 @@ async def _blocked_by(watcher: Any, pid: int) -> int:
     return int(blocked or 0)
 
 
+async def _on_a_refusal_lock(watcher: Any, pid: int) -> int:
+    """A backend waiting on an advisory lock, a refusal lock, that `pid` holds (0 for
+    none)."""
+    await watcher.execute("SELECT pg_stat_clear_snapshot()")
+    blocked = await watcher.fetchval(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        "AND $1 = ANY(pg_blocking_pids(pid))",
+        pid,
+    )
+    return int(blocked or 0)
+
+
 async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Committed:
     from server.memory.store import pg_memory
     from server.memory.store.pg_publish import audit_row_for
@@ -2721,14 +2758,12 @@ async def test_an_erasure_waits_on_a_refusal_lock_for_a_commit_then_removes_its_
         holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
     else:
         holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
-    eraser = await eventually(
-        lambda: _blocked_by(holding.watcher, writer), description="the erasure waits for the commit"
+    # The commit holds the key's head, so a commit of the key the server makes after the
+    # write may queue on it too; the erasure is the one on a refusal lock.
+    await eventually(
+        lambda: _on_a_refusal_lock(holding.watcher, writer),
+        description="the erasure waits for the commit on a refusal lock",
     )
-    on_a_refusal_lock = await holding.watcher.fetchval(
-        "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
-        eraser,
-    )
-    assert on_a_refusal_lock == 1
     await holding.tx.rollback()
     await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
     assert not await pg_conn.fetchval(
@@ -5716,7 +5751,8 @@ async def _unpublished(
 ) -> int:
     """A later revision of `key` with `change`, now its head, committed by a writer that
     stopped before publishing it: its delivery owes `targets`, its lease ending `lease`
-    from now (run out by default). Its seq."""
+    from now (run out by default). A `content_sha256` in `change` is also the typed column
+    of both rows, which head readers lay over `row`. Its seq."""
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
             "UPDATE loom.scope_generations SET generation = generation + 1 "
@@ -5727,8 +5763,9 @@ async def _unpublished(
         await pg_conn.execute(
             "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
             "version, content_sha256, actor, source_class, row, audit) "
-            "SELECT org, namespace, $3, user_id, memory_id, version + 1, content_sha256, actor, "
-            "source_class, row || $5::jsonb || jsonb_build_object('version', version + 1), "
+            "SELECT org, namespace, $3, user_id, memory_id, version + 1, "
+            "coalesce($5::jsonb->>'content_sha256', content_sha256), actor, source_class, "
+            "row || $5::jsonb || jsonb_build_object('version', version + 1), "
             "audit FROM loom.memory_revisions "
             "WHERE org = $1 AND namespace = $2 AND row->>'memory_key' = $4 "
             "ORDER BY seq DESC LIMIT 1",
@@ -5739,7 +5776,8 @@ async def _unpublished(
             change,
         )
         await pg_conn.execute(
-            "UPDATE loom.memory_current c SET version = r.version, seq = r.seq, row = r.row "
+            "UPDATE loom.memory_current c SET version = r.version, seq = r.seq, "
+            "content_sha256 = r.content_sha256, row = r.row "
             "FROM loom.memory_revisions r WHERE (r.org, r.namespace, r.seq) = ($1, $2, $3) "
             "AND (c.org, c.namespace) = ($1, $2) AND c.memory_key = r.row->>'memory_key'",
             org,
@@ -7570,8 +7608,9 @@ async def test_a_duplicate_is_hidden_by_its_postgres_head_without_a_clickhouse_s
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:
-    """A redaction takes the namespace's generation before anything else: while a
-    commit holds it, the redaction waits, so no commit lands between its statements."""
+    """A redaction takes the namespace's generation right after the key's heads, before
+    it changes anything: while a commit holds it, the redaction waits, so no commit lands
+    between its statements."""
     from datetime import UTC, datetime
 
     from server.memory.store import pg_memory
@@ -9201,7 +9240,9 @@ async def test_exact_head_locks_bound_a_large_absent_batch(pg_conn: Any, org: st
             identity = pg_memory.identity_key(row)
             expected[identity] = {**dict(zip(IDENTITY_COLUMNS, identity, strict=True)), "row": row}
         matched = await pg_conn.fetch(query, *pg_memory._key_arrays(list(expected)))
-        assert [dict(row) for row in matched] == [expected[key] for key in sorted(expected)]
+        # Each locked head carries its typed columns and seq beside its identity and row.
+        locked = [{c: row[c] for c in (*IDENTITY_COLUMNS, "row")} for row in matched]
+        assert locked == [expected[key] for key in sorted(expected)]
         identity = next(iter(expected))
         changed = [
             tuple(

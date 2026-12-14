@@ -22,21 +22,27 @@ import {
   type CompareRevisionsSuiteCounts,
   type CompareRevisionsTaskSet,
   getRevisionRuns,
+  REVISION_RUNS_MAX_LIMIT,
   type RevisionRunsKind,
   type RevisionRunsListedRun,
   type RevisionRunsResponse,
   type RevisionRunsRevision,
 } from "../api";
+import { dayBound, dayOf } from "../components/DateRange";
 import { PageLink } from "../components/PageLink";
 import { Chip, ExternalLink, ListTime, Loading, SectionHeading, Unavailable } from "../components/ui";
+import { BusyButton } from "../components/ui/BusyButton";
 import { docsUrl } from "../lib/docsLinks";
 import { fmtDuration } from "../lib/duration";
 import { errorLine } from "../lib/errorWords";
 import { useFold } from "../lib/folds";
 import { fmtInt } from "../lib/format";
+import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { runNamespaces } from "../lib/runNamespaces";
+import * as words from "../lib/runsWords";
 import { useIdentity, useStore } from "../lib/state";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useOpReason } from "../lib/useOpReason";
 import { usd } from "../lib/usd";
 
@@ -45,6 +51,9 @@ const TITLE = "Served revisions";
 const WINDOWS = [7, 30, 90] as const;
 const FIRST_WINDOW = 30;
 const DAY_MS = 86_400_000;
+/** The revisions the first read lists, and how many more each Show more revisions asks for. */
+const LIMIT_STEP = 10;
+const KINDS = ["memory", "document", "skill"] as const;
 const NONE: readonly string[] = [];
 /** What the server's refusal of the run rows over their ceiling names as the way to ask for less. */
 const FEWER_RUN_NAMESPACES = "fewer run namespaces";
@@ -70,12 +79,58 @@ type Load =
   // `dropped`: the read named other namespaces, the server refused it, and this answer is
   // the read of the item's namespace alone, with how many it dropped and the server's words.
   // `read`: the other namespaces the answer was read with, none once it dropped them.
+  // `limit`: the most revisions the answer was asked for.
   | {
       at: "ready";
       answer: RevisionRunsResponse;
       dropped: { names: number; message: string } | null;
       read: readonly string[];
+      limit: number;
     };
+
+/** Whether the window holds more revisions than the answer lists: by the server's count,
+ *  or, when it sent none, by a page that came back full. */
+const moreLeft = (answer: RevisionRunsResponse, limit: number) =>
+  answer.revisions_total != null ? answer.revisions_total > answer.revisions.length : answer.revisions.length >= limit;
+
+/** The row an answer ties a report to: the one whose list holds the report's id, else the
+ *  only row that holds `version`. -1 when no row holds the id and none or several hold the
+ *  version: a mark stands only where the answer names one row. */
+function tiedRow(
+  revisions: readonly RevisionRunsRevision[],
+  ids: (revision: RevisionRunsRevision) => readonly string[] | null | undefined,
+  id: string,
+  version: string,
+): number {
+  const listed = revisions.findIndex((revision) => (ids(revision) ?? NONE).includes(id));
+  if (listed >= 0 || !version) return listed;
+  const holders = revisions.flatMap((revision, i) => (revision.versions.includes(version) ? [i] : []));
+  return holders.length === 1 ? holders[0] : -1;
+}
+
+/** The rows marked for the report an answer names: the revision it reported and the one
+ *  that resolved it, each -1 for none. */
+function reportMarks(answer: RevisionRunsResponse): { reported: number; resolved: number } {
+  const report = answer.report;
+  if (!report) return { reported: -1, resolved: -1 };
+  return {
+    reported: tiedRow(answer.revisions, (r) => r.reports?.ids, report.report_id, report.target_version),
+    resolved: tiedRow(answer.revisions, (r) => r.resolved_reports, report.report_id, report.resolution_revision),
+  };
+}
+
+/** Whether an answer leaves an earlier end date as the only way on: the largest page still
+ *  leaves revisions out, or the version a report names is not among those listed. */
+const needsEarlierEnd = (answer: RevisionRunsResponse, limit: number) =>
+  (limit >= REVISION_RUNS_MAX_LIMIT && moreLeft(answer, limit)) ||
+  (!!answer.report?.target_version && reportMarks(answer).reported < 0);
+
+/** Today as the local day a date field holds. */
+function today(): string {
+  const now = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
 
 /** The version a comparison names each revision of a listing by; a revision none names is absent. */
 type Names = ReadonlyMap<RevisionRunsRevision, string>;
@@ -133,24 +188,39 @@ function comparisonNames(revisions: readonly RevisionRunsRevision[]): Names {
  * read: the section then draws nothing. Two revisions with a version can be ticked and
  * compared: the answer of `run.compare_revisions` opens under the table, read for the
  * window and the namespaces the listing was read with. It writes nothing.
+ *
+ * A read lists ten revisions; "Show more revisions" asks for ten more, up to the op's
+ * bound, with the rows kept on screen. Past the bound, "Served before" moves the window to
+ * end at an earlier day. With `reportId` in place of a kind and a key, the read names a
+ * problem report: the server finds the item it is about, the kind and the key are the
+ * answer's, and the revision the report names and the one that resolved it are marked
+ * where the answer ties each to one row.
  */
 export function ServedRevisions({
   namespace,
-  kind,
+  kind: namedKind,
   itemKey,
+  reportId,
   note,
   onAbsent,
-}: {
-  namespace: string;
-  kind: RevisionRunsKind;
-  itemKey: string;
-  note?: string;
-  onAbsent?: () => void;
-}) {
+}: { namespace: string; note?: string; onAbsent?: () => void } & (
+  | { kind: RevisionRunsKind; itemKey: string; reportId?: undefined }
+  | { reportId: string; kind?: undefined; itemKey?: undefined }
+)) {
   const { org } = useIdentity();
   const reason = useOpReason("run.revision_runs", namespace);
   const compareReason = useOpReason("run.compare_revisions", namespace);
   const [days, setDays] = useState<number>(FIRST_WINDOW);
+  const [limit, setLimit] = useState(LIMIT_STEP);
+  // The day "Served before" holds, as typed; `day` is the one a read sends.
+  const [before, setBefore] = useState("");
+  // The date field was offered: it stays, so a date that led nowhere can be changed.
+  const [dated, setDated] = useState(false);
+  // A "Show more revisions" read is in flight: the rows stay and the button is busy.
+  const [raising, setRaising] = useState(false);
+  const keepRows = useRef(raising);
+  keepRows.current = raising;
+  const root = useRef<HTMLDivElement>(null);
   const [load, setLoad] = useState<Load>({ at: "loading" });
   // The first answer or refusal has landed: the window control stays from then on.
   const [answered, setAnswered] = useState(false);
@@ -167,17 +237,23 @@ export function ServedRevisions({
   const sent = names.join("\n");
   const absent = useRef(onAbsent);
   absent.current = onAbsent;
+  // An empty field or a day after today is no date.
+  const sentDay = (text: string) => (text <= today() ? dayOf(text) : "");
+  const day = sentDay(before);
   // `attempt` is a dependency so that Try again reads once more.
   useEffect(() => {
     if (reason) return;
     let live = true;
-    setLoad({ at: "loading" });
+    if (!keepRows.current) setLoad({ at: "loading" });
     // An open comparison was read for the listing this read replaces.
     setPair(null);
-    const since = new Date(Date.now() - days * DAY_MS).toISOString();
+    // The window keeps its length and ends at the day's start: the op's `until` is exclusive.
+    const until = dayBound(day);
+    const since = new Date((until ? new Date(until).getTime() : Date.now()) - days * DAY_MS).toISOString();
     const named = sent ? sent.split("\n") : NONE;
+    const item = reportId !== undefined ? { reportId } : { kind: namedKind, key: itemKey };
     const read = (runNamespaces: readonly string[]) =>
-      getRevisionRuns({ org, namespace }, { kind, key: itemKey, since, runNamespaces });
+      getRevisionRuns({ org, namespace }, { ...item, since, ...(until ? { until } : {}), limit, runNamespaces });
     let dropped: { names: number; message: string } | null = null;
     read(named)
       .catch((e: unknown) => {
@@ -187,7 +263,9 @@ export function ServedRevisions({
       })
       .then((answer) => {
         if (!live) return;
-        setLoad({ at: "ready", answer, dropped, read: dropped ? NONE : named });
+        setLoad({ at: "ready", answer, dropped, read: dropped ? NONE : named, limit });
+        setRaising(false);
+        if (needsEarlierEnd(answer, limit)) setDated(true);
         // A ticked revision stays ticked while its version still names a row of this listing.
         const held = new Set(comparisonNames(answer.revisions).values());
         setPicked((was) => (was.every((v) => held.has(v)) ? was : was.filter((v) => held.has(v))));
@@ -195,6 +273,7 @@ export function ServedRevisions({
       })
       .catch((e: unknown) => {
         if (!live) return;
+        setRaising(false);
         if (isOpAbsent(e)) {
           setLoad({ at: "absent" });
           absent.current?.();
@@ -208,15 +287,51 @@ export function ServedRevisions({
     return () => {
       live = false;
     };
-  }, [org, namespace, kind, itemKey, days, sent, attempt, reason]);
+  }, [org, namespace, namedKind, itemKey, reportId, days, day, limit, sent, attempt, reason]);
+
+  const answer = load.at === "ready" ? load.answer : null;
+  // Show more revisions stands while the window holds more than the answer was asked for
+  // and a larger page can be asked, and through its own read.
+  const canRaise =
+    load.at === "ready" && (raising || (load.limit < REVISION_RUNS_MAX_LIMIT && moreLeft(load.answer, load.limit)));
+  // The button leaves with the last page or with a failed read: focus goes to the first
+  // row the read added, else to what the failed state offers.
+  const markRows = useLastPageFocus({
+    loading: raising,
+    more: canRaise,
+    rows: () =>
+      [...(root.current?.querySelectorAll<HTMLElement>("[data-revision-row]") ?? [])].map((cell) => [
+        cell.dataset.revisionRow ?? "",
+        cell,
+      ]),
+    fallback: () =>
+      root.current?.querySelector<HTMLElement>("[data-served-again] button") ??
+      root.current?.querySelector<HTMLElement>('[aria-label="Window"] [aria-pressed="true"]') ??
+      null,
+  });
 
   if (reason) return <p className="m-0 text-xs text-text-muted">{reason}</p>;
   // A server a release behind: no line stands where the section would be.
   if (load.at === "absent") return null;
-  const revisions = load.at === "ready" ? load.answer.revisions : [];
+  const revisions = answer?.revisions ?? [];
+  // A report's item is the answer's: the server found it from the report.
+  const kind = namedKind ?? oneOf(KINDS, answer?.kind ?? null);
+  const key = itemKey ?? answer?.key ?? "";
+  // A new window or end date starts again from the first page.
+  const restart = () => {
+    setLimit(LIMIT_STEP);
+    setRaising(false);
+  };
+  const raise = () => {
+    markRows(revisions.map((_, i) => String(i)));
+    setRaising(true);
+    setLimit((n) => Math.min(n + LIMIT_STEP, REVISION_RUNS_MAX_LIMIT));
+  };
   const namedBy = comparisonNames(revisions);
   // The checkboxes and the button are drawn for a listing of two revisions with a version.
-  const comparing = !cannotCompare && revisions.filter(comparable).length >= 2;
+  // A report's answer that names no item, or one of a kind this build does not know, draws
+  // no rows: nothing stands there to compare.
+  const comparing = !cannotCompare && kind !== null && revisions.filter(comparable).length >= 2;
   const pick = (version: string) =>
     setPicked((was) =>
       was.includes(version) ? was.filter((v) => v !== version) : was.length < 2 ? [...was, version] : was,
@@ -236,15 +351,33 @@ export function ServedRevisions({
     }));
   };
   return (
-    <div className="space-y-2 text-sm">
+    <div ref={root} className="space-y-2 text-sm">
       {answered && (
         <div className="flex flex-wrap items-center gap-2">
           <ButtonGroup
             aria-label="Window"
             selected={String(days)}
-            onClick={(value) => setDays(Number(value))}
+            onClick={(value) => {
+              setDays(Number(value));
+              restart();
+            }}
             options={WINDOWS.map((d) => ({ value: String(d), label: `${d} days` }))}
           />
+          {dated && (
+            <label className="flex items-center gap-1.5 text-sm">
+              <span className="text-text-muted">{words.SERVED_BEFORE}</span>
+              <input
+                type="date"
+                value={before}
+                max={today()}
+                onChange={(e) => {
+                  // Typing that changes no day a read sends keeps the rows on screen.
+                  if (sentDay(e.target.value) !== day) restart();
+                  setBefore(e.target.value);
+                }}
+              />
+            </label>
+          )}
           {comparing && (
             <Unavailable reason={compareReason ?? (picked.length < 2 ? SELECT_TWO : null)}>
               <Button type="secondary" htmlType="button" onClick={compare}>
@@ -261,9 +394,11 @@ export function ServedRevisions({
             {load.again ? `Couldn't load served revisions: ${load.line}` : load.line}
           </div>
           {load.again && (
-            <Button type="secondary" htmlType="button" onClick={() => setAttempt((n) => n + 1)}>
-              Try again
-            </Button>
+            <span data-served-again>
+              <Button type="secondary" htmlType="button" onClick={() => setAttempt((n) => n + 1)}>
+                Try again
+              </Button>
+            </span>
           )}
         </div>
       )}
@@ -273,13 +408,16 @@ export function ServedRevisions({
           kind={kind}
           namespace={namespace}
           days={days}
+          dated={day !== ""}
+          limit={load.limit}
+          raise={canRaise ? { busy: raising, onRaise: raise } : null}
           dropped={load.dropped}
           leftOut={leftOut}
           note={note}
           selection={comparing ? { picked, names: namedBy, onPick: pick } : null}
         />
       )}
-      {load.at === "ready" && !comparing && !cannotCompare && (
+      {load.at === "ready" && kind !== null && !comparing && !cannotCompare && (
         <p className="m-0 text-xs text-text-muted">A comparison needs two revisions with a recorded version.</p>
       )}
       {cannotCompare && (
@@ -288,12 +426,12 @@ export function ServedRevisions({
           This server cannot compare revisions.
         </p>
       )}
-      {load.at === "ready" && comparing && pair && (
+      {load.at === "ready" && comparing && pair && kind && (
         <Comparison
           key={pair.press}
           namespace={namespace}
           kind={kind}
-          itemKey={itemKey}
+          itemKey={key}
           baseline={pair.baseline}
           compared={pair.compared}
           runNamespaces={load.read}
@@ -311,15 +449,25 @@ function Answer({
   kind,
   namespace,
   days,
+  dated,
+  limit,
+  raise,
   dropped,
   leftOut,
   note,
   selection,
 }: {
   answer: RevisionRunsResponse;
-  kind: RevisionRunsKind;
+  /** Null for a report's answer that names no item: it lists no revision. */
+  kind: RevisionRunsKind | null;
   namespace: string;
   days: number;
+  /** The read named an end date: the server's statement says the window it read. */
+  dated: boolean;
+  /** The most revisions the answer was asked for. */
+  limit: number;
+  /** "Show more revisions", while the window holds more and a larger page can be asked. */
+  raise: { busy: boolean; onRaise: () => void } | null;
   dropped: { names: number; message: string } | null;
   leftOut: number;
   note?: string;
@@ -329,17 +477,21 @@ function Answer({
   const memory = kind === "memory";
   const skill = kind === "skill";
   const columns = (skill ? 3 : memory ? 8 : 6) + (selection ? 1 : 0);
+  const marks = reportMarks(answer);
+  const counted = answer.revisions_total != null && answer.revisions_total > listed;
   return (
     <div className="space-y-2">
       {answer.statement && <p className="m-0 wrap-anywhere">{answer.statement}</p>}
-      {!answer.found && <p className="m-0">{`No served read recorded in the last ${days} days.`}</p>}
+      {!answer.found && !dated && !answer.reason && (
+        <p className="m-0">{`No served read recorded in the last ${days} days.`}</p>
+      )}
       {skill && answer.found && (
         <p className="m-0 text-xs text-text-muted">
           The fetch counts above come from the skill's own fetch record; this table comes from the read record, so the
           two can differ.
         </p>
       )}
-      {answer.found && (
+      {answer.found && kind && (
         <div className="rounded-lg border border-border overflow-x-auto">
           <table className="native-table text-sm">
             <caption className="sr-only">{TITLE}</caption>
@@ -361,27 +513,39 @@ function Answer({
                 // The list never reorders: a revision has no id of its own on the wire.
                 <RevisionRows
                   key={i}
+                  index={i}
                   revision={revision}
                   kind={kind}
                   namespace={namespace}
                   columns={columns}
                   selection={selection}
+                  reported={marks.reported === i}
+                  resolved={marks.resolved === i}
                 />
               ))}
             </tbody>
           </table>
         </div>
       )}
-      {answer.truncated && (
-        <p className="m-0 text-xs text-text-muted">
-          The oldest served versions in this window were cut from this read. Choose a shorter window to see every
-          revision in it.
-        </p>
+      {answer.truncated && answer.revisions_total == null && (
+        <p className="m-0 text-xs text-text-muted">{words.VERSIONS_CUT}</p>
       )}
-      {answer.revisions_total != null && answer.revisions_total > listed && (
-        <p className="m-0 text-xs text-text-muted">
-          {`Showing the ${fmtInt(listed)} most recently served of ${fmtInt(answer.revisions_total)} revisions.`}
-        </p>
+      {kind && (counted || raise) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {counted && (
+            <p className="m-0 text-xs text-text-muted">
+              {`Showing the ${fmtInt(listed)} most recently served of ${fmtInt(answer.revisions_total ?? 0)} revisions.`}
+            </p>
+          )}
+          {raise && (
+            <BusyButton type="empty" htmlType="button" busy={raise.busy} onClick={raise.onRaise}>
+              {words.SHOW_MORE_REVISIONS}
+            </BusyButton>
+          )}
+        </div>
+      )}
+      {kind && limit >= REVISION_RUNS_MAX_LIMIT && moreLeft(answer, limit) && (
+        <p className="m-0 text-xs text-text-muted">{words.EARLIER_END_DATE}</p>
       )}
       {dropped && (
         <p className="m-0 text-xs text-text-muted wrap-anywhere">
@@ -471,21 +635,29 @@ const CompareBox = forwardRef<
 
 /** One revision: its counts, then the server's sentence and flags under them. A revision
  *  with runs or problem reports to list unfolds to them. With a `selection`, the row leads
- *  with the checkbox that ticks it for a comparison. */
+ *  with the checkbox that ticks it for a comparison. Its header cell takes the focus when a
+ *  larger page added the row. `reported` and `resolved` mark the revision the panel's
+ *  report names and the one that resolved it; the reported one starts unfolded. */
 function RevisionRows({
+  index,
   revision,
   kind,
   namespace,
   columns,
   selection,
+  reported,
+  resolved,
 }: {
+  index: number;
   revision: RevisionRunsRevision;
   kind: RevisionRunsKind;
   namespace: string;
   columns: number;
   selection: Selection | null;
+  reported: boolean;
+  resolved: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(reported);
   const details = useId();
   const memory = kind === "memory";
   const skill = kind === "skill";
@@ -519,21 +691,25 @@ function RevisionRows({
             </Unavailable>
           </td>
         )}
-        <th scope="row" className="font-normal">
-          {unfolds ? (
-            <button
-              type="button"
-              aria-expanded={open}
-              aria-controls={details}
-              onClick={() => setOpen(!open)}
-              className="inline-flex items-center gap-1 text-left cursor-pointer"
-            >
-              <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
-              {label}
-            </button>
-          ) : (
-            label
-          )}
+        <th scope="row" className="font-normal" tabIndex={-1} data-revision-row={index}>
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            {unfolds ? (
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={details}
+                onClick={() => setOpen(!open)}
+                className="inline-flex items-center gap-1 text-left cursor-pointer"
+              >
+                <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
+                {label}
+              </button>
+            ) : (
+              label
+            )}
+            {reported && <Badge size="sm" state="info" text={words.REPORTED} ellipsisContent={false} />}
+            {resolved && <Badge size="sm" state="neutral" text={words.RESOLVED_HERE} ellipsisContent={false} />}
+          </span>
           {name.hint && <div className="text-xs text-text-muted">{name.hint}</div>}
         </th>
         {memory && <td>{revision.written_at ? <ListTime time={revision.written_at} quiet /> : "—"}</td>}
@@ -1054,7 +1230,11 @@ function Suites({
               {suites.map((suite) => (
                 <tr key={`${suite.suite}/${suite.revision}`}>
                   <th scope="row" className="font-normal">
-                    <PageLink view="admin:suites" query={{ suite: suite.suite }} namespace={namespace}>
+                    <PageLink
+                      view="admin:suites"
+                      query={{ suite: suite.suite, revision: String(suite.revision) }}
+                      namespace={namespace}
+                    >
                       {suite.suite}
                     </PageLink>
                   </th>

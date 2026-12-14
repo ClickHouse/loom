@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core.ch import CHClient  # noqa: E402
 from server.core.vectors.index.domain import STATE_CACHE_SECONDS  # noqa: E402
+from server.knowledge.app.document_checks import _not_checked  # noqa: E402
 from server.knowledge.domain import chunk_terms as terms  # noqa: E402
 from server.knowledge.store import chunk_terms as terms_store  # noqa: E402
 from server.knowledge.workers import chunk_terms as terms_worker  # noqa: E402
@@ -55,6 +56,32 @@ from tests.integration.test_chunk_terms_worker_ch import NO_OLDER_BUILD, _Later 
 from tests.integration.test_lexical_postings_ch import _kinds, _tagged  # noqa: E402
 
 ORG = unique_org("kinspect")
+
+
+def _retire_chunks(ch_client: Any, ns: str, uri: str) -> None:
+    """Retires every chunk version `uri` holds. No wire op leaves a live document
+    without a live chunk, so the rows go in through ClickHouse."""
+    ch_client.command(
+        "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, "
+        "source_uri, doc_version, superseded_at) SELECT DISTINCT org, namespace, "
+        "embedding_model, source_uri, doc_version, now() FROM loom.chunks "
+        "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
+        parameters={"org": ORG, "ns": ns, "uri": uri},
+    )
+
+
+def _extra_chunk(ch_client: Any, ns: str, uri: str, *, model: str, idx: int, dim: int) -> None:
+    """One more chunk at `uri`'s newest version, copied from a chunk of it: under `model`
+    (the copied chunk's when empty), with `dim` as its vector's length (0 for no vector)."""
+    ch_client.command(
+        "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
+        "doc_version, embedding_model, embedding_dim, embedding) "
+        "SELECT org, namespace, source_uri, {idx:UInt32}, 'extra chunk', doc_version, "
+        "if({model:String} = '', embedding_model, {model:String}), {dim:UInt16}, "
+        "embedding FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri = {uri:String} ORDER BY doc_version DESC LIMIT 1",
+        parameters={"org": ORG, "ns": ns, "uri": uri, "model": model, "idx": idx, "dim": dim},
+    )
 
 
 @pytest.mark.asyncio
@@ -129,30 +156,9 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
 
         # docs/old.md's chunks retired and written again under a model this server does not
         # embed with; one more chunk of the guide's live version with no vector.
-        ch_client.command(
-            "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, "
-            "source_uri, doc_version, superseded_at) SELECT DISTINCT org, namespace, "
-            "embedding_model, source_uri, doc_version, now() FROM loom.chunks "
-            "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = 'docs/old.md'",
-            parameters={"org": ORG, "ns": ns},
-        )
-        for uri, model, idx, dim in (("docs/old.md", "retired-model", 0, 3072), (guide, "", 9, 0)):
-            ch_client.command(
-                "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, "
-                "doc_version, embedding_model, embedding_dim, embedding) "
-                "SELECT org, namespace, source_uri, {idx:UInt32}, 'extra chunk', doc_version, "
-                "if({model:String} = '', embedding_model, {model:String}), {dim:UInt16}, "
-                "embedding FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
-                "AND source_uri = {uri:String} ORDER BY doc_version DESC LIMIT 1",
-                parameters={
-                    "org": ORG,
-                    "ns": ns,
-                    "uri": uri,
-                    "model": model,
-                    "idx": idx,
-                    "dim": dim,
-                },
-            )
+        _retire_chunks(ch_client, ns, "docs/old.md")
+        _extra_chunk(ch_client, ns, "docs/old.md", model="retired-model", idx=0, dim=3072)
+        _extra_chunk(ch_client, ns, guide, model="", idx=9, dim=0)
 
         # A document as knowledge.ingest publishes it (the extractor service and the ingest
         # worker do not run here): revision 2 with its format, parser and ingestion, one
@@ -231,7 +237,18 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
         before = memory_rows(ch_client, ORG)
         out = await post("knowledge.inspect", {"sample_limit": 3}, viewer)
 
-    assert out["skipped"] == [], out["skipped"]
+    # The sheet's row is written here, not by a publish, so it has no parse record: the
+    # checks that read one count it as not checked. docs/old.md's live chunks are under
+    # another model, which the near-duplicate check does not compare.
+    unparsed = _not_checked(1)
+    assert out["skipped"] == [
+        f"anchor_invalid: {unparsed}",
+        f"document_link_broken: {unparsed}",
+        "near_duplicate_sections: 1 documents have chunks under another embedding model, "
+        "which were not compared",
+        f"document_over_budget: {unparsed}",
+        f"section_over_budget: {unparsed}",
+    ], out["skipped"]
     docs = out["documents"]
     # The sheet's unpublished attempt is a retired chunk version no revision numbers.
     assert (docs["live"], docs["deleted"], docs["retired_versions"]) == (5, 1, 4)
@@ -254,7 +271,12 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
     assert findings["mixed_live_versions"]["samples"] == ["docs/notes.md"]
     assert findings["documents_without_chunks"]["count"] == 0
     assert all(f["ingested"] == 0 for f in out["findings"])
-    assert {f["kind"] for f in out["findings"]} == {"system_state", "usage_heuristic"}
+    # The document check's findings are contract violations.
+    assert {f["kind"] for f in out["findings"]} == {
+        "system_state",
+        "usage_heuristic",
+        "contract_violation",
+    }
 
     # Three of the five live documents, so the listing says it is not all of them.
     assert len(out["listed"]) == 3 and out["listed_complete"] is False
@@ -304,6 +326,73 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
     assert listed["https://wiki.example/pages/plan.html?v=2"]["source_scheme"] == "https"
 
     assert memory_rows(ch_client, ORG) == before
+
+
+@pytest.mark.asyncio
+async def test_a_reindex_clears_each_chunk_finding_for_a_text_document(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """The three chunk findings tell a reader that a metadata update with `reindex` set
+    and nothing else repairs a text document. Three text documents, one with no live
+    chunk, one with a live chunk that has no vector and one whose live chunks are under
+    another model, are each counted by their finding, re-indexed by a writer, then
+    counted by none and returned by a search. Fails when a re-index that changes nothing
+    else stores nothing, when it leaves the chunk with no vector or the other model's
+    chunks live, and when the document it rewrote is still not searchable."""
+    ns = f"ki-{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(org=ORG, namespaces=[ns], roles=["writer"], subject="writer")
+    texts = {
+        "docs/no-chunk.md": "Harbour pilots board every tanker at the outer buoy.",
+        "docs/no-vector.md": "Greenhouse tomatoes ripen under sodium lamps in winter.",
+        "docs/other-model.md": "Glacier surveys measure meltwater with radar each spring.",
+    }
+    no_chunk, no_vector, other_model = texts
+    finding_of = {
+        "documents_without_chunks": no_chunk,
+        "unembedded_chunks": no_vector,
+        "chunks_under_other_model": other_model,
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+
+        async def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
+            r = await past_rate_limit(
+                lambda: c.post(
+                    f"/v1/{op}",
+                    json={"org": ORG, "namespace": ns, **body},
+                    headers={"Authorization": f"Bearer {writer}"},
+                )
+            )
+            assert r.status_code == 200, (op, r.text[:400])
+            return r.json()
+
+        async def counted() -> dict[str, tuple[int, list[str]]]:
+            """Each chunk finding's count and samples, as the report answers them."""
+            out = await post("knowledge.inspect", {"sample_limit": 3})
+            by_code = {f["code"]: f for f in out["findings"]}
+            return {code: (by_code[code]["count"], by_code[code]["samples"]) for code in finding_of}
+
+        async def found(uri: str) -> bool:
+            """Whether a search for the document's own text returns it."""
+            hits = await post("knowledge.search", {"query": texts[uri], "namespace_scope": "this"})
+            return uri in [h["source_uri"] for h in hits["results"]]
+
+        for uri, text in texts.items():
+            await post("knowledge.add", {"source_uri": uri, "content": text})
+        _retire_chunks(ch_client, ns, no_chunk)
+        _extra_chunk(ch_client, ns, no_vector, model="", idx=9, dim=0)
+        _retire_chunks(ch_client, ns, other_model)
+        _extra_chunk(ch_client, ns, other_model, model="retired-model", idx=0, dim=3072)
+
+        assert await counted() == {code: (1, [uri]) for code, uri in finding_of.items()}
+        assert not await found(no_chunk) and not await found(other_model)
+
+        for uri in texts:
+            out = await post("knowledge.update_metadata", {"source_uri": uri, "reindex": True})
+            assert (out["outcome"], out["revision"]) == ("updated", 2), (uri, out)
+
+        assert await counted() == dict.fromkeys(finding_of, (0, []))
+        for uri in texts:
+            assert await found(uri), uri
 
 
 @pytest.mark.asyncio

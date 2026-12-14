@@ -1,6 +1,7 @@
 /** Every string the dashboard's living-documents views compose, under its catalogue key.
  *  Notes the server renders (`MarkOut.note`, `cannot_check_note`, `CheckStateOut.note`,
- *  `reason_text`) are printed as served and never rebuilt here. A `{name}` is filled by
+ *  `reason_text`, a finding's `detail` and `remedy`, a place's `detail`, a `skipped`
+ *  reason) are printed as served and never rebuilt here. A `{name}` is filled by
  *  `docsText`. */
 export const DOCS_TEXT = {
   // InYourSessions: what taking a namespace or a collection up gives the caller's sessions.
@@ -173,6 +174,109 @@ export const DOCS_TEXT = {
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":
     "Each document the source writes is tagged with this repository, so names it writes as code become anchors there.",
+  // DocsCovering: the document sections that describe a file or a symbol of a repository.
+  "ui.covering.title_file": "Docs covering this file",
+  "ui.covering.title_symbol": "Docs covering {name}",
+  "ui.covering.loading": "Loading the covering sections",
+  "ui.covering.empty_file":
+    "No document section covers this file. A section covers code through `paths:` frontmatter, a `<!-- loom:covers … -->` line or a backticked name.",
+  "ui.covering.empty_symbol":
+    "No document section describes {name}. A section describes a symbol through a `#Name` anchor in its frontmatter or a `<!-- loom:covers … -->` line, or a backticked name.",
+  "ui.covering.anchor.symbol": "describes {name}",
+  "ui.covering.anchor.file": "covers {path}",
+  "ui.covering.anchor.glob": "covers {declared}",
+  "ui.covering.not_in_hook": "Not in coding sessions: {reason}",
+  "ui.covering.reason.not_taken_up": "not taken up",
+  "ui.covering.reason.host_loaded": "loaded by the agent already",
+  "ui.covering.reason.glob_without_prefix": "glob without a folder",
+  "ui.covering.show_all": "Show all ({n})",
+  "ui.covering.nearest": "The nearest {n} of {total} covering sections.",
+  "ui.covering.failed": "Couldn't load the covering sections: {error}",
+  "ui.covering.retry": "Retry",
+  "ui.covering.not_supported": "This server does not support Docs covering.",
+  // Built from and Built into, Properties, Replaced by, the Replaces dialog and the
+  // Library's property filters.
+  "ui.links.built_from": "Built from",
+  "ui.links.built_into": "Built into",
+  "ui.links.row": "{name} · revision {revision}",
+  "ui.links.state.live": "Current",
+  "ui.links.state.revised": "Revised to {n}",
+  "ui.links.state.deleted": "Deleted",
+  "ui.links.state.gone": "No longer available",
+  "ui.links.state.returned": "Back to the text used",
+  "ui.links.state.unreadable": "A source you can't read",
+  "ui.links.into_revised": "Built from an older revision",
+  "ui.links.from_empty": "Not built from other documents.",
+  "ui.links.into_empty": "Nothing here was built from this document.",
+  "ui.links.into_unread": "What was built from this document could not be read.",
+  "ui.links.into_more": "and more",
+  "ui.links.view_source": "View source",
+  "ui.links.properties": "Properties",
+  "ui.links.property": "Property",
+  "ui.links.value": "Value",
+  "ui.links.properties_empty": "No frontmatter properties.",
+  // After a text write: the frontmatter values not served as properties, each `key: why`.
+  "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  "ui.links.replaced_by": "Replaced by {title}",
+  "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
+  "ui.links.replaces": "Replaces…",
+  "ui.links.replaces_title": "Documents this one replaces",
+  "ui.links.replaces_text": "Readers of a document this one replaces are sent here, and its stale marks close.",
+  "ui.links.replaces_frontmatter": "set in this document's frontmatter",
+  "ui.links.replaces_deleted": "deleted",
+  "ui.links.replaces_unreadable": "A document you can't read",
+  "ui.links.replaces_locked":
+    "This document replaces one you can't read: only someone who can read it can change the list.",
+  "ui.links.replaces_address": "Document address",
+  "ui.links.replaces_hint": "An address in this namespace, or knowledge:<namespace>/<address>.",
+  "ui.links.replaces_add": "Add",
+  "ui.links.replaces_remove": "Remove {name}",
+  "ui.links.replaces_max": "At most {n} documents.",
+  "ui.links.replaces_unknown": "No document you can write is at this address.",
+  "ui.links.replaces_saved": "Saved the documents this one replaces.",
+  "ui.links.save": "Save",
+  "ui.links.filter_add": "Filter by property",
+  "ui.links.filter_chip": "{key}: {value}",
+  "ui.links.filter_max": "At most {n} property filters.",
+  "ui.links.hide_replaced": "Hide replaced",
+  "ui.links.none": "No document here matches these filters.",
+  // Library › Checks: the document check of the namespace shown.
+  "ui.checks.button": "Checks",
+  "ui.checks.title": "Document checks",
+  "ui.checks.section.links": "Links and anchors",
+  "ui.checks.section.repositories": "Repositories",
+  "ui.checks.section.content": "Content",
+  "ui.checks.label.anchor_broken": "Broken anchors",
+  "ui.checks.label.anchor_invalid": "Unusable anchors",
+  "ui.checks.label.document_link_broken": "Broken document links",
+  "ui.checks.label.derived_from_gone": "Sources gone",
+  "ui.checks.label.anchor_precision_low": "Low flag precision",
+  "ui.checks.label.near_duplicate_sections": "Near-duplicate sections",
+  "ui.checks.label.document_over_budget": "Documents over budget",
+  "ui.checks.label.section_over_budget": "Sections over budget",
+  "ui.checks.found": "{n} found",
+  "ui.checks.clean": "Checked, none found",
+  "ui.checks.not_checked": "Not checked: {reason}",
+  "ui.checks.not_served": "this server does not run this check",
+  "ui.checks.what_to_do": "What to do: {remedy}",
+  "ui.checks.group": "Group {n}",
+  "ui.checks.boilerplate": "Shared boilerplate (not counted)",
+  "ui.checks.low": "{repo}: {value} {share} of {closed}",
+  "ui.checks.leave_out": "Leave out of content checks",
+  "ui.checks.left_out": "Left out of content checks.",
+  "ui.checks.leave_out_failed": "Couldn't leave {uri} out of content checks",
+  "ui.checks.leave_out_not_applied": "This server does not support check: {uri} was not left out of content checks.",
+  "ui.checks.empty": "No check findings in {namespace}.",
+  "ui.checks.error": "Couldn't run the document checks: {message}",
+  "ui.checks.more_error": "Couldn't load more: {message}",
+  // The repository card's line: one check of the trunk code namespace, on click.
+  "ui.checks.repo_button": "Check documents",
+  "ui.checks.repo_found": "{n} check findings in repository documents",
+  "ui.checks.repo_found_one": "1 check finding in repository documents",
+  "ui.checks.repo_not_run": "{n} checks not run",
+  "ui.checks.repo_not_run_one": "1 check not run",
+  "ui.checks.open_library": "Open in Library",
+  "ui.checks.switched": "Switched to {namespace}",
   // Dialog words.
   "ui.dialog.cancel": "Cancel",
   "ui.dialog.load_more": "Load more",
@@ -190,3 +294,11 @@ export const COMMIT_CHARS = 12;
 
 /** A commit as every surface prints it. */
 export const shortCommit = (c: string) => c.slice(0, COMMIT_CHARS);
+
+/** A linked document as every surface names it: its title, else its address, with its
+ *  namespace when that is not the page's, as the server's sentences name it. */
+export function linkedName(doc: { namespace?: string; source_uri?: string; title?: string }, pageNs: string): string {
+  if (doc.title) return doc.title;
+  const uri = doc.source_uri ?? "";
+  return doc.namespace && doc.namespace !== pageNs ? `${doc.namespace}/${uri}` : uri;
+}

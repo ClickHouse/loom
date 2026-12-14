@@ -465,8 +465,9 @@ async def _check_authorized_claims(
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
-    checks the row's own namespace, so a scoped token passes here on its best role in
-    `org` and is decided there. `known_grant` (the grant the gate would read, the
+    checks the row's own namespace, or it lists rows of every namespace the caller reads
+    and its handler scopes the statement, so a scoped token passes here on its best role
+    in `org` and is decided there. `known_grant` (the grant the gate would read, the
     creator's for a delegated token) and `grants` (the subject's cached grant map, for
     the restricted check): what a caller that already read them hands in."""
     from server.auth.jwt import AuthorizationClaims  # circular import sidestep

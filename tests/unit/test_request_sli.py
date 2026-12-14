@@ -1280,6 +1280,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/symbol/symbol.py", "_dependency_presence", never),
         # (a remote's indexed branches, naming only namespaces the caller reads)
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
+        # (a repository's branches to retire; a role it cannot verify answers a 503)
+        ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
         # The linked trackers, noted by the tracker gates (`identity: tracker_unverified`)
@@ -1366,6 +1368,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The namespaces that hold a mark in a repository, with no token: no grant is read,
         # so no refusal is unverified. A token's check goes through `CachedGate`.
         ("server/knowledge/app/marks_read.py", "_reach", never),
+        # A linked document a read names is served either way; this picks whether its
+        # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
+        # and a write field's check answers a retryable 503 (`verified`).
+        ("server/knowledge/app/link_targets.py", "_reach", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),

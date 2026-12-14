@@ -15,6 +15,10 @@ apply everywhere, or undoes that (`loom memory apply-everywhere --help`).
 
 `loom memory user-corrections` lists the turns where you corrected a coding agent,
 dismisses one, and has a declined offer made again (`loom memory user-corrections --help`).
+
+`loom memory health`, `consolidations` and `extractions` print a namespace's health
+report or its out-of-date memories, its consolidation runs and its deferred extraction
+batches (`loom memory health --help`).
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from loom import cli_apply_everywhere, cli_user_corrections
+from loom import cli_apply_everywhere, cli_memory_health, cli_user_corrections
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import NETWORK_ERROR_CODE, BackendUnavailable, Overloaded
@@ -97,6 +101,8 @@ CONSOLIDATE_DOC = """`loom memory consolidate`: preview the merges of one agent'
 memories to a file, then merge the clusters named by their hash.
 
   loom memory consolidate --namespace team --agent bot --out clusters.json
+  loom memory consolidate --namespace team --agent bot --out clusters.json \\
+      --limit 1000 --similarity-threshold 0.9
   loom memory consolidate --namespace team --agent bot --apply clusters.json
   loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
 
@@ -104,9 +110,9 @@ memories to a file, then merge the clusters named by their hash.
 near-duplicates found, and nothing is written to memory. The answer is written to FILE
 unchanged, replacing a file of that name. The file holds memory text, so only its owner
 can read it. One line is printed for each cluster: its hash, how many memories it merges
-and the key the merged memory takes; then the totals. The preview reads with the
-operation's defaults; `loom call memory.consolidate` takes another `limit`,
-`min_age_seconds` or `similarity_threshold`.
+and the key the merged memory takes; then the totals. The preview reads the agent's
+200 newest memories that are at least an hour old and clusters them at a similarity of
+0.85; `--limit`, `--min-age-seconds` and `--similarity-threshold` change that.
 
 `--apply FILE` alone prints the file's clusters and sends nothing. With `--only HASH`,
 repeated for each cluster and at most 50, it sends those clusters to
@@ -126,7 +132,8 @@ memories that belong to no user.
 Exit 0 when a preview was written, when `--apply` listed a file, and when every chosen
 cluster is `applied` or `already_applied`. Exit 1 when a chosen cluster was skipped or
 failed, when another merge of the same memories is being applied, when the preview
-carries no hashes, and when the file or a hash is refused before a request.
+carries no hashes, and when the file, a hash or a flag of the other form is refused
+before a request.
 """
 
 OP = "memory.apply"
@@ -196,7 +203,8 @@ def _limit(text: str) -> int:
 
 
 def _score(text: str) -> float:
-    """`--min-score`: a similarity, inside the operation's bounds."""
+    """`--min-score` and `--similarity-threshold`: a similarity, inside the operation's
+    bounds."""
     try:
         score = float(text)
     except ValueError:
@@ -252,7 +260,8 @@ def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "memory",
         help=f"{summary}; preview merges of near-duplicates, or merge the clusters named; "
-        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections",
+        "make a scoped memory apply everywhere; list, dismiss and undecline user corrections; "
+        "print a namespace's health report, consolidation runs and extraction batches",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -260,6 +269,7 @@ def add_parser(sub: Any) -> None:
     _consolidate_parser(commands)
     cli_apply_everywhere.add_parser(commands)
     cli_user_corrections.add_parser(commands)
+    cli_memory_health.add_parsers(commands)
     apply = commands.add_parser(
         "apply",
         help=summary,
@@ -628,8 +638,11 @@ async def _apply(args: argparse.Namespace, base_url: str | None, name: str, data
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom memory apply`, `consolidate`, `apply-everywhere` or `user-corrections`; a
-    request that fails raises, as every command's does."""
+    """Run `loom memory apply`, `consolidate`, `apply-everywhere`, `user-corrections` or
+    one of the readers of `cli_memory_health`; a request that fails raises, as every
+    command's does."""
+    if args.memory_command in cli_memory_health.COMMANDS:
+        return cli_memory_health.run(args, base_url)
     if args.memory_command == "consolidate":
         return _run_consolidate(args, base_url)
     if args.memory_command == "apply-everywhere":
@@ -670,6 +683,12 @@ NOT_REACHED_HINT = "Run the command again with the clusters not reached."
 CLAIM_HELD = "another merge of these memories is being applied"
 # What a member of a cluster is sent back as: its text stays in the file.
 _MEMBER_FIELDS = ("memory_key", "memory_id", "content_sha256")
+# The fields of a dry run a flag of the preview sets, each sent only when given.
+_PREVIEW_FIELDS = ("limit", "min_age_seconds", "similarity_threshold")
+PREVIEW_FLAGS_ALONE = (
+    "--limit, --min-age-seconds and --similarity-threshold are flags of the preview: "
+    "use them with --out"
+)
 
 
 def _consolidate_parser(commands: Any) -> None:
@@ -702,6 +721,24 @@ def _consolidate_parser(commands: Any) -> None:
         action="append",
         metavar="HASH",
         help="with --apply: merge this cluster, by its full hash (repeat: at most 50)",
+    )
+    merge.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        help="with --out: cluster the agent's N newest memories (10 to 1000; default 200)",
+    )
+    merge.add_argument(
+        "--min-age-seconds",
+        type=int,
+        metavar="N",
+        help="with --out: leave out memories written in the last N seconds (default 3600)",
+    )
+    merge.add_argument(
+        "--similarity-threshold",
+        type=_score,
+        metavar="X",
+        help="with --out: the similarity at which two memories may cluster (0 to 1; default 0.85)",
     )
     merge.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(merge)
@@ -751,11 +788,18 @@ def _preview_totals(answer: Mapping[str, Any]) -> str:
     return line
 
 
+def _preview_options(args: argparse.Namespace) -> dict[str, Any]:
+    """The fields of the dry run whose flag was given; a flag left out sends nothing, so
+    the default is the operation's."""
+    given = ((name, getattr(args, name)) for name in _PREVIEW_FIELDS)
+    return {name: value for name, value in given if value is not None}
+
+
 async def _consolidate_preview(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
     async with _session(args, base_url) as agent:
         answer: dict[str, Any] = await agent.call(
             "memory.consolidate",
-            {"agent": args.agent, "dry_run": True},
+            {"agent": args.agent, "dry_run": True, **_preview_options(args)},
             user_id=args.user_id,
             timeout_s=PREVIEW_TIMEOUT_S,
         )
@@ -927,6 +971,9 @@ def _run_consolidate(args: argparse.Namespace, base_url: str | None) -> int:
     the clusters `--only` names."""
     if args.clusters is None:
         return _run_consolidate_preview(args, base_url)
+    # An apply writes each cluster as previewed: refused before the file is read.
+    if _preview_options(args):
+        raise ValueError(PREVIEW_FLAGS_ALONE)
     answer, by_hash = read_clusters(args.clusters)
     if not args.only:
         if args.json:

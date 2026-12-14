@@ -32,7 +32,7 @@ from contextvars import ContextVar
 from typing import Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
-from server.memory.domain.delete_marks import AMEND_TRACE
+from server.memory.domain.delete_marks import AMEND_TRACE, trace_body
 
 SOURCE_CLASSES: Final[frozenset[str]] = frozenset(
     {"asserted", "extracted", "observed", "derived", "imported", "external"}
@@ -130,8 +130,8 @@ def classify_trace(source_trace: str) -> TraceSource:
     look up, and for a trace of a kind in `LOOKUP_KINDS` that names nothing: an empty
     or over-long id, a candidate id that is no UUID, a contrast without two sessions, a
     curated import with no address. The trace is what the writer stated; nothing here
-    verifies it."""
-    s = (source_trace or "").strip()
+    verifies it. A move's marker is no part of what the writer stated."""
+    s = trace_body(source_trace).strip()
     if not s:
         return TraceSource("manual", ())
     if s.startswith("conversation:"):

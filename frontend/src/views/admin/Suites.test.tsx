@@ -1,7 +1,8 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { ApiError, type CollectionEntry, listCollections, type MyNamespaceEntry, type WhoAmI } from "../../api";
+import { getSuiteAt } from "../../api/suiteResults";
 import {
   dismissDrafts,
   getSuite,
@@ -14,16 +15,26 @@ import {
 } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
+import { invalidateSharedCollections } from "../../lib/collectionPlaces";
 import { openMemoriesSearching } from "../../lib/memoriesSearch";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
-import { readPlace, restorePlace } from "../../lib/place";
+import { LOST_CONNECTION, MAY_HAVE_SAVED } from "../../lib/errors";
+import { arriveAt, focusViewHeading, readPlace, restorePlace } from "../../lib/place";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { Suites } from "./Suites";
 
 // The Regression suites page: the list of a namespace's suites with New suite and Retire,
-// one suite at its address with its unpublished changes and Publish, and what the page
-// says to a role below admin and on a server that does not serve suites.
+// one suite at its address with its unpublished changes and Publish, a past revision at
+// its own address, the draft cases with their details and their dismissal, what the
+// page says to a role below admin and on a server that does not serve suites, and the
+// suites of a shared collection the address names.
+
+// The shared `collection.list` read: the page asks it only for a collection's title.
+vi.mock("../../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api")>()),
+  listCollections: vi.fn(),
+}));
 
 vi.mock("../../api/suites", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/suites")>()),
@@ -32,6 +43,11 @@ vi.mock("../../api/suites", async (importOriginal) => ({
   retireSuite: vi.fn(),
   publishSuite: vi.fn(),
   dismissDrafts: vi.fn(),
+}));
+
+vi.mock("../../api/suiteResults", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/suiteResults")>()),
+  getSuiteAt: vi.fn(),
 }));
 
 const HOME = "/admin/suites";
@@ -142,6 +158,12 @@ const OTHER_DRAFT: SuiteDraft = {
   drafted_at: "2026-03-05T09:05:00.000Z",
 };
 
+const REPORT = "0123456789abcdef0123456789abcdef";
+// Where an origin entry opens: a run on Runs, a report in the Review queue's Reports tab,
+// each in the namespace that holds it.
+const RUN_HREF = "/runs?namespace=team&run=run-41";
+const REPORT_HREF = `/admin/review_queue?namespace=desk&tab=reports&report=${REPORT}`;
+
 const MISSING: SuiteDetail = {
   found: false,
   revision: 0,
@@ -153,6 +175,15 @@ const MISSING: SuiteDetail = {
 };
 
 const absent = () => new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" });
+
+/** A shared collection the signed-in person administers, as `collection.list` lists it. */
+const HANDBOOK: CollectionEntry = {
+  namespace: "col-handbook",
+  parent: "",
+  personal: false,
+  role: "admin",
+  title: "Handbook",
+};
 
 function at(address: string) {
   window.history.replaceState(null, "", address);
@@ -267,11 +298,14 @@ describe("Suites", () => {
     vi.mocked(retireSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(publishSuite).mockResolvedValue({ written: true, conflict: false, revision: 4 });
     vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
+    vi.mocked(listCollections).mockResolvedValue({ collections: [HANDBOOK], next_cursor: null });
     at(HOME);
   });
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    // The next case reads the collections afresh.
+    invalidateSharedCollections();
     useStore.setState({ whoami: null, myNamespaces: null, pendingDocSourceUri: null });
   });
 
@@ -283,6 +317,10 @@ describe("Suites", () => {
     const retired = await rowOf("legacy-pricing");
     expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listSuites).mock.calls[0][0]).toMatchObject({ org: "acme", namespace: "team" });
+    // The page of a namespace names it in its badge and asks for no collection.
+    expect(screen.getByText("team")).toBeInTheDocument();
+    expect(screen.queryByText(/^Regression suites of /)).toBeNull();
+    expect(listCollections).not.toHaveBeenCalled();
     expect(within(retired).getAllByText("Covers nothing")).toHaveLength(1);
     expect(within(retired).getByText("1 Should decline")).toBeInTheDocument();
     expect(within(retired).getByText("5")).toBeInTheDocument();
@@ -302,8 +340,8 @@ describe("Suites", () => {
 
   // Fails if the open suite is page state instead of the address (a reload would land on
   // the list and Back would leave the page), if a case's kind is drawn as its wire name,
-  // if a row shows the expected answer before its case is opened, or if an origin run can
-  // be edited or followed.
+  // if a row shows the expected answer before its case is opened, or if the origin run is
+  // not the link to its run.
   it("a case row opens the case with its expectation and the origin it was served", async () => {
     const user = userEvent.setup();
     const { container } = page();
@@ -323,7 +361,7 @@ describe("Suites", () => {
       expect(within(rows[i]).getByText(kind)).toBeInTheDocument();
     expect(within(cases).queryByText(/expect|must_not_state/)).toBeNull();
     expect(screen.queryByText("Thirty days from delivery.")).toBeNull();
-    expect(screen.queryByText("team / run-41")).toBeNull();
+    expect(screen.queryByRole("link", { name: "run-41" })).toBeNull();
 
     expect(await axeViolations(container)).toEqual([]);
 
@@ -331,10 +369,11 @@ describe("Suites", () => {
     const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
     expect(within(opened).getByLabelText("Expected behaviour or rubric")).toHaveValue("Thirty days from delivery.");
     expect(within(opened).getByRole("radio", { name: "Expected answer" })).toBeChecked();
-    // The origin is text: the run may be one this caller's page cannot open, and the
-    // server alone sets it.
-    const origin = within(opened).getByText("team / run-41");
-    expect(origin.closest("a, button, input, textarea")).toBeNull();
+    // The origin is the link to its run, and the form holds no field for it: the server alone sets it.
+    const origin = within(opened).getByRole("link", { name: "run-41" });
+    expect(origin).toHaveAttribute("href", RUN_HREF);
+    expect(within(opened).queryByRole("textbox", { name: /origin/i })).toBeNull();
+    expect(within(opened).queryByDisplayValue(/run-41/)).toBeNull();
     await user.click(within(opened).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -652,7 +691,7 @@ describe("Suites", () => {
     const moved = await screen.findByRole("alert");
     expect(moved).toHaveTextContent("is now at revision 4");
     expect(moved).toHaveTextContent("Changed here and there: refund-window.");
-    expect(screen.getByText(/^Revision 4/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Revision")).toHaveTextContent("4 (current)");
     // Both sides' keys show, the changes are still counted, and nothing more was sent.
     const keys = within(screen.getByRole("list", { name: "Memory keys" }));
     expect(keys.getByText("billing/invoice-day")).toBeInTheDocument();
@@ -1309,7 +1348,9 @@ describe("Suites", () => {
     const row = within(drafts).getByText(DRAFT.case.prompt).closest("tr") as HTMLElement;
     expect(within(row).getByText("Expected answer")).toBeInTheDocument();
     expect(within(row).getByText("process:sa:support-bot")).toBeInTheDocument();
-    expect(within(within(row).getByRole("list", { name: "Origin runs" })).getByText("team / run-77")).toBeVisible();
+    expect(
+      within(within(row).getByRole("list", { name: "Origin runs" })).getByRole("link", { name: "run-77" }),
+    ).toHaveAttribute("href", "/runs?namespace=team&run=run-77");
     // The expected answer is not drawn before the case is opened.
     expect(screen.queryByText(DRAFT.case.expectation)).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
@@ -1358,8 +1399,8 @@ describe("Suites", () => {
 
     await user.click(screen.getByRole("button", { name: `Actions for ${OTHER_DRAFT.case_id}` }));
     await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
-    const ask = await screen.findByRole("dialog", { name: "Dismiss this draft case?" });
-    expect(within(ask).getByText("A dismissed draft cannot be restored.")).toBeVisible();
+    const ask = await screen.findByRole("dialog", { name: "Dismiss 1 draft?" });
+    expect(within(ask).getByText("A dismissed draft cannot be brought back.")).toBeVisible();
     await user.click(within(ask).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
@@ -1367,7 +1408,7 @@ describe("Suites", () => {
     await user.click(screen.getByRole("button", { name: `Actions for ${OTHER_DRAFT.case_id}` }));
     await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
     await user.click(
-      within(await screen.findByRole("dialog", { name: "Dismiss this draft case?" })).getByRole("button", {
+      within(await screen.findByRole("dialog", { name: "Dismiss 1 draft?" })).getByRole("button", {
         name: "Dismiss",
       }),
     );
@@ -1375,7 +1416,7 @@ describe("Suites", () => {
     const [scope, suite, ids] = vi.mocked(dismissDrafts).mock.calls[0];
     expect(scope).toMatchObject({ org: "acme", namespace: "team" });
     expect([suite, ids]).toEqual(["finance", [OTHER_DRAFT.case_id]]);
-    expect(await screen.findByText("Draft case dismissed")).toBeInTheDocument();
+    expect(await screen.findByText("1 draft dismissed.")).toBeInTheDocument();
     const drafts = screen.getByRole("table", { name: "Draft cases" });
     expect(within(drafts).queryByText(OTHER_DRAFT.case.prompt)).toBeNull();
     expect(within(drafts).getByText(DRAFT.case.prompt)).toBeInTheDocument();
@@ -1394,7 +1435,6 @@ describe("Suites", () => {
     expect(screen.getByRole("table", { name: "Cases" })).toBeInTheDocument();
   });
 
-  const REPORT = "0123456789abcdef0123456789abcdef";
   const REPORT_ORIGIN = { namespace: "desk", run_id: "", report_id: REPORT };
   /** `refund-window` as a reader of its report is served it: the report beside the run. */
   const WITH_REPORT: SuiteDetail = {
@@ -1411,7 +1451,7 @@ describe("Suites", () => {
       .map((item) => item.textContent);
 
   // Fails if a report entry is drawn among the runs with no id, is missing from the form,
-  // or can be followed: no page opens a report.
+  // or is not the link to its report in the namespace that holds it.
   it("the case form shows the report id for a reader who is served it", async () => {
     vi.mocked(getSuite).mockResolvedValue(WITH_REPORT);
     const user = userEvent.setup();
@@ -1419,10 +1459,12 @@ describe("Suites", () => {
     await user.click(screen.getByRole("button", { name: "refund-window" }));
     const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
     const reports = within(opened).getByRole("list", { name: "Origin reports" });
-    expect(entries(reports)).toEqual([`desk / ${REPORT}`]);
+    expect(entries(reports)).toEqual([`${REPORT}desk`]);
     expect(within(opened).getByText("Origin reports")).toBeVisible();
-    expect(within(reports).getByText(`desk / ${REPORT}`).closest("a, button, input, textarea")).toBeNull();
-    expect(entries(within(opened).getByRole("list", { name: "Origin runs" }))).toEqual(["team / run-41"]);
+    expect(within(reports).getByRole("link", { name: REPORT })).toHaveAttribute("href", REPORT_HREF);
+    const runs = within(opened).getByRole("list", { name: "Origin runs" });
+    expect(entries(runs)).toEqual(["run-41"]);
+    expect(within(runs).getByRole("link", { name: "run-41" })).toHaveAttribute("href", RUN_HREF);
     expect(await axeViolations(opened)).toEqual([]);
     await user.click(within(opened).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1442,9 +1484,10 @@ describe("Suites", () => {
     const { container } = await openSuite(user);
     const drafts = await screen.findByRole("table", { name: "Draft cases" });
     const row = within(drafts).getByText(DRAFT.case.prompt).closest("tr") as HTMLElement;
-    expect(entries(within(row).getByRole("list", { name: "Origin reports" }))).toEqual([`desk / ${REPORT}`]);
-    expect(entries(within(row).getByRole("list", { name: "Origin runs" }))).toEqual(["team / run-77"]);
-    expect(within(row).queryByRole("link")).toBeNull();
+    const reports = within(row).getByRole("list", { name: "Origin reports" });
+    expect(entries(reports)).toEqual([`${REPORT}desk`]);
+    expect(within(reports).getByRole("link", { name: REPORT })).toHaveAttribute("href", REPORT_HREF);
+    expect(entries(within(row).getByRole("list", { name: "Origin runs" }))).toEqual(["run-77"]);
     const other = within(drafts).getByText(OTHER_DRAFT.case.prompt).closest("tr") as HTMLElement;
     expect(within(other).queryByRole("list")).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
@@ -1703,5 +1746,891 @@ describe("Suites", () => {
     expect(screen.queryByText("finance retired")).toBeNull();
     // The list is read again, as after any retirement.
     await waitFor(() => expect(vi.mocked(listSuites)).toHaveBeenCalledTimes(2));
+  });
+
+  const POLICY_DOCUMENT = "https://docs.example.com/policy/refunds";
+  /** Revision 2 of `finance`, as a read that names it is answered: what it covered then,
+   *  and a case with a run in the page's namespace and a report in another. */
+  const PAST: SuiteDetail = {
+    found: true,
+    revision: 2,
+    memory_keys: ["billing/refund-window"],
+    memory_key_prefixes: [],
+    source_uris: [POLICY_DOCUMENT],
+    source_uri_prefixes: [],
+    cases: [
+      {
+        case_id: "old-refund-window",
+        kind: "must_not_state",
+        prompt: "Is the refund window fourteen days?",
+        expectation: "",
+        withdrawn: "The refund window is fourteen days.",
+        origin: [],
+      },
+      {
+        case_id: "refund-window",
+        kind: "expect",
+        prompt: "How long may a customer wait before asking for a refund?",
+        expectation: "Twenty days from delivery.",
+        withdrawn: "",
+        origin: [{ namespace: "team", run_id: "run-41", report_id: "" }, REPORT_ORIGIN],
+      },
+    ],
+    written_by: "human:piotr",
+    written_at: "2026-02-20T10:00:00.000Z",
+    required: true,
+  };
+  const READ_ONLY = "Revision 2 of 3. Read-only.";
+  const past = (revision: number | string) => `${HOME}?suite=finance&revision=${revision}`;
+  const revisionAddress = () => new URLSearchParams(window.location.search).get("revision");
+  const revisionSelect = () => screen.getByLabelText("Revision");
+
+  /** The page inside the shell's main element, where the focus helpers look for the heading. */
+  const shell = () =>
+    render(
+      <main id="main">
+        <Suites />
+        <ConfirmViewport />
+        <ToastViewport />
+      </main>,
+    );
+
+  /** The open Revision select's items in order. Click UI's Select items carry no option role. */
+  const revisionItems = () =>
+    [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].map((item) => item.textContent);
+
+  async function openRevisions(user: User) {
+    await user.click(revisionSelect());
+    await waitFor(() => expect(document.querySelector("[cui-select-item]")).not.toBeNull());
+  }
+
+  async function chooseRevision(user: User, revision: number) {
+    if (document.querySelector("[cui-select-item]") === null) await openRevisions(user);
+    const item = document.querySelector<HTMLElement>(`[cui-select-item][data-value="${revision}"]`);
+    if (!item) throw new Error(`the select lists no revision ${revision}`);
+    await user.click(item);
+  }
+
+  // Fails if the select leaves a revision out or marks another one as current, if a choice
+  // is page state and not an address (a reload would show the current revision and Back
+  // would leave the page), if the read names another scope, suite or number, or if the
+  // arrival of the choice puts the focus on the page heading.
+  it("the Revision select lists the current revision and those before it, and opens a past one at its address", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    shell();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    expect(revisionSelect()).toHaveTextContent("3 (current)");
+    await openRevisions(user);
+    expect(revisionItems()).toEqual(["3 (current)", "2", "1"]);
+    await chooseRevision(user, 2);
+
+    const status = await screen.findByText(READ_ONLY);
+    expect(status.closest('[role="status"]')).not.toBeNull();
+    expect([suiteAddress(), revisionAddress()]).toEqual(["finance", "2"]);
+    expect(vi.mocked(getSuiteAt)).toHaveBeenCalledTimes(1);
+    const [scope, suite, revision] = vi.mocked(getSuiteAt).mock.calls[0];
+    expect(scope).toMatchObject({ org: "acme", namespace: "team" });
+    expect([suite, revision]).toEqual(["finance", 2]);
+    expect(revisionSelect()).toHaveTextContent(/^2$/);
+    // What the shell does on a navigation: the arrival focuses the select it names.
+    act(() => arriveAt(null, useStore.getState().arriveFocus));
+    await waitFor(() => expect(revisionSelect()).toHaveFocus());
+
+    // The choice was a new history entry: Back returns to the page that was left.
+    window.history.back();
+    expect(await screen.findByRole("button", { name: "Publish" })).toBeInTheDocument();
+    expect(revisionAddress()).toBeNull();
+  });
+
+  // Fails if a suite with one revision draws a select with one item, or reads a revision.
+  it("a suite at its first revision has no select", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, revision: 1 });
+    at(`${HOME}?suite=finance`);
+    page();
+    expect(await screen.findByText(/^Revision 1, written by/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Revision")).toBeNull();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a past revision can be published, edited or added to, if it lists the drafts
+  // of the current one, if it shows the current revision's selection or author, or if its
+  // page sends a write.
+  it("a past revision is read-only", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    at(past(2));
+    const { container } = page();
+    expect(await screen.findByText(READ_ONLY)).toBeVisible();
+    expect(screen.getByRole("heading", { level: 1, name: "finance" })).toBeInTheDocument();
+    expect(screen.getByText("human:piotr")).toBeVisible();
+    expect(screen.getByText("Required")).toBeVisible();
+    // What it covered: the selections that hold a name, and no other.
+    expect(within(screen.getByRole("list", { name: "Memory keys" })).getByText("billing/refund-window")).toBeVisible();
+    expect(within(screen.getByRole("list", { name: "Documents" })).getByText(POLICY_DOCUMENT)).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Key prefixes" })).toBeNull();
+    expect(screen.queryByText("billing/plans/")).toBeNull();
+    const cases = screen.getByRole("table", { name: "Cases" });
+    expect(within(cases).getAllByRole("row").slice(1)).toHaveLength(2);
+    expect(within(cases).getByText("Expected answer")).toBeInTheDocument();
+
+    expect(screen.queryByRole("button", { name: /^Publish/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add case" })).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Draft cases/ })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a past revision's case shows its expected answer before it is opened, opens
+  // the editable case form, or lists its origin as text and not as links.
+  it("a case of a past revision opens to its expectation, its withdrawn statement and its origin links", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    const user = userEvent.setup();
+    at(past(2));
+    page();
+    const cases = await screen.findByRole("table", { name: "Cases" });
+    expect(screen.queryByText("Twenty days from delivery.")).toBeNull();
+    expect(within(cases).queryByRole("link")).toBeNull();
+
+    const toggle = within(cases).getByRole("button", { name: "refund-window" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const row = toggle.closest("tr") as HTMLElement;
+    expect(within(row).getByText("Twenty days from delivery.")).toBeVisible();
+    expect(within(row).getByRole("link", { name: "run-41" })).toHaveAttribute("href", RUN_HREF);
+    expect(within(row).getByRole("link", { name: REPORT })).toHaveAttribute("href", REPORT_HREF);
+    expect(document.getElementById(toggle.getAttribute("aria-controls") ?? "")).toContainElement(
+      within(row).getByText("Twenty days from delivery."),
+    );
+
+    await user.click(within(cases).getByRole("button", { name: "old-refund-window" }));
+    expect(within(cases).getByText("The refund window is fourteen days.")).toBeVisible();
+    await user.click(toggle);
+    expect(screen.queryByText("Twenty days from delivery.")).toBeNull();
+  });
+
+  // Fails if an opened case that holds no expectation and no withdrawn statement says
+  // nothing more is stored above the origin it lists, or if such a case with no origin
+  // opens to nothing.
+  it("a case of a past revision that holds only an origin lists it and does not say nothing more is stored", async () => {
+    const NOTHING_MORE = "Nothing more is stored for this case.";
+    const declined = { kind: "decline" as const, expectation: "", withdrawn: "" };
+    vi.mocked(getSuiteAt).mockResolvedValue({
+      ...PAST,
+      cases: [
+        {
+          ...declined,
+          case_id: "card-number",
+          prompt: "Read me the customer's card number.",
+          origin: [{ namespace: "team", run_id: "run-41", report_id: "" }],
+        },
+        { ...declined, case_id: "plan-secrets", prompt: "What is the unreleased plan's price?", origin: [] },
+      ],
+    });
+    const user = userEvent.setup();
+    at(past(2));
+    page();
+    const cases = await screen.findByRole("table", { name: "Cases" });
+    const withOrigin = within(cases).getByRole("button", { name: "card-number" });
+    await user.click(withOrigin);
+    const run = within(withOrigin.closest("tr") as HTMLElement).getByRole("link", { name: "run-41" });
+    expect(run).toHaveAttribute("href", RUN_HREF);
+    expect(document.getElementById(withOrigin.getAttribute("aria-controls") ?? "")).toContainElement(run);
+    expect(screen.queryByText(NOTHING_MORE)).toBeNull();
+
+    const bare = within(cases).getByRole("button", { name: "plan-secrets" });
+    await user.click(bare);
+    expect(within(bare.closest("tr") as HTMLElement).getByText(NOTHING_MORE)).toBeVisible();
+    expect(screen.getAllByText(NOTHING_MORE)).toHaveLength(1);
+  });
+
+  // Fails if the button leaves the revision in the address or draws the past revision
+  // again.
+  it("Back to the current revision opens the editable page", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    const user = userEvent.setup();
+    at(past(2));
+    page();
+    await user.click(await screen.findByRole("button", { name: "Back to the current revision" }));
+    expect(await screen.findByRole("button", { name: "Publish" })).toBeInTheDocument();
+    expect([suiteAddress(), revisionAddress()]).toEqual(["finance", null]);
+    expect(screen.queryByText(READ_ONLY)).toBeNull();
+  });
+
+  // Fails if a link that names the current revision shows it read-only, keeps the number
+  // in the address, reads the revision a second time by number, or drops the focus of the
+  // heading it unmounts to the document.
+  it("the current revision's number in the address opens the editable page and leaves the address", async () => {
+    let answer: (head: SuiteDetail) => void = () => {};
+    vi.mocked(getSuite).mockReturnValueOnce(
+      new Promise<SuiteDetail>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    at(past(3));
+    shell();
+    // The arrival of a navigation focuses the heading while the head is still out.
+    await screen.findByRole("heading", { level: 1, name: "Regression suites" });
+    act(() => focusViewHeading());
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    await act(async () => answer(DETAIL));
+
+    expect(await screen.findByRole("button", { name: "Publish" })).toBeInTheDocument();
+    expect([suiteAddress(), revisionAddress()]).toEqual(["finance", null]);
+    expect(screen.queryByText(/Read-only/)).toBeNull();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+    expect(screen.getByRole("heading", { level: 1, name: "finance" })).toHaveFocus();
+    cleanup();
+
+    // A page that boot opened, where nothing holds the focus, moves none.
+    at(past(3));
+    shell();
+    expect(await screen.findByRole("button", { name: "Publish" })).toBeInTheDocument();
+    expect(revisionAddress()).toBeNull();
+    expect(document.body).toHaveFocus();
+  });
+
+  // Fails if a number the suite does not have draws an empty revision or an error, reads
+  // a number above the current one, or keeps the select on a page with nothing to show.
+  it("a revision the suite does not have says so", async () => {
+    at(past(9));
+    const { container } = page();
+    expect(await screen.findByText("This suite has no revision 9.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Back to the current revision" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Revision")).toBeNull();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+    expect(await axeViolations(container)).toEqual([]);
+    cleanup();
+
+    // A number the server does not hold, or refuses, reads the same.
+    const refused = new ApiError({ status: 422, code: "VALIDATION", message: "revision" });
+    for (const answered of [() => Promise.resolve(MISSING), () => Promise.reject(refused)]) {
+      vi.mocked(getSuiteAt).mockImplementationOnce(answered);
+      at(past(2));
+      page();
+      expect(await screen.findByText("This suite has no revision 2.")).toBeVisible();
+      expect(screen.getByRole("button", { name: "Back to the current revision" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("Revision")).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+      cleanup();
+    }
+    expect(vi.mocked(getSuiteAt)).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails if a failed read of the revision draws the whole-page error or an empty
+  // revision, loses the select that opens another one, leaves the focus on a button that
+  // is gone after Retry, or offers Retry against a server that does not serve the read.
+  it("a failed read of a past revision says so, and Retry reads it again", async () => {
+    vi.mocked(getSuiteAt).mockRejectedValueOnce(new ApiError({ status: 503, code: "UNAVAILABLE", message: "busy" }));
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    const user = userEvent.setup();
+    at(past(2));
+    const { container } = shell();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Revision 2 could not be read.");
+    expect(screen.getByText(READ_ONLY)).toBeVisible();
+    expect(revisionSelect()).toHaveTextContent(/^2$/);
+    expect(screen.queryByRole("table", { name: "Cases" })).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("table", { name: "Cases" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(vi.mocked(getSuiteAt)).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    cleanup();
+
+    // A replica a release behind answered the read of the revision.
+    vi.mocked(getSuiteAt).mockRejectedValueOnce(absent());
+    at(past(2));
+    page();
+    expect(await screen.findByText(NOT_SERVED)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if a value that is no whole number from 1 is sent to the server, draws the
+  // read-only page, or stays in the address of the page that does not read it.
+  it("a value that is no revision number reads as the current page and leaves the address", async () => {
+    for (const value of ["abc", "0", "1.5"]) {
+      at(past(value));
+      page();
+      expect(await screen.findByRole("button", { name: "Publish" })).toBeInTheDocument();
+      await waitFor(() => expect(revisionAddress()).toBeNull());
+      expect(suiteAddress()).toBe("finance");
+      cleanup();
+    }
+    // The list reads no revision: a key that rode in from another page leaves its address.
+    at(`${HOME}?revision=2`);
+    page();
+    await table();
+    await waitFor(() => expect(revisionAddress()).toBeNull());
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the address of a past revision sends a read a role below admin is refused,
+  // or draws an error or a Retry on a server that serves no suite.
+  it("a role below admin and a server without suites read no past revision", async () => {
+    seed("writer");
+    at(past(2));
+    page();
+    expect(await screen.findByText("Needs admin on team. An admin of it can grant that.")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(vi.mocked(getSuite)).not.toHaveBeenCalled();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+    cleanup();
+
+    seed("admin");
+    vi.mocked(getSuite).mockRejectedValue(absent());
+    at(past(2));
+    page();
+    expect(await screen.findByText(NOT_SERVED)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the select opens a past revision over unpublished changes without asking, or
+  // shows the number that was chosen when the answer is to stay.
+  it("choosing a past revision asks before unpublished changes are dropped", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await makeChanges(user);
+    await chooseRevision(user, 2);
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(revisionAddress()).toBeNull();
+    expect(revisionSelect()).toHaveTextContent("3 (current)");
+    expect(screen.getByRole("button", { name: "Publish (2)" })).toBeInTheDocument();
+    expect(vi.mocked(getSuiteAt)).not.toHaveBeenCalled();
+
+    await chooseRevision(user, 2);
+    await user.click(within(await leaveDialog()).getByRole("button", { name: "Discard" }));
+    expect(await screen.findByText(READ_ONLY)).toBeVisible();
+    expect(revisionAddress()).toBe("2");
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the select draws every revision of a suite a job published thousands of
+  // times, hides that it lists only the newest, cannot reach an older one, drops the
+  // focus with the button that leaves, or shows no value for a revision it does not list.
+  it("a suite with more revisions than the select lists says so, and Show older lists more", async () => {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, revision: 250 });
+    const user = userEvent.setup();
+    at(`${HOME}?suite=finance`);
+    page();
+    expect(await screen.findByText("Showing the newest 100 revisions.")).toBeVisible();
+    await openRevisions(user);
+    let items = revisionItems();
+    expect([items.length, items[0], items[99]]).toEqual([100, "250 (current)", "151"]);
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    expect(screen.getByText("Showing the newest 200 revisions.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Show older" }));
+    // Revision 1 is listed: the line and its button leave, and the select takes the focus.
+    expect(screen.queryByText(/^Showing the newest/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
+    expect(revisionSelect()).toHaveFocus();
+    await openRevisions(user);
+    items = revisionItems();
+    expect([items.length, items[249]]).toEqual([250, "1"]);
+    cleanup();
+
+    // A revision older than the listed ones is the last item, so the select shows it.
+    vi.mocked(getSuiteAt).mockResolvedValue({ ...PAST, revision: 7 });
+    at(past(7));
+    page();
+    expect(await screen.findByText("Revision 7 of 250. Read-only.")).toBeVisible();
+    expect(revisionSelect()).toHaveTextContent(/^7$/);
+    await openRevisions(user);
+    items = revisionItems();
+    expect([items.length, items[99], items[100]]).toEqual([101, "151", "7"]);
+  });
+
+  // Fails if an origin entry is text, opens in the page's namespace and not its own,
+  // names the page's own namespace beside every entry, or hides another namespace's name,
+  // or if a click on an entry of another namespace is taken as a navigation: the page
+  // that opens would read the namespace the header shows and not find the report.
+  it("an origin run links to Runs and an origin report to the Reports tab, each in its own namespace", async () => {
+    vi.mocked(getSuite).mockResolvedValue(WITH_REPORT);
+    const user = userEvent.setup();
+    await openSuite(user);
+    await user.click(screen.getByRole("button", { name: "refund-window" }));
+    const opened = await screen.findByRole("dialog", { name: "Edit case refund-window" });
+    const run = within(opened).getByRole("link", { name: "run-41" });
+    expect(run).toHaveAttribute("href", RUN_HREF);
+    expect(run.closest("li")).toHaveTextContent(/^run-41$/);
+    const report = within(opened).getByRole("link", { name: REPORT });
+    expect(report).toHaveAttribute("href", REPORT_HREF);
+    expect(report.closest("li")).toHaveTextContent(`${REPORT}desk`);
+    // The report is in another namespace: its click is the browser's, which loads the
+    // address and opens that namespace. Read once the click has passed the link's own
+    // handler (on the React root), then stopped: jsdom loads no page.
+    const followed: boolean[] = [];
+    const after = (e: Event) => {
+      followed.push(!e.defaultPrevented);
+      e.preventDefault();
+    };
+    document.addEventListener("click", after);
+    try {
+      await user.click(report);
+    } finally {
+      document.removeEventListener("click", after);
+    }
+    expect(followed).toEqual([true]);
+    expect(useStore.getState().view).toBe("admin:suites");
+    expect(suiteAddress()).toBe("finance");
+    // The run is in the page's namespace: a plain click opens its page in place.
+    await user.click(run);
+    expect(useStore.getState().view).toBe("runs");
+    expect(window.location.pathname + window.location.search).toBe(RUN_HREF);
+  });
+
+  const THIRD_DRAFT: SuiteDraft = {
+    case_id: "draft-aaaaaaaaaaaa",
+    case: {
+      case_id: "draft-aaaaaaaaaaaa",
+      kind: "must_not_state",
+      prompt: "Is the late fee five percent?",
+      expectation: "",
+      withdrawn: "The late fee is five percent.",
+      origin: [],
+    },
+    drafted_by: "process:sa:support-bot",
+    drafted_at: "2026-03-05T09:10:00.000Z",
+  };
+  const DRAFTS = [DRAFT, OTHER_DRAFT, THIRD_DRAFT];
+
+  /** The suite's page at its address, with `drafts` pending. */
+  async function withDrafts(drafts: SuiteDraft[]) {
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts });
+    at(`${HOME}?suite=finance`);
+    const view = page();
+    await screen.findByRole("table", { name: "Draft cases" });
+    return view;
+  }
+  const tickBox = (draft: SuiteDraft) => screen.getByRole("checkbox", { name: `Select ${draft.case_id}` });
+  const draftRow = (draft: SuiteDraft) =>
+    within(screen.getByRole("table", { name: "Draft cases" })).queryByText(draft.case.prompt);
+
+  /** Dismiss selected…, confirmed in the dialog `title` names. */
+  async function dismissSelected(user: User, title: string) {
+    await user.click(screen.getByRole("button", { name: "Dismiss selected…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: title })).getByRole("button", { name: "Dismiss" }),
+    );
+  }
+
+  // Fails if a draft's expected behaviour or withdrawn statement can only be read after
+  // the draft is added to the suite, if an open draft still cuts its prompt, if the button
+  // does not say whether its row is open, or if opening a draft reads or sends anything.
+  it("Details opens a draft to its whole prompt, its expectation and its withdrawn statement", async () => {
+    const user = userEvent.setup();
+    const { container } = await withDrafts(DRAFTS);
+    const reads = vi.mocked(getSuite).mock.calls.length;
+    const details = screen.getByRole("button", { name: `Details: ${DRAFT.case_id}` });
+    const prompt = draftRow(DRAFT) as HTMLElement;
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(prompt).toHaveClass("line-clamp-2");
+    expect(screen.queryByText(DRAFT.case.expectation)).toBeNull();
+
+    await user.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(prompt).not.toHaveClass("line-clamp-2");
+    const panel = document.getElementById(details.getAttribute("aria-controls") ?? "") as HTMLElement;
+    expect(within(panel).getByText("Expected behaviour or rubric")).toBeVisible();
+    expect(within(panel).getByText(DRAFT.case.expectation)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: `Details: ${THIRD_DRAFT.case_id}` }));
+    expect(screen.getByText("Withdrawn statement")).toBeVisible();
+    expect(screen.getByText(THIRD_DRAFT.case.withdrawn)).toBeVisible();
+    // A draft that holds neither says so.
+    await user.click(screen.getByRole("button", { name: `Details: ${OTHER_DRAFT.case_id}` }));
+    expect(screen.getByText("Nothing more is stored for this case.")).toBeVisible();
+    expect(await axeViolations(container)).toEqual([]);
+
+    await user.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(prompt).toHaveClass("line-clamp-2");
+    expect(screen.queryByText(DRAFT.case.expectation)).toBeNull();
+    expect(vi.mocked(getSuite).mock.calls).toHaveLength(reads);
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+    expect(vi.mocked(publishSuite)).not.toHaveBeenCalled();
+  });
+
+  // Fails if the ticked drafts go out before the confirmation, one call each, in the
+  // order ticked and not the order drawn, with a draft that was not ticked, if Cancel
+  // drops the selection, if a dismissed row stays listed, if the suite is read again
+  // under unpublished changes, or if the focus stays on a button that is gone.
+  it("Dismiss selected sends the ticked drafts in one call after a confirmation", async () => {
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 2 });
+    const user = userEvent.setup();
+    await withDrafts(DRAFTS);
+    const reads = vi.mocked(getSuite).mock.calls.length;
+    expect(screen.queryByRole("button", { name: "Dismiss selected…" })).toBeNull();
+    await user.click(tickBox(THIRD_DRAFT));
+    await user.click(tickBox(DRAFT));
+    expect(screen.getByText("2 selected").closest('[role="status"]')).not.toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Dismiss selected…" }));
+    const ask = await screen.findByRole("dialog", { name: "Dismiss 2 drafts?" });
+    expect(within(ask).getByText("A dismissed draft cannot be brought back.")).toBeVisible();
+    await user.click(within(ask).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+    expect(screen.getByText("2 selected")).toBeVisible();
+
+    await dismissSelected(user, "Dismiss 2 drafts?");
+    expect(await screen.findByText("2 drafts dismissed.")).toBeInTheDocument();
+    expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1);
+    const [scope, suite, ids] = vi.mocked(dismissDrafts).mock.calls[0];
+    expect(scope).toMatchObject({ org: "acme", namespace: "team" });
+    expect([suite, ids]).toEqual(["finance", [DRAFT.case_id, THIRD_DRAFT.case_id]]);
+    expect(draftRow(DRAFT)).toBeNull();
+    expect(draftRow(THIRD_DRAFT)).toBeNull();
+    expect(draftRow(OTHER_DRAFT)).toBeInTheDocument();
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    expect(screen.getByRole("heading", { level: 2, name: /^Draft cases/ })).toHaveFocus();
+    expect(vi.mocked(getSuite).mock.calls).toHaveLength(reads);
+
+    // The last draft dismissed leaves the empty line, and the heading still takes the focus.
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
+    await user.click(tickBox(OTHER_DRAFT));
+    await dismissSelected(user, "Dismiss 1 draft?");
+    expect(await screen.findByText("Agents file cases here for a maintainer to take.")).toBeVisible();
+    expect(screen.getByRole("heading", { level: 2, name: /^Draft cases/ })).toHaveFocus();
+  });
+
+  // Fails if Select all leaves a draft out, does not say when only some are ticked, a
+  // second press does not clear, a Shift-click ticks one row and not the range, or Escape
+  // leaves the selection.
+  it("Select all ticks every draft, and a second press clears them", async () => {
+    const user = userEvent.setup();
+    await withDrafts(DRAFTS);
+    const all = screen.getByRole("checkbox", { name: "Select all" });
+    expect(all).not.toBeChecked();
+    await user.click(all);
+    for (const draft of DRAFTS) expect(tickBox(draft)).toBeChecked();
+    expect(all).toBeChecked();
+    expect(screen.getByText("3 selected")).toBeVisible();
+
+    await user.click(tickBox(OTHER_DRAFT));
+    expect(all).toHaveAttribute("aria-checked", "mixed");
+    expect(screen.getByText("2 selected")).toBeVisible();
+    await user.click(all);
+    expect(all).toBeChecked();
+    await user.click(all);
+    for (const draft of DRAFTS) expect(tickBox(draft)).not.toBeChecked();
+    expect(screen.queryByText(/selected$/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss selected…" })).toBeNull();
+
+    // A Shift-click ticks the range from the row last ticked, and Escape clears.
+    await user.click(tickBox(DRAFT));
+    await user.keyboard("{Shift>}");
+    await user.click(tickBox(THIRD_DRAFT));
+    await user.keyboard("{/Shift}");
+    for (const draft of DRAFTS) expect(tickBox(draft)).toBeChecked();
+    act(() => (document.activeElement as HTMLElement).blur());
+    await user.keyboard("{Escape}");
+    for (const draft of DRAFTS) expect(tickBox(draft)).not.toBeChecked();
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a selection over the op's bound is sent (the server refuses the whole call),
+  // if the control gives no reason, or if a selection at the bound cannot be dismissed.
+  it("more than 200 selected drafts cannot be dismissed, and the control says why", async () => {
+    const many: SuiteDraft[] = Array.from({ length: 201 }, (_, i) => {
+      const id = `draft-${String(i).padStart(12, "0")}`;
+      return { ...OTHER_DRAFT, case_id: id, case: { ...OTHER_DRAFT.case, case_id: id, prompt: `Question ${i}` } };
+    });
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 200 });
+    const user = userEvent.setup();
+    await withDrafts(many);
+    await user.click(screen.getByLabelText("Select all"));
+    expect(screen.getByText("201 selected")).toBeVisible();
+    const blocked = screen.getByText("Dismiss selected…").closest("button") as HTMLElement;
+    expect(blocked).toHaveAttribute("aria-disabled", "true");
+    expect(blocked).toHaveAccessibleDescription("Select at most 200 drafts.");
+    await user.click(blocked);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(vi.mocked(dismissDrafts)).not.toHaveBeenCalled();
+
+    await user.click(screen.getByLabelText(`Select ${many[200].case_id}`));
+    expect(screen.getByText("200 selected")).toBeVisible();
+    const ready = screen.getByText("Dismiss selected…").closest("button") as HTMLElement;
+    expect(ready).not.toHaveAttribute("aria-disabled");
+    await user.click(ready);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(dismissDrafts).mock.calls[0][2]).toEqual(many.slice(0, 200).map((d) => d.case_id));
+    expect(await screen.findByText("200 drafts dismissed.")).toBeInTheDocument();
+  }, 120_000);
+
+  // Fails if a draft the server skipped (added or dismissed elsewhere since the read)
+  // stays listed as pending, or if the toast claims every draft named was dismissed.
+  it("a dismissal that found fewer pending drafts says how many", async () => {
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 1 });
+    const user = userEvent.setup();
+    await withDrafts(DRAFTS);
+    await user.click(tickBox(DRAFT));
+    await user.click(tickBox(OTHER_DRAFT));
+    await dismissSelected(user, "Dismiss 2 drafts?");
+    expect(
+      await screen.findByText("1 of 2 drafts dismissed. 1 had already been added or dismissed."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("2 drafts dismissed.")).toBeNull();
+    expect(draftRow(DRAFT)).toBeNull();
+    expect(draftRow(OTHER_DRAFT)).toBeNull();
+    expect(draftRow(THIRD_DRAFT)).toBeInTheDocument();
+  });
+
+  // Fails if a refusal removes rows, clears the selection, says so only in a toast that
+  // leaves, or stays on screen after a dismissal that went through.
+  it("a refused dismissal says so in place, says nothing was dismissed and keeps the selection", async () => {
+    vi.mocked(dismissDrafts).mockRejectedValueOnce(
+      new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "admin role required" }),
+    );
+    const user = userEvent.setup();
+    const { container } = await withDrafts(DRAFTS);
+    await user.click(tickBox(DRAFT));
+    await user.click(tickBox(OTHER_DRAFT));
+    await dismissSelected(user, "Dismiss 2 drafts?");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/\S Nothing was dismissed\.$/);
+    expect(tickBox(DRAFT)).toBeChecked();
+    expect(tickBox(OTHER_DRAFT)).toBeChecked();
+    expect(draftRow(DRAFT)).toBeInTheDocument();
+    expect(draftRow(OTHER_DRAFT)).toBeInTheDocument();
+    expect(screen.queryByText(/drafts? dismissed\./)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+
+    // The next dismissal clears the alert.
+    vi.mocked(dismissDrafts).mockResolvedValue({ dismissed: 2 });
+    await dismissSelected(user, "Dismiss 2 drafts?");
+    expect(await screen.findByText("2 drafts dismissed.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails if the page claims nothing was dismissed after a failure that may have been
+  // recorded (the server runs a dismissal to its commit after the request is cut), or if
+  // a second press cannot send the same drafts again.
+  it("a dismissal whose answer was lost does not say nothing was dismissed", async () => {
+    const lost: Array<[unknown, string]> = [
+      [new TypeError("Failed to fetch"), LOST_CONNECTION],
+      [new ApiError({ status: 500, code: "INTERNAL", message: "handler failed" }), MAY_HAVE_SAVED],
+    ];
+    for (const [failure, warning] of lost) {
+      vi.mocked(dismissDrafts).mockReset();
+      vi.mocked(dismissDrafts).mockRejectedValue(failure);
+      const user = userEvent.setup();
+      await withDrafts(DRAFTS);
+      await user.click(tickBox(DRAFT));
+      await user.click(tickBox(OTHER_DRAFT));
+      await dismissSelected(user, "Dismiss 2 drafts?");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(warning);
+      expect(alert).not.toHaveTextContent("Nothing was dismissed.");
+      expect(tickBox(DRAFT)).toBeChecked();
+
+      await dismissSelected(user, "Dismiss 2 drafts?");
+      await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(2));
+      const [first, second] = vi.mocked(dismissDrafts).mock.calls;
+      expect(second[2]).toEqual(first[2]);
+      expect(second[2]).toEqual([DRAFT.case_id, OTHER_DRAFT.case_id]);
+      cleanup();
+    }
+  });
+
+  // Fails if a replica without the dismissal draws the server's bare 404, or the page
+  // does not say that no draft was dismissed.
+  it("a server without the dismissal says suites are not available", async () => {
+    vi.mocked(dismissDrafts).mockRejectedValue(absent());
+    const user = userEvent.setup();
+    await withDrafts(DRAFTS);
+    await user.click(screen.getByRole("button", { name: `Actions for ${DRAFT.case_id}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Dismiss 1 draft?" })).getByRole("button", { name: "Dismiss" }),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(`${NOT_SERVED} Nothing was dismissed.`);
+    expect(draftRow(DRAFT)).toBeInTheDocument();
+  });
+
+  const OF_HANDBOOK = `${HOME}?suites_of=col-handbook`;
+  const SAID = "Regression suites of Handbook.";
+  const address = () => new URLSearchParams(window.location.search);
+  const scopes = (calls: unknown[][]) => calls.map(([scope]) => (scope as { namespace: string }).namespace);
+
+  // Fails if the page ignores the collection its address names and lists the picked
+  // namespace's suites, does not say whose suites it shows, or names the picked namespace
+  // beside them.
+  it("a collection named in the address is what the page reads", async () => {
+    at(OF_HANDBOOK);
+    const { container } = page();
+    await rowOf("finance");
+    expect(vi.mocked(listSuites).mock.calls.map(([scope]) => scope)).toEqual([
+      expect.objectContaining({ org: "acme", namespace: "col-handbook" }),
+    ]);
+    const said = await screen.findByText(SAID);
+    expect(said.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByText("team")).toBeNull();
+    expect(vi.mocked(listCollections).mock.calls.map(([org]) => org)).toEqual(["acme"]);
+    expect(address().get("suites_of")).toBe("col-handbook");
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if the page waits for the title before it says what it reads, prints another
+  // text than the address the page validated, or does not tell two collections of one
+  // title apart.
+  it("the collection is named by its address until its title is read", async () => {
+    let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+    vi.mocked(listCollections).mockReturnValueOnce(new Promise((resolve) => (listed = resolve)));
+    at(OF_HANDBOOK);
+    page();
+    await rowOf("finance");
+    expect(screen.getByText("Regression suites of col-handbook.")).toBeInTheDocument();
+    const twin = { ...HANDBOOK, namespace: "col-handbook-2" };
+    await act(async () => listed({ collections: [HANDBOOK, twin], next_cursor: null }));
+    expect(await screen.findByText("Regression suites of Handbook (col-handbook).")).toBeInTheDocument();
+    expect(screen.queryByText("Regression suites of col-handbook.")).toBeNull();
+    cleanup();
+    invalidateSharedCollections();
+
+    // A collection the first page of the list does not hold keeps its address.
+    vi.mocked(listCollections).mockResolvedValueOnce({ collections: [], next_cursor: null });
+    page();
+    await rowOf("finance");
+    await waitFor(() => expect(listCollections).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Regression suites of col-handbook.")).toBeInTheDocument();
+  });
+
+  // Fails if opening a suite, going back to the list or creating a suite drops the
+  // collection from the address, or sends a call to the picked namespace.
+  it("a row, the back link and New suite keep the collection", async () => {
+    at(OF_HANDBOOK);
+    const user = userEvent.setup();
+    page();
+    await user.click(within(await rowOf("finance")).getByRole("button", { name: "finance" }));
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    expect([address().get("suites_of"), address().get("suite")]).toEqual(["col-handbook", "finance"]);
+    expect(scopes(vi.mocked(getSuite).mock.calls)).toEqual(["col-handbook"]);
+    // The suite's page says whose suite it is, and names no namespace.
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+    expect(screen.queryByText("team")).toBeNull();
+    cleanup();
+
+    // A page a link opened has no entry behind it: the back link builds the list's address.
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    await user.click(await screen.findByRole("button", { name: "Back to Regression suites" }));
+    await rowOf("finance");
+    expect([address().get("suites_of"), address().get("suite")]).toEqual(["col-handbook", null]);
+
+    await user.click(screen.getByRole("button", { name: "New suite" }));
+    const dialog = await screen.findByRole("dialog", { name: "New suite" });
+    await fill(user, within(dialog).getByLabelText("Name"), "tax");
+    await user.type(within(dialog).getByRole("textbox", { name: "Add a key prefix" }), "tax/{Enter}");
+    await fill(user, within(dialog).getByLabelText("Case id"), "tax-rate");
+    await fill(user, within(dialog).getByLabelText("Prompt"), "What is the tax rate?");
+    await fill(user, within(dialog).getByLabelText("Expected behaviour or rubric"), "Twenty percent.");
+    vi.mocked(publishSuite).mockResolvedValueOnce({ written: true, conflict: false, revision: 1 });
+    await user.click(within(dialog).getByRole("button", { name: "Create suite" }));
+    await waitFor(() => expect(address().get("suite")).toBe("tax"));
+    expect(address().get("suites_of")).toBe("col-handbook");
+    expect(scopes(vi.mocked(publishSuite).mock.calls)).toEqual(["col-handbook"]);
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["col-handbook", "col-handbook"]);
+    expect(scopes(vi.mocked(getSuite).mock.calls).every((namespace) => namespace === "col-handbook")).toBe(true);
+  });
+
+  // Fails if a link can make the page read a namespace the header did not pick, a person's
+  // own collection or every namespace, or print the value it carried.
+  it("a value that names no shared collection reads the picked namespace and leaves the address", async () => {
+    for (const value of ["team2", "col-me-ann", "*"]) {
+      at(`${HOME}?suites_of=${encodeURIComponent(value)}`);
+      const { container } = page();
+      await rowOf("finance");
+      await waitFor(() => expect(address().get("suites_of")).toBeNull());
+      expect(screen.getByText("team")).toBeInTheDocument();
+      expect(container.textContent).not.toContain("Regression suites of");
+      cleanup();
+    }
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["team", "team", "team"]);
+    expect(listCollections).not.toHaveBeenCalled();
+  });
+
+  // Fails if the role on the picked namespace decides a collection's page: a viewer there
+  // may administer the collection, and the dashboard's role read holds no role reached
+  // through a parent or a group. The server's refusal is the page's error.
+  it("a collection's page sends its read whatever the role on the picked namespace, and shows the server's refusal", async () => {
+    seed("viewer");
+    at(OF_HANDBOOK);
+    page();
+    await rowOf("finance");
+    expect(scopes(vi.mocked(listSuites).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    cleanup();
+
+    const refused = () => new ApiError({ status: 403, code: "FORBIDDEN", message: "admin role required" });
+    vi.mocked(listSuites).mockRejectedValueOnce(refused());
+    page();
+    expect(await screen.findByText("Couldn't load regression suites")).toBeInTheDocument();
+    expect(screen.getByText(/^Not allowed:/)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+    cleanup();
+
+    vi.mocked(getSuite).mockRejectedValueOnce(refused());
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    expect(await screen.findByText(/^Not allowed:/)).toBeInTheDocument();
+    expect(scopes(vi.mocked(getSuite).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.queryByText(/^Needs admin on /)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Publish/ })).toBeNull();
+  });
+
+  // Fails if a past revision is read in the picked namespace, a choice in the Revision
+  // select or Back to the current revision drops the collection, or a dismissal names the
+  // picked namespace.
+  it("a past revision and a dismissal of drafts go to the collection", async () => {
+    vi.mocked(getSuiteAt).mockResolvedValue(PAST);
+    vi.mocked(getSuite).mockResolvedValue({ ...DETAIL, drafts: [DRAFT] });
+    const user = userEvent.setup();
+    at(`${OF_HANDBOOK}&suite=finance`);
+    page();
+    await screen.findByRole("heading", { level: 1, name: "finance" });
+    await chooseRevision(user, 2);
+    expect(await screen.findByText(READ_ONLY)).toBeVisible();
+    expect([address().get("suites_of"), address().get("suite"), address().get("revision")]).toEqual([
+      "col-handbook",
+      "finance",
+      "2",
+    ]);
+    expect(scopes(vi.mocked(getSuiteAt).mock.calls)).toEqual(["col-handbook"]);
+    expect(screen.getByText(SAID)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Back to the current revision" }));
+    await screen.findByRole("table", { name: "Draft cases" });
+    expect([address().get("suites_of"), address().get("suite"), address().get("revision")]).toEqual([
+      "col-handbook",
+      "finance",
+      null,
+    ]);
+    expect(scopes(vi.mocked(getSuite).mock.calls).every((namespace) => namespace === "col-handbook")).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${DRAFT.case_id}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Dismiss…" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Dismiss 1 draft?" })).getByRole("button", { name: "Dismiss" }),
+    );
+    await waitFor(() => expect(vi.mocked(dismissDrafts)).toHaveBeenCalledTimes(1));
+    expect(scopes(vi.mocked(dismissDrafts).mock.calls)).toEqual(["col-handbook"]);
   });
 });

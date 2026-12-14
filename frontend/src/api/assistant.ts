@@ -402,8 +402,8 @@ export interface WorklistItem {
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
-   *  target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
+   *  `correction`, or a target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -420,6 +420,10 @@ export interface WorklistEntry {
   steward?: string | null;
   responsible?: string | null;
   steward_problem?: string | null;
+  /** Under `upstream_changed`, the changed upstream the row rests on and the link's
+   *  relation: one row resting on two upstreams, or on one by two relations, is two
+   *  entries with one `ref`. Absent under every other kind. */
+  upstream?: { key: string; relation: string };
 }
 
 /** A kind that was not read for the caller. It has no total: nothing here says whether
@@ -661,9 +665,58 @@ interface FindingFields {
   uncertainty: string;
 }
 
+/** One place a document-check finding names: a document and a section of it. */
+export interface FindingSection {
+  source_uri: string;
+  /** The section's address; "(preamble)" above the first heading, "" the whole document. */
+  section: string;
+  /** What is wrong there, in one line. */
+  detail: string;
+  /** The link's 1-based line; 0 when the finding has none. */
+  line: number;
+  /** near_duplicate_sections: the group of near-identical sections, from 1; absent or 0 otherwise. */
+  group?: number;
+  /** near_duplicate_sections: the group's text is in 5 or more documents, listed once and not counted. */
+  boilerplate?: boolean;
+}
+
+/** One repository and kind whose marks were mostly confirmed rather than fixed. */
+export interface LowPrecision {
+  repo: string;
+  dimension: "channel" | "change_kind";
+  value: string;
+  /** Closes by a text or anchor change over those and confirms, 0 to 1. */
+  precision: number;
+  closed: number;
+  remedy: string;
+}
+
 export interface DocumentFinding extends FindingFields {
   ingested: number;
   ingested_samples: string[];
+  /** The document check's places, in order; absent from a server without the check. */
+  sections?: FindingSection[];
+  /** Pass with `finding` as `sample_cursor` for the next places; null when none remain. */
+  next_sample_cursor?: string | null;
+  repositories?: LowPrecision[];
+}
+
+/** The live anchors of one state and channel. */
+export interface AnchorStateCount {
+  state: string;
+  channel: string;
+  anchors: number;
+  /** Of them, the ones that track code. */
+  tracking: number;
+}
+
+/** The namespace's anchors and open marks; a count is null when its read failed. */
+export interface AnchorTotals {
+  anchored_documents: number | null;
+  anchors: AnchorStateCount[];
+  open_marks: number | null;
+  /** By cause and state ("code.changed": 3). */
+  open_marks_by_state: Record<string, number>;
 }
 
 export interface IngestFinding extends FindingFields {
@@ -748,7 +801,11 @@ export interface KnowledgeInspection {
   extraction: { documents: number | null; incomplete: number | null; lost: DocumentCount[] };
   ingest_findings: IngestFinding[];
   memory_findings: MemoryFindingRef[];
+  /** Absent from a server that does not report anchors. */
+  anchors?: AnchorTotals;
   skipped: string[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 export async function inspectKnowledge(scope: Scope, opts: RequestOpts = {}): Promise<KnowledgeInspection> {

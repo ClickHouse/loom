@@ -63,6 +63,23 @@ vi.mock("../../api/audit", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/audit")>()),
   hasAutoResolved: vi.fn(),
 }));
+// Whether upstream notes wait is shared with the sidebar's dot too: none waits.
+vi.mock("../../api/upstreamProbe", () => ({
+  readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
+}));
+// The Upstream changes tab's list, which no other tab reads.
+vi.mock("../../api/upstream", () => ({
+  listUpstreamChanges: vi.fn(async () => ({
+    entries: [],
+    total: 0,
+    groups: 0,
+    capped: false,
+    unknownKind: false,
+    failed: null,
+  })),
+  linkEdge: vi.fn(),
+  countDependents: vi.fn(async () => 0),
+}));
 // The count of the skill drafts that wait is shared with the sidebar too: none waits.
 vi.mock("../../api/skillDrafts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/skillDrafts")>()),
@@ -121,6 +138,8 @@ vi.mock("./restates", async (importOriginal) => {
 import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { hasAutoResolved } from "../../api/audit";
 import { countSkillDrafts } from "../../api/skillDrafts";
+import { readUpstreamProbe } from "../../api/upstreamProbe";
+import { listUpstreamChanges } from "../../api/upstream";
 import { listStewardship } from "../../api/stewardship";
 import { listSchemaChecks } from "../../api/schemaChecks";
 import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
@@ -1096,6 +1115,46 @@ describe("ReviewQueue", () => {
     seed("ns-b", "admin");
     await waitFor(() => selected(/Conflicts/), WAIT);
     expect(address()).toBe(QUEUE);
+  });
+
+  // Fails when the tab hides while notes wait (a count above 0, a count cut short, a count
+  // that failed) or when the address names it, or shows when none waits.
+  it.each([
+    ["notes wait", { flagged: 3, lowerBound: false, edges: true }, QUEUE, true],
+    ["the count was cut short", { flagged: 0, lowerBound: true, edges: true }, QUEUE, true],
+    ["the count failed", { flagged: null, lowerBound: false, edges: null }, QUEUE, true],
+    ["none waits", { flagged: 0, lowerBound: false, edges: true }, QUEUE, false],
+    ["the address names it", { flagged: 0, lowerBound: false, edges: false }, `${QUEUE}?tab=upstream`, true],
+  ])("shows the Upstream changes tab when %s", async (_why, probe, at, shown) => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce(probe);
+    window.history.replaceState(null, "", at);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    if (shown) {
+      expect(await screen.findByRole("tab", { name: /Upstream changes/ }, WAIT)).toBeInTheDocument();
+    } else {
+      await screen.findByRole("tab", { name: /Corrections/ }, WAIT);
+      await waitFor(() => expect(readUpstreamProbe).toHaveBeenCalled());
+      expect(screen.queryByRole("tab", { name: /Upstream changes/ })).toBeNull();
+    }
+  });
+
+  // Fails when the one-upstream view's key outlives its tab or its namespace.
+  it("drops the upstream shown alone with its tab", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    vi.mocked(readUpstreamProbe).mockResolvedValueOnce({ flagged: 2, lowerBound: false, edges: true });
+    window.history.replaceState(null, "", `${QUEUE}?tab=upstream&upstream=assumption%2Fpg`);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    await waitFor(() =>
+      expect(listUpstreamChanges).toHaveBeenCalledWith(
+        { org: ORG, namespace: "ns-a" },
+        expect.objectContaining({ upstreamKey: "assumption/pg" }),
+      ),
+    );
+    await userEvent.click(screen.getByRole("tab", { name: /Conflicts/ }));
+    expect(address()).toBe(`${QUEUE}?tab=conflicts`);
   });
 
   // Fails when a role misses the tab, the tab leaves its place between Schema checks and
@@ -3068,6 +3127,17 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("No conflicts", {}, WAIT);
     await waitFor(() => expect(listAutoResolved).toHaveBeenCalled(), WAIT);
+    expect(screen.queryByRole("tab", { name: /Auto-resolved/ })).toBeNull();
+  });
+  // Fails when a refused or failed check leaves the tab held: the address keeps `tab=auto`.
+  it("hands the address back to Conflicts when the Auto-resolved check fails", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(hasAutoResolved).mockRejectedValue(new Error("refused"));
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(address()).toBe(QUEUE), WAIT);
+    selected(/Conflicts/);
     expect(screen.queryByRole("tab", { name: /Auto-resolved/ })).toBeNull();
   });
   it("announces an Undo's outcome in one live region for the panel", async () => {

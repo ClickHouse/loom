@@ -46,7 +46,6 @@ EXEMPT: dict[str, str] = {
     "loom.memory_term_freq": _DERIVED,
     "loom.memory_doc_stats": _DERIVED,
     "loom.session_term_freq": _DERIVED,
-    "loom.entity_canonical_map": _DERIVED,
     "loom.namespace_calibration_result": _DERIVED,
     "loom.namespace_finding_counts": _DERIVED,
     "loom.namespace_write_marks": _DERIVED,
@@ -54,6 +53,17 @@ EXEMPT: dict[str, str] = {
     "loom.memory_code_link_queue": _DERIVED,
     "loom.memory_event_refs": _DERIVED,
     "loom.blob_uploads": "records who uploaded which original; no content",
+    "loom.document_anchors": "beside its document's loom.documents row, which the check reads, and erased with it",
+    "loom.document_mark_events": (
+        "the transitions of a document's marks, beside its loom.documents row, which the "
+        "check reads; no text"
+    ),
+    "loom.document_links": (
+        "a page's built-from edges: one declared in the name is beside its page's "
+        "loom.documents row, which the check reads, and one declared in another namespace "
+        "is that namespace's, naming only an address here"
+    ),
+    "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
     "loom.namespace_snapshots": "counts and the source name of a snapshot; its payload is never stored",
     "loom.llm_response_cache": _DERIVED,
     "loom.code_answers": "an answer cache kept with its index's retired registry row; the memory rows it quotes are read",
@@ -144,6 +154,7 @@ PG_EXEMPT: dict[str, str] = {
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
+    "loom.job_memories": "which memories a job names; its job's own namespace is read",
 }
 
 

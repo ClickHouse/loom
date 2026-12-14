@@ -2,8 +2,10 @@
  * The Library's add dialog: a picked file is badged with the format this deployment
  * reads it as, uploaded as its bytes and ingested, and its job followed until it
  * publishes; a format no extractor reads is refused before anything is sent; a job
- * that fails says why; pasted text is a text write. A replace sends back the document's
- * source link and source date, and a link that is not https is refused before sending.
+ * that fails says why; pasted text is a text write. The date field sends the start of the
+ * day typed, and a day the server does not store is refused before sending. A replace
+ * fills the source link and the date field from the document and sends an untouched date
+ * back as read, and a link that is not https is refused before sending.
  * An add creates only and a replace writes over the revision opened; a conflict stores
  * nothing and says what is live instead.
  */
@@ -21,7 +23,10 @@ vi.mock("../api", async (importOriginal) => ({
   cancelIngestion: vi.fn(),
   listKnowledge: vi.fn(),
   liveRevision: vi.fn(),
+  listCollections: vi.fn(),
 }));
+// The cases of a held document are read only when an administrator opens them.
+vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
 vi.mock("../lib/errorWords", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/errorWords")>()),
   toastCommitted: vi.fn(),
@@ -34,6 +39,7 @@ vi.mock("../components/Toast", async (importOriginal) => ({
 import { toast, toastError } from "../components/Toast";
 import { toastCommitted } from "../lib/errorWords";
 import {
+  type CollectionEntry,
   type KnowledgeUpload,
   type LiveRevision,
   addKnowledge,
@@ -42,10 +48,14 @@ import {
   type KnowledgeIngestStatus,
   knowledgeFormats,
   knowledgeIngestStatus,
+  listCollections,
   listKnowledge,
   liveRevision,
   uploadKnowledgeFile,
 } from "../api";
+import { readSuiteResults } from "../api/suiteResults";
+import { dayAt, dayBound } from "../components/DateRange";
+import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { ingestClock } from "../lib/fileIngest";
 import { ApiError } from "../lib/errors";
 import { MAX_READ } from "../lib/folderUpload";
@@ -111,6 +121,18 @@ async function pick(name: string, type = "") {
   return user;
 }
 
+// What a text write that stored the document answers.
+const STORED = { doc_id: "d", chunks_created: 1, embedding_model: "m", embedding_dim: 1 };
+
+/** The Paste tab with a text and an address: what an Add of pasted text needs. */
+async function paste(dialog: HTMLElement) {
+  const user = userEvent.setup();
+  await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+  await user.type(within(dialog).getByLabelText("Content"), "Step 1: page the owner.");
+  await user.type(within(dialog).getByLabelText(/^Source URI/), "kb://runbook");
+  return user;
+}
+
 describe("AddDocumentDialog", () => {
   beforeEach(() => {
     ingestClock.sleep = async () => {}; // follow a job without waiting out its polls
@@ -141,7 +163,9 @@ describe("AddDocumentDialog", () => {
     cleanup();
     vi.resetAllMocks();
     ingestClock.sleep = realSleep;
-    useStore.setState({ whoami: null });
+    useStore.setState({ whoami: null, identity: null });
+    // The next case reads the collections afresh.
+    invalidateSharedCollections();
   });
 
   it("badges the file, uploads its bytes, ingests and follows the job until it publishes", async () => {
@@ -268,6 +292,14 @@ describe("AddDocumentDialog", () => {
       "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
     expect(within(dialog).getByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
+    // The administrator also opens the held text's cases; nothing is read before that, and
+    // a namespace asks for no collection.
+    expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(readSuiteResults).not.toHaveBeenCalled();
+    expect(listCollections).not.toHaveBeenCalled();
     // A later Add that fails for another reason clears the notice and shows that error.
     vi.mocked(addKnowledge).mockRejectedValueOnce(
       new ApiError({ status: 422, code: "INVALID_REQUEST", message: "the title is too long" }),
@@ -289,6 +321,155 @@ describe("AddDocumentDialog", () => {
       source_uri: "docs/refunds.md",
       title: "Refunds policy",
       content: "Refunds go to the lead.",
+    });
+  });
+
+  describe("a suite's hold on a document of a shared collection", () => {
+    const sha = "51".repeat(32);
+    const refusal = new ApiError({
+      status: 409,
+      code: "CHECKS_REQUIRED",
+      message: "'docs/refunds.md' is held by required regression suite 'finance' (revision 3, failed).",
+      detail: {
+        held: [
+          {
+            source_uri: "docs/refunds.md",
+            suite: "finance",
+            revision: 3,
+            state: "failed",
+            passed: 4,
+            failed: 2,
+            unavailable: 0,
+            content_sha256: sha,
+          },
+        ],
+        held_total: 1,
+      },
+    });
+    const handbook = (role: CollectionEntry["role"]): CollectionEntry => ({
+      namespace: "col-handbook",
+      parent: "",
+      personal: false,
+      role,
+      title: "Handbook",
+    });
+    const OTHERS = "An administrator of the namespace records passing results for this hash. Then add again.";
+
+    // A first page of `collection.list` that ends before the handbook: more pages follow.
+    const FIRST_PAGE = {
+      collections: [{ ...handbook("admin"), namespace: "col-archive", title: "Archive" }],
+      next_cursor: "col-archive",
+    };
+
+    /** The dialog on the collection, on a page that shows the namespace `team`, after a
+     *  suite refused its pasted text. `placeRole` is the row its opener holds, if any. */
+    async function refusedInCollection(placeRole?: Pick<CollectionEntry, "namespace" | "role">) {
+      vi.mocked(addKnowledge).mockRejectedValueOnce(refusal);
+      useStore.setState({ identity: { org: "o", namespace: "team", agent: "loom-ui" } });
+      render(
+        <AddDocumentDialog
+          open
+          onOpenChange={vi.fn()}
+          identity={{ org: "o", namespace: "col-handbook" }}
+          placeRole={placeRole}
+          onAdded={vi.fn()}
+        />,
+      );
+      const dialog = screen.getByRole("dialog");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("tab", { name: "Paste text" }));
+      await user.type(screen.getByLabelText("Content"), "Refunds go to the lead.");
+      await user.type(screen.getByLabelText(/^Source URI/), "docs/refunds.md");
+      await user.click(screen.getByRole("button", { name: "Add" }));
+      const notice = await within(dialog).findByRole("alert");
+      expect(notice).toHaveTextContent(`Content hash${sha}`);
+      return { dialog, notice };
+    }
+
+    // Fails if a document held in a collection offers no way to its suite because the page
+    // shows another place, or the link opens the picked namespace's suites.
+    it("a document held in a collection the page does not show offers its suites", async () => {
+      // No claim and no row of the role read: the collection's own row is what says admin.
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      vi.mocked(listCollections).mockResolvedValue({ collections: [handbook("admin")], next_cursor: null });
+      const { dialog, notice } = await refusedInCollection();
+      const link = await within(notice).findByRole("link", { name: "Open suite finance" });
+      const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      expect(href.pathname).toBe("/admin/suites");
+      expect(href.searchParams.get("suites_of")).toBe("col-handbook");
+      expect(href.searchParams.get("suite")).toBe("finance");
+      expect(notice).toHaveTextContent(
+        "Record passing results for this hash from a runner, under the document's address, then add again.",
+      );
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toBeInTheDocument();
+      expect(vi.mocked(listCollections).mock.calls.map(([org]) => org)).toEqual(["o"]);
+      expect(await axeViolations(dialog)).toEqual([]);
+    });
+
+    // Fails if an admin claim, which administers no collection on the server, is told the
+    // next act is theirs and offered cases the server refuses, or if a role that is not
+    // read yet is taken for an administrator's.
+    it("on a collection the collection's own role decides", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+      vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
+      const { dialog, notice } = await refusedInCollection();
+      const offered = () => [
+        within(dialog).queryByRole("link", { name: "Open suite finance" }),
+        within(dialog).queryByRole("button", { name: /^Show the cases/ }),
+      ];
+      // Before the list answers.
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(offered()).toEqual([null, null]);
+      // The list answers: the reader writes to the collection and does not administer it.
+      await act(async () => listed({ collections: [handbook("writer")], next_cursor: null }));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(OTHERS);
+      expect(offered()).toEqual([null, null]);
+      expect(readSuiteResults).not.toHaveBeenCalled();
+    });
+
+    // Fails if an administrator of a collection the first page of `collection.list` ends
+    // before reads the sentence for other roles, though the opener holds the collection's row.
+    it("a collection past the first page listed takes the role its opener hands", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
+      const { dialog, notice } = await refusedInCollection(handbook("admin"));
+      const link = within(notice).getByRole("link", { name: "Open suite finance" });
+      const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      expect(href.searchParams.get("suites_of")).toBe("col-handbook");
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      // The handed row answers: the dialog asks for no list, and reads no case before a press.
+      expect(listCollections).not.toHaveBeenCalled();
+      expect(readSuiteResults).not.toHaveBeenCalled();
+    });
+
+    // Fails if a handed row is taken for an administrator's whatever role it names.
+    it("a handed role below administrator is offered nothing", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
+      const { dialog, notice } = await refusedInCollection(handbook("writer"));
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(within(dialog).queryByRole("link", { name: "Open suite finance" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+    });
+
+    // Fails if the role of another collection than the one the document goes to is used
+    // here, or if such a row keeps the shared list from being read.
+    it("a role handed for another collection is not this one's", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+      vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
+      const { dialog, notice } = await refusedInCollection({ namespace: "col-archive", role: "admin" });
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(within(dialog).queryByRole("link", { name: "Open suite finance" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+      // The shared list's own row of the collection decides, as with no row handed.
+      await act(async () => listed({ collections: [handbook("admin")], next_cursor: null }));
+      expect(await within(dialog).findByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toBeInTheDocument();
     });
   });
 
@@ -593,14 +774,16 @@ describe("AddDocumentDialog", () => {
     });
     const source = { sourceLink: "https://wiki.example.com/spec", sourceModifiedAt: "2024-05-01T10:00:00+00:00" };
     const { dialog, onAdded } = mount(vi.fn(), vi.fn(), { sourceUri: "kb://spec", title: "Spec", ...source });
-    // The link the document had fills the input; the date has no input.
+    // The link the document had fills the input, and the day of its date the date field.
     expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("https://wiki.example.com/spec");
+    expect(within(dialog).getByLabelText("Document date")).toHaveValue(dayAt("2024-05-01T10:00:00+00:00"));
     const user = userEvent.setup();
     await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
     await user.type(within(dialog).getByLabelText("Content"), "The spec, second draft.");
     await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
     await waitFor(() => expect(onAdded).toHaveBeenCalled());
-    // An upsert that left either out would store the document without it.
+    // An upsert that left either out would store the document without it. The date goes
+    // back as read, with its time of day: the field was not touched.
     expect(vi.mocked(addKnowledge).mock.calls[0][1]).toEqual({
       source_uri: "kb://spec",
       title: "Spec",
@@ -638,6 +821,7 @@ describe("AddDocumentDialog", () => {
       listedAt: LISTED_AT,
       title: "Spec",
       sourceLink: "https://wiki.example.com/spec",
+      sourceModifiedAt: "2024-05-01T10:00:00+00:00",
     });
     const props = { open: true, onOpenChange: vi.fn(), identity, onAdded: vi.fn() };
     const { rerender } = render(<AddDocumentDialog {...props} replaceMode={spec()} />);
@@ -646,9 +830,32 @@ describe("AddDocumentDialog", () => {
     await user.clear(within(dialog).getByLabelText(/^Source link/));
     await user.clear(within(dialog).getByLabelText(/^Title/));
     await user.type(within(dialog).getByLabelText(/^Title/), "Spec, second edition");
+    fireEvent.change(within(dialog).getByLabelText("Document date"), { target: { value: "2026-03-01" } });
     rerender(<AddDocumentDialog {...props} replaceMode={spec()} />);
     expect(within(dialog).getByLabelText(/^Source link/)).toHaveValue("");
     expect(within(dialog).getByLabelText(/^Title/)).toHaveValue("Spec, second edition");
+    expect(within(dialog).getByLabelText("Document date")).toHaveValue("2026-03-01");
+  });
+
+  // Fails when a replace sends the date it read under a day the person changed, or keeps
+  // a date the person cleared.
+  it("a replace sends the day typed, and no date when the field is cleared", async () => {
+    const source = { sourceUri: "kb://spec", title: "Spec", sourceModifiedAt: "2024-05-01T10:00:00+00:00" };
+    for (const day of ["2026-03-01", ""]) {
+      vi.mocked(addKnowledge).mockResolvedValue(STORED);
+      const { dialog, onAdded } = mount(vi.fn(), vi.fn(), source);
+      const user = userEvent.setup();
+      await user.click(within(dialog).getByRole("tab", { name: "Paste text" }));
+      await user.type(within(dialog).getByLabelText("Content"), "The spec, second draft.");
+      fireEvent.change(within(dialog).getByLabelText("Document date"), { target: { value: day } });
+      await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      const sent = vi.mocked(addKnowledge).mock.calls[0][1];
+      if (day) expect(sent.source_modified_at).toBe(dayBound(day));
+      else expect("source_modified_at" in sent).toBe(false);
+      cleanup();
+      vi.mocked(addKnowledge).mockReset();
+    }
   });
 
   it("replacing a document read without a link or a date sends neither", async () => {
@@ -749,7 +956,144 @@ describe("AddDocumentDialog", () => {
     expect(toast).not.toHaveBeenCalledWith(expect.stringContaining("anchor warnings"), "info", expect.anything());
   });
 
-  it("says the anchor warnings a text write answered, as served", async () => {
+  // Fails when the date is left out of either write, or is sent as another instant than
+  // the one the Library's date filter sends for that day.
+  it("a document date is sent as the start of that day, with pasted text and with a file", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue(STORED);
+    const text = mount();
+    const user = await paste(text.dialog);
+    fireEvent.change(within(text.dialog).getByLabelText("Document date"), { target: { value: "2026-03-01" } });
+    await user.click(within(text.dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(text.onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toEqual({
+      source_uri: "kb://runbook",
+      title: "",
+      description: "",
+      content: "Step 1: page the owner.",
+      tags: [],
+      source_modified_at: dayBound("2026-03-01"),
+      expected_revision: 0,
+    });
+    cleanup();
+
+    vi.mocked(knowledgeIngestStatus).mockResolvedValueOnce(status("ready"));
+    const file = mount();
+    await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+    const picker = await pick("spec.pdf");
+    fireEvent.change(within(file.dialog).getByLabelText("Document date"), { target: { value: "2026-03-01" } });
+    await picker.click(within(file.dialog).getByRole("button", { name: "Upload" }));
+    await waitFor(() => expect(file.onAdded).toHaveBeenCalled());
+    expect(vi.mocked(ingestKnowledge).mock.calls[0][1]).toMatchObject({
+      source_uri: "spec.pdf",
+      source_modified_at: dayBound("2026-03-01"),
+    });
+  });
+
+  // Fails when a day outside the stored range is sent, where the server refuses it; when a
+  // day the field cannot turn into a time is sent as no date, or a year below 100 as a day
+  // of the 1900s; when the error is not tied to the field; or when a corrected day stays
+  // refused.
+  it("a date outside what the server stores is a field error and nothing is sent", async () => {
+    vi.mocked(addKnowledge).mockResolvedValue(STORED);
+    const { dialog, onAdded } = mount();
+    const user = await paste(dialog);
+    const date = within(dialog).getByLabelText("Document date");
+    expect(date).toHaveAccessibleDescription("When the source last changed. Search and lists order and filter by it.");
+    for (const day of ["1950-06-01", "2150-06-01", "10000-01-01", "0085-06-01"]) {
+      fireEvent.change(date, { target: { value: day } });
+      expect(date).toHaveValue(day);
+      // A change of the field takes the last press's error away.
+      expect(date).not.toHaveAttribute("aria-invalid");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      expect(date).toHaveAttribute("aria-invalid", "true");
+      expect(date).toHaveAccessibleDescription(expect.stringMatching(/ Enter a date from 1970 to 2099\.$/));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("Enter a date from 1970 to 2099.");
+    }
+    expect(await axeViolations(dialog)).toEqual([]);
+    expect(addKnowledge).not.toHaveBeenCalled();
+    expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+    fireEvent.change(date, { target: { value: "2026-03-01" } });
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(onAdded).toHaveBeenCalled());
+    expect(vi.mocked(addKnowledge).mock.calls[0][1]).toMatchObject({ source_modified_at: dayBound("2026-03-01") });
+  });
+
+  // Fails when the first check that refuses hides the other, so a person corrects one
+  // field and is refused again for the next.
+  it("a wrong link and a wrong date are both said on one press", async () => {
+    const { dialog } = mount();
+    const user = await paste(dialog);
+    const link = within(dialog).getByLabelText(/^Source link/);
+    await user.type(link, "http://wiki.example.com/runbook");
+    fireEvent.change(within(dialog).getByLabelText("Document date"), { target: { value: "1950-06-01" } });
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    const said = () =>
+      within(dialog)
+        .getAllByRole("alert")
+        .map((alert) => alert.textContent);
+    expect(said()).toEqual(["Enter a date from 1970 to 2099.", expect.stringMatching(/^Source link: an https link/)]);
+    // The link corrected, the press says the date alone.
+    await user.clear(link);
+    await user.type(link, "https://wiki.example.com/runbook");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    expect(said()).toEqual(["Enter a date from 1970 to 2099."]);
+    expect(addKnowledge).not.toHaveBeenCalled();
+    expect(uploadKnowledgeFile).not.toHaveBeenCalled();
+  });
+
+  // Fails when a write that stored no date is said as a plain success, or when an answer
+  // that ignored nothing, or another field, is said to have lost the date.
+  it("says when a server a release behind did not store the date", async () => {
+    const behind =
+      "This server is a release behind and did not store the document date. Set it again after the upgrade.";
+    const lasting = { durationMs: expect.any(Number) };
+    const sendText = async (answer: typeof STORED & { ignored_args?: string[] }) => {
+      vi.mocked(addKnowledge).mockResolvedValue(answer);
+      const { dialog, onAdded } = mount();
+      const user = await paste(dialog);
+      fireEvent.change(within(dialog).getByLabelText("Document date"), { target: { value: "2026-03-01" } });
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      cleanup();
+    };
+    await sendText({ ...STORED, ignored_args: ["source_modified_at"] });
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([`Added kb://runbook. ${behind}`, "info", lasting]);
+    await sendText({ ...STORED, ignored_args: ["note"] });
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added kb://runbook", "ok"]);
+    await sendText(STORED);
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added kb://runbook", "ok"]);
+
+    // The ingest call's answer, for a file that publishes and for one the page loses track of.
+    const sendFile = async (done: (m: ReturnType<typeof mount>) => void) => {
+      const mounted = mount();
+      await waitFor(() => expect(knowledgeFormats).toHaveBeenCalled());
+      const user = await pick("spec.pdf");
+      fireEvent.change(within(mounted.dialog).getByLabelText("Document date"), { target: { value: "2026-03-01" } });
+      await user.click(within(mounted.dialog).getByRole("button", { name: "Upload" }));
+      await waitFor(() => done(mounted));
+      cleanup();
+    };
+    const job = { ingestion_id: "job-1", state: "pending", source_uri: "spec.pdf" };
+    vi.mocked(ingestKnowledge).mockResolvedValue({ ...job, ignored_args: ["source_modified_at"] });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValueOnce(status("ready"));
+    await sendFile((m) => expect(m.onAdded).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([`Added spec.pdf: revision 1. ${behind}`, "info", lasting]);
+    vi.mocked(knowledgeIngestStatus).mockReset().mockRejectedValue(new TypeError("Failed to fetch"));
+    await sendFile((m) => expect(m.onOpenChange).toHaveBeenCalledWith(false));
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual([
+      `spec.pdf goes on extracting; it is in the Library once it publishes and the list is reloaded. ${behind}`,
+      "info",
+      lasting,
+    ]);
+    // A job whose answer names nothing is said as before.
+    vi.mocked(ingestKnowledge).mockResolvedValue(job);
+    vi.mocked(knowledgeIngestStatus).mockReset().mockResolvedValueOnce(status("ready"));
+    await sendFile((m) => expect(m.onAdded).toHaveBeenCalled());
+    expect(vi.mocked(toast).mock.calls.at(-1)).toEqual(["Added spec.pdf: revision 1", "ok"]);
+  });
+
+  it("says the anchor and link warnings and the skipped properties a text write answered, as served", async () => {
     vi.mocked(addKnowledge).mockResolvedValue({
       doc_id: "d",
       chunks_created: 1,
@@ -763,6 +1107,22 @@ describe("AddDocumentDialog", () => {
         },
         { code: "bad_syntax", declared: "src/**[" },
       ],
+      link_warnings: [
+        {
+          code: "replaces_unknown",
+          key: "replaces",
+          declared: "adr/9.md",
+          message: "Stored; replaces: adr/9.md is not linked: it names no document you can write.",
+        },
+        {
+          code: "bad_syntax",
+          key: "supersedes",
+          declared: "a b",
+          detail: "a space",
+          message: "Stored; supersedes: a b is not a document address (a space).",
+        },
+      ],
+      properties_skipped: ["reviewers: not a single value", "notes: value over 1024 characters"],
     });
     const { dialog, onAdded } = mount();
     const user = userEvent.setup();
@@ -774,6 +1134,16 @@ describe("AddDocumentDialog", () => {
     expect(toast).toHaveBeenCalledWith("Added kb://setup", "ok");
     expect(toast).toHaveBeenCalledWith(
       "Stored with anchor warnings: `parse_config` names no definition at 0123456789ab; bad_syntax: src/**[.",
+      "info",
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
+    expect(toast).toHaveBeenCalledWith(
+      "Stored; replaces: adr/9.md is not linked: it names no document you can write. Stored; supersedes: a b is not a document address (a space).",
+      "info",
+      expect.objectContaining({ durationMs: expect.any(Number) }),
+    );
+    expect(toast).toHaveBeenCalledWith(
+      "Stored; not served as properties: reviewers: not a single value; notes: value over 1024 characters.",
       "info",
       expect.objectContaining({ durationMs: expect.any(Number) }),
     );
@@ -838,6 +1208,42 @@ describe("AddDocumentDialog", () => {
         "notes/runbook.md",
         "notes/runbook-3.md",
       ]);
+    });
+
+    // Fails when a way past a taken address skips the date check the Add button runs: a day
+    // the field cannot turn into a time is then stored as no date, and one outside the
+    // stored range is sent for the server to refuse.
+    it("a date made wrong after a conflict is a field error, and neither way past it sends", async () => {
+      vi.mocked(addKnowledge).mockResolvedValueOnce(conflict(4)).mockResolvedValue(written);
+      const { dialog, onAdded } = mount();
+      const user = await paste(dialog, "Step 1: page the owner.", "notes/runbook.md");
+      await user.click(within(dialog).getByRole("button", { name: "Add" }));
+      const addAs = await within(dialog).findByRole("button", { name: "Add as notes/runbook-2.md" });
+      const date = within(dialog).getByLabelText("Document date");
+      const ways: [string, HTMLElement][] = [
+        ["10000-01-01", addAs],
+        ["1950-06-01", within(dialog).getByRole("button", { name: "Replace it" })],
+      ];
+      for (const [day, way] of ways) {
+        fireEvent.change(date, { target: { value: day } });
+        expect(date).not.toHaveAttribute("aria-invalid");
+        await user.click(way);
+        expect(date).toHaveAttribute("aria-invalid", "true");
+        expect(date).toHaveAccessibleDescription(expect.stringMatching(/ Enter a date from 1970 to 2099\.$/));
+      }
+      expect(addKnowledge).toHaveBeenCalledTimes(1);
+      expect(onAdded).not.toHaveBeenCalled();
+      // A refused press sent nothing to the free address, so the field does not name it.
+      expect(within(dialog).getByLabelText(/^Source URI/)).toHaveValue("notes/runbook.md");
+      // The conflict is still said, and its way out sends the corrected day.
+      fireEvent.change(date, { target: { value: "2026-03-01" } });
+      await user.click(within(dialog).getByRole("button", { name: "Add as notes/runbook-2.md" }));
+      await waitFor(() => expect(onAdded).toHaveBeenCalled());
+      expect(vi.mocked(addKnowledge).mock.calls[1][1]).toMatchObject({
+        source_uri: "notes/runbook-2.md",
+        source_modified_at: dayBound("2026-03-01"),
+        expected_revision: 0,
+      });
     });
 
     it("an add whose read of a free address fails offers no address, and still says the conflict", async () => {

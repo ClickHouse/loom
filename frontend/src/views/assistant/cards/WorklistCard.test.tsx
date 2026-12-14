@@ -122,6 +122,23 @@ const draft = (name: string, revision: number): WorklistEntry =>
     label: name,
   });
 
+/** A regression suite whose draft cases wait, as the `suite_draft` kind lists it: named
+ *  by the suite, with how many of its drafts wait as the label. */
+const suiteDrafts = (suite: string, label: string): WorklistEntry =>
+  entry({
+    kind: "suite_draft",
+    target_kind: "suite",
+    target_key: suite,
+    agent: "-",
+    ref: suite,
+    revision: null,
+    state: "pending",
+    label,
+  });
+
+const SUITE_DRAFTS = (total: number) =>
+  kind("suite_draft", total, { settle_op: "knowledge.suites.publish", settle_role: "admin", listing_role: "admin" });
+
 /** An answer the curator drafted, as the `curator_draft` kind lists it: its ref is the
  *  candidate, its label the draft's key, and it carries no text. */
 const drafted = (key: string, candidate: string): WorklistEntry =>
@@ -735,12 +752,25 @@ describe("Assistant: the worklist card", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     // A memory and a document that share a key, an agent and a state.
     const same = { target_key: "glossary/sla", label: "glossary/sla", ref: "", agent: "-" };
+    // One row resting on two changed upstreams, and on one of them by two relations.
+    const rests = { kind: "upstream_changed", target_kind: "memory", target_key: "decisions/db", ref: "m-1" };
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("audit_note", 2)],
-      entries: [entry({ ...same, target_kind: "memory" }), entry({ ...same, target_kind: "document" })],
+      kinds: [...WORKLIST.kinds, kind("audit_note", 2), kind("upstream_changed", 3)],
+      entries: [
+        entry({ ...same, target_kind: "memory" }),
+        entry({ ...same, target_kind: "document" }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "depends_on" } }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "derived_from" } }),
+        entry({ ...rests, upstream: { key: "assumption/cache", relation: "depends_on" } }),
+      ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
+    expect(rowsOf(card, "Upstream changes")).toHaveLength(3);
+    // Each opens the Upstream changes tab on its upstream.
+    expect(
+      within(card).getAllByRole("button", { name: "Open the changes to assumption/pg in the Review queue" }),
+    ).toHaveLength(2);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);
@@ -989,7 +1019,7 @@ describe("Assistant: the worklist card", () => {
     await userEvent.click(
       within(config).getByRole("button", { name: "Open Setup > Config of docs/setup.md in the Library" }),
     );
-    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", "m-cfg");
+    expect(openDocument).toHaveBeenCalledExactlyOnceWith("docs/setup.md", { mark: "m-cfg" });
     expect(await axeViolations(card)).toEqual([]);
   });
 
@@ -1215,6 +1245,54 @@ describe("Assistant: the worklist card", () => {
       not_listed: [{ kind: "skill_draft", cause: "role", listing_role: "writer", code: "" }],
     });
     expect(within(withheldCard).getByText("Skill drafts: not shown to your role (needs writer).")).toBeInTheDocument();
+  });
+
+  // Fails when a suite's row opens another page, another suite or an address that keeps
+  // a key of the page it left, when the row repeats the suite's name, or when it leaves
+  // out how many drafts wait.
+  it("opens a suite with draft cases on Regression suites", async () => {
+    const navigate = vi.fn();
+    useStore.setState({ navigate });
+    const card = await openWorklist({
+      ...WORKLIST,
+      kinds: [...WORKLIST.kinds, SUITE_DRAFTS(2)],
+      entries: [suiteDrafts("billing", "3 draft cases"), suiteDrafts("shipping", "1 draft case")],
+    });
+    expect(within(card).getByRole("heading", { name: /Draft suite cases/ })).toBeInTheDocument();
+    const [first, second] = rowsOf(card, "Draft suite cases");
+    expect(first).toHaveTextContent("Waiting for review · 3 draft cases · waiting since");
+    expect(second).toHaveTextContent("Waiting for review · 1 draft case · waiting since");
+    // The name is the link's text, the key and the ref: it shows once.
+    expect(first.textContent?.match(/billing/g)).toHaveLength(1);
+    const link = within(first).getByRole("button", { name: "Open the suite billing on Regression suites" });
+    expect(link).toHaveTextContent("billing");
+    await userEvent.click(link);
+    // The suite alone: the page opens the suite of the namespace the worklist was read in.
+    expect(navigate).toHaveBeenLastCalledWith("admin:suites", { query: { suite: "billing" } });
+    expect(await axeViolations(card)).toEqual([]);
+    // A card that draws no links names the suite as text and opens nothing.
+    navigate.mockClear();
+    act(() => useStore.setState({ identity: { org: "dev", namespace: "other", agent: "loom-ui" } }));
+    expect(within(first).queryByRole("button")).toBeNull();
+    expect(first).toHaveTextContent("billing");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  // Fails when a caller below admin, or a failed read, is shown a count or a suite, or
+  // when the kind is named by its wire word.
+  it.each([
+    ["role", "Draft suite cases: not shown to your role (needs admin)."],
+    ["unavailable", "Draft suite cases: could not be read."],
+  ] as const)("says the suite drafts were not listed by %s", async (cause, line) => {
+    const card = await openWorklist({
+      ...WORKLIST,
+      not_listed: [
+        { kind: "suite_draft", cause, listing_role: "admin", code: cause === "role" ? "" : "BACKEND_UNAVAILABLE" },
+      ],
+    });
+    expect(within(card).getByText(line)).toBeInTheDocument();
+    expect(within(card).queryByRole("heading", { name: /Draft suite cases/ })).toBeNull();
+    expect(card).not.toHaveTextContent("Suite draft");
   });
 
   // Fails when a report opens another tab, another report, or an address the Reports tab

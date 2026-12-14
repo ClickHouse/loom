@@ -213,6 +213,7 @@ def _ide_sessions(ctx: ScanContext) -> Iterator[SessionInfo]:
             size_bytes=c.size,
             first_ts=first,
             last_ts=_when(c.updated) or first,
+            shared_store=True,
         )
 
 

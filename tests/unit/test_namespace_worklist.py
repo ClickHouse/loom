@@ -40,6 +40,7 @@ from server.identity.app import skills as skills_app
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.identity.store import skills as skills_store
+from server.knowledge.app import suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.store import corrections as corrections_store
 from server.knowledge.store import reports as reports_store
@@ -49,7 +50,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
-from server.memory.app import curator_citing, user_corrections_worklist
+from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
@@ -150,6 +151,15 @@ def _run(**kw: Any) -> NamespaceWorklistOutput:
     return asyncio.run(namespace_worklist.handle_namespace_worklist(inp))
 
 
+# The entry fields only an `upstream_changed` entry fills.
+NOT_UPSTREAM = {
+    "user_id": None,
+    "session_id": None,
+    "upstream": None,
+    "upstream_changed_rows": None,
+    "upstream_dependents_flagged": None,
+}
+
 # The order every answer keeps: what is served wrong first, then what waits unserved. A
 # kind is added to the table at its place in this list.
 FIXED_ORDER = [
@@ -157,6 +167,7 @@ FIXED_ORDER = [
     "definition_dispute",
     "user_contradicted",
     "evidence_changed",
+    "upstream_changed",
     "stale_section",
     "report",
     "stale_verification",
@@ -164,6 +175,7 @@ FIXED_ORDER = [
     "proposal",
     "curator_draft",
     "skill_draft",
+    "suite_draft",
     "correction",
 ]
 
@@ -520,6 +532,21 @@ def corrections(monkeypatch: pytest.MonkeyPatch) -> _CorrectionReads:
     return reads
 
 
+@pytest.fixture(autouse=True)
+def suites_with_drafts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The namespace's regression suites that hold a pending draft as the store answers
+    them, the oldest draft first, each row with the whole count: none until a test adds
+    one."""
+    rows: list[dict[str, Any]] = []
+
+    async def pending_suites(org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        return [{**row, "total": len(rows)} for row in rows[:limit]]
+
+    monkeypatch.setattr(suite_stores, "pending_suites", pending_suites)
+    return rows
+
+
 ASSIGNED = datetime(2026, 1, 1, 9, tzinfo=UTC)
 REVIEWED = datetime(2026, 2, 1, 9, tzinfo=UTC)
 RAN_OUT = datetime(2026, 5, 2, 9, tzinfo=UTC)
@@ -654,12 +681,14 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "upstream_changed",
         "stale_section",
         "report",
         "stale_verification",
         "proposal",
         "curator_draft",
         "skill_draft",
+        "suite_draft",
         "correction",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -748,12 +777,14 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("proposal", 1),
         ("curator_draft", 0),
         ("skill_draft", 0),
+        ("suite_draft", 0),
         ("correction", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -914,6 +945,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("conflict", 4),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -921,6 +953,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("proposal", 0),
         ("curator_draft", 0),
         ("skill_draft", 0),
+        ("suite_draft", 0),
         ("correction", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -1087,13 +1120,15 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
+            {"kind": "suite_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out.entries == []
     assert reads == []
-    # A writer is listed the skill drafts and not the reports or the curator's drafted
-    # answers, which an admin lists.
-    for role, withheld in (("writer", ["report", "curator_draft"]), ("admin", [])):
+    # A writer is listed the skill drafts and not the reports, the curator's drafted
+    # answers or the suites whose draft cases wait, which an admin lists.
+    withheld_below_admin = ["report", "curator_draft", "suite_draft"]
+    for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
         _as(monkeypatch, role)
         out = _run()
         assert [e.target_key for e in out.entries] == ["deploy-notes"]
@@ -1145,11 +1180,21 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
+        # A suite and its draft cases are its admins' to read, and a draft leaves the
+        # wait when an admin publishes a case under its id.
+        "suite_draft": ("admin", "knowledge.suites.publish", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
+        # A memory resting on a changed upstream is every reader's to see and a writer's
+        # to settle by writing its link again.
+        "upstream_changed": ("viewer", "memory.link", "writer", 1),
     }
+    assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
+    assert worklist_app.LISTERS["suite_draft"] is knowledge_worklist.suite_drafts_waiting
+    # The suite read names no caller: one read answers every admin's call.
+    assert "suite_draft" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
     assert worklist_app.LISTERS["correction"] is knowledge_worklist.corrections_waiting
@@ -1157,8 +1202,13 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert KINDS[-1].kind == "correction"
     assert "correction" not in worklist_app.ANY_CALLER
     # A lister that reads its caller counts a caller below admin only its own, so the
-    # stored count of its kind is shown to an admin alone.
-    assert worklist_rules.OWN_BELOW_ADMIN == set(worklist_app.LISTERS) - worklist_app.ANY_CALLER
+    # stored count of its kind is shown to an admin alone. The upstream kind reads its
+    # caller for an entry's count of other writers' rows alone: its total is the
+    # namespace's whoever reads.
+    assert "upstream_changed" not in worklist_app.ANY_CALLER
+    assert worklist_rules.OWN_BELOW_ADMIN == (
+        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - {"upstream_changed"}
+    )
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -1529,11 +1579,13 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     open_reports: list[dict[str, Any]],
     drafts: _DraftReads,
     contradicted: list[dict[str, Any]],
+    suites_with_drafts: list[dict[str, Any]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
     drafts.rows.append(_draft(1))
+    suites_with_drafts.append({"suite": "billing", "pending": 2, "oldest_at": AT})
     contradicted.extend(_contradiction(who) for who in ("human:ann", "human:bo"))
     monkeypatch.setattr(user_corrections_worklist.reads, "served_heads_holding", _served_heads)
     under_stewardship.append(_steward_item("policy/refunds", "overdue"))
@@ -1564,6 +1616,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "review": 1,
         "skill_draft": 1,
         "stale_section": 0,
+        "suite_draft": 1,
         "user_contradicted": 1,
     }
 
@@ -1863,6 +1916,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -1870,6 +1924,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("proposal", 1),
         ("curator_draft", 0),
         ("skill_draft", 0),
+        ("suite_draft", 0),
         ("correction", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -2007,6 +2062,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "upstream_changed",
         "stale_section",
         "report",
         "stale_verification",
@@ -2014,6 +2070,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "proposal",
         "curator_draft",
         "skill_draft",
+        "suite_draft",
         "correction",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
@@ -3387,6 +3444,7 @@ def test_user_contradicted_kind_lists_two_author_keys(
             "steward": "",
             "responsible": "",
             "steward_problem": "",
+            **NOT_UPSTREAM,
         }
     ]
     contradicted.clear()

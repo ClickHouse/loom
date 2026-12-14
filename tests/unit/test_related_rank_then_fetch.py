@@ -83,6 +83,9 @@ async def test_related_ranks_without_the_value_then_fetches_the_winners_previews
     assert "FROM loom.memory FINAL" in rank and "hasAny(entities" in rank
     assert not re.search(r"\bvalue\b", _select_list(rank)), "the ranking scan reads no value column"
     assert "version" in _select_list(rank) and "memory_id" in _select_list(rank)
+    # each source entity is a group a row shares once
+    assert "arrayCount(g -> hasAny(entities, g)" in rank
+    assert ch.params[1] is not None and ch.params[1]["groups"] == [["lane-1"], ["exporter"]]
     assert "FINAL" not in fetch and "value_preview" in fetch
     assert "(memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}" in fetch
     assert ch.params[2] is not None and ch.params[2]["pairs"] == [("m1", 9), ("m2", 5)]

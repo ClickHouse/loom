@@ -36,9 +36,9 @@ import {
 } from "../lib/loom-client.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
-import { offView } from "../lib/session-switches.mjs";
+import { noteLineSpans, offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
-import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
+import { TAIL_BYTES, fileSize, parseLines, readAllLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
 import {
   buildSessionState,
@@ -78,8 +78,9 @@ async function main() {
   const payload = await readStdinJson();
   const sessionId = String(payload.session_id || "");
   const transcript = String(payload.transcript_path || "");
-  // The note reads the whole session, so one that ever went off the record writes none.
-  if (!sessionId || offView(payload).everOff) {
+  const view = offView(payload);
+  // The note sums up the session from its first prompt, so one that ever went off the record writes none.
+  if (!sessionId || view.everOff) {
     scheduleExit(0);
     return;
   }
@@ -98,6 +99,24 @@ async function main() {
   // hook payload and the turn journal otherwise.
   const objs = transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : [];
   const journal = readJournal(sessionId);
+  // An `off-record` line no prompt hook recorded becomes a span of the record
+  // here too: this hook reads only the transcript's ends and the journal's
+  // last rows, so once later turns push the line out of them, only the span
+  // still says the session went off. One that cannot be kept writes no note.
+  let prompts = personTurns(objs);
+  // The ends leave out a long transcript's middle, where an `on-record` may
+  // end such a line: its span is read from the whole transcript, up to
+  // MAX_WHOLE_BYTES, and stays open past that.
+  if (unrecordedLines(prompts, view).length && fileSize(transcript) > HEAD_BYTES + TAIL_BYTES) {
+    const whole = readAllLines(transcript);
+    if (whole.length) prompts = personTurns(whole);
+  }
+  let noted = noteLineSpans(sessionId, prompts, view);
+  noted = noteLineSpans(sessionId, journal, noted);
+  if (noted.everOff || [prompts, journal].some((turns) => unrecordedLines(turns, noted).length)) {
+    scheduleExit(0);
+    return;
+  }
   const lastText =
     lastAssistantText(objs) || String(payload.last_assistant_message || "").trim() || lastAssistant(journal);
   const content = buildSessionState({

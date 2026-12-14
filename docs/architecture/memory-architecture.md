@@ -373,11 +373,13 @@ memory.set, memory.pin, memory.delete, Undo and erasure requests):
   A pin (`memory.pin`) and an unpin hold the key's lock from their read to their insert,
   as an Undo and a conditional write do, so a pin racing a retirement lands after it,
   and its row and vector are both served. Like an Undo, a pin answers 409 while another
-  write holds the key and 503 while the lease store (Keeper) does not answer; retry it.
-  Under the Postgres authority a `memory.set` with `if_match_sha256`, and a pin that
-  changes the value or adds the pin, also commit only over the very head they read, so
-  one that another write overtook starts over; a pin that restates a pinned row commits
-  over the same value and pin ([storage authority](storage-authority.md#the-write-path)).
+  write holds the key and, under the ClickHouse authority, 503 while the lease store
+  (Keeper) does not answer; retry it. Under the Postgres authority the key's lock is the
+  writer's process's alone, and every write that takes it commits only over the very head
+  it read: a `memory.set` with `if_match_sha256`, and a pin that changes the value or adds
+  the pin, that another write overtook starts over, and a pin that restates a pinned row
+  commits over the same value and pin. The other writers that take it handle a head that
+  moved as [the write path](storage-authority.md#the-write-path) says.
 - Every retirement has a `memory.auto_supersede` record and can be undone.
 - With the default thresholds, nothing is retired below 0.98, flagged below 0.95, or
   cleared below 0.90.
@@ -691,7 +693,17 @@ A request may reorder or skip steps, or name steps an operator registered
 The prompt names keys by subject and attribute, never by value
 (`memory/domain/extraction_prompts.py`), so a later statement of the same attribute
 supersedes the earlier row. A "forget this" request in the transcript retires the
-matching rows (`_retire_forgotten`).
+matching rows (`_retire_forgotten`). A request that declares a `source_class` retires
+only the rows its own session stored under that class (`_retire_own_session_rows`): its
+turns are imported history, said after what the session's earlier windows stored but
+before the rows other sessions stored since, and Loom deletes only what its writer asked
+to delete. Such a request also extracts no message whose `msg_id` names a turn its
+caller wrote and removed from the session's thread under its agent
+(`_without_removed_turns`, on the request path and again on a replay, with the writer
+list of the owner the payload carries): an importer queues a window before it writes the
+window's turns, so a turn an undo removed reads to it as one not stored yet, and it sends
+that turn again. Another writer's removed turn is not read, since msg ids are hashes of a
+turn's text and the answer would confirm what that writer's turn said.
 
 ### Same key, another session
 
@@ -1115,20 +1127,25 @@ until `graph_support.applies` answers for it:
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
 - The top entities of `namespace.summary` and the hubs of `memory.outline`
-  (`server/memory/app/graph_entities.py`) rank as before, test the first
-  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  (`server/memory/app/graph_entities.py`) list three times the entities asked for
+  (`limit` here) and add them up per cluster of the namespace's identity
+  (`identity.per_cluster`). They rank as before, test the first `limit * WINDOW` ranked
+  entities with the hop statement of a walk that keeps one pair
   a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
   candidate that hop cannot decide (`short`) has every pair tested in a second
   statement that reads those candidates alone: a row of the first is the answer for
-  its entity. `loom.entity_degree` ranks and names no fact: it is not read under the
-  test.
+  its entity. Each statement binds its candidates in parts that fit one form field
+  (`ch_params.chunks`), one after the other. `loom.entity_degree` ranks and names no
+  fact: it is not read under the test.
 - The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
   pass with no row replaces none, so where the tested read finds no pair the pass
   counts the pairs that read held (the same statement, `counted`). A read that held
   every pair of the namespace has shown that no live row names one: the pass removes
   the namespace's rows from `loom.entity_communities` with a lightweight delete
-  (`retire_passes`), and the entities of its last pass leave with it. A read that was
-  cut tested the strongest pairs only, so the pass removes nothing.
+  (`retire_passes`), and the entities of its last pass leave with it. A read that
+  held every pair and left none between two clusters of the namespace's identity
+  (`clustered_edges`) removes them the same way. A read that was cut tested the
+  strongest pairs only, so the pass removes nothing.
 - `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
   the namespace. With `--all` it exports the stored rows and its description says so.
 - `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a
@@ -1598,17 +1615,27 @@ and shared duplicate selection by phrase completion.
    window reads name their chunks, so they read only those chunks' parents from `memory`,
    by key; the candidate read names none and reads the namespace's rows.
 
+   Under the Postgres authority the chunk statements read no `memory`. The leg reads the
+   candidates' parent heads after stage 1, by the same identity and in both anonymous
+   spellings, and drops the chunks of a parent the read would not serve. While fewer than
+   stage 1's LIMIT remain, stage 1 runs again at double its last LIMIT, reading only the new
+   parents' heads, until a run comes back short or LIMIT reaches 8 times the first. The
+   window rows' new parents are read once, after the last window read. The same read dates
+   a chunk whose session has no digest, so stage 2 joins no parent dates: a chunk takes the
+   newest `temporal_anchor` and `valid_at` over the live heads of its parent's key under
+   any identity, as the ClickHouse statement takes them over the key's rows.
+
    A pooled chunk of a long `memory.set` value folds onto the row whose current value cuts
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
-   then keyed reads of their values over `memory`, a form field at a time, only when a
-   private-scope pool holds such a chunk. A chunk none of those rows' values cuts is
-   dropped, and so is every chunk of the pool when the read fails. Under shared scope
-   (`fold_shared_set_chunks`) a chunk folds onto a pooled fact of its key, or becomes the
-   hit of the key's promoted row `(_shared, -, -)`. The match recomputes a row's chunks
-   with the running build's chunker (`set_chunks.py`): a change to its geometry leaves
-   stored chunks unmatched until their keys are re-set, and lowering the chunk cap leaves
-   the chunks past the new cap unmatched.
+   then keyed reads of their values over `memory` (the rows' heads under the Postgres
+   authority), a form field at a time, only when a private-scope pool holds such a chunk. A
+   chunk none of those rows' values cuts is dropped, and so is every chunk of the pool when
+   the read fails. Under shared scope (`fold_shared_set_chunks`) a chunk folds onto a pooled
+   fact of its key, or becomes the hit of the key's promoted row `(_shared, -, -)`. The
+   match recomputes a row's chunks with the running build's chunker (`set_chunks.py`): a
+   change to its geometry leaves stored chunks unmatched until their keys are re-set, and
+   lowering the chunk cap leaves the chunks past the new cap unmatched.
 
    Additive pools follow: sub-queries, set expansion, the entity and date anchor pool
    (`anchor_pool.py`) and the key-match arm (`key_match.py`). The key-match arm's read starts
@@ -2035,7 +2062,9 @@ starts over with a version drawn after it ([storage authority](storage-authority
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
 `version_text`) and nothing when the row has moved on; the key lock orders it against
-`if_match_sha256` writes. A plain `memory.set` or `memory.bulk_set` takes no lock, so both
+`if_match_sha256` writes, under the Postgres authority those of its own process, while the
+[commit's head recheck](storage-authority.md#the-write-path) orders another replica's. A
+plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
 (`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
@@ -2925,9 +2954,14 @@ person corrected the agent in `loom.memory_user_corrections`
 The table is not memory: no read path serves it as a fact, no belief-revision operation
 changes it, and a row is replaced only by a replay of its own window (`event_id` is a hash
 of the scope, the session, the turn and the row kind) or, in a later rewrite, at a higher
-`version`. The recorder (`server/memory/app/user_corrections.py`, `record`) runs beside the
-evidence links, the chunks and the session summary once the batch is written, and its
-failure never fails the capture: it notes `user_corrections_record_failed`.
+`version`. A replay whose corrections call was shown a turn and listed no item for it
+writes the turn's earlier `correction` row again, dismissed by `process:user_corrections`
+and without its text, at the capture's `version`: the latest examination of a turn stands,
+and a person's dismissal, at a higher `version`, outlives it. An item that names the turn
+keeps the row even when it does not hold or is past the items the recorder reads. The recorder
+(`server/memory/app/user_corrections.py`, `record`) runs beside the evidence links, the
+chunks and the session summary once the batch is written, and its failure never fails the
+capture: it notes `user_corrections_record_failed`.
 
 - **The write path.** Every row goes through `refusals.insert_content_rows`, the fence the
   raw evidence takes: it holds the erasure lease for the rows' scope and refuses a row

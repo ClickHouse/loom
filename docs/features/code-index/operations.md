@@ -793,6 +793,7 @@ exists. These call shapes are not captured output from a document/code qualifica
 | `code.path_guards`      | the conditions that stand on the call path between two symbols                                                                                                                                                                         |
 | `code.examples`         | real call sites of a symbol                                                                                                                                                                                                            |
 | `code.setting_facts`    | what the tree says about one ClickHouse setting (declaration, change history, CI randomization); meaningful only for a ClickHouse source tree                                                                                          |
+| `code.rename_plan`      | rename a definition: a diff for `git apply`, and the references the plan could not bind                                                                                                                                                |
 
 `code.callers` / `code.callees` take `min_confidence` to drop parser-tier edges below a
 grade (compiler edges are always 1.0) and `include_ambiguous` to add the call sites the
@@ -958,6 +959,61 @@ the clients that use that interface.
 Report the indexed revision, the callers and tests found, the contract checks
 performed, and any consumers outside the available scope. A caller list identifies
 where to investigate; it does not establish that an API remains compatible.
+
+### Rename a symbol
+
+`code.rename_plan` answers a rename of one definition as a diff `git apply` takes. The
+plan is read from the indexed commit (`as_of`); nothing is written to the repository,
+the mirror or the index. Python is planned; a definition in any other language answers
+`unavailable` with `language_unsupported`.
+
+Name the definition by `name` (a qualified name, `path:symbol`, or `path:line` of the
+definition's own line) or by `symbol_id`, and give `new_name`. `changed_paths` lists the
+files that differ from `as_of` in your checkout: the plan never edits them and lists
+their sites as `changed_since_index`. `include_mentions` lists the comments, strings and
+other files that name the definition; without it, `mentions_count` still counts them.
+
+The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, `as_of`,
+`target`, the counts, `unresolved`, `mentions`, `candidates`, the page's `files` and
+`diff`, `next_offset`, `plan_id`, `trace_run_id`, `patch_command`, `apply` and
+`local_check`.
+
+| `verdict`            | Meaning                                                                                                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`                                                                              |
+| `review_unresolved`  | apply the diff, then fix each `unresolved` site                                                                                                                              |
+| `capped`             | the rename is too large for one plan (files, edits, candidate files, bytes or unresolved sites)                                                                              |
+| `invalid_identifier` | `new_name` is not a name the definition can take; the cause says why                                                                                                         |
+| `shadowing`          | the new name would capture or be captured by another binding; the sites are in `unresolved`                                                                                  |
+| `ambiguous`          | the name matches several definitions; pick one of `candidates` by its `symbol_id`                                                                                            |
+| `unavailable`        | the plan cannot be made here: no index head, no mirror, the mirror is behind, a language or kind the plan does not rename, no parser, or a definition the parse cannot place |
+
+Each `unresolved` entry is `path:line:text` with a cause, and `next_steps` gives one step
+per cause. The causes say why a site is not in the diff: a receiver whose type the index
+does not know (`dynamic_dispatch`), a lookup by a string (`name_in_string`), a string
+annotation, an import whose module is not an indexed file, a star import, a weak or
+ambiguous binding, another class of the hierarchy that defines the member
+(`override_family`), a base class outside the index (`external_base`), or a file the plan
+could not edit as a whole: changed locally, not yet read by the index at `as_of`, not
+parsed cleanly or in time, outside the index, not UTF-8 or too large. A file with one such
+site keeps none of its edits, and its other sites are listed as `file_not_edited`: a
+partly renamed file neither parses nor resolves.
+
+Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
+applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan
+with `patch_command`, which runs the `loom` CLI and pipes every page to `git apply`,
+rather than retyping `diff`: a typed diff loses the carriage returns of a CRLF file. When
+`patch_command` fails, pipe each page's `diff` to the `apply` line instead. A plan that
+edits no file answers an empty `patch_command`: fix its `unresolved` sites. Over HTTP,
+`format: "patch"` answers every page's diff in one reply. After applying, run
+`local_check`: it lists the old name in the files your checkout changed since `as_of`.
+[Rename a symbol with a plan from the code index](../../guides/rename-a-symbol.md) walks
+through it with `loom rename-plan`.
+
+A plan is cached per indexed commit, so a second call for the same rename, and each later
+page, runs no search and no parse: it reads only the blobs of its page's files. A call
+that runs out of parse time answers `review_unresolved` with `parse_deadline` sites and
+caches what it parsed; the next call parses only the files that are left.
 
 ### Find the tests a change obliges
 

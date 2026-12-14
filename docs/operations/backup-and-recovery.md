@@ -397,7 +397,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    before publication can instead be discarded by
    `loom migrate --discard-failed-model-change`.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
-   which prints what it would run again; then the same with `--apply`.
+   which prints what it would run again; then the same with `--apply`. After a Postgres
+   restore, `--apply` first empties `loom.leases`, since no process holds a lease across the
+   restore, and moves its token sequence above every token drawn before it
+   ([leases](../architecture/storage-layout.md#leases)).
 5. Start the deployment. For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open` with the router operator credential, after attach
    for a cell that is still attaching
@@ -598,6 +601,7 @@ completes.
 | Code index tables                                        | rebuildable                      | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                               |
 | Document parse records and anchors                       | rebuildable                      | the `code_doc_anchors_reconcile` worker parses every document again whose record is missing or behind its text                                                                           |
 | Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them |
+| The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                             |
 | Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                   |
 | An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                |
 | An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                        |

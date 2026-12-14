@@ -304,3 +304,92 @@ def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     assert not asyncio.run(_gate_reads(admin, "board"))
     with acting_as(admin):
         assert not asyncio.run(context.resolve_org_scope(ORG)).accessible
+
+
+def test_a_token_with_a_role_map_never_reads_an_org_whole() -> None:
+    """A token scoped to namespaces reads as a member does, whatever its flat roles and
+    claim: the org-wide rollup reads the namespaces its map lets it read, as the gate
+    reads its role on a namespace from its map, and its subject's grants add none."""
+    from server.auth import context
+
+    claims: dict[str, Any] = {"namespaces": ("*", "team"), "roles": (Role.ORG_ADMIN,)}
+    mapped = _token("alice", **claims, ns_roles=(("team", "viewer"),))
+    assert not context.reads_every_namespace(mapped, ORG)
+    assert not asyncio.run(_gate_reads(mapped, "docs"))
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+    # No subject changes nothing: a token with a map is never the auth-off caller.
+    with acting_as(_token("", **claims, ns_roles=(("team", "viewer"),))):
+        nameless = asyncio.run(context.resolve_org_scope(ORG))
+    assert nameless.accessible and nameless.params == {"ns_list": ["team"]}
+    # The same claims without the map read the org whole.
+    assert context.reads_every_namespace(_token("alice", **claims), ORG)
+
+
+def test_no_claim_names_the_placeholder() -> None:
+    """A row that belongs to no namespace is filed under `-`, so `-` is no namespace a
+    claim names, with a role map or without: a listing built from the named claims never
+    binds it."""
+    from server.auth import context
+
+    assert context.named_claims(_token("alice", ("-", "team", "", "*")), ORG) == ["team"]
+    mapped = _token("alice", ("-", "team"), ns_roles=(("-", "viewer"), ("team", "viewer")))
+    assert context.named_claims(mapped, ORG) == ["team"]
+    assert asyncio.run(readable_named_claims(mapped, ORG)) == ["team"]
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+
+
+def test_a_role_map_that_names_only_the_placeholder_reads_no_namespace() -> None:
+    """An empty list of names is no scope at all: the org-wide rollup answers that the
+    caller reads nothing, never the unscoped filter."""
+    from server.auth import context
+
+    with acting_as(_token("alice", ("-",), ns_roles=(("-", "viewer"),))):
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == []
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert not scope.accessible and (scope.where, scope.params) == ("", {})
+
+
+def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
+    """The org-wide rollup's unscoped filter belongs to a server without sign-in, where no
+    context is bound. A bound context reads by its role or as a member, with a subject or
+    without: a flat one without a subject is a member of nothing."""
+    from server.auth import context
+    from server.core.naming import not_reserved_sql
+
+    with acting_as(_token("", ("team",))):
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == []
+        nameless = asyncio.run(context.resolve_org_scope(ORG))
+    assert not nameless.accessible and (nameless.where, nameless.params) == ("", {})
+    with acting_as(None):
+        unbound = asyncio.run(context.resolve_org_scope(ORG))
+    assert unbound.accessible and unbound.where == f" AND {not_reserved_sql()}"
+    assert unbound.params == {}
+
+
+@pytest.mark.parametrize(
+    "admin",
+    [
+        _token("", ("*",), roles=(Role.ORG_ADMIN,)),
+        _token("", ("team",), roles=(Role.PLATFORM_ADMIN,)),
+    ],
+    ids=["org admin with a * claim", "platform admin"],
+)
+def test_an_admin_context_without_a_subject_reads_the_org_by_its_role(admin: AuthInfo) -> None:
+    """A bound context that reads the org whole by its role is answered
+    `every_namespace_scope`, with a subject or without: the restricted namespace it holds
+    no grant on is hidden. Only a request with no context bound takes the unscoped filter."""
+    from server.auth import context
+
+    assert context.reads_every_namespace(admin, ORG)
+    with acting_as(admin):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+        by_role = asyncio.run(context.every_namespace_scope(ORG))
+    assert scope == by_role
+    assert scope.accessible and scope.params["ns_hidden"] == sorted(RESTRICTED)
+    with acting_as(None):
+        unbound = asyncio.run(context.resolve_org_scope(ORG))
+    assert unbound.params == {} and scope.where != unbound.where

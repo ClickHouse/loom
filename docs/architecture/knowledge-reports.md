@@ -331,14 +331,12 @@ keeps the ones the caller may know of and filters on them before the `limit`, so
 report about a hidden copy at the same address never empties a page. That check keeps no
 proof. The copies of the rows on the page are checked again with their proofs, so access
 to a copy the page leaves out never refuses it, and a row whose copy that second check
-no longer admits leaves the page. A `memory` filter reads no copies. The queue is not
-idempotent on the wire, so its answer never enters the replay cache: a stored page would
-serve mirrored addresses without their proofs, and a retry reads the queue again. An op
-that is not idempotent is not `read_only`: an MCP connection with the `readonly` toolset
-does not route the list, and its service-level class is `write`. A 5xx from the list's
-handler carries `retryable: false`, as from the handler of every op that is not
-idempotent ([errors](../reference/errors.md)); the list writes nothing, so sending it
-again, after `retry_after_s` when the error names one, is safe.
+no longer admits leaves the page. A `memory` filter reads no copies. The list is
+idempotent and keeps no replay (`replays=False`), so its answer never enters the replay
+cache, where a stored page would serve mirrored addresses without their proofs, and a
+retry reads the queue again. It is `read_only`: an MCP connection with the `readonly`
+toolset routes it through `loom_op`, and its service-level class is `read`. It writes
+nothing, so sending it again after a failure is safe, and the SDKs do.
 
 With `group_by: ["target"]` the same call answers `targets` in place of `reports`: one
 row for each revision the matching reports are about, with the number of reports
@@ -741,10 +739,11 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 ## Dashboard
 
 The dashboard files a report from three controls: **Report a problem…**, on a memory, a
-document passage, a row of a run's read list and a definition on the Review queue's
-Definitions tab; **Report missing knowledge…**, under a search on the Recall page and
-beside the count of the Library's **Find a passage**; and a correction request in the
-stewardship review dialog.
+document opened in the Library, a document passage, a row of a run's read list and a
+definition on the Review queue's Definitions tab, and as **Report this result…** in a
+**Schema check** section whose check is in state `drift`; **Report missing knowledge…**,
+under a search on the Recall page and beside the count of the Library's **Find a
+passage**; and a correction request in the stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
 (`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
@@ -754,12 +753,14 @@ passage found in another place and an item a run read in another namespace are r
 there, and the control is unavailable, with the role it needs, to a person who is not a
 writer of that namespace. What names the revision depends on where the dialog opens:
 
-| Opened from                               | The report names                                                                                                                                                                                                                    |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                |
-| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                |
-| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                              |
-| A definition on the **Definitions** tab   | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`. |
+| Opened from                                           | The report names                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory's **More** menu                              | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                                                                                                                  |
+| A hit of the Library's **Find a passage**             | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                                                                                                                  |
+| A row of a run's **What this run read**               | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item.                                                                                                |
+| A definition on the **Definitions** tab               | The row saved for the whole namespace (agent, user and session `-`) at the text on screen: the dialog reads it with `memory.get`, files nothing when its `content_sha256` is not the claim's, and sends that read's `version_text`.                                                                   |
+| A document's preview in the Library                   | The `doc_id` and the revision the preview's `knowledge.get` served, which at a record time, or for a revision picked in the preview, are those of that read. The dialog reads nothing. While the preview holds no document, the dialog reads it with `knowledge.get` and names the revision it finds. |
+| **Report this result…** in a **Schema check** section | What the section's host names, the document's preview or the memory's drawer, as in their rows, with `evidence` `schema_check:<result id>` of the newest result.                                                                                                                                      |
 
 A memory's version is sent as the decimal text the read served and never passes through a
 number. A report names a run of its own namespace, and the server refuses another's as
@@ -775,6 +776,11 @@ names the item as it reads now for the same reason, and because the read record 
 `doc_id`: the record cannot name what a report is about. A row with no revision listed,
 and a row that is neither a memory nor a document, offers no report. An item that the
 read no longer finds shows that it is gone and files nothing.
+
+Opened from a **Schema check** section, the dialog says that the report cites the schema
+check result on screen, and a result the server does not find under the report's own item
+is refused 422 in the server's words. At a record time the preview offers the control
+only once it holds the document of that time.
 
 The dialog sends an `Idempotency-Key` that it keeps for as long as the words stay the
 same, so a second press and a retry after a failure file nothing more; other words take

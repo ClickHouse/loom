@@ -43,7 +43,8 @@ import { readJsonFile, tmpStatePath, writeJsonFile } from "./tmp-state.mjs";
 import { armSendGate, sendBlocked } from "./off-record-gate.mjs";
 import { lineHeaders, lineOf } from "./line-of-work.mjs";
 import { lineageOf } from "./session-lineage.mjs";
-import { noteHookRan, noteToolRan } from "./hook-trust.mjs";
+import { typedText } from "./session-switches.mjs";
+import { noteHookRan, notePromptUnrecorded, noteToolRan } from "./hook-trust.mjs";
 
 let _rttCache;
 /** The cached round trip to the hooks' server; null without one, also for an
@@ -856,20 +857,21 @@ export function resolveRelDir(cwd, { top } = {}) {
  *   "namespace" — project basename becomes the namespace itself.
  *
  * `repo` ({id, slug} from the remote, or null) and `relDir` ride along in
- * both modes; the `repo:<id>` tag joins the project tag in tag mode.
+ * both modes; the `repo:<id>` tag joins the project tag in tag mode. `top`:
+ * the checkout's root (gitToplevel), when the caller has looked it up.
  */
-export function resolveScope(cwd) {
-  if (!shared) return scopeFor(cwd);
+export function resolveScope(cwd, { top } = {}) {
+  if (!shared) return scopeFor(cwd, top);
   // Scripts sharing a process ask about one directory: its git lookups run
   // once, not once per script with the others' requests waiting behind them.
   const key = String(cwd ?? "");
-  if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd));
+  if (!shared.scopes.has(key)) shared.scopes.set(key, scopeFor(cwd, top));
   const scope = shared.scopes.get(key);
   return { ...scope, tags: [...scope.tags] };
 }
 
-function scopeFor(cwd) {
-  const top = gitToplevel(cwd); // once: project, remote and relDir all need it
+// The toplevel is looked up once: project, remote and relDir all need it.
+function scopeFor(cwd, top = gitToplevel(cwd)) {
   const project = resolveProject(cwd, { top });
   const repo = repoIdentity(resolveRemote(cwd, { top }));
   const relDir = resolveRelDir(cwd, { top });
@@ -1006,16 +1008,34 @@ export function blockText(b) {
   return "";
 }
 
+/** A message's content as text: a string read whole, an array as its blocks'
+ *  text joined by newlines (image placeholders included), where `read` reads
+ *  a string and each text block. */
+function readContent(content, read) {
+  if (typeof content === "string") return read(content);
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((b) => (b?.type === "text" && typeof b.text === "string" ? read(b.text) : blockText(b)).trim())
+    .filter(Boolean)
+    .join("\n");
+}
+
+const asWritten = (text) => text;
+
 /** The readable text of a message's content: a string as-is, an array as its
  *  blocks' text joined by newlines (image placeholders included). */
 export function contentText(content) {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content
-    .map(blockText)
-    .map((t) => t.trim())
-    .filter(Boolean)
-    .join("\n");
+  return readContent(content, asWritten);
+}
+
+/** A Claude Code user row's text, trimmed. A prompt the person typed reads
+ *  each text without the client blocks that open it (`typedText`), so an
+ *  IDE's open-file or selection block or a system reminder before the prompt
+ *  neither hides the prompt nor joins it. A row the client wrote (`isMeta`)
+ *  reads as written: one that opens with a tag still opens with it, and the
+ *  readers pass it over. */
+export function userRowText(o) {
+  return readContent(o?.message?.content, o?.isMeta ? asWritten : typedText).trim();
 }
 
 /** Image blocks carried inside tool_result blocks — a Read of a PNG, a
@@ -1639,8 +1659,10 @@ export function attributeHook(payload) {
     headers: Object.fromEntries(Object.entries(candidate).filter(([, value]) => redactSecrets(value) === value)),
   };
   armSendGate(payload);
-  // The status check compares Codex's tool hold with the Loom tool calls that ran.
+  // The status check compares Codex's tool hold with the Loom tool calls that
+  // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
+  notePromptUnrecorded(process.argv[2] || "", payload.session_id, hookClient());
   return payload;
 }
 

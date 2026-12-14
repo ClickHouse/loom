@@ -102,7 +102,10 @@ server/code/app/outcome.py::handle_code_outcome::1                              
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
+server/code/app/repo_admin.py::_erase_retired::1                                       answer  # an erasure that could not start moves every branch retired so far to `refused`, as retired and not erased
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
+server/code/app/repo_admin.py::handle_code_repo_remove_all::1                          answer  # a branch that could not be retired is answered in `refused` with its code and why, beside the others
+server/code/app/repo_admin.py::handle_code_repo_remove_all::2                          answer  # a retired branch whose directory delete failed is answered in `refused`, as retired and not erased
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
 server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
@@ -143,10 +146,15 @@ server/knowledge/app/conversations.py::_embed_turn::1                           
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
+server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
+server/knowledge/app/document_effects.py::_write_effects::1                            write  # other documents' marks after a stored write (pages built from it, marks its replaces edges close): the write stands and the links leg repairs them
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
+server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
+server/knowledge/app/extractors.py::refresh_hidden_text_routes.read::timeout::1        answer  # a service not read in time is kept with hidden_text None, the value ops.capabilities answers for a route whose capabilities were not read
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
+server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
@@ -160,6 +168,7 @@ server/knowledge/app/move.py::handle_knowledge_move.one::1                      
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
 server/knowledge/app/restore.py::_erasure_found::1                                     write  # the undo after a failed restore; the row goes back retired and the failure answers
+server/knowledge/app/slack_sources.py::_title::1                                       noted_by_caller  # _attested_title refuses an attested add or update without the title; a read answers notice '', which the wire field says means it could not be built
 server/knowledge/app/source_access.py::ReadPlan.check::1                               fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
 server/knowledge/app/source_access.py::_eligible_sources::1                            fail_closed  # an unverifiable crawl authority admits no mirror leg, as a refused one
 server/knowledge/app/source_access.py::_eligible_sources::2                            fail_closed  # an unverifiable connection admits no private leg, as a refused one
@@ -332,9 +341,10 @@ server/memory/app/curator_questions.py::_mirrored::1                            
 server/memory/app/curator_questions.py::_reports::1                                    logged_only_nonanswer  # the curator pass's question walk: a report read that fails gives no report question, the pass keeps its gap questions and notes a failed leg
 server/memory/app/curator_questions.py::eligibility::1                                 fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_requests.py::_unmet::1                                       fail_closed            # the refusal's wording: a mode that cannot be read refuses with the gate, as an unmet one does
+server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
+server/memory/app/decision.py::_link_depends_on::1                                     noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
-server/memory/app/decision.py::handle_decision_record::1                               write
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
@@ -397,6 +407,8 @@ server/memory/app/handlers.py::handle_memory_touch::1                           
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
+server/memory/app/identity.py::_in_window::1                                           full_answer_fallback  # an unread identity key reads the decisions with sequential consistency, as inside the window
+server/memory/app/identity.py::memo_versions::1                                        cache_fallback  # no key: the taxonomy is computed and not kept
 server/memory/app/inline_records.py::_write_inline_record_projection::1                write
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write
@@ -412,7 +424,7 @@ server/memory/app/ops.py::_open_conflict_for_edge::1                            
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
 server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
-server/memory/app/ops.py::handle_memory_link::1                                        write
+server/memory/app/ops.py::edge_author::1                                               write  # the author column of an edge row being written: a caller with no auth context writes it empty
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write
 server/memory/app/ops.py::handle_memory_outcome_run::1                                 write
@@ -522,6 +534,7 @@ server/memory/app/triple_projections.py::_close_planned::2                      
 server/memory/app/triple_projections.py::_write_stated_relations::1                    write
 server/memory/app/triple_projections.py::_write_stated_relations::2                    write
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
+server/memory/app/upstream_worklist.py::evaluate::1                                    deadline  # cut at the slice of the op's budget: the worklist answers capped and memory.health a lower_bound
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
 server/memory/app/vector_index_build.py::run_once::1                                   logged_only_nonanswer  # the memory vector index worker's selection: the failure is noted on the pass and counted, and the build of the indexes chosen before still runs

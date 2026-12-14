@@ -15,17 +15,18 @@ from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from server.core import ch_params
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError
+from server.core.final_reads import keyed_by_index
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
-from server.knowledge.domain import list_order
+from server.knowledge.domain import hidden_text, list_order
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.list_order import PathBound, Position
@@ -82,6 +83,18 @@ class DocumentRow(BaseModel):
     # passages the original hid, over `content` (`hidden_text.spans_json`: '' not checked).
     hidden_checked: int = 0
     hidden_json: str = ""
+    # A person's review of the hidden passages (sticky): the passage hashes served to
+    # every reader, who set them and when, and the detected hashes the text held then.
+    hidden_visible: list[str] = Field(default_factory=list)
+    hidden_visible_by: str = ""
+    hidden_visible_at: datetime | None = None
+    hidden_reviewed: list[str] = Field(default_factory=list)
+    check_off: int = 0  # 1: the content checks leave this document out
+    # The person who protected the document against agents' writes ('' when it is not
+    # protected), when, and through which client.
+    protected_by: str = ""
+    protected_at: datetime | None = None
+    protected_channel: str = ""
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -119,6 +132,14 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         auto_anchors_off=int(row.get("auto_anchors_off") or 0),
         hidden_checked=int(row.get("hidden_checked") or 0),
         hidden_json=row.get("hidden_json") or "",
+        hidden_visible=list(row.get("hidden_visible") or []),
+        hidden_visible_by=row.get("hidden_visible_by") or "",
+        hidden_visible_at=row.get("hidden_visible_at"),
+        hidden_reviewed=list(row.get("hidden_reviewed") or []),
+        check_off=int(row.get("check_off") or 0),
+        protected_by=row.get("protected_by") or "",
+        protected_at=row.get("protected_at"),
+        protected_channel=row.get("protected_channel") or "",
     )
 
 
@@ -431,7 +452,9 @@ async def _read(
                original_filename, content_sha256, blob_erased_at,
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
-               ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json"""
+               ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
+               hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
+               check_off, protected_by, protected_at, protected_channel"""
     )
     return await ch.query_all(
         f"""
@@ -466,8 +489,8 @@ class PageDocument(TypedDict):
     the text its `metadata` holds under `source_link` and `source_modified_at` ('' for
     none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
     its `metadata`, its version and content hash (which decide whether its parse record
-    is current), and its tags, format and source class (where its text is changed and
-    how far to trust it, for a read that has no hit to carry them)."""
+    is current), its tags, format and source class (where its text is changed and how
+    far to trust it, for a read that has no hit to carry them), and who protected it."""
 
     namespace: str
     source_uri: str
@@ -481,6 +504,7 @@ class PageDocument(TypedDict):
     tags: list[str]
     format: str
     source_class: str
+    protected_by: str  # who protected it; '' for none
 
 
 async def page_documents(
@@ -499,7 +523,7 @@ async def page_documents(
         ch or _default_client(),
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata, version, content_sha256, tags, format, source_class "
+        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -521,24 +545,26 @@ async def page_documents(
             tags=[str(t) for t in r.get("tags") or ()],
             format=str(r.get("format") or ""),
             source_class=str(r.get("source_class") or ""),
+            protected_by=str(r.get("protected_by") or ""),
         )
         for r in rows
     ]
 
 
 class SectionSlice(NamedTuple):
-    """A section's stored text, and its document's hidden spans (`hidden_json`, offsets
-    into the whole text)."""
+    """A section's stored text, its document's hidden spans (`hidden_json`, offsets into
+    the whole text) and the passages a person shows to agents (`hidden_visible`)."""
 
     body: str
     hidden_json: str
+    hidden_visible: tuple[str, ...]
 
 
 async def section_slice(
     org: str, namespace: str, source_uri: str, start: int, end: int, *, ch: _CHClient | None = None
 ) -> SectionSlice | None:
     """The live document's text from code point `start` to `end` (a section's parse
-    offsets), without the rest of its text, and its hidden spans; None when no document
+    offsets), without the rest of its text, and its hidden marks; None when no document
     is live. Under the Postgres authority the head's text is sliced, and a source with no
     head reads as not live."""
     from server.core import pg
@@ -547,16 +573,23 @@ async def section_slice(
         from server.knowledge.store import pg_documents
 
         heads = await pg_documents.heads(
-            org, namespace, [source_uri], columns=("content", "superseded_at", "hidden_json")
+            org,
+            namespace,
+            [source_uri],
+            columns=("content", "superseded_at", "hidden_json", "hidden_visible"),
         )
         head = heads.get(source_uri)
         if head is None or head.row.get("superseded_at") is not None:
             return None
-        body = str(head.row.get("content") or "")[start:end]
-        return SectionSlice(body, str(head.row.get("hidden_json") or ""))
+        row = head.row
+        body = str(row.get("content") or "")[start:end]
+        return SectionSlice(
+            body, str(row.get("hidden_json") or ""), tuple(row.get("hidden_visible") or ())
+        )
     # No LIMIT: the key bounds the answer at one live row, as in `page_documents`.
     rows = await (ch or _default_client()).query_all(
-        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body, hidden_json "
+        "SELECT substringUTF8(content, {start:UInt32} + 1, {n:UInt32}) AS body, hidden_json, "
+        "hidden_visible "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL",
@@ -568,7 +601,79 @@ async def section_slice(
             "n": max(end - start, 0),
         },
     )
-    return SectionSlice(str(rows[0]["body"]), str(rows[0]["hidden_json"])) if rows else None
+    if not rows:
+        return None
+    row = rows[0]
+    return SectionSlice(str(row["body"]), str(row["hidden_json"]), tuple(row["hidden_visible"]))
+
+
+class ProtectedDoc(NamedTuple):
+    """A live document a person protected."""
+
+    namespace: str
+    source_uri: str
+    protected_by: str
+    protected_at: datetime | None
+
+
+async def protected_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> ProtectedDoc | None:
+    """The first live protected document of `namespaces`, in address order; None when none
+    is. The candidates come from the namespaces' key ranges of one narrow column, then
+    FINAL reads only their keys and keeps a document whose newest version is live and
+    still protected."""
+    if not namespaces:
+        return None
+    where = "org = {org:String} AND namespace IN {nss:Array(String)} AND protected_by != ''"
+    row = await (ch or _default_client()).query_one(
+        "SELECT namespace, source_uri, protected_by, protected_at FROM loom.documents FINAL"
+        " WHERE superseded_at IS NULL"
+        f"{keyed_by_index('loom.documents', 'namespace, source_uri', where)}"
+        " ORDER BY namespace, source_uri LIMIT 1",
+        {"org": org, "nss": sorted(set(namespaces))},
+    )
+    if row is None:
+        return None
+    return ProtectedDoc(
+        str(row["namespace"]), str(row["source_uri"]), str(row["protected_by"]), row["protected_at"]
+    )
+
+
+async def holds_protected(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether a version of a document of the namespace was protected: one narrow column of
+    its key range, without FINAL (a protection removed since reads as held, which only a
+    note answers)."""
+    row = await (ch or _default_client()).query_one(
+        "SELECT 1 FROM loom.documents WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND protected_by != '' LIMIT 1",
+        {"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
+class Protection(NamedTuple):
+    """Who protected a document and when; '' and None when no one did."""
+
+    protected_by: str
+    protected_at: datetime | None
+
+
+_PROTECTION = ("source_uri", "version", "protected_by", "protected_at")
+
+
+async def protections(
+    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+) -> dict[str, Protection]:
+    """The protection of each source's newest document, deleted ones included, as
+    `get_many_by_uris` finds it with `own_write` (the latest write any replica
+    acknowledged, as a write's review reads it), reading no text. A source with no
+    document is absent."""
+    newest = await _newest(org, namespace, source_uris, True, ch, _PROTECTION, own_write=True)
+    return {
+        uri: Protection(str(r.get("protected_by") or ""), r.get("protected_at"))
+        for uri, r in newest.items()
+    }
 
 
 class StoredCopy(NamedTuple):
@@ -853,8 +958,8 @@ async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) 
 
 
 class DocumentOwnerRow(TypedDict):
-    """A document's address, whether it is retired, and what decides where its text is
-    changed (`text_owner`)."""
+    """A document's address, whether it is retired, what decides where its text is
+    changed (`text_owner`), and who protected it, which decides whether an agent may."""
 
     namespace: str
     source_uri: str
@@ -871,6 +976,8 @@ class DocumentOwnerRow(TypedDict):
     ingestion_id: str
     source_name: str
     repo_path: str
+    # Who protected the document; '' for no one.
+    protected_by: str
     # A source's copy listed at the address it is served at: the address it is stored at,
     # which its marks are kept under. Never on a namespace's own row; never served.
     stored_at: NotRequired[tuple[str, str]]
@@ -891,6 +998,15 @@ class DocumentListRow(DocumentOwnerRow):
     original_filename: str
     content_preview: str
     hidden_json: str  # the text's hidden spans: a reader cuts the preview at the first one
+    # The extraction's check and a person's review of the hidden passages; `metadata`'s
+    # `ingested_format` ('' for none) says what a synced file was extracted from.
+    hidden_checked: int
+    hidden_visible: list[str]
+    hidden_visible_by: str
+    hidden_reviewed: list[str]
+    ingested_format: str
+    # When the document was protected; None for never.
+    protected_at: datetime | None
     chunk_count: int
     # Internal, never served: what the row's parse record must match to be current.
     version: int
@@ -902,7 +1018,7 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
                JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,
                actor, toString(format) AS format, ingestion_id,
                JSONExtractString(metadata, 'source_name') AS source_name,
-               JSONExtractString(metadata, 'repo_path') AS repo_path"""
+               JSONExtractString(metadata, 'repo_path') AS repo_path, protected_by"""
 # What a knowledge.list row reads of loom.documents (DocumentListRow without chunk_count).
 # The preview is the stored `content_preview`, never a substring of `content`: ClickHouse
 # reads a column to take a substring of it, so one page would read every document's text
@@ -910,7 +1026,14 @@ _OWNER_COLUMNS = """namespace, source_uri, superseded_at, tags, source_link,
 _LIST_COLUMNS = f"""{_OWNER_COLUMNS},
                title, description, ingested_at, dated_at, blob_path, blob_size,
                toString(blob_content_type) AS blob_content_type, original_filename,
-               content_preview, hidden_json, version, content_sha256"""
+               content_preview, hidden_json,
+               hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,
+               JSONExtractString(metadata, 'ingested_format') AS ingested_format,
+               version, content_sha256, protected_at"""
+
+# A hidden-text filter of a list: `holds` keeps the documents holding a detected hidden
+# passage, `not_checked` those of a checked format whose latest extraction did not check.
+HiddenFilter = Literal["holds", "not_checked"]
 
 
 def list_filters_sql(
@@ -941,6 +1064,28 @@ def list_filters_sql(
     return where
 
 
+def hidden_sql(params: dict[str, Any], hidden: Collection[HiddenFilter]) -> str:
+    """' AND …' keeping the documents every filter of `hidden` keeps, its values set in
+    `params`; '' for none. Non-key columns: the caller puts it after `FINAL`, never in
+    PREWHERE. `hidden_json != ''` is false for nearly every row, so the JSON is read only
+    for the documents that hold marks."""
+    where = ""
+    if "holds" in hidden:
+        params["hidden_detected"] = sorted(hidden_text.DETECTED)
+        where += (
+            " AND hidden_json != '' AND arrayExists(x -> JSONExtractString(x, 'reason')"
+            " IN {hidden_detected:Array(String)}, JSONExtractArrayRaw(hidden_json))"
+        )
+    if "not_checked" in hidden:
+        params["hidden_formats"] = list(hidden_text.CHECKED_FORMATS)
+        where += (
+            " AND hidden_checked = 0 AND (toString(format) IN {hidden_formats:Array(String)}"
+            " OR (format = '' AND JSONExtractString(metadata, 'ingested_format')"
+            " IN {hidden_formats:Array(String)}))"
+        )
+    return where
+
+
 def prefixes_sql(params: dict[str, Any], prefixes: Sequence[str]) -> str:
     """' AND (startsWith(source_uri, …) OR …)' over the non-empty `prefixes`, a range of
     the sort key each; '' when none."""
@@ -965,6 +1110,19 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
         " AND (namespace > {an:String} OR (namespace = {an:String} AND "
         f"source_uri {op} {{au:String}}))"
     )
+
+
+def not_replaced_sql(
+    params: dict[str, Any], org: str, namespaces: Sequence[str], exclude_replaced: bool
+) -> str:
+    """' AND …' leaving out the documents a live replaces edge names when
+    `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else ''."""
+    if not exclude_replaced:
+        return ""
+    # Imported here: the links store imports this module.
+    from server.knowledge.store.document_links import replaced_targets_sql
+
+    return replaced_targets_sql(params, org, namespaces)
 
 
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
@@ -1016,12 +1174,14 @@ def documents_term(
     tags_none: Sequence[str],
     dated: DateRange | None,
     property_equals: Mapping[str, str] | None,
+    exclude_replaced: bool,
     exclude: Callable[[dict[str, Any]], str] | None,
+    hidden: Collection[HiddenFilter] = (),
 ) -> Callable[[dict[str, Any]], str]:
     """A term over `namespace` and `source_uri` that keeps the documents of `namespaces`
     a list with these filters keeps (`list_filters_sql`, `property_equals_sql`,
-    `exclude`): the stale list's document filter, so a filter means one thing in every
-    list."""
+    `not_replaced_sql`, `hidden_sql`, `exclude`): the stale list's document filter, so a
+    filter means one thing in every list."""
 
     def term(params: dict[str, Any]) -> str:
         params["dt_org"], params["dt_ns"] = org, list(namespaces)
@@ -1033,7 +1193,8 @@ def documents_term(
             dated=dated,
         )
         where += property_equals_sql(params, org, namespaces, property_equals)
-        where += excluded_sql(params, exclude)
+        where += not_replaced_sql(params, org, namespaces, exclude_replaced)
+        where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
             f" WHERE org = {{dt_org:String}} AND namespace IN {{dt_ns:Array(String)}}{where})"
@@ -1054,14 +1215,18 @@ async def list_with_chunk_counts(
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     property_equals: Mapping[str, str] | None = None,
+    hidden: Collection[HiddenFilter] = (),
     ch: _CHClient | None = None,
 ) -> list[DocumentListRow]:
     """Paginated listing of the documents of one or more namespaces, newest first,
     with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
     of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
+    `exclude_replaced` leaves out the documents a live replaces edge names. `hidden` keeps
+    the hidden-text documents it names (`hidden_sql`).
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
     `property_equals` keeps the documents whose current parse record holds every pair,
@@ -1088,6 +1253,7 @@ async def list_with_chunk_counts(
         dated=dated,
     )
     extra_where += prefixes_sql(params, uri_prefixes or ())
+    extra_where += hidden_sql(params, hidden)
     if cursor is not None:
         cur_ts, cur_ns, cur_uri = cursor
         if cur_ts.tzinfo is not None:
@@ -1100,6 +1266,7 @@ async def list_with_chunk_counts(
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
+    extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -1137,6 +1304,7 @@ async def directory_entries(
     tag_filter: TagFilter | None = None,
     tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DirectoryEntry]:
@@ -1164,6 +1332,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
+    where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.
@@ -1309,6 +1478,14 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "auto_anchors_off",
     "hidden_checked",
     "hidden_json",
+    "hidden_visible",
+    "hidden_visible_by",
+    "hidden_visible_at",
+    "hidden_reviewed",
+    "check_off",
+    "protected_by",
+    "protected_at",
+    "protected_channel",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1317,7 +1494,17 @@ _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "vers
 _CARRIED = tuple(c for c in DOCUMENT_COLUMNS if c not in ("content_sha256", "access_json"))
 # Columns a person or an agent set on purpose, which no text write, mirror pass or sync
 # resets: every write takes them from the row it replaces.
-STICKY_COLUMNS: tuple[str, ...] = ("auto_anchors_off",)
+STICKY_COLUMNS: tuple[str, ...] = (
+    "auto_anchors_off",
+    "hidden_visible",
+    "hidden_visible_by",
+    "hidden_visible_at",
+    "hidden_reviewed",
+    "check_off",
+    "protected_by",
+    "protected_at",
+    "protected_channel",
+)
 
 # A version row carries any column of the live table this build does not write
 # (server/core/rmt_carry.py): a later build's columns survive this build's
@@ -1361,6 +1548,14 @@ class DocumentInsertRow(TypedDict):
     auto_anchors_off: int
     hidden_checked: int
     hidden_json: str
+    hidden_visible: list[str]
+    hidden_visible_by: str
+    hidden_visible_at: datetime | None
+    hidden_reviewed: list[str]
+    check_off: int
+    protected_by: str
+    protected_at: datetime | None
+    protected_channel: str
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1452,6 +1647,14 @@ def build_document_row(
         "auto_anchors_off": 0,
         "hidden_checked": 0,
         "hidden_json": "",
+        "hidden_visible": [],
+        "hidden_visible_by": "",
+        "hidden_visible_at": None,
+        "hidden_reviewed": [],
+        "check_off": 0,
+        "protected_by": "",
+        "protected_at": None,
+        "protected_channel": "",
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})

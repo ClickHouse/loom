@@ -31,7 +31,9 @@ RETIRE_OLDER = 2  # the source's chunk versions older than this one, superseded
 COMMIT_TOKEN = 1  # the lease token a commit's own publication holds
 
 # loom.documents' DateTime columns, kept as ISO text: what ClickHouse stores and reads.
-_DATETIME_COLS = frozenset({"superseded_at", "ingested_at", "blob_erased_at"})
+_DATETIME_COLS = frozenset(
+    {"superseded_at", "ingested_at", "blob_erased_at", "hidden_visible_at", "protected_at"}
+)
 # The order every locker of heads takes them in.
 _KEY_ORDER = "ORDER BY org, namespace, source_uri"
 

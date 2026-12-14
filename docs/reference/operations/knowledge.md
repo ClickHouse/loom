@@ -33,6 +33,8 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -52,6 +54,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
+| `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
 
 ## `knowledge.bulk_add`
 
@@ -75,6 +78,8 @@ Batched ingestion: many documents in one CH round-trip.
 | `unchanged` | `list[str]` | With `replace`: the `source_uri` of each entry skipped because its live document already matches it, in input order. |
 | `skipped_checks_required` | `list[DocumentChecksHeld]` | The entries not written because a required regression suite holds their text, in input order; the other entries are written. |
 | `outcomes` | `list[_KnowledgeBulkEntryOutcome] \| None` | One per entry, in input order: what was done with it. |
+| `sources_linked` | `int \| None` | The documents the `derived_from` lists of the entries written or rebuilt name. |
+| `replaces_linked` | `int \| None` | The documents the `replaces` lists of the entries written or rebuilt name. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
 | `embedding_dim` | `int` | Dimension of the chunk vectors. |
 
@@ -455,7 +460,7 @@ Fetch a single document by source_uri.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `found` | `bool` | False when no document matched; every other field except `source_uri` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
+| `found` | `bool` | False when no document matched; every other field except `source_uri` and `replaced_by` is then None (and, on a read with `known_as_of` or `revision`, `history_coverage`). |
 | `source_uri` | `str` | The document's identifier (the input `source_uri` when not found). |
 | `title` | `str \| None` | Document title. |
 | `description` | `str \| None` | The document's description; '' when it has none. |
@@ -477,6 +482,13 @@ Fetch a single document by source_uri.
 | `text_owner` | `TextOwner \| None` | Where the document's text is changed. |
 | `write_note` | `str \| None` | One line on how to change this document: the revision to send as expected_revision, or where its text is owned. |
 | `stale_sections` | `list[MarkOut] \| None` | Every open mark of the document, the document level first, then by section order: empty when it has none, null when its marks could not be read (`degraded` names `marks_unread`). |
+| `derived_from` | `list[DerivedFromOut] \| None` | The documents this one was built from, each with its state now, as you may know of them; [] when it names none, null when they were not read (as stale_sections). |
+| `replaced_by` | `ReplacedByOut \| None` | The live document that replaces this one, as you may know of it; also on `found: false` for a deleted address a live document replaces (a rename). |
+| `replaces` | `list[ReplacesOut] \| None` | The documents this one replaces, each with who declared it and whether it is still live, as you may know of them; [] when it replaces none, null when not read. |
+| `protected` | `bool \| None` | Whether an agent's change of the document is refused: a person protected it, or a protected prefix of its namespace covers it. |
+| `protected_by` | `str \| None` | Who protected the document and when (UTC); '' and null when only a prefix covers it. |
+| `protected_at` | `datetime \| None` |  |
+| `protected_prefix` | `str \| None` | The protected prefix of its namespace that covers it; null when none does. |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -526,7 +538,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `upload_id` | `str` | required | The `upload_id` POST /v1/knowledge.upload returned for the file. |
+| `upload_id` | `str` | `''` | The `upload_id` POST /v1/knowledge.upload returned for the file; '' with `recheck_hidden`. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; a later ingest of the same source_uri publishes its next revision. |
 | `title` | `str` | `''` | Document title; empty takes the upload's file name. |
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
@@ -540,6 +552,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
+| `recheck_hidden` | `bool` | `False` | Re-extract this live document from its stored original to check it for hidden text, in place of an upload: nothing is published when the extracted text differs from the live revision (the job fails `text_changed`). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -611,7 +624,12 @@ Report a namespace's documents, read-only.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
-| `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions`; every other section is left unread and named in `skipped`. |
+| `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions` and the document check's findings over it; every other section, the chunk checks among them, is left unread and named in `skipped`. |
+| `finding` | `str` | `''` | Report this one document-check code alone (anchor_broken, anchor_invalid, document_link_broken, derived_from_gone, anchor_precision_low, near_duplicate_sections, document_over_budget, section_over_budget), its places paged from… |
+| `sample_cursor` | `str \| None` | `None` | Where the places of `finding` resume: a finding's `next_sample_cursor`. |
+| `document_budget_bytes` | `int` | `32768` | document_over_budget: a document written as text or a repository's document larger than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768). |
+| `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
+| `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -624,14 +642,16 @@ Report a namespace's documents, read-only.
 | `decisions` | `DecisionTotals` | Decision rows citing a document of the namespace, by stage. |
 | `listed` | `list[InspectDocument]` | The newest live documents, at most `sample_limit`, newest first. |
 | `listed_complete` | `bool` | True when `listed` holds every live document and the count was read, and, under the Postgres authority, every document commit of the namespace was published and the listed rows were checked against it. |
-| `findings` | `list[DocumentFinding]` | One per check that ran over the documents and chunks; a clean check is an `info` finding with count 0. |
+| `findings` | `list[DocumentFinding]` | One per check that ran over the documents and chunks, then one per document-check code; a clean check is an `info` finding with count 0. |
 | `coverage` | `ReportCoverage` | Which document checks ran and which were skipped. |
 | `ingestions` | `IngestionTotals` | knowledge.ingest jobs by state, and the sources with a job and no live document (a first ingest, or one after a delete, queued or failed). |
 | `extraction` | `ExtractionTotals` | What the extractor kept of the live ingested documents. |
 | `ingest_findings` | `list[IngestFinding]` | One per ingestion and extraction check that ran: a backlog, an extractor unavailable, missing access, content the extractor rejected, jobs that failed on the server's side, extractions that lost structure. |
 | `memory_findings` | `list[MemoryFindingRef]` | namespace.audit's `oversized_values` and `episodic_blobs`, the memory rows that may belong in documents; mentor.brief reports the same shape per agent as `documents_as_memories`. |
+| `hidden_text` | `HiddenTextTotals` | Text the originals hid (white text, hidden runs, invisible PDF text). |
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
+| `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.list`
@@ -653,6 +673,7 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `uri_prefix` | `list[str]` | *(computed)* | Directory scope: documents whose source_uri starts with one of these prefixes; empty = no prefix filter. |
 | `include_superseded` | `bool` | `False` | Also list soft-deleted and superseded documents (their `superseded` is True). |
 | `property_equals` | `dict[str, str]` | *(computed)* | Only documents whose frontmatter property equals the value exactly, for every pair (up to 4); reads no document text. |
+| `exclude_replaced` | `bool` | `False` | Leave out the documents a live document replaces (they are live and listed otherwise, only demoted in search); `include_superseded` is the other way round: it brings back deleted documents. |
 | `order` | `Literal['ingested', 'recent', 'stale_since']` | `'ingested'` | Newest first by write time (`ingested`, the default) or by the date `since` compares (`recent`), so an import written in one hour lists by its sources' dates. |
 | `limit` | `int` | `50` | At most this many rows per page (1-500), with `delimiter` rows and prefixes together; `next_cursor` fetches the next page. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, sent with the same `order`, namespaces (or `repo`) and, with `delimiter`, `uri_prefix`; one made under another order, or one of a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED). |
@@ -661,6 +682,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
+| `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
+| `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -878,7 +901,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1067,7 +1090,7 @@ Attach a schema check to a shared memory or a document: the tables and columns o
 
 Search the user's uploaded document library — bills, contracts, receipts, resumes, policies, manuals, technical docs.
 
-`POST /v1/knowledge.search` · MCP `loom_knowledge_search` on the `assistant` toolset only · role `viewer` · read
+`POST /v1/knowledge.search` · MCP `loom_knowledge_search` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1128,9 +1151,9 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | The namespace or collection the documents live in; a person's own (personal-…, single sign-on u-<name>-<hash>, col-me-…, or one claimed at sign-up) is refused. |
 | `name` | `str` | required | Source name: 2-32 lower-case letters, digits, - or _, starting with a letter; trimmed and lower-cased. |
-| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases) or `recording` (Zoom recording transcripts). |
-| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear and 1-20 for notion; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500 subfolders per source)}, {type… |
-| `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases or projects, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
+| `kind` | `str` | required | The source kind: `gdrive` (a shared-folder store), `linear` (a project tracker's project documents), `notion` (a page store's pages and databases), `recording` (Zoom recording transcripts) or `slack` (public Slack channels, read with an… |
+| `items` | `list[dict[str, Any]] \| None` | `None` | The things the source reads, each an object with a `type`: 1-300 for gdrive, 1-20 for linear, 1-20 for notion and 1-50 for slack; gdrive: {type: folder, id, recursive (default false; subfolders to a depth of 8, at most 500 subfolders per… |
+| `links` | `list[str] \| None` | `None` | Links to folders, files, documents, slides, pages, databases, projects or Slack channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK). |
 | `config` | `dict[str, Any] \| None` | `None` | What the source reads in the form that names ids per kind, instead of items or links; gdrive: {folder_ids: [1-20 folder ids], include: [docs, slides, pdf, pptx, docx] (default all but docx)}; linear: {project_ids: [1-20 project ids… |
 | `include` | `list[str] \| None` | `None` | gdrive with items or links: the file kinds read, of docs, slides, pdf, pptx, docx (default all but docx). |
 | `credential_mode` | `Literal['shared', 'connected', 'crawl']` | `'shared'` | Use shared credentials, your connected account, or approved Workspace delegation. |
@@ -1138,6 +1161,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `credential` | `str` | `''` | The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; linear: a read-only API key of an account that sees the projects; notion: an integration token with read content… |
 | `mine_decisions` | `bool` | `True` | Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. |
 | `repo` | `str` | `''` | Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it, so the names it writes as code become anchors there. |
+| `members_notified` | `bool` | `False` | slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recorded in the audit log with the caller and time, and refused on MCP: a person… |
+| `backfill_days` | `int \| None` | `None` | slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added later. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1153,6 +1178,9 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `dry_run` | `bool` | True when the call only probed. |
 | `access_rule` | `KnowledgeSourceAccessRule \| None` | Who reads the source's copies; None from a build that does not state it. |
 | `repo` | `str` | The repository id the source's documents are tagged `repo:<id>` with; '' none. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel with its name and status; a real add also says when reading started. [] for other kinds. |
+| `backfill_days` | `int \| None` | Slack only: how many days before each channel is added its threads are also read; None for other kinds. |
+| `notice` | `str` | slack only: the notice to post in each channel before members_notified is sent: what Loom reads, who can see it, how long it is kept and how to exclude a thread. '' for other kinds, and when it could not be built. |
 
 ## `knowledge.source.check`
 
@@ -1175,8 +1203,11 @@ Probe a registered document source with its stored credential or its owner's con
 | `sample` | `list[str]` | Up to five document titles, most recently changed first. |
 | `checked` | `int` | Items the probe checked: every item while there are at most 20, else the 20 added last. |
 | `sampled` | `bool` | True when the source holds more items than were checked. |
-| `summary` | `str` | One line: what was found, or why it failed. |
+| `summary` | `str` | One line: what was found, or why it failed; for slack how many channels are readable and why the others are not, in words. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only: every channel probed, with the name and status Slack answered; `read_from` ''. |
+| `participants` | `Literal['', 'available', 'unavailable']` | Slack: `available` when the token holds users:read and users:read.email (members' names and emails), else `unavailable`; '' for other kinds. |
+| `missing_scope` | `str` | With `participants` `unavailable`: the first of the two scopes the token lacks. |
 
 ## `knowledge.source.exclude`
 
@@ -1239,6 +1270,9 @@ One document source: its items, sync state, documents and who reads its copies.
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
 | `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only, to a caller shown the items: each channel with its name, status and when reading started; [] otherwise. |
+| `backfill_days` | `int \| None` | Slack only, to a caller shown the items: how many days before each channel was added its threads are also read; None otherwise. |
+| `notice` | `str` | Slack only, to a caller shown the items: the notice to post in each channel, as it reads for the source now; '' otherwise, and when it could not be built. |
 
 ## `knowledge.source.list`
 
@@ -1460,6 +1494,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `mine_decisions` | `bool \| None` | `None` | Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves the decisions already mined; true is refused (BAD_CONFIG) for a mirrored source… |
 | `paused` | `bool \| None` | `None` | Worker source only: true pauses it and false resumes it; default unchanged. |
 | `repo` | `str \| None` | `None` | Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. |
+| `members_notified` | `bool \| None` | `None` | slack only: true says the caller posted the notice in each channel added; required with add_items or add_links on a slack source (without it the call checks the channels and answers the notice, writing nothing), recorded in the audit log… |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1475,6 +1510,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `copies` | `str` | What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. |
 | `copies_withheld_at` | `str` | With `copies` `expiring`: when the paused source's copies stop being served unless it is resumed and verified first, ISO UTC; '' otherwise. |
 | `copies_delete_at` | `str` | With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. |
+| `channels` | `list[KnowledgeSourceChannel]` | Slack only: each channel as now stored, with its name, status and when reading started; [] for other kinds. |
+| `notice` | `str` | Slack only: the notice to post in each channel as it reads after the update, so a client can tell when it changed; '' for other kinds, and when it could not be built. |
 
 ## `knowledge.source.worker.claim`
 
@@ -2084,7 +2121,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 
 ## `knowledge.update_metadata`
 
-Edit doc-level metadata (title, description, tags, automatic anchors), or confirm that a stale section still holds after its code changed (`confirm`).
+Edit doc-level metadata (title, description, tags, automatic anchors, content checks, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`).
 
 `POST /v1/knowledge.update_metadata` · MCP `loom_knowledge_update_metadata` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2097,11 +2134,15 @@ Edit doc-level metadata (title, description, tags, automatic anchors), or confir
 | `description` | `str \| None` | `None` | New description; None leaves it unchanged, empty string clears it. |
 | `tags` | `list[str] \| None` | `None` | New tag list, replacing the old one; None leaves it unchanged, `[]` clears it. |
 | `auto_anchors` | `bool \| None` | `None` | Whether names this document writes as code become anchors where its repository and namespace allow them; false turns them off for this document until set true again, through every later write and sync. |
+| `replaces` | `list[str] \| None` | `None` | Set the documents this one replaces without changing its text (the forms and limit of knowledge.upsert's `replaces`); None leaves them unchanged. |
+| `check` | `bool \| None` | `None` | False keeps this document out of the content checks (near-duplicate sections, size budgets) across writes, mirror passes and syncs; true puts it back; None leaves it. |
 | `reindex` | `bool` | `False` | When True, rewrite every chunk with the new title + description in its context (re-embedded, re-scored by the lexical leg), routed through the upsert flow for identical supersession semantics (same content, fresh chunks). |
 | `expected_revision` | `int \| None` | `None` | Edit only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is left as it is. |
 | `confirm` | `list[ConfirmIn] \| None` | `None` | Close the stale mark of each listed section after you read its change; each entry names the commit you read. |
 | `note` | `str` | `''` | Why the sections still hold; required from an agent when `confirm` is sent. |
 | `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person confirms through; over MCP the channel recorded is `mcp`. |
+| `hidden_visible` | `list[str] \| Literal['all_current'] \| None` | `None` | Hidden passages every reader is served, still labelled: passage hashes from knowledge.get include_hidden's hidden_passages, or "all_current" for every passage the document holds now; [] serves none again. |
+| `protected` | `bool \| None` | `None` | True protects the document: an agent's change of it is refused until a person removes the protection (false), which its setter or an admin of the namespace may do. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2112,14 +2153,19 @@ Edit doc-level metadata (title, description, tags, automatic anchors), or confir
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `updated` | `bool` | True when the title, description, tags or automatic-anchor switch changed; a reindex's rewrite shows in chunks_reindexed. |
+| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch, content-check switch, the documents it replaces, the hidden passages served or protection changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
 | `tags` | `list[str]` | The document's tags after the call. |
 | `auto_anchors` | `bool` | The document's automatic-anchor switch after the call. |
+| `check` | `bool` | The document's content-check switch after the call: false keeps it out of the content checks. |
 | `chunks_reindexed` | `int` | Count of chunks re-embedded when reindex=True; 0 otherwise. |
+| `protected` | `bool` | The document's own protection after the call, who protected it and when (UTC); a protected prefix may still cover it (knowledge.get's `protected_prefix`). |
+| `protected_by` | `str` |  |
+| `protected_at` | `datetime \| None` |  |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
 | `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
+| `hidden_visible` | `list[str] \| None` | The hidden passages served after the call, when it set `hidden_visible`; else null. |
 
 ## `knowledge.upsert`
 
@@ -2146,6 +2192,8 @@ Same fields as knowledge.add.
 | `session_id` | `str` | `''` | The session the document was written in (a chat, an agent run): stored on it and on every chunk, and `knowledge.search` filters on it. |
 | `source_class` | `str \| None` | `None` | What the content is, when it is not the writer's own: `derived` (an agent wrote it from other content), `external` (fetched: a page, a tool's result) or `imported`. |
 | `expected_revision` | `int \| None` | `None` | Store only over this live revision, the `revision` knowledge.get answered: 0 stores only when no document is live at `source_uri`, another number only when the live revision is that number. |
+| `derived_from` | `list[DerivedFromIn] \| None` | `None` | Built from: up to 50 source documents and the revision of each this text was made from; the page is marked when one changes or is deleted. |
+| `replaces` | `list[str] \| None` | `None` | Documents this one replaces (supersession, renames): up to 10 addresses in this namespace, or knowledge:<namespace>/<source_uri> in another you can write. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2168,6 +2216,7 @@ Same fields as knowledge.add.
 | `source_uri` | `str` | Echo of the input `source_uri`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | Anchors the write could not track; the document is stored either way. |
 | `properties_skipped` | `list[str]` | Frontmatter values not served as properties, each `key: why`; the document is stored either way. |
+| `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
 
 ## `knowledge.vector_search_set`
 

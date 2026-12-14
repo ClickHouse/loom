@@ -54,8 +54,39 @@ const SWITCH_HEAD = /^((?:off|on)(?:[-\s]+(?:the[-\s]+)?record)?|no[-\s]+recall|
 // A switch row stamped up to this long before the end its hook wrote is that end's own.
 const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
+// The forms whose near miss holds the text after it on its line (`heldForm`).
+const HELD_FORMS = ["offrecord", "offtherecord"];
+// The on-record forms a held form must be no nearer to: `onrecord fix this` runs.
+const ON_FORMS = ["onrecord", "ontherecord"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
+// The blocks a client writes before, around or in place of a typed prompt, the
+// ones `loom ingest` strips before it reads a switch: the IDE's open file and
+// selection, a system reminder, a local command's output, a shell command typed
+// at the prompt and its output, a notice of an ended background task, subagent
+// or turn, Codex's environment and instructions. The skill's command echo
+// (`<command-name>`, `<command-args>`) is not stripped: SKILL_ECHO_RE reads it.
+const PROMPT_BLOCK_TAGS = [
+  "system-reminder",
+  "environment_context",
+  "local-command-stdout",
+  "local-command-caveat",
+  "user_instructions",
+  "turn_aborted",
+  "ide_opened_file",
+  "ide_selection",
+  "ide_context",
+  "task-notification",
+  "user_shell_command",
+  "subagent_notification",
+  "bash-input",
+  "bash-stdout",
+  "bash-stderr",
+];
+// One such block at the start of a text, and the space after it. A block ends
+// at the first closing tag of its name, even one inside its own content.
+const LEAD_BLOCK_RE = new RegExp(`^<(${PROMPT_BLOCK_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>\\s*`, "i");
+const BLOCK_CLOSE_RE = new RegExp(`</(?:${PROMPT_BLOCK_TAGS.join("|")})\\s*>`, "i");
 
 // --- the words the person and the agent read ----------------------------------
 
@@ -110,7 +141,7 @@ function offText(ctx) {
 const TEXTS = {
   "T-OFF": offText,
   "T-DOUBLE": () =>
-    "Loom could not record this durably or for this process; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable.",
+    "Loom could not record this durably or for this process, so this prompt was not run; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable, then send it again.",
   "T-ON": () =>
     "Loom: back on the record from this prompt. Nothing from the time this session was off is sent, now or later.",
   "T-ON-NOOP": () => "Loom: back on the record; nothing changed (it was not off).",
@@ -239,14 +270,44 @@ function osaDistance(a, b) {
   return d[a.length][b.length];
 }
 
+/** The fewest edits from `word` to one of `forms`, exact up to 2. */
+const nearest = (word, forms) => Math.min(...forms.map((form) => editDistance(word, form, 2)));
+
+/** Words within two edits of a multi-word switch form, spaces removed. */
+const nearForm = (norm) => nearest(norm.replaceAll(" ", ""), NEAR_FORMS) <= 2;
+
 /** A switch word mistyped closely enough that it must not reach the model as text. */
 function nearMiss(norm) {
-  if (norm.split(" ").length <= 3 && norm.length <= 24) {
-    const word = norm.replaceAll(" ", "");
-    if (NEAR_FORMS.some((form) => editDistance(word, form, 2) <= 2)) return true;
-  }
+  if (norm.split(" ").length <= 3 && norm.length <= 24 && nearForm(norm)) return true;
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
+
+/** A mistyped off-record form whose first word is `off` or one edit from it, no nearer
+ *  an on-record form, or a no-recall one edit off whose first word is `no`; either may be
+ *  typed as one word. `now recall`, `ok record`, `soft record` and `onrecord` are text. */
+function heldForm(norm) {
+  const parts = norm.split(" ");
+  const word = parts.join("");
+  // One edit from `off` is two to four letters; the length check keeps a long word cheap.
+  const off = parts.length === 1 || (parts[0].length <= 4 && osaDistance(parts[0], "off") <= 1);
+  const no = parts.length === 1 || parts[0] === "no";
+  const offBy = off ? nearest(word, HELD_FORMS) : 3;
+  return (offBy <= 2 && offBy <= nearest(word, ON_FORMS)) || (no && editDistance(word, "norecall", 1) <= 1);
+}
+
+/** A near miss whose text after it on its line must not run: running it would keep or
+ *  search what the person meant to hide. A mistyped on-record or help word runs as a
+ *  prompt, which hides nothing, and words such as `recall` or `held` stay text. */
+function heldNearMiss(norm) {
+  return heldForm(norm) || (/^[a-z]{2,5}$/.test(norm) && osaDistance(norm, "off") <= 1);
+}
+
+// What a refusal may quote of a switch argument: no quotes or control characters, at most 40.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
+const quotable = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+// The punctuation SWITCH_HEAD accepts after a switch word. A mistyped form is read only
+// before the first of them: `of-record,keep this` reads `of-record`, `No, recall …` reads `No`.
+const PUNCTUATION = /[,:;.!?—–]/;
 
 /**
  * The switch a prompt's first non-blank line names:
@@ -254,9 +315,10 @@ function nearMiss(norm) {
  *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
  * line after any punctuation, then the lines after it. A one-word form (`off`,
  * `on`, `help`) with text after it on its line is refused, since that line
- * may be ordinary text. A `loom:` line that names no switch and is no near
- * miss is null: pasted text such as `loom: Node.js 18+ is required` passes
- * through.
+ * may be ordinary text, and so is a near miss (`nearMiss`), or, with text after
+ * it on its line, a held near miss in the first one to three words before any
+ * punctuation (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
+ * null: pasted text such as `loom: Node.js 18+ is required` passes through.
  */
 export function parseSwitch(prompt) {
   const none = { kind: null, typed: "", rest: "", skill: false };
@@ -282,20 +344,43 @@ export function parseSwitch(prompt) {
           .slice(end + 1)
           .replace(/\r\n/g, "\n")
           .trim();
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
-  const typed = arg.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+  const typed = quotable(arg);
   const head = SWITCH_HEAD.exec(arg);
   if (head) {
     const form = head[1].toLowerCase().replace(/[-\s]+/g, " ");
     const text = head[2].trim();
-    if (text && !form.includes(" ")) return { kind: "refused", typed, rest: after, skill };
+    // The refusal quotes the word alone: the text after it may be what the person meant to hide.
+    if (text && !form.includes(" ")) return { kind: "refused", typed: `${head[1]} …`, rest: after, skill };
     return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
   }
+  // The words before the first punctuation mark. A held near miss in the first one to
+  // three of them, with text after it on its line, refuses the line.
+  const cut = arg.search(PUNCTUATION);
+  const words = (cut < 0 ? arg : arg.slice(0, cut)).split(/\s+/).filter(Boolean);
+  const lead = (n) => words.slice(0, n).join(" ");
+  const fold = (n) =>
+    lead(n)
+      .toLowerCase()
+      .replace(/[-\s]+/g, " ")
+      .trim();
+  let held = 0;
+  for (let n = Math.min(3, words.length - (cut < 0 ? 1 : 0)); n >= 1 && !held; n -= 1) {
+    if (heldNearMiss(fold(n))) held = n;
+  }
+  while (held > 1 && heldForm(fold(held - 1))) held -= 1;
   const norm = arg
     .toLowerCase()
     .replace(/[-\s]+/g, " ")
     .trim();
-  if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
+  // A refusal quotes no more than the mistyped words: the text after them may be private.
+  // A near miss quotes its shortest lead still near a form, else its first word.
+  const first = cut < 0 && words.length === 1 ? typed : quotable(`${words[0] ?? ""} …`.trim());
+  if (nearMiss(norm)) {
+    const n = words.findIndex((_, i) => nearForm(fold(i + 1))) + 1;
+    return { kind: "refused", typed: n ? quotable(lead(n)) : first, rest: after, skill };
+  }
+  if (held) return { kind: "refused", typed: quotable(lead(held)), rest: after, skill };
+  if (skill) return { kind: "refused", typed: first, rest: after, skill };
   return none;
 }
 
@@ -431,26 +516,45 @@ export function keptTurns(turns, view) {
   return out;
 }
 
-/** A raw transcript row's user text (Claude Code or Codex shape), or null for another row. */
+/** A text block as typed: without the client blocks that open it. Where one
+ *  of them held a closing tag of such a block in its own content, the strip
+ *  ended there and what is left may be that block's text, such as a file a
+ *  shell command printed: text that still holds such a closing tag reads as
+ *  nothing unless it is an `off-record` line, which only keeps more out. */
+export function typedText(block) {
+  let text = block.trim();
+  let stripped = false;
+  for (let m = LEAD_BLOCK_RE.exec(text); m; m = LEAD_BLOCK_RE.exec(text)) {
+    text = text.slice(m[0].length);
+    stripped = true;
+  }
+  if (stripped && BLOCK_CLOSE_RE.test(text) && parseSwitch(text).kind !== "off-record") return "";
+  return text;
+}
+
+/** The text a prompt's switch is read from: a string, or the text blocks
+ *  (`text`, Codex `input_text`) of its content, each without the client
+ *  blocks that open it (`typedText`), joined by newlines. The text after
+ *  them stays as typed, so the rest of a switch matches the key its prompt
+ *  hook stored. */
+export function promptText(content) {
+  let blocks = [];
+  if (typeof content === "string") blocks = [content];
+  else if (Array.isArray(content)) {
+    blocks = content
+      .filter((b) => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string")
+      .map((b) => b.text);
+  }
+  return blocks.map(typedText).filter(Boolean).join("\n");
+}
+
+/** A raw transcript row's user text (Claude Code or Codex shape, read by
+ *  `promptText`), or null for another row. */
 function userText(o) {
-  if (o?.type === "user" && o.message) {
-    const c = o.message.content;
-    if (typeof c === "string") return c;
-    return Array.isArray(c)
-      ? c
-          .filter((b) => b?.type === "text" && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n")
-      : "";
-  }
+  if (o?.type === "user" && o.message) return promptText(o.message.content);
   const p = o?.payload;
-  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) {
-    return p.content
-      .filter((b) => b?.type === "input_text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n");
-  }
-  if (p?.type === "user_message") return String(p.message ?? "");
+  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) return promptText(p.content);
+  if (p?.type === "user_message") return promptText(String(p.message ?? ""));
   return null;
 }
 
@@ -464,28 +568,32 @@ export function personRow(o) {
   return !o?.isSidechain && !o?.isMeta;
 }
 
-/** `keptTurns`' rules over raw transcript rows: whole rows dropped, none
- *  rewritten, every switch row dropped. */
+/** Raw row `o`, which `userText` reads, with its user text replaced by `text`. */
+function withUserText(o, text) {
+  if (o.type === "user" && o.message) return { ...o, message: { ...o.message, content: text } };
+  if (o.payload.type === "user_message") return { ...o, payload: { ...o.payload, message: text } };
+  return { ...o, payload: { ...o.payload, content: [{ type: "input_text", text }] } };
+}
+
+/** `keptTurns`' rules over raw transcript rows (either host's shape): a row
+ *  kept whole, or the person's switch row as a copy that holds only the text
+ *  after its switch. A row that is not the person's (`personRow`) and reads
+ *  as a switch is dropped, and starts or ends no span. */
 export function keptObjs(objs, view) {
-  const out = [];
-  let lineOff = false;
-  let lineEver = false;
+  const turns = [];
   for (const o of objs || []) {
     const text = userText(o);
-    const ms = turnMs(o);
-    if (text !== null) {
-      const kind = personRow(o) ? parseSwitch(text).kind : null;
-      if (kind === "off-record") {
-        lineEver = true;
-        if (!lineRecorded(view, ms)) lineOff = true;
-      } else if (kind === "on-record") lineOff = false;
-      if (kind || isSwitchRow(text)) continue;
-    }
-    if (lineOff || offAt(view, ms)) continue;
-    if (isSummary(o) && (lineEver || (view.spans.length && ms >= view.spans[0][0]))) continue;
-    out.push(o);
+    if (text !== null && !personRow(o) && isSwitchRow(text)) continue;
+    turns.push({
+      role: text === null ? "" : "user",
+      content: text ?? "",
+      timestamp: o?.timestamp,
+      compact: isSummary(o),
+      row: o,
+    });
   }
-  return out;
+  const whole = new Set(turns);
+  return keptTurns(turns, view).map((t) => (whole.has(t) ? t.row : withUserText(t.row, t.content)));
 }
 
 /** The person's prompts among raw transcript rows (either host's shape), as
@@ -513,11 +621,16 @@ export function noteLineSpans(sessionId, turns, view, { env = process.env } = {}
     found.push([ms, Number.isFinite(end) ? end : null]);
   }
   if (!found.length || !sessionId) return view;
-  const open = found.some(([, e]) => e === null);
   const done = updateDurable(durablePath("sessions", sessionId, { env }), (rec) => {
     const base = rec ?? newRecord({ session_id: sessionId }, Date.now(), "");
-    // One span per start: Codex runs two Stop scripts that find the same line at once.
-    const spans = mergeSpans(base.spans, found);
+    // Only the lines the record does not account for either: a Stop script
+    // beside this one may have kept a line since `view` was read, closed at an
+    // `on-record` this one did not read, which is never reopened here.
+    const stored = { spans: base.spans, inheritedBeforeMs: base.inherited_before_ms };
+    const fresh = found.filter(([s]) => !lineRecorded(stored, s));
+    if (!fresh.length) return base;
+    const spans = mergeSpans(base.spans, fresh);
+    const open = fresh.some(([, e]) => e === null);
     return { ...base, spans, closes: keepCloses(base.closes ?? [], spans), ever_off: true, off: base.off || open };
   });
   return done.ok ? sessionView(sessionId, { env }) : view;
@@ -549,8 +662,9 @@ const CLEARED = { turn: "", at_ms: 0 };
  * Apply the switch on a UserPromptSubmit payload. `client` is the caller's
  * `hookClient()`; `context()` gives what T-OFF names (`confirmationText`) and
  * is called only for it. Returns {sw, view, person, agent, block, stripped}:
- * the person's and the agent's lines ("" for none), whether a Claude Code
- * hook blocks the prompt (a switch with nothing after it), the payload with
+ * the person's and the agent's lines ("" for none), whether the prompt is not
+ * run (a switch with nothing after it, and an `off-record` written nowhere,
+ * whose prompt's later events would read the session on), the payload with
  * the switch line removed, and the session as it now stands, read as
  * `offView` reads it: the prompt that carries an `off-record` is off
  * whatever could be written, as the hooks beside a Codex writer read it.
@@ -647,7 +761,7 @@ export function applyPromptSwitch(
     view: offView(payload, { env, now }),
     person: confirmationText(outcome, ctx),
     agent: agentLine(outcome),
-    block: !sw.rest,
+    block: !sw.rest || outcome === "T-DOUBLE",
     stripped: { ...payload, prompt: sw.rest },
   };
 }

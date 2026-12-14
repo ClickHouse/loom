@@ -16,24 +16,17 @@ from typing import Any, cast
 
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now
-from server.core.errors import VectorInputTooLargeError
-from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
-    entity_spellings,
     identifier_key,
     identifier_kind,
     identifier_mismatch,
 )
-from server.memory.store.entities import held_entity_spellings
-from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
 _MAX_NORMALIZED_ENTROPY = 0.55
 _MIN_TOP_GAP = 0.02
 _MAX_NAMESPACE_CANDIDATES = 5000
-# not a setting: the documented entity-filter contract accepts at most 256 effective names.
-_MAX_EFFECTIVE_ENTITY_FILTER = 256
 
 
 @dataclass(frozen=True)
@@ -619,84 +612,6 @@ async def resolve_entities_for_write(
         except Exception:  # noqa: BLE001 — a failed map write must not fail the ingest
             pass
     return {d.mention_text: d.canonical_text for d in decisions if d.mention_text}
-
-
-async def lookup_canonical_entities(
-    ch: Any,
-    *,
-    org: str,
-    namespaces: list[str],
-    entity_texts: list[str],
-) -> list[str]:
-    """Return raw canonical texts plus namespace-local resolved aliases, and the other
-    spellings of those texts that the namespace holds."""
-
-    if len(entity_texts) > SEARCH_ENTITY_FILTER_MAX:
-        raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
-    # Input order is kept (a cited entity precedes a mentioned
-    # one, and the bodies="unit" budget reads the list in order); resolved aliases
-    # that were not mentioned follow, sorted.
-    ordered: list[str] = []
-    others: list[str] = []
-    for e in entity_texts:
-        spellings = entity_spellings(e)
-        if spellings and spellings[0] not in ordered:
-            ordered.append(spellings[0])
-        others += spellings[1:]
-    if not ordered:
-        return []
-    # The other spellings a stored node can have for a name (`entity_spellings`: "repo"
-    # for "repos", a stored "toma" for "Tomas") are looked up as mentions in the same
-    # read: a write that resolves its entities maps each one, so a spelling the namespace
-    # holds comes back as its own canonical text (or its alias) and joins the filter
-    # right after the given names. One that no row holds stays out, so it does not
-    # dilute the entity boost.
-    mentions = sorted({*ordered, *others})
-    out = set(ordered)
-    try:
-        rows = await ch.query_all(
-            """
-            SELECT DISTINCT canonical_text
-            FROM loom.entity_canonical_map FINAL
-            WHERE org = {org:String}
-              AND namespace IN {namespaces:Array(String)}
-              AND mention_text IN {mentions:Array(String)}
-              AND tombstoned_at IS NULL
-            LIMIT 257
-            """,
-            params={
-                "org": org,
-                "namespaces": sorted(set(namespaces)),
-                "mentions": mentions,
-            },
-        )
-    except VectorInputTooLargeError:
-        raise
-    except Exception as err:  # noqa: BLE001 — a failed alias read keeps the given entities
-        degradations.partial("memory.search", "entity_aliases_dropped", err)
-        return ordered
-    # A full sentinel page cannot prove that omitted aliases fit the bound.
-    if len(rows) > _MAX_EFFECTIVE_ENTITY_FILTER:
-        raise VectorInputTooLargeError("entity alias expansion exceeds 256 names")
-    for row in rows:
-        canon = canonical_entity_text(str(row.get("canonical_text") or ""))
-        if canon:
-            out.add(canon)
-    # The extraction worker sets a row's entities without mapping them, so a spelling
-    # that is no canonical text of the map is looked for on the searchable rows: one
-    # more read, skipped when the map alone already exceeds the bound.
-    unmapped = [s for s in dict.fromkeys(others) if s not in out]
-    if unmapped and len(out) <= _MAX_EFFECTIVE_ENTITY_FILTER:
-        try:
-            out |= await held_entity_spellings(
-                ch, org=org, namespaces=namespaces, spellings=unmapped
-            )
-        except Exception as err:  # noqa: BLE001 — a failed spelling read keeps the mapped entities
-            degradations.partial("memory.search", "entity_spellings_dropped", err)
-    if len(out) > _MAX_EFFECTIVE_ENTITY_FILTER:
-        raise VectorInputTooLargeError("entity alias expansion exceeds 256 names")
-    held = [s for s in dict.fromkeys(others) if s in out and s not in ordered]
-    return ordered + held + sorted(out - set(ordered) - set(held))
 
 
 def apply_entity_resolution(raw: str, resolved: dict[str, str] | None) -> str:

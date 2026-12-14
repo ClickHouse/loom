@@ -41,11 +41,15 @@ from server.knowledge.app import (
     chunk_writes,
     document_effects,
     document_gate,
+    document_rules,
     ingest_jobs,
+    link_effects,
+    protection,
     source_claims,
     writes,
 )
 from server.knowledge.app.document_effects import WriteContext
+from server.knowledge.domain import document_review
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
@@ -128,6 +132,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         started = await blobs.ch_now_s()
         read = await documents_repo.get_many_by_uris(input.org, input.namespace, uris)
         docs = {d.source_uri: d for d in read}
+        await _judge_move(input.org, input.namespace, to, read)
         # One read of the required regression suites where the documents go, before the
         # first is moved: one held document refuses the call, and nothing moves. A
         # document written after this read answers busy (`_claimed`), so no row the
@@ -178,6 +183,27 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
             else _KnowledgeMoveResult(source_uri=u, reason=reasons[u])
             for u in uris
         ],
+    )
+
+
+async def _judge_move(org: str, src: str, dst: str, docs: list[DocumentRow]) -> None:
+    """The review of the whole call before anything moves: each document leaves `src`
+    and arrives at the same address in `dst`, over what is there. One refused act refuses
+    the call (423); what is in `dst` is read only for an agent, whom it can refuse."""
+    # not served: the rows the review judges; the review serves no text
+    actor = document_rules.review_actor()
+    uris = [d.source_uri for d in docs]
+    await document_rules.judge_all(
+        _ROUTE, org=org, namespace=src, targets=[(d.source_uri, d) for d in docs], actor=actor
+    )
+    if not uris or document_review.is_person(actor):
+        return
+    there = {
+        d.source_uri: d
+        for d in await documents_repo.get_many_by_uris(org, dst, uris, include_superseded=True)
+    }
+    await document_rules.judge_all(
+        _ROUTE, org=org, namespace=dst, targets=[(u, there.get(u)) for u in uris], actor=actor
     )
 
 
@@ -379,6 +405,14 @@ def _table_shapes(catalogs: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
     ]
 
 
+def _kept_protection(doc: DocumentRow, there: DocumentRow | None) -> dict[str, Any]:
+    """The protection of `there` when the moved `doc` has none: a protection stays at its
+    address, a deleted document's too, until its setter or an admin removes it."""
+    if doc.protected_by or there is None or not there.protected_by:
+        return {}
+    return protection.columns_of(there)
+
+
 async def _copy(
     doc: DocumentRow,
     dst: str,
@@ -408,6 +442,7 @@ async def _copy(
         revision=revision,
         actor=writer_actor(),
         **originals,
+        **_kept_protection(doc, there),
     )
     copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models, row, there)
     try:
@@ -516,6 +551,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
     return True
 
 
+async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
+    """`doc`'s code state and edges, carried to `dst` where it moved."""
+    at = naive_utc_now_ms()
+    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
+    await anchoring.carry_code_state(
+        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
+    )
+
+
 async def _delete_and_record(
     doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
 ) -> None:
@@ -528,17 +572,15 @@ async def _delete_and_record(
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    if deleted and arrival is not None and arrival.row is not None:
+        # the code state and the sources go with the text: the arrival's parse then finds
+        # its anchors and open marks, and the source's tombstone none left to close
+        if await document_effects.guarded(_carry(doc, arrival.row), arrival):
+            # the carry ended the edges a deleted document left there: the live ones are
+            # its own
+            arrival = replace(arrival, inert_edges="ended")
     ctxs = [arrival] if arrival is not None else []
     if deleted:
-        if arrival is not None and arrival.row is not None:
-            # the code state goes with the text: the arrival's parse then finds its anchors
-            # and open marks, and the source's tombstone none left to close
-            await document_effects.guarded(
-                anchoring.carry_code_state(
-                    doc, arrival.row, actor=writer_actor(), at=naive_utc_now_ms()
-                ),
-                arrival,
-            )
         ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))
     await document_effects.after_publish_many(ctxs)
 

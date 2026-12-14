@@ -13,20 +13,26 @@ SDK works with which server: [supported versions](./supported-versions.md).
 The journal, numbering, runner directives and the rules for writing a migration are in
 [migrations](../development/migrations.md). What an operator needs:
 
-- **At boot.** The server applies pending files before it reports ready or starts
-  workers (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes
-  the `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server
-  without a Keeper is refused.
+- **At boot.** The server applies pending files before it reports ready or starts workers
+  (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes the
+  `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server without a
+  Keeper is refused. Under the Postgres authority, the boot and `loom migrate` apply
+  Postgres's files after ClickHouse's preflight and before its files, on every run that
+  applies files (not `--status` or `--dry-run`), whether ClickHouse has files pending or
+  not: the provider configuration lock below is a row of its `loom.leases` table. Before
+  those files, they refuse a `LOOM_PG_DSN` that names another database than the deployment
+  ClickHouse records; a fresh install records none.
 - **Provider rebuilds.** No file applies while a model change is pending. A boot or
-  `loom migrate` with files pending takes the provider configuration lock (one Keeper
-  key) and refuses while a change is pending, a failed one included, naming the build
-  to settle it on. A boot refuses a pending change before it enrolls, so it leaves no
-  participant behind; otherwise it enrolls as a provider participant and holds the lock
-  for the check only. The files then apply under the migration lock alone, and a
-  reconfiguration started meanwhile waits until the booting process acknowledges it.
-  `loom migrate` is not a participant: it holds the lock until its files end, so no
-  change starts or advances beside them. Ctrl-C waits for the files to end, and further
-  interrupts are ignored until they do, a lost lock included.
+  `loom migrate` with files pending takes the provider configuration lock (one Keeper key,
+  or a `loom.leases` row under the Postgres authority) and refuses while a change is
+  pending, a failed one included, naming the build to settle it on. A boot refuses a
+  pending change before it enrolls, so it leaves no participant behind; otherwise it
+  enrolls as a provider participant and holds the lock for the check only. The files then
+  apply under the migration lock alone, and a reconfiguration started meanwhile waits
+  until the booting process acknowledges it. `loom migrate` is not a participant: it holds
+  the lock until its files end, so no change starts or advances beside them. Ctrl-C waits
+  for the files to end, and further interrupts are ignored until they do, a lost lock
+  included.
 - **A failed model change** counts as pending until it is retried to the end or
   discarded, so settle it on the running build before upgrading. One that stopped
   before publication (Admin › Models shows the step: drain, snapshot, rebuild or
@@ -283,6 +289,22 @@ The extractor holds no state, and a server reads only the capabilities and artif
 adds an extractor capability, such as hidden-text detection (`hidden_text`), upgrade the Loom servers first and the
 extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
 in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
+
+Documents extracted before the extractor checked for hidden text stay not checked until they are checked again from
+their stored originals. Once every server and the extractor run the new release, run
+`loom docs recheck-hidden --org <org>` to count them and add `--apply` to check them
+([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
+`rollout_incomplete`.
+
+## Document protection
+
+Migration 238 adds the columns that hold a document's protection and a namespace's
+protected prefixes ([protected documents](../features/living-documents.md#protected-documents)).
+A build without them writes past protection, so a person can turn protection or a
+prefix on only once every live replica runs the migration: until then the call answers
+503 `rollout_incomplete` with `retry_after_s: 30`. Finish the rollout, then protect.
+Protection also needs sign-in, or a single-user server: on a server that requires no
+sign-in, turning it on answers 422 `signed_out`.
 
 ## Upgrade procedure
 
@@ -740,6 +762,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     step for the three mark tables: step 7's re-verify deletes their rows in each
     erasure's scope with the parse records and anchors
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
+25. Moving to a build with the content checks (`near_duplicate_sections`,
+    `document_over_budget`, `section_over_budget`; migration
+    `232_document_check_columns.sql`): its reconcile parses every document again to store
+    its sizes, as in step 24, and until then the budget findings count it as not checked.
+    Under the Postgres memory authority, a write the previous build commits during the
+    rollout drops a document's `check: false`: once every process runs the new build, set
+    it again with `knowledge.update_metadata` on the documents that need it
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -1432,6 +1462,27 @@ There is no migration to undo: the previous build reads and writes the newer sch
 Its version writes to `loom.memory` and the other `ReplacingMergeTree` memory tables
 keep the columns it does not know
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
+
+A build without [document protection](#document-protection) enforces none of it: an
+agent's write through it passes. Under the ClickHouse authority the documents it
+rewrites keep their protection, as the memory tables keep their columns, except the
+copy a move makes; under the Postgres authority a document it rewrites while a newer
+build still serves can lose it (rule 285 of
+[rolling upgrades](../architecture/rolling-upgrades.md)). Before rolling back to one,
+list what is protected in each org, so a person can check those documents and protect
+them again after the next upgrade; the namespaces with protected prefixes:
+
+```sql
+SELECT namespace FROM loom.document_rules FINAL
+WHERE org = {org:String} AND notEmpty(protected_prefixes)
+```
+
+and the protected documents:
+
+```sql
+SELECT namespace, source_uri FROM loom.documents FINAL
+WHERE org = {org:String} AND protected_by != ''
+```
 
 There are no down-migrations. To return to an earlier schema, restore a backup taken
 before the upgrade ([backup and recovery](./backup-and-recovery.md)).

@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.erasure.domain.scopes import ERASED
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -292,6 +293,15 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# An identity decision the user revoked: its revoker, stamped case-folded as `actor` is.
+DECISION_REVOKER = "revoked_by IN {label_actors:Array(String)}"
+# What a census counts of the identity decisions in a user scope: those the user made or
+# revoked, and any whose erased principal kept its words. A user erasure rewrites both
+# principals and empties both reasons, so all of them count 0 after it.
+DECISION_PERSON = (
+    f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
+    f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
+)
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
@@ -299,6 +309,9 @@ CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
 # recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
 # who keeps making code calls writes more behind it, and those must not fail the census.
 CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# A run's live state the user's runs wrote, up to the second the erasure was recorded in,
+# as for `CODE_CALLER_UP_TO`: a person who keeps running agents writes more behind it.
+RUN_STATE_CALLER_UP_TO = f"({CODE_CALLER} AND updated_at <= {{recorded_at:DateTime}})"
 # The same for a code hook's events, by when the server stored each one: an event's `ts` is
 # the hook's clock, and a hook posts events it judged before the erasure after it.
 HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"

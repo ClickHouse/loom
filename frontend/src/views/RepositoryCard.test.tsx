@@ -627,7 +627,7 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(b257);
   });
 
-  it("a branch read through an inheriting account's creator: Open, Refresh and Re-index for a maintainer's role; no Join, no Leave", async () => {
+  it("a branch read through an inheriting account's creator: Open, Refresh, Re-index and Remove for a maintainer's role; no Join, no Leave", async () => {
     const user = userEvent.setup();
     const a = actions();
     const onReindex = vi.fn();
@@ -641,7 +641,7 @@ describe("RepositoryCard: the branch table", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((m) => m.textContent),
-    ).toEqual(["Open", "Refresh", "Re-index after a commit…"]);
+    ).toEqual(["Open", "Refresh", "Re-index after a commit…", "Remove branch"]);
     await user.click(within(menu).getByRole("menuitem", { name: "Re-index after a commit…" }));
     expect(onReindex).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
     const all = await openActionMenu(user);
@@ -892,12 +892,69 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onAddBranch).toHaveBeenCalledWith(card.code);
   });
 
-  it("no Remove branch for a configured branch, no Add branch for a reader or where the page cannot add", async () => {
+  it("a maintainer removes a configured branch too; a reader has no Remove branch", async () => {
     const user = userEvent.setup();
-    mount([branch({ my_status: "member", my_role: "admin" })], []);
+    const { code, card } = mount([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    let menu = await openBranchMenu(user, "master");
+    await user.click(within(menu).getByRole("menuitem", { name: "Remove branch" }));
+    expect(code.onRemove).toHaveBeenCalledWith(must(card.code, "code").branches[0]);
+    cleanup();
+    mount([branch({ my_status: "member", my_role: "viewer", source: "config" })], []);
+    menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+  });
+
+  it("offers no Remove branch on a branch this token does not name, which the server refuses", async () => {
+    const user = userEvent.setup();
+    mount([branch({ my_status: "member", my_role: "admin", unreadable_reason: "token_scope" })], []);
     const menu = await openBranchMenu(user, "master");
     expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+  });
+
+  it("a maintainer of any branch removes the whole repository from the card's menu", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onRemoveAll = vi.fn();
+    const [card] = buildCards(
+      [
+        branch({ my_status: "member", my_role: "admin", source: "config" }),
+        branch({ namespace: "code-clickhouse-25-8", branch: "25.8", my_status: "member" }),
+      ],
+      [],
+    );
+    render(<RepositoryCard card={card} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
+    await openActionMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Remove repository…" }));
+    expect(onRemoveAll).toHaveBeenCalledWith(card.code);
     cleanup();
+    const [read] = buildCards([branch({ my_status: "member", my_role: "viewer" })], []);
+    render(<RepositoryCard card={read} busy={null} code={{ ...a.code, onRemoveAll }} record={a.record} defaultOpen />);
+    const menu = await openActionMenu(user);
+    expect(within(menu).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
+  });
+
+  it("offers no retirement of a configured branch where the page manages no repository", async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    const onRemoveAll = vi.fn();
+    const [card] = buildCards([branch({ my_status: "member", my_role: "admin", source: "config" })], []);
+    render(
+      <RepositoryCard
+        card={card}
+        busy={null}
+        code={{ ...a.code, onRemoveAll, selfService: false }}
+        record={a.record}
+        defaultOpen
+      />,
+    );
+    const menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+    await user.keyboard("{Escape}");
+    const all = await openActionMenu(user);
+    expect(within(all).queryByRole("menuitem", { name: "Remove repository…" })).toBeNull();
+  });
+
+  it("no Add branch for a reader or where the page cannot add", async () => {
     mount([branch({ my_status: "member", my_role: "viewer" })], []);
     expect(screen.queryByRole("button", { name: "Add branch" })).toBeNull();
     cleanup();
@@ -1841,7 +1898,8 @@ describe("RepositoryCard — sources", () => {
 });
 
 // Both facets offer their verbs on the rule the server gates the ops on (`canCallOn`):
-// Writers add documents and their own connected sources; shared-source actions need admin.
+// readers check the documents, writers add documents and their own connected sources;
+// shared-source actions need admin.
 describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
   afterEach(() => {
     useStore.setState({ whoami: null });
@@ -1867,6 +1925,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     const docs = screen.getByRole("group", { name: "Docs" });
     await within(docs).findByText(/No documents yet/);
     const out = {
+      checkDocuments: within(docs).queryByRole("button", { name: "Check documents" }) !== null,
       addDocument: within(docs).queryByRole("button", { name: "Add a document" }) !== null,
       addSource: within(sources).queryByRole("button", { name: "Add a source" }) !== null,
       sourceMenu: within(sources).queryByRole("button", { name: "Actions for design-docs" }) !== null,
@@ -1874,9 +1933,10 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     cleanup();
     return out;
   }
-  const none = { addDocument: false, addSource: false, sourceMenu: false };
-  const writer = { addDocument: true, addSource: true, sourceMenu: false };
-  const all = { addDocument: true, addSource: true, sourceMenu: true };
+  const none = { checkDocuments: false, addDocument: false, addSource: false, sourceMenu: false };
+  const reader = { ...none, checkDocuments: true };
+  const writer = { checkDocuments: true, addDocument: true, addSource: true, sourceMenu: false };
+  const all = { checkDocuments: true, addDocument: true, addSource: true, sourceMenu: true };
 
   it("auth off and an admin claim get every verb without a grant", async () => {
     expect(await verbs({ my_role: "" }, token(["PLATFORM_ADMIN"], ["local"]), true)).toEqual(all);
@@ -1896,7 +1956,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
 
   it("an admin claim on a token that does not cover the namespace, or is held to a lower grant, gets none", async () => {
     expect(await verbs({ my_role: "" }, token(["ADMIN"], ["team-x"]))).toEqual(none);
-    expect(await verbs({ my_role: "viewer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(none);
+    expect(await verbs({ my_role: "viewer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(reader);
     expect(await verbs({ my_role: "writer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(writer);
   });
 
@@ -1904,9 +1964,9 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     const flat = token(["WRITER"], ["team-x"]);
     expect(await verbs({ my_role: "admin" }, flat)).toEqual(all);
     expect(await verbs({ my_role: "writer" }, flat)).toEqual(writer);
-    expect(await verbs({ my_role: "viewer" }, flat)).toEqual(none);
+    expect(await verbs({ my_role: "viewer" }, flat)).toEqual(reader);
     expect(await verbs({ my_role: "" }, flat)).toEqual(none);
-    expect(await verbs({ my_role: "" }, token(["VIEWER"]))).toEqual(none);
+    expect(await verbs({ my_role: "" }, token(["VIEWER"]))).toEqual(reader);
     expect(await verbs({ my_role: "" }, null)).toEqual(none);
   });
 
@@ -1915,6 +1975,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     async (over) => {
       const principal = { ...token(["WRITER"]), ...over };
       expect(await verbs({ my_role: "writer" }, principal)).toEqual({
+        checkDocuments: true,
         addDocument: true,
         addSource: false,
         sourceMenu: false,

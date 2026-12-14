@@ -48,6 +48,10 @@ _ROWS = rows_by_substring(
         # The postings step's count after its delete of term rows finds none left, so its
         # delete of chunk rows renders. Before "count()", which it also holds.
         "count() AS term_rows": [{"term_rows": 0}],
+        # The entity name prune finds one name of the user's that no one else holds, so its
+        # re-point, deletes and check render.
+        "{cands:Array(Tuple(String, String))}": [],
+        "AS ns, toString(held) AS name FROM (": [{"ns": "n", "name": "x"}],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
@@ -104,7 +108,8 @@ def _steps(module: str, suffix: str) -> list[Any]:
         for name, f in inspect.getmembers(mod, inspect.isfunction)
         if f.__module__ == mod.__name__
         and name.endswith(suffix)
-        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire", "drop")
+        and name.split("_")[0]
+        in ("tombstone", "delete", "supersede", "scrub", "retire", "drop", "prune")
     ]
 
 

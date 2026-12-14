@@ -237,3 +237,67 @@ class ConversationsCH:
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
         self.sql.append(sql)
         self.executed.append((sql, params or {}))
+
+
+def identity_has_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity helper's slices (`server.memory.app.identity`) long enough that a
+    loaded runner never cuts a gather against a fake: these tests check what it reads."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 100.0)
+
+
+def namespace_identity(joins: dict[str, str], hidden: Sequence[str] = ()) -> Any:
+    """The whole identity of a namespace whose map joins each mention of `joins` to its
+    canonical and where a `not_entity` hides each of `hidden`, as
+    `identity.namespace_mapping` answers it."""
+    from datetime import UTC, datetime
+
+    from server.memory.app.identity import EntityIdentity
+    from server.memory.domain.entity_identity import (
+        Decision,
+        Facts,
+        MapRow,
+        clusters,
+        decisions,
+    )
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    made = [Decision(f"hide-{n}", "not_entity", n, "", "", "human:ana", at) for n in hidden]
+    facts = Facts(forward={m: MapRow(m, c) for m, c in joins.items()}, decisions=decisions(made))
+    names = {*joins, *joins.values(), *hidden}
+    return EntityIdentity(
+        "o", "n", facts=facts, by_name=clusters(facts, names), read=frozenset(names)
+    )
+
+
+def identity_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The identity helper's reads (`server.memory.app.identity`) answer no row: no map
+    row, member, decision or degree, and no identity key in the window. Each name is its
+    own entity, and a stub scripted for a read's own statements sees none of them."""
+    from server.core import namespace_write_marks
+    from server.memory.store import entity_identity
+
+    async def nothing(*_a: Any, **_kw: Any) -> Any:
+        return {}
+
+    async def no_members(*_a: Any, **_kw: Any) -> tuple[dict[str, list[str]], set[str]]:
+        return {}, set()
+
+    async def no_rows(*_a: Any, **_kw: Any) -> list[Any]:
+        return []
+
+    async def no_names(*_a: Any, **_kw: Any) -> set[str]:
+        return set()
+
+    async def no_keys(*_a: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(entity_identity, "map_rows", nothing)
+    monkeypatch.setattr(entity_identity, "namespace_joins", nothing)
+    monkeypatch.setattr(entity_identity, "namespace_decisions", no_rows)
+    monkeypatch.setattr(entity_identity, "degree", nothing)
+    monkeypatch.setattr(entity_identity, "members_of", no_members)
+    monkeypatch.setattr(entity_identity, "decisions_naming", no_rows)
+    monkeypatch.setattr(entity_identity, "hidden_names", no_names)
+    monkeypatch.setattr(namespace_write_marks, "identity_keys_within", no_keys)

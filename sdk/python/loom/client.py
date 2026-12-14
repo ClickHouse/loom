@@ -476,6 +476,14 @@ class CodeOps:
             "_ops.CodeReindexOutput", await self._agent.call("code.reindex", body, **options)
         )
 
+    async def rename_plan(
+        self, body: _ops.CodeRenamePlanBody | None = None, /, **options: Any
+    ) -> _ops.CodeRenamePlanOutput:
+        """`code.rename_plan`."""
+        return cast(
+            "_ops.CodeRenamePlanOutput", await self._agent.call("code.rename_plan", body, **options)
+        )
+
     async def repo_add(
         self, body: _ops.CodeRepoAddBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoAddOutput:
@@ -508,6 +516,15 @@ class CodeOps:
         """`code.repo.remove`."""
         return cast(
             "_ops.CodeRepoRemoveOutput", await self._agent.call("code.repo.remove", body, **options)
+        )
+
+    async def repo_remove_all(
+        self, body: _ops.CodeRepoRemoveAllBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoRemoveAllOutput:
+        """`code.repo.remove_all`."""
+        return cast(
+            "_ops.CodeRepoRemoveAllOutput",
+            await self._agent.call("code.repo.remove_all", body, **options),
         )
 
     async def repo_set_access(
@@ -4023,6 +4040,14 @@ class RunOps:
     ) -> _ops.RunListOutput:
         """`run.list`."""
         return cast("_ops.RunListOutput", await self._agent.call("run.list", body, **options))
+
+    async def progress(
+        self, body: _ops.RunProgressBody | None = None, /, **options: Any
+    ) -> _ops.RunProgressOutput:
+        """`run.progress`."""
+        return cast(
+            "_ops.RunProgressOutput", await self._agent.call("run.progress", body, **options)
+        )
 
     async def reliance(
         self, body: _ops.RunRelianceBody | None = None, /, **options: Any

@@ -120,6 +120,95 @@ test("a passage search that found nothing offers a report, and a partial answer 
   expect(await violations(page)).toEqual([]);
 });
 
+// A document's preview: its report control, and in its Schema check section the columns
+// the check declares, who attached it and the report of a drift's newest result.
+test("an opened document offers a report, and its schema check shows what it declares and who attached it", async ({
+  page,
+}) => {
+  await installApi(page, { knowledgeRows: 4 });
+  const uri = "docs/runbooks/handbook-000.md";
+  const title = "Runbook 0: lane 0 recovery";
+  const resultId = "7d0e1c7a-3b52-4f0e-9a6d-2c8f4b1e5a90";
+  await page.route("**/v1/knowledge.get", (route) =>
+    route.fulfill({
+      json: {
+        found: true,
+        source_uri: uri,
+        title,
+        doc_id: "doc-handbook-000",
+        revision: 3,
+        content: "Drain the lane, re-point the consumer group, replay from the last committed offset.",
+        content_sha256: "c".repeat(64),
+      },
+    }),
+  );
+  await page.route("**/v1/knowledge.schema_checks.get", (route) =>
+    route.fulfill({
+      json: {
+        found: true,
+        item: {
+          target_kind: "document",
+          target_key: uri,
+          agent: "-",
+          source: "warehouse",
+          objects: [
+            { database: "ops", table: "lanes", column: "lag_seconds", type: "UInt32" },
+            { database: "ops", table: "lanes", column: "id", type: "" },
+          ],
+          definition_id: "def-1",
+          defined_by: "human:ana@example.com",
+          defined_at: "2026-03-01T10:00:00Z",
+          of_current_content: true,
+          state: "drift",
+          last_result: { result_id: resultId },
+        },
+        results: [
+          {
+            result_id: resultId,
+            outcome: "drift",
+            reason: null,
+            checked_at: "2026-03-02T10:00:00Z",
+            checked_by: "human:ana@example.com",
+            of_current_content: true,
+            of_current_definition: true,
+            ok_count: 1,
+            findings: [
+              { database: "ops", table: "lanes", column: "lag_seconds", finding: "column_missing", expected: "UInt32" },
+            ],
+          },
+        ],
+        next_before: null,
+      },
+    }),
+  );
+  await page.goto(`/library?doc=${encodeURIComponent(uri)}`);
+  const preview = page.getByRole("dialog", { name: title });
+  const report = preview.getByRole("button", { name: /^Report a problem…/ });
+  await expect(report).toBeVisible();
+  await expect(report).toBeEnabled();
+  await expect(report).not.toHaveAttribute("aria-disabled", "true");
+
+  await preview.getByRole("button", { name: "Schema check" }).click();
+  await preview.getByRole("button", { name: "2 columns" }).click();
+  await expect(preview.getByRole("list", { name: "Declared columns" }).getByRole("listitem")).toHaveText([
+    "ops.lanes.lag_seconds: UInt32",
+    "ops.lanes.id",
+  ]);
+  await expect(preview.locator("dt", { hasText: /^Attached by$/ }).locator("+ dd")).toHaveText("ana@example.com");
+  await expect(preview.getByRole("button", { name: /^Report this result…/ })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+
+  await report.click();
+  const dialog = page.getByRole("dialog", { name: `Report a problem · ${title}` });
+  await expect(dialog).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+  // The case files no report: Escape closes the dialog and the focus is back on the button.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(preview).toBeVisible();
+  await expect(report).toBeFocused();
+});
+
 // A collection deep in the tree, with collections inside it: on a phone the path is one
 // 44 px back button in the select's row, the select lists the collections inside, and the
 // first document still starts within the list pages' chrome budget (y ≤ 360 at 375 × 812).

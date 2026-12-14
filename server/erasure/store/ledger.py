@@ -13,6 +13,7 @@ from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.ledger_sql import (
+    LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
@@ -36,7 +37,7 @@ from server.erasure.store.rows import (
 # refuse source adds. Its session bound keeps the recovery worker from resuming a straggler
 # `in_progress` checkpoint of a completed session saga, which would purge turns written to
 # the session after the delete.
-LIVE_LEDGER = "requested_at > now() - INTERVAL 89 DAY AND " + LIVE_SESSION_ROWS
+LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY AND {LIVE_SESSION_ROWS}"
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery
 # worker (not abandoned, not waiting for a replay). Takes `abandoned` and `pending`.
@@ -373,6 +374,25 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
                 "pending": REPLAY_PENDING_REASON,
             },
         )
+
+
+async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The users of the org whose erasure will still run (`WILL_RUN`). Read with
+    sequential consistency: a step that judges what another user's rows hold must see an
+    erasure another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
+            "AND scope_type = 'user_id' AND " + WILL_RUN,
+            params={
+                "org": org,
+                "abandoned": ABANDONED_REASON_PREFIX,
+                "pending": REPLAY_PENDING_REASON,
+            },
+        )
+    return [str(r["user_id"]) for r in rows]
 
 
 async def open_session_sagas(

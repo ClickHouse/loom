@@ -9,7 +9,9 @@ key's versions under another type than its column's (the open marks' `cause`).""
 
 from __future__ import annotations
 
+import json
 import time
+import uuid
 from typing import Any
 
 import pytest
@@ -68,6 +70,30 @@ async def test_a_short_page_ends_the_walk(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(document_purge, "purge_tombstones", purge)
     assert await document_purge.purge_page(ORG, "loom.document_parses", None, ch=ch) == (None, 0)  # type: ignore[arg-type]
+
+
+async def test_a_link_page_stores_its_next_start_with_the_edge_id_as_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An edge id is read as a UUID; the cursor is JSON and the next page binds it back as
+    its column's type."""
+    monkeypatch.setattr(document_purge, "PAGE_KEYS", 1)
+    edge = uuid.UUID("1d2c3a4e-1b2c-4d5e-8f90-123456789abc")
+    row = {"org": ORG, "namespace": "docs", "source_uri": "doc://a.md", "kind": "derived_from"}
+    ch = RecordingCH().on("FROM loom.document_links WHERE", [row | {"edge_id": edge}])
+
+    async def purge(ch_: Any, table: str, key: Any, ks: list[Any]) -> int:
+        assert ks == [(ORG, "docs", "doc://a.md", "derived_from", edge)]
+        assert [t for _, t in key][-2:] == ["Enum8('derived_from' = 1, 'replaces' = 2)", "UUID"]
+        return 1
+
+    monkeypatch.setattr(document_purge, "purge_tombstones", purge)
+    nxt, n = await document_purge.purge_page(ORG, "loom.document_links", None, ch=ch)  # type: ignore[arg-type]
+    assert (nxt, n) == (("docs", "doc://a.md", "derived_from", str(edge)), 1)
+    assert json.loads(json.dumps(nxt)) == list(nxt)
+    await document_purge.purge_page(ORG, "loom.document_links", nxt, ch=ch)  # type: ignore[arg-type]
+    (_, second) = ch.statements("FROM loom.document_links")
+    assert "{slice_after_3:UUID}" in second.sql and second.params["slice_after_3"] == str(edge)
 
 
 class _Cursor:

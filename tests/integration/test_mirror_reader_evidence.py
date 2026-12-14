@@ -58,7 +58,9 @@ async def test_reader_evidence_follows_account_and_link_lifecycle(monkeypatch) -
         assert not (await reader_identity.resolve_reader(org, "password-owner", ch=ch)).emails
 
         # JIT's actual provisioning path writes the verified passwordless contact.
-        identity = await jit._provision_jit(org, "signed@example.com", "u-signed")
+        identity = await jit._provision_jit(
+            org, "signed@example.com", "u-signed", tags=[jit.JIT_TAG], connection_org=""
+        )
         assert identity is not None
         owner = identity[0]
         reader = await reader_identity.resolve_reader(org, "signed@example.com", ch=ch)

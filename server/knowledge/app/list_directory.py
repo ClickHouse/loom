@@ -36,7 +36,7 @@ DIRECTORY_SHAPE = "directory"
 
 async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
     """The folder `input.uri_prefix` names ('' = the top) with the request's tag, date,
-    namespace and include_superseded filters, `limit` entries a page."""
+    namespace, include_superseded and exclude_replaced filters, `limit` entries a page."""
     # served: hidden_text.served
     note_budget_shape(DIRECTORY_SHAPE)
     prefix = _folder(input.uri_prefix)
@@ -54,6 +54,7 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
             tag_filter=list_tag_filter(input.tags, every=input.tags_every),
             tags_none=input.tags_none,
             dated=dated,
+            exclude_replaced=input.exclude_replaced,
             exclude=withheld.sql,
             limit=input.limit + 1,
         )
@@ -65,10 +66,10 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
         by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
         # In path order; a document deleted between the two reads is dropped.
         listed = [by_address[a] for a in addresses if a in by_address]
-        parsed = await document_reads.list_parses(input.org, listed)
+        facts = await document_reads.list_facts(input.org, listed, names)
     living = await list_living.read_living(input.org, listed, list_living.Selection())
     return KnowledgeListOutput(
-        rows=document_reads.list_entries(listed, input, parsed, living),
+        rows=document_reads.list_entries(listed, input, facts, living),
         checked=living.checked(addresses),
         prefixes=[
             DirectoryPrefix(namespace=e.namespace, prefix=e.entry, documents=e.documents)

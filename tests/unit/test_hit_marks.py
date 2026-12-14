@@ -5,8 +5,10 @@ by the memory rule.
 A defect these fail on: a stale hit removed or left above an equally relevant fresh one,
 a moved or labelled body change ranking a hit lower, a stale hit moved below a noise row
 or an exact-key hit or a date-ordered page reordered, a failed marks read serving a hit
-as fresh or not applicable, or hit fields taken from a part other than the worst or from
-a redacted part where a readable one is as bad."""
+as fresh or not applicable, hit fields taken from a part other than the worst or from a
+redacted part where a readable one is as bad, a replaced document's hit left above its
+fresh peers, with no replacer or with guidance that calls it current, or an agent's note
+on a document a person protected telling it to fix the text with knowledge.upsert."""
 
 from __future__ import annotations
 
@@ -16,8 +18,10 @@ from typing import Any
 import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import hit_marks, marks_read
+from server.knowledge.app import document_rules, hit_marks, marks_read
 from server.knowledge.app.marks_read import ServedDocumentMarks
+from server.knowledge.domain.document_review import NO_RULES, ReviewRules
+from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.text_owner import LOOM_OWNER
 from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
@@ -46,7 +50,7 @@ def _hit(uri: str, **over: Any) -> _SearchHit:
     return _SearchHit(**(fields | over))
 
 
-def _row(uri: str, namespace: str = NS) -> PageDocument:
+def _row(uri: str, namespace: str = NS, protected_by: str = "") -> PageDocument:
     return PageDocument(
         namespace=namespace,
         source_uri=uri,
@@ -60,6 +64,7 @@ def _row(uri: str, namespace: str = NS) -> PageDocument:
         tags=[],
         format="",
         source_class="asserted",
+        protected_by=protected_by,
     )
 
 
@@ -175,3 +180,30 @@ def test_a_section_with_another_path_reads_its_document_level_only() -> None:
     hit = _hit("doc://a", section_path=["Other"])
     _apply([hit], _doc("doc://a", mark(), doc_level))
     assert hit.code_state == "missing" and [a.state for a in hit.stale_anchors] == ["missing"]
+
+
+def test_a_replaced_hit_names_its_replacer_ranks_lower_and_says_to_read_that_one() -> None:
+    replacer = ServedReplacer(True, NS, "doc://new", "doc://new", "New")
+    replaced = replace(_doc("doc://old"), replaced_by=replacer)
+    old, fresh = _hit("doc://old"), _hit("doc://fresh")
+    assert _apply([old, fresh], replaced) == ["doc://fresh", "doc://old"]
+    assert old.replaced_by is not None and old.replaced_by.source_uri == "doc://new"
+    assert old.stale_note == " (replaced by [doc://new] New: read that one instead)"
+    assert old.use_guidance is not None and "document_replaced" in old.use_guidance.reasons
+    assert fresh.replaced_by is None and fresh.stale_note == ""
+
+
+def test_an_agents_note_on_a_protected_document_says_so_and_an_unmarked_hit_has_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    marked, plain = _hit("doc://marked"), _hit("doc://plain")
+    found = {
+        (NS, h.source_uri): _row(h.source_uri, protected_by="human:ada") for h in (marked, plain)
+    }
+    docs = (_doc("doc://marked", mark()), _doc("doc://plain"))
+    page = hit_marks.ServedPage({d.key: d for d in docs}, {"r1": "widgets"})
+    rules: dict[str, ReviewRules] = {NS: NO_RULES}
+    hit_marks.apply([marked, plain], found, page, order="relevance", rules=rules)
+    assert marked.stale_note.endswith("; protected: tell the user what should change)")
+    assert (plain.code_state, plain.stale_note, plain.stale_anchors) == ("", "", [])

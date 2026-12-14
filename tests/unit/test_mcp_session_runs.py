@@ -191,6 +191,7 @@ def test_a_run_begin_in_the_wait_after_a_failed_begin_still_records_the_session_
 
     begin, read = OPERATIONS_BY_NAME["run.begin"], OPERATIONS_BY_NAME["knowledge.get"]
     ch = RecordingCH()
+    ch.on("FROM loom.run_state FINAL", [])  # the run has no live state yet
     monkeypatch.setattr(h, "get_client", lambda: ch)
 
     async def _run() -> None:
@@ -1219,8 +1220,8 @@ def test_a_pinned_token_naming_another_user_has_a_caller_where_the_input_has_no_
     a user field, and the call has no caller there. Where the token's scope is not
     `own_session`, the gate serves the call on an op that takes the session's run, has
     no such field and may be called by a token narrowed below the namespace: on each of
-    these four the caller is the pin. `knowledge.search` is one, and MCP serves it only
-    to the assistant toolset, whose sessions have no run."""
+    these four the caller is the pin. `knowledge.search` is one: every listing that
+    carries `loom_op` calls it by name, and the assistant toolset's sessions have no run."""
     from server.identity.domain.read_scope import honours_read_scope
 
     reached = {

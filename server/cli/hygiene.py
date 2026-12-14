@@ -14,7 +14,7 @@ from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, dry_run_orgs, reads, run_connected, writes
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
-from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 
 
 def _bucket_client_installed() -> bool:
@@ -631,12 +631,13 @@ async def _living_documents_left(
     *,
     resume: bool,
 ) -> int:
-    """The parse records, anchors and marks in the saga's scope written before its census,
-    which an erasure run by a build with no step for them leaves: counted, and with
-    `resume` deleted up to the census, so a document written since keeps its own. For a
-    user, each key holding one of theirs loses every version before the census, so FINAL
-    serves no other writer's older one, and the anchor reconcile then parses the touched
-    documents still live again. How many are left."""
+    """The parse records, anchors, marks and links in the saga's scope written before its
+    census, which an erasure run by a build with no step for them leaves: counted, and
+    with `resume` deleted up to the census, so a document written since keeps its own.
+    For a user, each key holding one of theirs loses every version before the census, so
+    FINAL serves no other writer's older one. The anchor reconcile then parses the touched
+    documents still live again and observes the pages whose links were scrubbed. How many
+    are left."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_living_documents
     from server.knowledge.app import anchor_reconcile
@@ -650,23 +651,26 @@ async def _living_documents_left(
 
     found = await count()
     if not found or not resume:
-        print(f"    parse records, anchors and marks before the census: {found}")
+        print(f"    parse records, anchors, marks and links before the census: {found}")
         return found
     with (
         erasure_mutations.saga_scope(str(row["id"])),
         erasure_mutations.step_scope("living_documents.delete"),
     ):
         if scope_type == "namespace":
-            deleted = await steps_living_documents.delete_by_namespace(
+            deleted, documents = await steps_living_documents.delete_by_namespace(
                 org, scope, before=cut, ch=ch
             )
         else:
             deleted, documents = await steps_living_documents.delete_by_user(
                 org, spellings, before=cut, ch=ch
             )
-            await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
+        await anchor_reconcile.focus(org, documents=sorted(documents), live_only=True)
     left = await count()
-    print(f"    parse records, anchors and marks before the census: deleted {deleted}; left {left}")
+    print(
+        f"    parse records, anchors, marks and links before the census: deleted {deleted};"
+        f" left {left}"
+    )
     return left
 
 
@@ -902,6 +906,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
             # The owners of every table the fresh census, or the ledger's for a store it
             # could not read, found rows in run again, checkpointed or not (`run_saga`).
             last = erasure_census.parse_residue(row.get("residue"))
+            abandoned = str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX)
             out = await run_saga(
                 input=input_obj,
                 row=request_row_template(
@@ -916,6 +921,7 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 requested_at=row["requested_at"],
                 previously_completed=set(done),
                 residue={**last, **census},
+                resumes_abandoned=abandoned,
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))

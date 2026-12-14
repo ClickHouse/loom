@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks | git-hook`:
+instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
+learnings | stewardship | tasks | git-hook | runs | guardrails`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -42,8 +42,8 @@ SDK_COMMANDS = {
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "
     "undecline user corrections (`loom memory --help`).",
-    "namespace": "List the namespaces you reach and whether each is in your sessions "
-    "(`loom namespace --help`).",
+    "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
+    "and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
     "and check the copies for drift (`loom instructions --help`).",
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "
@@ -52,6 +52,8 @@ SDK_COMMANDS = {
     "`loom knowledge` runs on the server host).",
     "agent-use": "Print how coding agents used the code index, one row per repository "
     "(`loom agent-use --help`).",
+    "rename-plan": "Print the code index's plan to rename a definition, or with `--patch` "
+    "the whole diff for `git apply` (`loom rename-plan --help`).",
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
     "one, dismiss draft cases, and read or record the results of its cases "
     "(`loom suites --help`).",
@@ -68,6 +70,12 @@ SDK_COMMANDS = {
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
     "git-hook": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and "
     "say whether it is installed (`loom git-hook --help`).",
+    "runs": "List a namespace's runs, read one with what it was served, grade a closed run "
+    "and retract a run's memory credit (`loom runs --help`; `loom history run` prints the "
+    "text a run was served).",
+    "guardrails": "Show, set and clear the extraction rules of an org or a namespace, and "
+    "list, add, remove and sweep the patterns a namespace never saves "
+    "(`loom guardrails --help`).",
 }
 
 

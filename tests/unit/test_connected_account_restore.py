@@ -10,6 +10,7 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.code.app.index import repo_registry
+from server.core import leases
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import restore_reconcile as knowledge_restore
@@ -176,8 +177,10 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
         return 0
 
     monkeypatch.setattr(repo_registry, "read_registry", readable)
+    monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
     monkeypatch.setattr(replay, "completed_since", empty)
     monkeypatch.setattr(replay, "still_open", empty)
+    monkeypatch.setattr(replay, "copy_refusals", zero)
     monkeypatch.setattr(memory_restore, "redactions_lost_by", empty)
     monkeypatch.setattr(memory_restore, "hold", zero)
     monkeypatch.setattr(memory_restore, "hold_heads_behind", zero)

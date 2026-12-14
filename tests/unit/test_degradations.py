@@ -370,12 +370,18 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     from types import SimpleNamespace
 
     from server.memory.api.models_search import MemorySearchOutput
+    from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
 
     memory = MemorySearchOutput(results=[], embedding_model="m").model_dump()
     payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
     result = SimpleNamespace(model_dump=lambda: payload)
-    call = SimpleNamespace(arguments={"query": "q"}, rl_ns="team", mcp_session_id="")
+    call = SimpleNamespace(
+        op=OPERATIONS_BY_NAME["search.query"],
+        arguments={"query": "q"},
+        rl_ns="team",
+        mcp_session_id="",
+    )
     D.begin()
     clean = _search_answer(call, result)  # type: ignore[arg-type]
     assert "degraded" not in clean["structuredContent"]

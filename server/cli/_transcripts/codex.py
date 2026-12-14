@@ -15,6 +15,7 @@ from server.cli._transcripts.model import (
     _read_jsonl_records,
     _strip_injected_tags,
     guarded,
+    switch_text,
     ts_bounds,
 )
 
@@ -22,17 +23,21 @@ from server.cli._transcripts.model import (
 _AGENTS_MD_PREFIX = "# AGENTS.md instructions for"
 
 
-def _extract_codex_text(content: Any) -> str:
+def _text_blocks(content: Any) -> list[str]:
+    """A message's text blocks, a string as one."""
     if isinstance(content, str):
-        return content.strip()
+        return [content]
     if isinstance(content, list):
-        parts = [
+        return [
             item["text"]
             for item in content
             if isinstance(item, dict) and isinstance(item.get("text"), str)
         ]
-        return "\n".join(parts).strip()
-    return ""
+    return []
+
+
+def _extract_codex_text(content: Any) -> str:
+    return "\n".join(_text_blocks(content)).strip()
 
 
 def parse_codex_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | None:
@@ -57,13 +62,23 @@ def parse_codex_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | Non
             role = str(payload.get("role") or "").strip().lower()
             if role not in {"user", "assistant"}:
                 continue
-            text = _extract_codex_text(payload.get("content"))
+            content = payload.get("content")
+            text = _extract_codex_text(content)
+            switch: str | None = None
             if role == "user":
                 text = _strip_injected_tags(text)
                 if text.startswith(_AGENTS_MD_PREFIX):
                     continue
+                switch = switch_text(_text_blocks(content))
             if text:
-                turns.append(SessionTurn(role=role, content=text, timestamp=ts))
+                turns.append(
+                    SessionTurn(
+                        role=role,
+                        content=text,
+                        timestamp=ts,
+                        switch_text=None if switch == text else switch,
+                    )
+                )
     if not turns:
         return None
     first_ts, last_ts = ts_bounds(turns, *meta_times)

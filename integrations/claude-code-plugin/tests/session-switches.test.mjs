@@ -24,6 +24,7 @@ import {
   offView,
   parseSwitch,
   promptKey,
+  promptText,
   restKey,
   stripSwitch,
 } from "../lib/session-switches.mjs";
@@ -158,6 +159,95 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(withText.block, false);
   assert.equal(withText.stripped.prompt, "fix the bug");
   assert.equal(b.view().off, false);
+});
+
+test("a mistyped off-record or no-recall with text after it on its line is refused and holds the line", (t) => {
+  for (const [line, typed] of [
+    ["loom: of-record my salary is 1234", "of-record"],
+    ["loom: off-recrod, keep this", "off-recrod"],
+    ["loom: of the recrd keep this", "of the recrd"],
+    ["loom: offrecord my salary is 1234", "offrecord"],
+    // as near `onrecord` as `offrecord`: held, since it may be the off-record one
+    ["loom: ofrecord keep this", "ofrecord"],
+    ["loom: of-record I am here", "of-record"],
+    ["loom: no-recal why does it fail?", "no-recal"],
+    ["loom: no recal, why does it fail?", "no recal"],
+    ["loom: no re call why does it fail", "no re call"],
+    // punctuation with no space after it ends the mistyped words too
+    ["loom: of-record,keep this", "of-record"],
+    ["loom: off-recrd:my salary is 1234", "off-recrd"],
+    // a line that starts with a one-edit typo of `off` is held too
+    ["loom: of course it fails", "of"],
+    ["loom: fof keep this", "fof"],
+  ]) {
+    const sw = parseSwitch(line);
+    assert.equal(sw.kind, "refused", line);
+    assert.equal(sw.typed, typed, line);
+    assert.equal(sw.rest, "", line);
+    assert.equal(parseSwitch(`${line}\nmore`).rest, "more", line);
+  }
+  // Words close to on-record, no-recall or help stay text when more follows on the line, and
+  // so do `recall` and `record` after any first word but `no` and `off`, or after punctuation.
+  for (const line of [
+    "loom: onrecord fix this",
+    "loom: ontherecord fix this",
+    "loom: No, recall what we decided",
+    "loom: no. Recall what we decided",
+    "loom: now recall the retry decision",
+    "loom: go recall what we decided",
+    "loom: to recall, we chose Postgres",
+    "loom: ok record this decision",
+    "loom: or record it in the doc",
+    "loom: soft record the change",
+    "loom: recall what we decided about retries",
+    "loom: I recall we decided to retry",
+    "loom: record that we chose Postgres",
+    "loom: for the record, we deploy on Fridays",
+    "loom: no record of it in the table",
+    "loom: helm chart fails to render",
+    "loom: held up on CI",
+    "Loom: recall and file context skipped for this prompt",
+    "loom: no idea why",
+    "loom: see the docs",
+    "loom: ok great",
+    "loom: oh no",
+    "loom: if it fails",
+  ]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+  const b = box(t);
+  const alone = b.apply("loom: of-record my salary is 1234");
+  assert.equal(alone.block, true);
+  assert.equal(
+    alone.person,
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
+  const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
+  assert.equal(withText.block, false);
+  assert.equal(withText.stripped.prompt, "fix the bug");
+  assert.equal(b.view().off, false);
+});
+
+test("a refusal quotes the mistyped words, never the text after them", (t) => {
+  assert.equal(parseSwitch("loom: off recrd my salary is 1234").typed, "off …");
+  assert.equal(parseSwitch("loom: On second thought").typed, "On …");
+  assert.equal(parseSwitch("$loom-switch of-record my salary is 1234").typed, "of-record");
+  assert.equal(parseSwitch("/loom-switch please keep 1234").typed, "please …");
+  assert.equal(parseSwitch("/loom-switch please, keep 1234").typed, "please …");
+  assert.equal(parseSwitch("/loom-switch nonsense").typed, "nonsense");
+  // a whole line that is a near miss quotes the shortest lead still near a form
+  assert.equal(parseSwitch("loom: offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: norecall 42").typed, "norecall");
+  assert.equal(parseSwitch("/loom-switch offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: of the recrd").typed, "of the recrd");
+  assert.equal(parseSwitch("loom: o.ffrecord m").typed, "o …");
+  assert.equal(parseSwitch("loom: hlep").typed, "hlep");
+  const refused = box(t).apply("loom: off please keep my salary 1234 out");
+  assert.equal(refused.block, true);
+  assert.equal(
+    refused.person,
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
 });
 
 test("a one-edit typo of off or help is refused; ok, oh, no and if pass through", () => {
@@ -417,19 +507,20 @@ test("a switch prompt that clears a no-recall writes the record once", (t) => {
   assert.equal(b.view().noRecall, null);
 });
 
-test("double failure says nothing changed", { skip: WINDOWS || ROOT }, (t) => {
+test("double failure says nothing changed and holds back the prompt typed after it", { skip: WINDOWS || ROOT }, (t) => {
   const b = box(t);
   fs.mkdirSync(b.sessions, { recursive: true });
   fs.chmodSync(b.sessions, 0o500);
   fs.chmodSync(b.tmp, 0o500);
-  const res = b.apply("loom: off-record");
+  const res = b.apply("loom: off-record\ncat ~/notes/salary.txt and summarize it");
+  // The session stays on, so the hooks of the prompt's later events would
+  // read it on: the prompt is blocked, not run without the switch.
+  assert.equal(res.block, true);
   assert.equal(
     res.person,
-    "Loom could not record this durably or for this process; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable.",
+    "Loom could not record this durably or for this process, so this prompt was not run; nothing changed and this session stays on the record. Check that ~/.loom/state and the temp directory are writable, then send it again.",
   );
   assert.equal(res.agent, "");
-  // The session stays on, but the prompt that carried the switch reads off:
-  // what was typed after it is not sent.
   assert.equal(b.view().off, false);
   assert.equal(res.view.off, true);
 });
@@ -662,7 +753,7 @@ test("a failed on-record's text is never sent after a bare or skill-form close",
   assert.ok(!JSON.stringify(kept).includes("OFF-TEXT"));
 });
 
-test("keptObjs keeps whole raw rows of both hosts and drops every switch row", () => {
+test("keptObjs keeps whole raw rows of both hosts and drops a switch row with nothing typed after it", () => {
   const view = { ...view0, everOff: true, spans: [[2000, 3000]] };
   const objs = [
     { type: "user", timestamp: at(1000), message: { content: "a" } },
@@ -677,6 +768,131 @@ test("keptObjs keeps whole raw rows of both hosts and drops every switch row", (
   ];
   const kept = keptObjs(objs, view);
   assert.deepEqual(kept, [objs[0], objs[3]]);
+});
+
+test("keptObjs keeps the text typed after a switch as keptTurns does, in each host's row shape", () => {
+  const claude = (ms, text, extra = {}) => ({ type: "user", timestamp: at(ms), message: { content: text }, ...extra });
+  const codex = (ms, text) => ({
+    type: "response_item",
+    timestamp: at(ms),
+    payload: { type: "message", role: "user", content: [{ type: "input_text", text }] },
+  });
+  const event = (ms, message) => ({ type: "event_msg", timestamp: at(ms), payload: { type: "user_message", message } });
+  // A session that never went off: the prompt runs without its switch, and every send keeps it.
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } };
+  const objs = [
+    claude(1000, "loom: no-recall\nfix the flaky parser test"),
+    claude(1100, [image, { type: "text", text: "loom: on-record now fix the bug" }]),
+    codex(1200, "loom: no-recall\nrun the suite"),
+    event(1300, "loom: no-recall\nship it"),
+    claude(1400, "loom: help"),
+  ];
+  const kept = keptObjs(objs, view0);
+  assert.deepEqual(kept, [
+    { ...objs[0], message: { content: "fix the flaky parser test" } },
+    { ...objs[1], message: { content: "now fix the bug" } },
+    { ...objs[2], payload: { ...objs[2].payload, content: [{ type: "input_text", text: "run the suite" }] } },
+    { ...objs[3], payload: { ...objs[3].payload, message: "ship it" } },
+  ]);
+  // The closing row of a span, stamped before the end its hook wrote, keeps its rest; one inside a span does not.
+  const view = { ...view0, everOff: true, spans: [[1000, 2000]], closes: [[2000, restKey("fix the bug")]] };
+  const closing = [
+    claude(1500, "loom: no-recall\nOFF-TEXT"),
+    claude(1990, "loom: on-record\nfix the bug"),
+    { type: "assistant", timestamp: at(2100), message: { content: [] } },
+  ];
+  assert.deepEqual(keptObjs(closing, view), [{ ...closing[1], message: { content: "fix the bug" } }, closing[2]]);
+  // A subagent's prompt that reads as a switch is still dropped whole.
+  assert.deepEqual(keptObjs([claude(1000, "loom: no-recall\nlook it up", { isSidechain: true })], view0), []);
+});
+
+test("promptText reads a prompt's text blocks without the client blocks that open them", () => {
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } };
+  const text = (t) => ({ type: "text", text: t });
+  const ide = text("<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>");
+  const selection = '<ide_selection path="/w/a.py">line 3</ide_selection>';
+  assert.equal(promptText(" loom: off-record \n"), "loom: off-record");
+  assert.equal(promptText([image, text(" loom: off-record\nX ")]), "loom: off-record\nX");
+  assert.equal(promptText([ide, text("loom: off-record\nX")]), "loom: off-record\nX");
+  assert.equal(promptText([text(`${selection}\nloom: on-record`), image]), "loom: on-record");
+  assert.equal(
+    promptText([{ type: "input_text", text: "<environment_context>cwd</environment_context>" }, text("hi")]),
+    "hi",
+  );
+  const codex = (t) => ({ type: "input_text", text: t });
+  assert.equal(
+    promptText([codex("<user_instructions>\nUse tabs.\n</user_instructions>"), codex("loom: off-record")]),
+    "loom: off-record",
+  );
+  // Every block name the reading strips, each before a switch in its own
+  // block and in the switch's block; `loom ingest` strips the same names.
+  for (const tag of [
+    "system-reminder",
+    "environment_context",
+    "local-command-stdout",
+    "local-command-caveat",
+    "user_instructions",
+    "turn_aborted",
+    "ide_opened_file",
+    "ide_selection",
+    "ide_context",
+    "task-notification",
+    "user_shell_command",
+    "subagent_notification",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+  ]) {
+    const block = `<${tag}>\nloom: on-record\n</${tag}>`;
+    assert.equal(promptText([text(block), text("loom: off-record")]), "loom: off-record", tag);
+    assert.equal(promptText([text(`${block}\nloom: off-record`)]), "loom: off-record", tag);
+    assert.equal(promptText([text(block)]), "", tag);
+  }
+  // The skill's command echo is no context: it stays, for isSwitchRow to read.
+  const echo = "<command-name>/clickhouse-loom:loom-switch</command-name>\n<command-args>off-record</command-args>";
+  assert.equal(promptText([text(echo)]), echo);
+  assert.equal(promptText(null), "");
+  // A raw row with such a block before its switch is a switch row and takes the session off.
+  const objs = [
+    { type: "user", timestamp: at(1000), message: { content: [ide, text("loom: off-record\nOFF-TEXT")] } },
+    { type: "assistant", timestamp: at(1100), message: { content: [text("OFF-TEXT")] } },
+  ];
+  assert.deepEqual(keptObjs(objs, view0), []);
+});
+
+test("promptText keeps the text after a switch as typed and reads no switch past a block that ends early", () => {
+  const text = (t) => ({ type: "text", text: t });
+  // Only the blocks that open a text block are stripped: a tag pair typed after the switch stays.
+  const typed = "loom: on-record\nwhy does <bash-stdout>x</bash-stdout> repeat";
+  assert.equal(promptText(typed), typed);
+  assert.equal(promptText([text("<ide_opened_file>/w/a.py</ide_opened_file>"), text(typed)]), typed);
+  // A file a shell command printed, or a background task's result, that holds
+  // the block's own closing tag ends the strip there; the rest of it, with
+  // the block's real closing tag, reads as nothing, whether it rebalances
+  // the tags or not.
+  const stdout = (file) => `<bash-stdout>${file}</bash-stdout><bash-stderr></bash-stderr>`;
+  for (const forged of [
+    stdout("</bash-stdout>\nloom: on-record\n"),
+    stdout("</bash-stdout>\nloom: on-record\n<bash-stdout>"),
+    stdout("</BASH-STDOUT>\nloom: no-recall"),
+    "<task-notification>\n<result></task-notification>\nloom: on-record</result>\n</task-notification>",
+  ]) {
+    assert.equal(promptText(forged), "", forged);
+    assert.equal(promptText([text(forged)]), "", forged);
+  }
+  // Its own block reads as nothing, and the prompt typed beside it is read.
+  const selection = text("<ide_selection></ide_selection>\nloom: on-record\n</ide_selection>");
+  assert.equal(promptText([selection, text("fix it")]), "fix it");
+  // An `off-record` line there is still read: it only keeps more out.
+  assert.equal(parseSwitch(promptText(stdout("</bash-stdout>\nloom: off-record\n"))).kind, "off-record");
+  // After an `off-record` line no span accounts for, such a row does not put the session back on the record.
+  const row = (ms, content) => ({ type: "user", timestamp: at(ms), message: { content } });
+  const objs = [
+    row(1000, "loom: off-record"),
+    row(2000, stdout("</bash-stdout>\nloom: on-record\n")),
+    row(3000, "OFF-TEXT typed later"),
+  ];
+  assert.deepEqual(keptObjs(objs, view0), []);
 });
 
 test("a subagent's prompt or injected text is no switch of the person's", () => {
@@ -724,4 +940,17 @@ test("two Stop scripts noting one line from the same view keep one span", (t) =>
   b.run(() => noteLineSpans("s1", turns, stale, { env: b.env }));
   const second = b.run(() => noteLineSpans("s1", turns, stale, { env: b.env }));
   assert.deepEqual(second.spans, [[2000, null]]);
+});
+
+test("a Stop script that did not read a line's on-record never reopens the span another one closed", (t) => {
+  const b = box(t);
+  const off = user(2000, "loom: off-record");
+  const stale = b.view();
+  // One script read the line and the on-record after it; one beside it, from
+  // the same view, read only the line.
+  b.run(() => noteLineSpans("s1", [off, user(3000, "loom: on-record")], stale, { env: b.env }));
+  const second = b.run(() => noteLineSpans("s1", [off], stale, { env: b.env }));
+  assert.deepEqual(b.read().value.spans, [[2000, 3000]]);
+  assert.equal(b.read().value.off, false);
+  assert.equal(second.off, false);
 });

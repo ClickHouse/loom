@@ -1050,7 +1050,7 @@ def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> 
 
 # Each worker that takes no org's item, and why.
 ORG_FREE_WORKERS: dict[str, str] = {
-    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "keeper_sweep": "deletes the KeeperMap keys and lease rows a dead process held",
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
@@ -1126,7 +1126,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
     ),
-    # A transfer's orgs are known only once its map is read: it waits as a whole.
+    # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
+    # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,
+    # and the check sends one an org holds back to wait a pass.
     "instance_transfers": _picks(
         "server.identity.store.instance_transfers.open_transfers",
         "server.cli.instance_jobs._wait_for_orgs",
@@ -1173,7 +1175,16 @@ ORG_PICKS: dict[str, OrgPicks] = {
         )
     ),
     "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
-    "code_doc_anchors_reconcile": _picks(("server.knowledge.app.anchor_reconcile.reconcile",)),
+    "code_doc_anchors_reconcile": _picks(
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass.verify_links",
+        ),
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass._step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
@@ -1234,6 +1245,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
+    "server.core.jobs._SWEEP_EXPIRED": "deletes jobs a retention past their expiry",
+    "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
+    "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
     "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",

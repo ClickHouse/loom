@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import type { MarkOut } from "../../api/knowledge";
+import type { ConfirmIn, MarkOut } from "../../api/knowledge";
 import { CONFIRM_NOTE_MAX, confirmSections } from "../../api/livingDocs";
 import { docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
@@ -26,6 +26,31 @@ export interface ConfirmTarget {
  *  anchors, which a confirm stops tracking (Ignore the missing anchors). */
 export type ConfirmMode = "confirm" | "ignore";
 
+/** A mark's confirm entries: its section at the commit read; for a built-from mark, each
+ *  open source at its revision now (its last one, with `deleted`, for a deleted source),
+ *  then the mark itself when a source is no longer available, which closes the parts that
+ *  name none. */
+export function confirmEntries(mark: MarkOut): ConfirmIn[] {
+  if (mark.cause === "code") return [{ section: mark.section, seen_commit: mark.latest_commit ?? "" }];
+  const parts = openParts(mark);
+  const seen = parts.flatMap(({ source: s }) =>
+    s?.readable && s.source_uri
+      ? [
+          {
+            section: "",
+            seen_source: {
+              namespace: s.namespace ?? "",
+              source_uri: s.source_uri,
+              revision: s.revision_now ?? 0,
+              deleted: s.state === "deleted",
+            },
+          },
+        ]
+      : [],
+  );
+  return parts.some((p) => p.state === "gone") ? [...seen, { section: "", mark_id: mark.mark_id }] : seen;
+}
+
 export interface StillAccurateDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -39,9 +64,9 @@ export interface StillAccurateDialogProps {
 }
 
 /**
- * Still accurate, or Ignore the missing anchors: one section confirm of the mark at the
- * commit the person read (`seen_commit`), with a required note. A confirm closes every open
- * part of the mark, so the dialog lists each one first. A section whose code changed again
+ * Still accurate, or Ignore the missing anchors: one confirm of the mark at what the person
+ * read (`confirmEntries`), with a required note. A confirm closes every open part of the
+ * mark, so the dialog lists each one first. A section whose code or source changed again
  * since is a conflict: nothing is written and the server's note says what changed. So is a
  * document written since the revision read, which the write-conflict notice shows.
  */
@@ -73,7 +98,7 @@ export function StillAccurateDialog({
     setError("");
     try {
       const answer = await confirmSections(target, target.sourceUri, {
-        confirm: [{ section: mark.section, seen_commit: mark.latest_commit ?? "" }],
+        confirm: confirmEntries(mark),
         note: note.trim(),
         ...overRevision(target.revision ?? 0),
       });
@@ -115,7 +140,7 @@ export function StillAccurateDialog({
         )}
         <ul className="m-0 list-disc space-y-1 pl-5 text-xs">
           {parts.map((p) => (
-            <li key={p.key}>{mode === "ignore" ? <code>{declaration(p)}</code> : partLine(p)}</li>
+            <li key={p.key}>{mode === "ignore" ? <code>{declaration(p)}</code> : partLine(p, target.namespace)}</li>
           ))}
         </ul>
         <TextAreaField

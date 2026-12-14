@@ -119,6 +119,14 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload or Back leaves the Upstream changes tab's one-upstream view for the
+  // spread across upstreams, or the upstream rides into another page's address.
+  it("the review queue keeps the upstream shown alone in its address", () => {
+    setLocation("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {
@@ -126,6 +134,28 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(pathnameView()).toBe("admin:suites");
     expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance");
     expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=proposals");
+  });
+
+  // Fails if a reload or a copied link of a past revision lands on the current one, or a
+  // key of another page rides into the suite's address.
+  it("Regression suites owns ?revision=: boot keeps it beside the suite", () => {
+    setLocation("/admin/suites?suite=finance&revision=2&run=r");
+    useStore.getState().bootView("admin:suites");
+    expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
+  });
+
+  // Fails if a reload, a copied link or a navigation on the page drops the collection whose
+  // suites it reads, or the key rides into the Library's address, which names its own
+  // collection under another key.
+  it("Regression suites keeps the collection it reads, and the Library does not take it", () => {
+    setLocation("/admin/suites?suites_of=col-handbook&suite=finance&collection=col-other");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance&suites_of=col-handbook");
+    expect(navigationHref("admin:suites", { suites_of: "col-handbook" })).toBe("/admin/suites?suites_of=col-handbook");
+    expect(navigationHref("knowledge")).toBe("/library?collection=col-other");
+    useStore.getState().bootView("admin:suites");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/suites?suite=finance&suites_of=col-handbook",
+    );
   });
 
   it("shortens links to the default Settings tab", () => {
@@ -270,6 +300,20 @@ describe("the object a page shows is in its URL", () => {
     expect(navigationHref("memories")).toBe("/memories?namespace=team&memory=k");
     useStore.getState().bootView("runs");
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
+  });
+
+  // Fails when Runs does not own the keys (boot would drop a link's request, or read a
+  // document's key as a memory's), or a switch leaves them: a request id and a served key
+  // are one namespace's.
+  it("Runs owns ?request= and ?served_kind=: boot keeps them, no other view carries them, and a namespace switch drops them", () => {
+    setLocation("/runs?request=req-7&served_key=docs%3A%2F%2Fa&served_kind=document");
+    expect(navigationHref("memories")).toBe("/memories?namespace=team");
+    useStore.getState().bootView("runs");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/runs?namespace=team&served_key=docs%3A%2F%2Fa&served_kind=document&request=req-7",
+    );
+    useStore.getState().setIdentity({ ...identity, namespace: "other" });
+    expect(window.location.pathname + window.location.search).toBe("/runs?namespace=other");
   });
 
   // Fails when the Audit log does not own the keys: boot would drop the filters a reload or

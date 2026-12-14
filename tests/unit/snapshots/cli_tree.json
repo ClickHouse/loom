@@ -4534,7 +4534,9 @@
                 "include",
                 "credential_file",
                 "dry_run",
-                "no_mining"
+                "no_mining",
+                "backfill_days",
+                "members_notified"
                ]
               }
              ],
@@ -4659,7 +4661,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "gdrive, notion or linear",
+               "help": "The source kind: gdrive, linear, notion, recording or slack",
                "metavar": null
               },
               {
@@ -4719,7 +4721,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The file holding the source's read-only credential; - reads it from stdin",
+               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
                "metavar": null
               },
               {
@@ -4750,6 +4752,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -4790,7 +4822,8 @@
                 "mining",
                 "mining",
                 "paused",
-                "paused"
+                "paused",
+                "members_notified"
                ]
               }
              ],
@@ -5051,6 +5084,21 @@
                "type": null,
                "required": false,
                "help": "Resume a paused worker source. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -9834,7 +9882,8 @@
                 "server_url",
                 "token",
                 "profile",
-                "apply"
+                "apply",
+                "json"
                ]
               }
              ],
@@ -9961,6 +10010,21 @@
                "type": null,
                "required": false,
                "help": "Set the method",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
                "metavar": null
               }
              ]
@@ -14290,7 +14354,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "The holder the lock names (`holder` in loom._migration_lock, name = 'provider_configuration')",
+           "help": "The holder the lock names (lease `provider_configuration`, as the boot or `loom migrate` that waits on it prints)",
            "metavar": null
           }
          ]
@@ -15966,7 +16030,8 @@
         "namespace",
         "format",
         "output",
-        "all"
+        "all",
+        "no_identity"
        ]
       }
      ],
@@ -16064,6 +16129,21 @@
        "type": null,
        "required": false,
        "help": "Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-identity"
+       ],
+       "dest": "no_identity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Export the names as stored: no node joins two names, a name marked not an entity stays, and no alias or decision is exported",
        "metavar": null
       }
      ]
@@ -26195,6 +26275,7 @@
         "discover",
         "project",
         "client",
+        "extract",
         "undo",
         "newest",
         "retention_days",
@@ -26406,6 +26487,21 @@
        "type": null,
        "required": false,
        "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--extract"
+       ],
+       "dest": "extract",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Also have the server extract memories, stored as imported, from the turns of the Claude Code, Codex and Cursor sessions the import writes, in the windows the coding-agent plugins send; needs a server with LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns it finds stored.",
        "metavar": null
       },
       {
@@ -27502,6 +27598,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "rename-plan": {
+     "prog": "loom rename-plan",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "suites": {
      "prog": "loom suites",
      "usage": null,
@@ -27645,6 +27765,54 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "runs": {
+     "prog": "loom runs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "guardrails": {
+     "prog": "loom guardrails",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27742,12 +27910,15 @@
     "repo-group": "loom repo-group",
     "docs": "loom docs",
     "agent-use": "loom agent-use",
+    "rename-plan": "loom rename-plan",
     "suites": "loom suites",
     "definitions": "loom definitions",
     "learnings": "loom learnings",
     "stewardship": "loom stewardship",
     "tasks": "loom tasks",
-    "git-hook": "loom git-hook"
+    "git-hook": "loom git-hook",
+    "runs": "loom runs",
+    "guardrails": "loom guardrails"
    },
    "choices_help": [
     {
@@ -27857,7 +28028,7 @@
     },
     {
      "dest": "reextract",
-     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written.",
+     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written. To check documents for hidden text, see `loom docs recheck-hidden`.",
      "metavar": "reextract"
     },
     {
@@ -27867,7 +28038,7 @@
     },
     {
      "dest": "entity-export",
-     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
+     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool: one node per entity of the namespace's identity, with its other names as aliases, and the identity decisions. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
      "metavar": "entity-export"
     },
     {
@@ -28197,7 +28368,7 @@
     },
     {
      "dest": "namespace",
-     "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
+     "help": "List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
      "metavar": "namespace"
     },
     {
@@ -28219,6 +28390,11 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "rename-plan",
+     "help": "Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`).",
+     "metavar": "rename-plan"
     },
     {
      "dest": "suites",
@@ -28249,6 +28425,16 @@
      "dest": "git-hook",
      "help": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`).",
      "metavar": "git-hook"
+    },
+    {
+     "dest": "runs",
+     "help": "List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served).",
+     "metavar": "runs"
+    },
+    {
+     "dest": "guardrails",
+     "help": "Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`).",
+     "metavar": "guardrails"
     }
    ]
   }

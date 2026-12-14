@@ -21,6 +21,7 @@ from typing import get_args
 
 from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
+    KnowledgeSearchInput,
     KnowledgeUpsertInput,
     KnowledgeUpsertOutput,
 )
@@ -57,6 +58,8 @@ GUARD_POINTER = f'"{GUARD_TITLE}" in `reference.md`'
 # What that write sends from its read: an upsert replaces the title, description, tags
 # and metadata.
 GUARD_FIELDS = {"expected_revision", "title", "description", "tags", "metadata"}
+# The heading of the reference passage on the document search filters `loom_search` lacks.
+SEARCH_FILTERS_TITLE = "Finding documents by date, folder, format, block type or every tag"
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -392,6 +395,32 @@ def test_the_report_bullet_names_what_the_op_takes() -> None:
     assert "version_text" in tokens and "version_text" in MemoryGetOutput.model_fields
 
 
+def test_the_document_search_section_names_what_the_op_takes() -> None:
+    """Fails when a copy of the memory skill's reference lacks the passage on finding
+    documents by date, folder, format, block type or every tag, names there an argument
+    `knowledge.search` does not take, or says `loom_search` takes a filter it lacks; and
+    when MCP hides the op: an agent that follows the passage then sends a filter the
+    server drops, or a call it refuses."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.transport import mcp_op
+
+    op = "knowledge.search"
+    sent = set(KnowledgeSearchInput.model_fields)
+    filters = {"since", "until", "uri_prefix", "formats", "block_types", "tags", "tags_every"}
+    for where, path in {"the plugin": SKILL / "reference.md", **REFERENCE_COPIES}.items():
+        tokens = re.findall(r"`([^`\n]+)`", _section(path, SEARCH_FILTERS_TITLE))
+        calls = {op, mcp_op.LOOM_OP_TOOL_NAME, "loom_search"}
+        assert calls <= set(tokens), f"{where} does not name {sorted(calls - set(tokens))}"
+        named = {token.removesuffix(": true") for token in tokens if token not in calls}
+        assert named <= sent, f"{where}: no argument of {op}: {sorted(named - sent)}"
+        assert named == filters, f"{where} does not name {sorted(filters - named)}"
+        assert "tags_every: true" in tokens, where
+        # The passage says `loom_search` takes `tags` alone of these.
+        assert named & set(SearchInput.model_fields) == {"tags"}, where
+    assert not mcp_op.is_hidden(op)
+    assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding")
+
+
 def _guard_passages() -> dict[str, str]:
     """Each copy's passages on writing a document over the revision read: the
     `SKILL.md` bullet, on one line and without its pointer to the reference section,
@@ -501,7 +530,7 @@ def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     from server.memory.domain import served_label
 
     source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
-    words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
+    words = re.search(r"const EXPLAINED_WORDS =\s+/(.+)/g;", source)
     assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
     sentences = [part.sentence for part in served_label.LEGEND_PARTS]
 

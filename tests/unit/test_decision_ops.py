@@ -151,6 +151,7 @@ class _CH:
             return [
                 {
                     "memory_key": k,
+                    "rid": f"rec-{k}",
                     "record_json": json.dumps(v),
                     "created_at": datetime(2026, 1, 1),
                     "proposed": k in self.proposed,
@@ -158,13 +159,17 @@ class _CH:
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
             ]
-        if "FROM loom.operator_edges" in sql:
-            col_to = "to_key IN" in sql
-            keys = set((params or {}).get("keys", []))
+        if "FROM loom.operator_edges" in sql and "keys" in (params or {}):
+            # The chain fetch: walking upstream, a causal edge is matched on its to_key and
+            # a dependency edge on its from_key; downstream the other way round. The causal
+            # side's SELECT comes first.
+            p = params or {}
+            upward = sql.index("to_key IN") < sql.index("from_key IN")
+            keys, rests = set(p["keys"]), set(p["rests"])
             return [
                 {"from_key": a, "to_key": b, "relation": r}
                 for a, b, r in self.edges
-                if (b in keys if col_to else a in keys)
+                if (a if (r in rests) == upward else b) in keys and r in {*p["causal"], *rests}
             ]
         return []
 
@@ -208,7 +213,10 @@ def env(monkeypatch):
     }
 
     async def fake_schema_by_name(org, ns, name):
-        return {"status": "active"} if calls["schema"] else None
+        return {"status": "active", "schema_id": "sid"} if calls["schema"] else None
+
+    async def fake_schema_fields(org, ns, schema_id):
+        return [{"field_name": f.name} for f in calls["schema"][-1].fields]
 
     async def fake_register(inp):
         calls["schema"].append(inp)
@@ -277,6 +285,7 @@ def env(monkeypatch):
     from server.memory.app import write as write_mod
 
     monkeypatch.setattr(hrec, "_schema_by_name", fake_schema_by_name)
+    monkeypatch.setattr(hrec, "_schema_fields", fake_schema_fields)
     monkeypatch.setattr(hrec, "handle_memory_schema_register", fake_register)
     monkeypatch.setattr(hrec, "handle_memory_record_write", fake_record_write)
     monkeypatch.setattr(write_mod, "handle_memory_set", fake_set)
@@ -297,6 +306,10 @@ def env(monkeypatch):
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
     monkeypatch.setattr(h, "tombstone_decision_records", fake_tombstone)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
+    from server.memory.store import operator_edges
+
+    # The watched edges out of the decision read before a record: none here.
+    monkeypatch.setattr(operator_edges, "_default_client", lambda: ch)
     with patch.object(h, "get_client", return_value=ch):
         yield ch, calls, h
 
@@ -429,6 +442,29 @@ def test_chain_walks_authored_edges_and_attaches_decisions(env) -> None:
     assert all(n.decision is None for n in out.nodes)  # none of those are decisions
 
 
+def test_chain_walks_a_dependency_from_the_key_that_rests_on_it(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _, h = env
+    # seed depends_on base; plan derived_from seed; seed caused incident
+    ch.edges += [
+        ("seed", "base", "depends_on"),
+        ("plan", "seed", "derived_from"),
+        ("seed", "incident", "caused"),
+    ]
+
+    def walk(direction: str) -> set[tuple[str, str]]:
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key="seed", direction=direction)
+            )
+        )
+        return {(n.memory_key, n.relation) for n in out.nodes}
+
+    assert walk("upstream") == {("base", "depends_on")}
+    assert walk("downstream") == {("plan", "derived_from"), ("incident", "caused")}
+
+
 def test_outcome_revises_the_record_and_credits_the_run(env) -> None:
     from server.memory.api.models_decision import DecisionOutcomeInput
 
@@ -485,6 +521,130 @@ def test_outcome_on_unknown_decision_is_not_found(env) -> None:
                 )
             )
         )
+
+
+@pytest.fixture
+def maya_runs(monkeypatch):
+    """A person's token, and the run people: `r-maya` is hers, `r-sam` a teammate's."""
+    from server.memory.app import answer_provenance as ap
+    from tests.unit.principals import acting_as, principal
+
+    people = {"r-maya": "human:maya@example.com", "r-sam": "human:sam@example.com"}
+
+    async def run_person(org, namespace, run_id):
+        return people.get(run_id, "")
+
+    monkeypatch.setattr(ap, "run_person", run_person)
+    with acting_as(principal("writer", subject="Maya@example.com", service_account=False)):
+        yield
+
+
+@pytest.mark.usefixtures("maya_runs")
+def test_an_in_session_decision_on_the_persons_own_run_records_whom_it_was_for(env) -> None:
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-maya", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == (
+        "in_session",
+        "human:maya@example.com",
+        [],
+    )
+    fields = calls["record"][-1].fields
+    assert fields["answered_via"].value == "in_session"
+    assert fields["addressed_to"].value == "human:maya@example.com"
+    assert fields["question_id"].state == "absent"
+    # The token's principal made it, not the name the body gave.
+    assert fields["decision_maker"].value == "human:Maya@example.com"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (row.namespace, row.answered_via, row.addressed_to, row.question_id) == (
+        "n",
+        "in_session",
+        "human:maya@example.com",
+        "",
+    )
+    assert row.record_id == f"rec-{out.memory_key}"
+
+
+@pytest.mark.usefixtures("maya_runs")
+def test_an_outcome_keeps_the_provenance_the_record_stored(env) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput, DecisionPrecedentsInput
+
+    ch, calls, h = env
+    d = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-maya", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    out = asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="held"
+            )
+        )
+    )
+    assert out.updated
+    fields = calls["record"][-1].fields
+    assert fields["realized_outcome"].value == "held"
+    assert fields["answered_via"].value == "in_session"
+    assert fields["addressed_to"].value == "human:maya@example.com"
+    assert fields["question_id"].state == "absent"
+    assert fields["decision_maker"].value == "human:Maya@example.com"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (row.answered_via, row.addressed_to, row.realized_outcome) == (
+        "in_session",
+        "human:maya@example.com",
+        "held",
+    )
+
+
+@pytest.mark.usefixtures("maya_runs")
+def test_an_in_session_decision_on_a_teammates_run_is_a_plain_decision(env) -> None:
+    ch, calls, h = env
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-sam", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == ("", "", ["answered_via"])
+    fields = calls["record"][-1].fields
+    assert all(fields[f].state == "absent" for f in ("answered_via", "addressed_to"))
+    assert fields["decision_maker"].value == "claude"
+
+
+def test_a_handler_that_proved_the_answer_passes_its_provenance(env) -> None:
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    ch, calls, h = env
+    proved = DecisionProvenance("dashboard", "human:maya@example.com", "q-1", "human:sam")
+    out = asyncio.run(h.handle_decision_record(record_input(), provenance=proved))
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == (
+        "dashboard",
+        "human:maya@example.com",
+        [],
+    )
+    fields = calls["record"][-1].fields
+    assert fields["question_id"].value == "q-1" and fields["decision_maker"].value == "human:sam"
+
+
+def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["answered_via"] = "telepathy"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert row.answered_via == ""
 
 
 def test_ops_registered_and_search_accepts_decision_type() -> None:

@@ -55,6 +55,18 @@ _GET_PAST = (
     "history_coverage",
 )
 _HIT_PAST = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
+# The get fields that describe the document now: null on a read at a past time.
+_GET_NOW = (
+    "text_owner",
+    "write_note",
+    "stale_sections",
+    "derived_from",
+    "replaces",
+    "protected",
+    "protected_by",
+    "protected_at",
+    "protected_prefix",
+)
 
 GIRAFFES = "Teal giraffes graze on the north ridge."
 HERONS = "Ochre herons nest by the weir."
@@ -202,7 +214,10 @@ async def test_head_row_exact_when_unchanged(control_plane_url: str) -> None:
     today = await s.space.get(s.b)
     got = await s.space.get(s.b, known_as_of=_iso(s.k2))
     assert (got["as_recorded"], got["since"], got["superseded_at"]) == ("exact", "current", None)
-    assert {k: v for k, v in got.items() if k not in _GET_PAST} == today
+    assert {k: v for k, v in got.items() if k not in (*_GET_PAST, *_GET_NOW)} == {
+        k: v for k, v in today.items() if k not in _GET_NOW
+    }
+    assert [got[k] for k in _GET_NOW] == [None] * len(_GET_NOW)
     assert not set(_GET_PAST) & set(today)
     assert got["history_coverage"]["kinds"][0]["level"] == "exact"
     assert got["history_coverage"]["todays"] == ["access"]
@@ -506,7 +521,17 @@ async def test_inspect_one_document_lists_a_deleted_one(control_plane_url: str) 
     assert [r["revision"] for r in doc["revisions"]] == [1]
     assert doc["revisions"][0]["retired_at"] is not None
     assert "documents: not read for one document" in report["skipped"]
-    assert report["documents"]["live"] is None and report["findings"] == []
+    assert report["documents"]["live"] is None
+    # The document check alone runs over one document; a deleted one has nothing in it.
+    assert [(f["code"], f["count"]) for f in report["findings"]] == [
+        ("anchor_broken", 0),
+        ("anchor_invalid", 0),
+        ("document_link_broken", 0),
+        ("derived_from_gone", 0),
+        ("near_duplicate_sections", 0),
+        ("document_over_budget", 0),
+        ("section_over_budget", 0),
+    ]
     live = await s.space.call("knowledge.inspect", source_uri=s.a)
     assert live["listed"][0]["deleted_at"] is None
     assert (await s.space.call("knowledge.inspect", source_uri="doc://story/none"))["listed"] == []

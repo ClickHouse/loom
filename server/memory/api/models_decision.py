@@ -3,8 +3,9 @@
 `decision.record` writes a typed `decision` record (built-in schema), a
 searchable memory row under the same key, and causal edges to what led to it.
 `decision.precedents` is semantic search over past decisions, optionally
-within a category. `decision.chain` walks caused / influenced / derived_from
-edges upstream (what led here) and downstream (what this led to).
+within a category. `decision.chain` walks caused / influenced / derived_from /
+depends_on edges upstream (what led here or what it rests on) and downstream (what
+this led to or what rests on it).
 `decision.outcome` records what actually happened and credits the memories
 the deciding run relied on. Handlers: server/memory/app/decision.py.
 """
@@ -12,12 +13,14 @@ the deciding run relied on. Handlers: server/memory/app/decision.py.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
 from server.core.naming import SENTINEL
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName
+from server.memory.api.models_upstream import NotLive, SettledNote
 from server.memory.domain.decision_schema import Stage
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.operations.base import MCP_HIDDEN
@@ -58,13 +61,17 @@ class DecisionRecordInput(BaseModel):
     stage: Stage = "decided"
     # Who decided, a person or an agent; "" records the calling `agent`.
     decision_maker: str = Field(default="", max_length=200)
-    # memory_keys (decisions, facts, procedures) that CAUSED or INFLUENCED this
-    # decision; each becomes an authored edge (memory.link) with this call as
-    # its evidence. Direction: cause → this decision.
+    # What prompted the decision; never flagged. Each key becomes a `caused` edge
+    # (memory.link) with this call as its evidence. Direction: cause → this decision.
     caused_by: list[str] = Field(default_factory=list, max_length=20)
-    # Keys that shaped the decision without causing it; each becomes an `influenced`
-    # edge.
+    # What shaped the decision without causing it; never flagged. Each key becomes an
+    # `influenced` edge.
     influenced_by: list[str] = Field(default_factory=list, max_length=20)
+    # Memory keys of facts that must stay true for this decision to hold: when one
+    # changes, the decision is flagged. Each becomes a `depends_on` edge from the
+    # decision's key, written again (settling its note) when named again; an edge an
+    # earlier call wrote stays until memory.link removes it.
+    depends_on: list[str] = Field(default_factory=list, max_length=20)
     # Extra tags on the memory row, beside `decision` and `decision:category:<category>`;
     # a `decision:proposed` tag here is dropped (set it with `stage`).
     tags: list[str] = Field(default_factory=list, max_length=16)
@@ -80,6 +87,9 @@ class DecisionRecordInput(BaseModel):
     source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # The file path, document id or URL this decision was taken from, cited on its hits.
     source_resource_id: str = ""
+    # How the person answered, `in_session` for a question your person answered in this
+    # session (needs your own run in `run_id`); any other value is not stored as given.
+    answered_via: str = Field(default="", max_length=32, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionRecordOutput(BaseModel):
@@ -93,12 +103,39 @@ class DecisionRecordOutput(BaseModel):
     superseded_prior: bool = False
     # How many `caused` / `influenced` edges were written; a failed link is skipped.
     edges_written: int = 0
+    # The depends_on keys now linked.
+    depends_on_linked: list[str] = Field(default_factory=list)
+    # depends_on keys no memory has ever been written at, still linked: check them for a
+    # typo. Such a key raises nothing until it is written, and its first write raises
+    # nothing.
+    depends_on_unknown: list[str] = Field(default_factory=list)
+    # depends_on keys with memory history and no live row, still linked: rest on the
+    # successor_key instead, where there is one.
+    upstream_not_live: list[NotLive] = Field(default_factory=list)
+    # A depends_on edge written raises a note when its upstream changes.
+    watches_upstream: bool = False
+    # Each upstream change this call cleared, with every row it cleared it on: a
+    # depends_on edge written again clears its note on every row at the decision's key,
+    # and new decision text clears every note on the decision's own row. A read in the
+    # next few seconds may still show a note listed here.
+    notes_settled: list[SettledNote] = Field(default_factory=list)
+    # How the answer came, as stored: `in_session` when the call's run is the caller's own,
+    # `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; ''
+    # otherwise.
+    answered_via: str = ""
+    # The person the decision is for, set by the server (the run's person for an
+    # `in_session` decision); '' for anyone.
+    addressed_to: str = ""
+    # Request fields not applied: `answered_via` when it was not stored as sent.
+    ignored_args: list[str] = Field(default_factory=list)
     # Plain-text hint naming the follow-up operations.
     next: str = ""
 
 
 class DecisionRow(BaseModel):
     memory_key: str
+    # The namespace the decision is recorded in.
+    namespace: str = ""
     category: str = ""
     scenario: str = ""
     reasoning: str = ""
@@ -115,6 +152,16 @@ class DecisionRow(BaseModel):
     stage: Stage = "decided"
     # Precedent search only: cosine similarity of the decision's statement to the query.
     similarity: float = 0.0
+    # How the answer came: `dashboard`, `cli` or `in_session` (a person answered), `mcp`,
+    # `agent_http` or `http`; '' when not known.
+    answered_via: str = ""
+    # The person the decision was for (`human:…`); '' for anyone.
+    addressed_to: str = ""
+    # The question task this decision answers; '' for none.
+    question_id: str = ""
+    # The id of the record version this row reads; a later decision on the same key
+    # supersedes it, and the version stays readable by this id.
+    record_id: str = ""
 
 
 class DecisionPrecedentsInput(BaseModel):
@@ -129,10 +176,13 @@ class DecisionPrecedentsInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
     with_outcome_only: bool = False
+    # Other namespaces to search besides `namespace`, each one you can read; up to 10.
+    namespaces: Annotated[NamedNamespaces, Field(max_length=10)] = Field(default_factory=list)
 
 
 class DecisionPrecedentsOutput(BaseModel):
-    # Active past decisions, the most similar decision statement first.
+    # Active past decisions of every namespace searched, the most similar decision
+    # statement first, `top_k` in all.
     precedents: list[DecisionRow]
     # The embedder the underlying memory search used.
     embedding_model: str = ""
@@ -143,7 +193,8 @@ class DecisionChainInput(BaseModel):
     namespace: str
     # The key to start the walk from, usually a decision's.
     memory_key: str = Field(min_length=1)
-    # `upstream` follows what led here, `downstream` what it led to, `both` walks each.
+    # `upstream` follows what led here and what it rests on, `downstream` what it led to
+    # and what rests on it, `both` walks each.
     direction: Literal["upstream", "downstream", "both"] = "both"
     # How many edges away to walk, 1-4.
     max_hops: int = Field(default=3, ge=1, le=4)
@@ -164,8 +215,9 @@ class DecisionChainOutput(BaseModel):
     seed: str
     # The seed's decision record; null when the seed is not an active decision.
     seed_decision: DecisionRow | None = None
-    # Every key reached over `caused`, `influenced` or `derived_from` edges, each once,
-    # nearest hop first.
+    # Every key reached over `caused`, `influenced`, `derived_from` or `depends_on` edges,
+    # each once, nearest hop first. Upstream of a `derived_from` or `depends_on` edge is
+    # its to_key: the memory the from_key rests on.
     nodes: list[ChainNodeRow]
 
 

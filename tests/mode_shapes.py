@@ -125,14 +125,9 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
-_KEY_LEASES = ("key writes locked by their Postgres head alone", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_SOURCE_CLAIMS = ("knowledge source claims as Postgres leases", "N+2")
-_FENCED_SENDS = ("sends without a delivery routed through deliveries", "N+2")
-_ERASURE_LEDGER = ("an erasure ledger in Postgres", "N+2")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
 _ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
@@ -146,24 +141,6 @@ _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(
-        ("memory.set.if_match", "memory.pin", "memory.delete_version"),
-        ["keeper:memory_key/"],
-        _KEY_LEASES,
-    ),
-    # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
-    # the gates before the stripes.
-    *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
-    *_allowed(
-        ("memory.promote", "memory.demote", _USER_ERASURE),
-        ["keeper:memory_refusal/", "keeper:memory_gate/"],
-        _FENCED_SENDS,
-    ),
-    *_allowed(
-        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
-        ["keeper:knowledge-source:"],
-        _SOURCE_CLAIMS,
-    ),
     *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
@@ -199,18 +176,11 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ("memory.demote",), ["final:shared", *_seq("memory.app.promote._demote", "shared")], _HEADS
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
-    *_allowed(
-        ("knowledge.restore",),
-        _seq("erasure.store.ledger.unfinished_reaching", "erasure_requests"),
-        _ERASURE_LEDGER,
-    ),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # What a user erasure reads and claims of the user's grants, identity and documents.
+    # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),
         [
-            "keeper:account:",
-            "keeper:collections:",
             *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
@@ -369,20 +339,53 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "chunks", "chunk_supersessions"),
         _CH_ROWS,
     ),
-    # A document's parse record, read under its source's claim.
+    # A document's parse record and open marks, read under its source's claim.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
-        _seq("knowledge.app.anchoring.read", "document_parses"),
+        _seq("knowledge.app.anchoring.read", "document_parses", "document_open_marks"),
         _CH_ROWS,
     ),
-    # The namespace's anchor rules, read by a parse.
-    *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
-    # The open marks and parse records of the documents a read serves.
+    # The edges naming a deleted or restored document: the pages built from it.
+    *_kept(
+        ("knowledge.delete",),
+        _seq(
+            "knowledge.app.writes.handle_knowledge_delete",
+            "document_link_targets",
+            "document_links",
+        ),
+        _CH_ROWS,
+    ),
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
+        _CH_ROWS,
+    ),
+    # A deleted or restored document's own edges: a delete ends its replaces edges.
+    *_kept(
+        ("knowledge.delete", "knowledge.restore"),
+        _seq("knowledge.app.link_effects.plan_links", "document_links"),
+        _CH_ROWS,
+    ),
+    # A restored page's parse record, and the episodes its delete closed.
+    *_kept(
+        ("knowledge.restore",),
+        [
+            *_seq("knowledge.app.anchoring._held_record", "document_parses"),
+            *_seq("knowledge.app.anchoring.revive", "document_marks"),
+        ],
+        _CH_ROWS,
+    ),
+    # The namespace's anchor rules, read by a parse, and the review rules a read words
+    # protection from: a reader's read of the rules is not sequential.
+    *_kept(("knowledge.add", "knowledge.get"), ["final:document_rules"], _CH_FINAL),
+    # The open marks, parse records and edges of the documents a read serves.
     *_kept(
         ("knowledge.search", "knowledge.get"),
-        ["final:document_open_marks", "final:document_parses"],
+        ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The operator edges of the rows a read serves, read for their upstream notes.
+    *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),
@@ -406,7 +409,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
-            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",
@@ -426,8 +428,8 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="some_request",
     ),
-    # The census, the refusal capture and the steps of a user erasure, and the leases
-    # that fence the writers of the ledgers it rewrites.
+    # The census, the refusal capture and the steps of a user erasure, the user's run
+    # claims, a KeeperMap table, among the rows it deletes.
     *_kept(
         (_USER_ERASURE,),
         [
@@ -444,19 +446,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_user_corrections",
                 )
             ],
-            *[
-                f"keeper:{name}"
-                for name in (
-                    "_migration_lock",
-                    "agent_run_claims",
-                    "budget.warning.writer/",
-                    "code_links/",
-                    "corrections.writer/",
-                    "knowledge_reports.writer/",
-                    "schema_checks.writer/",
-                    "spelling.rebuild/",
-                )
-            ],
+            "keeper:agent_run_claims",
             *_seq(
                 "core.vectors.index.state.fill_wait_seconds",
                 "chunk_vector_state",
@@ -471,12 +461,14 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.census.table_residue",
                 "corrections",
+                "entity_decisions",
                 "instance_transfer_orgs",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "learnings_queue",
                 "learnings_supporters",
             ),
+            *_seq("erasure.store.ledger.open_user_erasures", "erasure_requests"),
             *_seq(
                 "erasure.store.refusals._record_sources",
                 "entity_summaries",
@@ -522,9 +514,18 @@ P_KEPT: tuple[Kept, ...] = (
             *_seq(
                 "erasure.store.steps_living_documents._user_keys",
                 "document_anchors",
+                "document_links",
                 "document_marks",
                 "document_open_marks",
                 "document_parses",
+            ),
+            *_seq(
+                "erasure.store.steps_living_documents.scrub_link_targets",
+                "document_link_targets",
+                "document_links",
+            ),
+            *_seq(
+                "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_memory._delete_user_spend", "agent_spend_hourly"),
             *_seq(

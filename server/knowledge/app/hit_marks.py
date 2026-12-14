@@ -1,7 +1,8 @@
-"""What a page of knowledge hits says of the code its sections describe: each hit's code
-state, the anchors that left fresh, where its text is fixed and the note that words it,
-and stale hits ranked below their fresh peers by the memory rule
-(`code_change.rank_down`)."""
+"""What a page of knowledge hits says of the code its sections describe, of the
+documents it was built from and of the document that replaces it: each hit's code state,
+the anchors that left fresh, its changed sources, its replacer, where its text is fixed
+and the note that words it, and stale or replaced hits ranked below their fresh peers by
+the memory rule (`code_change.rank_down`)."""
 
 from __future__ import annotations
 
@@ -13,12 +14,14 @@ from typing import cast
 from server.core import request_work
 from server.core.error_summary import error_summary
 from server.knowledge.api.models_knowledge import _SearchHit
-from server.knowledge.app import marks_read, synced_from
+from server.knowledge.app import document_rules, links_read, marks_read, synced_from
 from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.hit_documents import page_rows, stored_at
 from server.knowledge.app.marks_read import EMPTY_VIEW, Key, SectionView, ServedDocumentMarks
 from server.knowledge.domain import mark_notes
-from server.knowledge.domain.mark_notes import ServedPart
+from server.knowledge.domain.document_review import ReviewRules
+from server.knowledge.domain.mark_notes import ReaderVerdict, ServedPart, ServedReplacer, WriteMode
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import LOOM_OWNER, TextOwner, text_owner
 from server.knowledge.store.documents import PageDocument
@@ -46,7 +49,7 @@ async def read(org: str, hits: Sequence[_SearchHit], *, op: str) -> ServedPage:
     """The served marks of the documents `hits` read; unread, after a degradation note
     in `op`'s name, when the read failed."""
     try:
-        page = await marks_read.marks_for(org, [stored_at(h) for h in hits])
+        page = await marks_read.marks_for(org, [stored_at(h) for h in hits], replaced_by=True)
     except Exception as e:  # noqa: BLE001 — a failed marks read serves the hits as unknown, never fails the search
         degradations.partial(op, "marks_unread", error_summary(e))
         return ServedPage.unread(org)
@@ -112,7 +115,44 @@ def _moved(p: ServedPart) -> CodeLink | None:
     )
 
 
-def _set_fields(hit: _SearchHit, view: SectionView, owner: TextOwner) -> None:
+async def reader_rules(
+    org: str, hits: Sequence[_SearchHit], *, op: str
+) -> dict[str, ReviewRules] | None:
+    """The review rules of the namespaces `hits` are stored in, read beside their
+    documents and marks for `apply` (`document_rules.rules_for_agent`, degrading in
+    `op`'s name); None for a person, whose write they never decide."""
+    return await document_rules.rules_for_agent(org, {stored_at(h)[0] for h in hits}, op=op)
+
+
+def _verdicts(
+    hits: Sequence[_SearchHit],
+    found: Mapping[Key, PageDocument],
+    page: ServedPage,
+    rules: Mapping[str, ReviewRules] | None,
+) -> dict[Key, ReaderVerdict]:
+    """The review verdict the caller's write would get on each hit's document under
+    `rules` (`reader_rules`), by stored address: what its note tells the caller; only
+    for a hit whose document holds open marks, since no other hit words a note."""
+    marks = page.marks
+    if rules is None or not marks:
+        return {}
+    readers = []
+    for hit in hits:
+        key = stored_at(hit)
+        doc = marks.get(key)
+        row = found.get(key)
+        if doc is not None and doc.marks and row is not None:
+            readers.append(ReaderDoc(*key, _owner(hit, row, page.names).kind, row["protected_by"]))
+    return document_rules.verdicts_under(readers, rules, actor=document_rules.review_actor())
+
+
+def _set_fields(
+    hit: _SearchHit,
+    view: SectionView,
+    owner: TextOwner,
+    mode: WriteMode,
+    replacer: ServedReplacer | None,
+) -> None:
     # a returned part reads fresh: it names nothing to check
     parts = [
         p for m in view.marks if m.cause == "code" for p in m.open_parts if p.state != "returned"
@@ -125,12 +165,21 @@ def _set_fields(hit: _SearchHit, view: SectionView, owner: TextOwner) -> None:
     hit.code_rev = worst.anchored_commit if worst is not None else ""
     hit.code_moved = [link for p in parts if (link := _moved(p)) is not None]
     hit.stale_anchors = [marks_read.part_out(p) for p in parts]
+    hit.derived_from_changes = [
+        links_read.source_out(p.source)
+        for m in view.marks
+        if m.cause == "source"
+        for p in m.open_parts
+        if p.source is not None
+    ]
+    hit.replaced_by = links_read.replaced_by_out(replacer)
     hit.stale_note = mark_notes.hit_note(
         view.marks,
         view.checks,
         owner=owner,
-        mode=mark_notes.write_mode(owner),
+        mode=mode,
         draft_clears=False,
+        replaced_by=replacer,
     )
 
 
@@ -140,11 +189,15 @@ def apply(
     page: ServedPage,
     *,
     order: str,
+    rules: Mapping[str, ReviewRules] | None = None,
 ) -> list[_SearchHit]:
-    """Set each hit's text owner, code fields, note and use guidance; in relevance order,
-    move each hit whose section ranks lower below its fresh peers. A page whose marks
-    were not read serves every hit's code as unknown. Answers the hits in served order."""
+    """Set each hit's text owner, code fields, replacer, note (worded for the verdict the
+    caller's write would get under `rules`, `publish` without them) and use guidance; in
+    relevance order, move each hit whose section ranks lower, or that a live document
+    replaces, below its fresh peers. A page whose marks were not read serves every hit's
+    code as unknown. Answers the hits in served order."""
     marks = page.marks
+    judged = _verdicts(hits, found, page, rules)
     demoted: list[bool] = []
     for hit in hits:
         key = stored_at(hit)
@@ -158,37 +211,46 @@ def apply(
             )
             demoted.append(False)
             continue
-        view = _view(hit, row, marks.get(key))
-        _set_fields(hit, view, owner)
+        doc = marks.get(key)
+        view = _view(hit, row, doc)
+        replacer = doc.replaced_by if doc is not None and row is not None else None
+        mode = mark_notes.write_mode(owner, judged.get(key, "publish"))
+        _set_fields(hit, view, owner, mode, replacer)
         lowering = next((m for m in view.marks if m.demotes), None)
         hit._lowered_by = lowering.section_key if lowering is not None else None
         hit.use_guidance = document_guidance(
-            hit.source_class, hit._source_state, code_state=view.code_state
+            hit.source_class,
+            hit._source_state,
+            code_state=view.code_state,
+            built_from=doc.built_from if doc is not None and row is not None else None,
+            replaced=replacer is not None,
         )
-        demoted.append(view.demotes)
+        demoted.append(view.demotes or replacer is not None)
     return _demoted(hits, demoted) if order == "relevance" else hits
 
 
 async def mark_passages(org: str, hits: list[_SearchHit], *, op: str) -> list[_SearchHit]:
     """`apply` for hits a surface serves as text, whose documents no pass read (`op`, as
-    `context.pack`): their documents and marks read here, and from the same rows whether
-    a worker copy's source is syncing (`synced_from.source_states`); the hits in
-    relevance order. A failed document read serves every hit's code and every copy's
-    source as unknown."""
+    `context.pack`): their documents, marks and review rules read here, and from the same
+    rows whether a worker copy's source is syncing (`synced_from.source_states`); the
+    hits in relevance order. A failed document read serves every hit's code and every
+    copy's source as unknown."""
     if not hits:
         return hits
     try:
-        rows, page = await asyncio.gather(
-            page_rows(org, [stored_at(h) for h in hits]), read(org, hits, op=op)
+        rows, page, rules = await asyncio.gather(
+            page_rows(org, [stored_at(h) for h in hits]),
+            read(org, hits, op=op),
+            reader_rules(org, hits, op=op),
         )
     except Exception as e:  # noqa: BLE001 — a failed document read serves the hits as unknown, never drops them
         degradations.partial(op, "marks_unread", error_summary(e))
-        rows, page = [], ServedPage.unread(org)
+        rows, page, rules = [], ServedPage.unread(org), None
     found = {(r["namespace"], r["source_uri"]): r for r in rows}
     states = await synced_from.source_states(org, hits, found)
     for hit in hits:
         hit._source_state = states.get(stored_at(hit), "")
-    return apply(hits, found, page, order="relevance")
+    return apply(hits, found, page, order="relevance", rules=rules)
 
 
 def served_key(hit: _SearchHit) -> tuple[str, str, int]:

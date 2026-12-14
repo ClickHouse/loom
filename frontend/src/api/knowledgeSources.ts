@@ -7,6 +7,7 @@ import type {
   AccessRule,
   CapabilityKey,
   KnowledgeSourceAddResult,
+  KnowledgeSourceChannel,
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceExcludeResult,
@@ -39,6 +40,9 @@ export interface KnowledgeSourceUpdateChanges {
   include?: string[];
   /** A shared source only: turn decision mining on or off. */
   mine_decisions?: boolean;
+  /** A slack source adding channels: the person posted the notice in each. Without it the
+   *  server checks the channels and answers the notice, writing nothing. */
+  members_notified?: boolean;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -49,6 +53,11 @@ export interface KnowledgeSourceUpdateResult {
   added: Record<string, unknown>[];
   removed: Record<string, unknown>[];
   probe: KnowledgeSourceProbe;
+  /** A slack source: its channels and the notice to post. */
+  channels?: KnowledgeSourceChannel[];
+  notice?: string;
+  /** The request fields the server did not know. */
+  ignored_args?: string[];
 }
 
 /** Resolve link types without accessing the provider or importing content. */

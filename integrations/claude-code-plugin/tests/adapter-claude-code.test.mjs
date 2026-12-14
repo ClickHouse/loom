@@ -118,6 +118,40 @@ test("Claude Code's MCP calls carry the session: a call of the Loom tool an answ
   }
 });
 
+test("a call of the Loom rename-plan tool is a rename_plan, its input whole, under any MCP prefix", () => {
+  const input = { name: "Store.put", new_name: "Store.save", changed_paths: ["a.py"] };
+  for (const tool_name of [
+    "mcp__plugin_clickhouse-loom_loom__loom_code_rename_plan",
+    "mcp__loom__loom_code_rename_plan",
+    "loom_code_rename_plan",
+  ]) {
+    assert.deepEqual(parse({ tool_name, session_id: "s", cwd: CWD, tool_use_id: "toolu_09", tool_input: input }), {
+      client: "claude-code",
+      session_id: "s",
+      tool_use_id: "toolu_09",
+      prompt_id: "",
+      cwd: CWD,
+      enforce: true,
+      tool: tool_name,
+      kind: "rename_plan",
+      rename_plan: { input },
+    });
+  }
+  for (const tool_name of ["mcp__loom__loom_code_rename_plans", "mcp__loom__xloom_code_rename_plan"]) {
+    assert.equal(parse({ tool_name, session_id: "s", cwd: CWD, tool_input: input }), null, tool_name);
+  }
+});
+
+test("a rewrite with a decision runs with it: the exact output Claude Code reads", () => {
+  const input = { name: "f", new_name: "g", changed_paths: ["a.py"] };
+  assert.deepEqual(reply({ action: "rewrite", input, events: [], decision: "allow" }), {
+    stdout:
+      '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow",' +
+      '"updatedInput":{"name":"f","new_name":"g","changed_paths":["a.py"]}}}',
+    exitCode: 0,
+  });
+});
+
 test("what Claude Code shows of one call: a Read to 25,000 tokens, a refused Read of over 256 KB, a Bash output to 30,000 characters", () => {
   assert.deepEqual(READ_CAPS, {
     Read: { tokens: 25_000, refuseBytes: 256 * 1024, refusedTokens: 100 },

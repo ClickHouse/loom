@@ -26,11 +26,10 @@ import { CopyRulePreviewDialog } from "../flows/CopyRulePreviewDialog";
 import { PageContainer } from "../layout/PageContainer";
 import {
   COPY_RULES_ABSENT,
-  DAILY_HOURS,
   RUNS_OFF,
   SCHEDULE_HINT,
   SCHEDULE_NEEDS_ENABLED,
-  SCHEDULE_SWITCH,
+  SCHEDULE_ON,
   UNREADABLE,
   WITHHELD,
   lastRunCounts,
@@ -137,8 +136,6 @@ function RuleList() {
   const [previewing, setPreviewing] = useState<Previewing | null>(null);
   // The rules with a save or a delete in flight: a second press on one waits for the first.
   const busy = useRef(new Set<string>());
-  // A save filled the empty list: the empty state's Add, which opened the dialog, left with it.
-  const savedFirst = useRef(false);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -258,16 +255,8 @@ function RuleList() {
           rules={read?.rules ?? []}
           onClose={() => setEditing(null)}
           onSaved={(rule) => {
-            savedFirst.current = empty;
             put(rule);
             setEditing(null);
-          }}
-          // The dialog returns the focus to its opener; with that gone, the heading takes it.
-          onCloseAutoFocus={(e) => {
-            if (!savedFirst.current) return;
-            savedFirst.current = false;
-            e.preventDefault();
-            focusViewHeading();
           }}
         />
       )}
@@ -433,21 +422,16 @@ function ScheduleCell({
 }) {
   const id = useId();
   const held = scheduled(rule);
-  // What the switch does not say itself: a paused rule, or an interval set elsewhere.
-  const words = !rule.enabled
-    ? held
-      ? scheduleWords(rule)
-      : SCHEDULE_NEEDS_ENABLED
-    : held && rule.schedule?.every_hours !== DAILY_HOURS
-      ? scheduleWords(rule)
-      : null;
+  // What the switch does not say itself: a schedule's interval, and what a paused rule
+  // with no schedule needs first.
+  const words = held ? scheduleWords(rule) : rule.enabled ? null : SCHEDULE_NEEDS_ENABLED;
   return (
     <div className="space-y-1">
       {switchable ? (
         <>
           <Switch
-            label={SCHEDULE_SWITCH}
-            aria-label={`${SCHEDULE_SWITCH}: ${rule.rule_id}`}
+            label={SCHEDULE_ON}
+            aria-label={`${SCHEDULE_ON}: ${rule.rule_id}`}
             checked={held}
             // A paused rule keeps its schedule; it is switched once the rule is enabled.
             disabled={!rule.enabled}

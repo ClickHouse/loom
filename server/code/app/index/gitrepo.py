@@ -19,7 +19,7 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -451,10 +451,12 @@ async def grep_paths(
     timeout_s: float = 20.0,
     literal_paths: bool = False,
     word: bool = False,
+    extended: bool = False,
 ) -> list[str]:
     """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
-    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
-    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    or extended regular expressions with `extended`; case sensitive; as a whole word with
+    `word`), under `pathspecs` (file paths taken as written with `literal_paths`, else
+    pathspecs with their magic) — `git grep -l -F` (`-E`).
     Exit 1 with nothing on stderr is git's "no match", not an error."""
     literals = [literal] if isinstance(literal, str) else list(literal)
     # several are lines of source, which may hold a literal: an error names their count
@@ -469,7 +471,7 @@ async def grep_paths(
             "grep",
             "-l",
             "-z",
-            "-F",
+            "-E" if extended else "-F",
             *(["-w"] if word else []),
             *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
@@ -1651,20 +1653,25 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
+def _batch_paths(paths: Collection[str]) -> list[str]:
+    """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
+    one git reads as relative to its working directory (`./`, `../`), which a bare
+    mirror refuses and which no tree holds."""
+    return sorted(
+        path
+        for path in set(paths)
+        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
+    )
+
+
 async def blob_ids_at(
     git_dir: str, shas: Sequence[str], paths: set[str]
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name: a path with a line break, or one git reads as
-    relative to its working directory (`./`, `../`), which a bare mirror refuses and
-    which no tree holds."""
-    wanted = sorted(
-        path
-        for path in paths
-        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
-    )
+    as is one the batch input cannot name (`_batch_paths`)."""
+    wanted = _batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
@@ -1683,6 +1690,34 @@ async def blob_ids_at(
         kind, _, oid = line.partition(" ")
         if kind == "blob" and oid:
             found[revision][path] = oid
+    return found
+
+
+async def blob_meta_at(
+    git_dir: str, rev: str, paths: Collection[str]
+) -> dict[str, tuple[str, int]]:
+    """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
+    `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
+    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
+    wanted = _batch_paths(paths)
+    if not wanted:
+        return {}
+    revision = _rev(rev)
+    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype) %(objectname) %(objectsize)",
+        stdin=payload,
+    )
+    lines = out.split("\n")[:-1]  # `<name> missing` holds the path: split on the newline
+    if len(lines) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(wanted)} names")
+    found: dict[str, tuple[str, int]] = {}
+    for path, line in zip(wanted, lines, strict=True):
+        kind, oid, size = (line.split(" ", 2) + ["", ""])[:3]
+        if kind == "blob" and oid and size.isdigit():
+            found[path] = (oid, int(size))
     return found
 
 

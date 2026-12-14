@@ -1,6 +1,7 @@
 """A fake Loom server for `loom ingest-transcript` tests, answering through a patched
 `urllib.request.urlopen`: capabilities, namespace.get, grants.list, run.list, the import
-and append ops with the server's dedup, and conversation.undo_import's scripted answers."""
+and append ops with the server's dedup, the thread reads, the extraction queue, and
+conversation.undo_import's scripted answers."""
 
 from __future__ import annotations
 
@@ -36,14 +37,28 @@ def http_error(url: str, status: int, headers: dict[str, str] | None = None) -> 
 
 
 class Server:
-    """Knobs: `logging_on`, `advertise_import_op`, `has_import_op`, `ops` (the op names
-    `ops.capabilities` lists), `recording`, `retention_days`, `own`, `owner_email`,
+    """Knobs: `logging_on` (false: the namespace stopped recording after the policy
+    read, so a turn write answers `logging_disabled` and a memory.set_from_messages
+    that declares `imported` answers 422 `logging_disabled`), `advertise_import_op`,
+    `has_import_op`, `ops` (the op names `ops.capabilities` lists), `recording` (the
+    policy's switch), `retention_days`, `own`, `owner_email`,
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
-    `deleted` (msg ids answered deleted), `not_indexed` (role -> the `not_indexed` a
+    `deleted` (msg ids answered deleted), `removed` (msg ids whose turn was removed and
+    left its tombstone, as `remove_batch` leaves them: answered deleted, and left out of
+    a memory.set_from_messages that declares a class, which answers without a queue id
+    when none is left), `not_indexed` (role -> the `not_indexed` a
     stored turn of that role answers, new or duplicate), `conflict` (answer 409),
-    `undo_answers` (scripted `(status, headers, body)`)."""
+    `conflict_after` (the writes answered before every later one answers 409),
+    `undo_answers` (scripted `(status, headers, body)`), `extraction_on` (false answers
+    memory.set_from_messages' 422 for a declared class), `takes_source_class` (false: an
+    older server, which lists no such field and ignores it), `mixed_fleet` (with
+    `takes_source_class` false: ops.capabilities lists the field, as a newer replica
+    answers it, and memory.set_from_messages ignores it), `queue_failures` (that many
+    extraction calls answer 503), `unreadable` (thread ids whose conversation.get answers
+    500). `rows` holds the stored turns by (thread, msg id), each with its agent;
+    conversation.get and conversation.list read them."""
 
     def __init__(
         self,
@@ -79,9 +94,16 @@ class Server:
         self.run_list_refused: set[str] = set()
         self.ignored_args: list[str] = []
         self.deleted: set[str] = set()
+        self.removed: set[str] = set()
         self.not_indexed: dict[str, str] = {}
         self.conflict = False
+        self.conflict_after: int | None = None
         self.undo_answers: list[tuple[int, dict[str, str], dict[str, Any]]] = []
+        self.extraction_on = True
+        self.takes_source_class = True
+        self.mixed_fleet = False
+        self.queue_failures = 0
+        self.unreadable: set[str] = set()
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
         self.requests: list[tuple[str, dict[str, Any]]] = []
@@ -103,7 +125,12 @@ class Server:
 
     def _ops_capabilities(self, url: str, body: dict[str, Any]) -> Resp:
         names = list(self.ops) + (["conversation.import"] if self.advertise_import_op else [])
-        return Resp({"ops": [{"name": n} for n in names]})
+        listed = self.takes_source_class or self.mixed_fleet
+        extract = ["messages", *(["source_class"] if listed else [])]
+        ops = [{"name": n} for n in names]
+        return Resp(
+            {"ops": [*ops, {"name": "memory.set_from_messages", "request_fields": extract}]}
+        )
 
     def _namespace_get(self, url: str, body: dict[str, Any]) -> Resp:
         if self.fail_policy:
@@ -145,7 +172,9 @@ class Server:
 
     def _store(self, url: str, body: dict[str, Any]) -> Resp:
         self.calls.append(body)
-        if self.conflict:
+        if self.conflict or (
+            self.conflict_after is not None and len(self.calls) > self.conflict_after
+        ):
             raise urllib.error.HTTPError(
                 url,
                 409,
@@ -156,7 +185,7 @@ class Server:
         answer: dict[str, Any] = {"msg_id": body["msg_id"], "ignored_args": self.ignored_args}
         if not self.logging_on:
             return Resp({**answer, "stored": False, "reason": "logging_disabled"})
-        if body["msg_id"] in self.deleted:
+        if body["msg_id"] in self.deleted | self.removed:
             return Resp({**answer, "stored": False, "reason": "deleted"})
         not_indexed = self.not_indexed.get(body["role"], "")
         answer |= {"stored": True, "indexed": not not_indexed, "not_indexed": not_indexed}
@@ -165,6 +194,64 @@ class Server:
             return Resp({**answer, "reason": "duplicate"})
         self.rows[key] = body
         return Resp({**answer, "reason": ""})
+
+    def remove_batch(self, batch: str) -> int:
+        """What conversation.undo_import leaves: the batch's turns tombstoned. Returns
+        how many it removed."""
+        batches = {k: row.get("metadata", {}).get("import_batch") for k, row in self.rows.items()}
+        gone = [k for k, b in batches.items() if b == batch]
+        for key in gone:
+            self.removed.add(self.rows.pop(key)["msg_id"])
+        return len(gone)
+
+    def _thread(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        agent = body["agent"]
+        return [
+            {"msg_id": mid, "agent": row["agent"]}
+            for (tid, mid), row in self.rows.items()
+            if tid == body["thread_id"] and agent in ("*", "-", row["agent"])
+        ]
+
+    def _page(self, rows: list[dict[str, Any]], start: int, limit: int) -> dict[str, Any]:
+        end = start + limit
+        return {"rows": rows[start:end], "next_cursor": str(end) if end < len(rows) else None}
+
+    def _conversation_get(self, url: str, body: dict[str, Any]) -> Resp:
+        if body["thread_id"] in self.unreadable:
+            raise http_error(url, 500)
+        rows = self._thread(body)
+        answer: dict[str, Any] = {"found": bool(rows), "msg_count": len(rows)}
+        if body.get("include_messages"):
+            page = self._page(rows, 0, body["limit"])
+            answer |= {"messages": page["rows"], "next_cursor": page["next_cursor"]}
+        return Resp(answer)
+
+    def _conversation_list(self, url: str, body: dict[str, Any]) -> Resp:
+        return Resp(self._page(self._thread(body), int(body["cursor"]), body["limit"]))
+
+    def _memory_set_from_messages(self, url: str, body: dict[str, Any]) -> Resp:
+        if self.queue_failures:
+            self.queue_failures -= 1
+            raise http_error(url, 503)
+        if not self.extraction_on and self.takes_source_class and "source_class" in body:
+            detail = {"code": "VALIDATION_FAILED", "reason": "declared_source_class_off"}
+            raise urllib.error.HTTPError(
+                url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
+            )  # type: ignore[arg-type]
+        if (
+            not self.logging_on
+            and self.takes_source_class
+            and body.get("source_class") == "imported"
+        ):
+            detail = {"code": "VALIDATION_FAILED", "reason": "logging_disabled"}
+            raise urllib.error.HTTPError(
+                url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
+            )  # type: ignore[arg-type]
+        ignored = [] if self.takes_source_class else ["source_class"]
+        live = [m for m in body["messages"] if m.get("msg_id") not in self.removed]
+        if "source_class" in body and self.takes_source_class and not live:
+            return Resp({"deferred": False, "queue_id": "", "written": [], "ignored_args": []})
+        return Resp({"deferred": True, "queue_id": "q", "ignored_args": ignored})
 
     def _conversation_undo_import(self, url: str, body: dict[str, Any]) -> Resp:
         status, headers, answer = self.undo_answers.pop(0)

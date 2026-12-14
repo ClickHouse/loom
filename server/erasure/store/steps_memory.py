@@ -28,6 +28,7 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
     count_then_mutate,
     current_saga,
@@ -49,6 +50,7 @@ from server.erasure.store.predicates import (
     SHARED_VERSION_BEFORE,
     SUMMARY_CHUNKS_IN,
     UID,
+    USER_SUMMARY_IDS,
     session_pred,
 )
 from server.erasure.store.scope_reads import (
@@ -63,6 +65,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
+from server.memory.domain.entity_identity import PERSON_KINDS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -495,15 +498,189 @@ async def delete_working_memory_by_namespace(
     )
 
 
+_MAP = "loom.entity_canonical_map"
+_DECISIONS = "loom.entity_decisions"
+
+
 async def delete_entity_canonical_map_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
+    return await delete_scoped(_MAP, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
+
+
+async def delete_entity_decisions_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every identity decision of the namespace, every version, the one-time pass's rows
+    too."""
     return await delete_scoped(
-        "loom.entity_canonical_map", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+        _DECISIONS, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
+
+
+# ---------------------------------------------------------------------------
+# entity_names.prune: the alias map rows, and the one-time pass's entries, of the names
+# only the user's rows held. The alias map holds names taken from memory text, so a user
+# erasure removes the names whose only source was the user's memories, read from the
+# user's rows while they still exist: the step runs before `graph_links.delete` and
+# `memory.retire`. Every other name, and so another writer's join, stays.
+# ---------------------------------------------------------------------------
+# A row the user wrote, or a summary of the user's memories wrote, in a table that
+# carries the writer and `(namespace, memory_id)`: the graph link tables and loom.memory.
+_USER_ROWS = f"({UID} OR {USER_SUMMARY_IDS})"
+# A row that holds a name for someone else: not the user's, and not written by a user
+# whose erasure will still run (`erasing`, the user among them). Two users erased at once
+# would otherwise each count the other's rows, and keep a name only they held for good.
+_OTHERS_ROWS = f"NOT (user_id IN {{erasing:Array(String)}} OR {USER_SUMMARY_IDS})"
+# Every name the user's rows hold, per namespace: every version, no FINAL.
+_USER_NAMES = f"""
+    SELECT toString(namespace) AS ns, toString(held) AS name FROM (
+        SELECT namespace, entity_a AS held FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, subject FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, object FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, entity FROM loom.entity_type_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, arrayJoin(entities) FROM loom.memory
+        WHERE org = {{org:String}} AND {_USER_ROWS})
+    WHERE held != ''
+    GROUP BY ns, name
+    """
+_CANDIDATES = "{cands:Array(Tuple(String, String))}"
+# Of the candidates, those another holder names: a person decision (in force or revoked),
+# or another's link or type row (`_OTHERS_ROWS`). Each read is bounded by the candidates,
+# through the sort key or a projection or skip index on the name column.
+_HELD_BY_LINKS = f"""
+    SELECT toString(namespace) AS ns, toString(name) AS name FROM (
+        SELECT namespace, name FROM {_DECISIONS}
+        WHERE org = {{org:String}} AND (namespace, name) IN {_CANDIDATES}
+          AND kind IN {{kinds:Array(String)}}
+        UNION ALL SELECT namespace, entity FROM loom.entity_type_rows
+        WHERE org = {{org:String}} AND (namespace, entity) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, entity_a FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND (namespace, entity_a) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND (namespace, entity_b) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, subject FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND (namespace, subject) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, object FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND (namespace, object) IN {_CANDIDATES} AND {_OTHERS_ROWS})
+    GROUP BY ns, name
+    """
+# Last, of the candidates no cheaper holder names, those another's memory row holds, any
+# version, read in the candidates' namespaces. `arrayExists` tests a set, where `hasAny`
+# costs time linear in the list for every row and the `entities` bloom index prunes
+# nothing at this size.
+_HELD_BY_MEMORY = f"""
+    SELECT ns, name FROM (
+        SELECT toString(namespace) AS ns, arrayJoin(entities) AS name FROM loom.memory
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND arrayExists(e -> (namespace, e) IN {_CANDIDATES}, entities) AND {_OTHERS_ROWS})
+    WHERE (ns, name) IN {_CANDIDATES}
+    GROUP BY ns, name
+    """
+_GONE = "{gone:Array(Tuple(String, String))}"
+# A mention whose newest row points at a gone name, and that is not gone itself, keeps a
+# map row of its own: the delete below takes every row naming a gone name, and the
+# mention, which another row holds, is mapped as itself. Its members are found through
+# `by_canonical` and confirmed by their own newest row. A rerun finds them mapped already.
+_KEEP_MEMBERS = f"""
+    INSERT INTO {_MAP} (org, namespace, mention_text, canonical_text, confidence, strategy,
+                        evidence_count, created_at, updated_at)
+    SELECT org, namespace, mention_text, mention_text AS own, 1, 'self', 1, created_at, now()
+    FROM {_MAP} FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND mention_text IN (
+          SELECT mention_text FROM {_MAP}
+          WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            AND canonical_text IN {{names:Array(String)}} AND mention_text != canonical_text)
+      AND canonical_text IN {{names:Array(String)}} AND mention_text NOT IN {{names:Array(String)}}
+      AND tombstoned_at IS NULL
+    """
+# The rows naming a gone name, every version: map rows by either side, and the one-time
+# pass's entries by either name (both rows of an entry hold both names).
+_GONE_MAP_ROWS = f"((namespace, mention_text) IN {_GONE} OR (namespace, canonical_text) IN {_GONE})"
+_GONE_ENTRIES = (
+    "kind = 'upgrade_separated'"
+    f" AND ((namespace, entity) IN {_GONE} OR (namespace, other) IN {_GONE})"
+)
+
+
+class EntityNamesLeft(RuntimeError):
+    """Rows still name a gone name after `entity_names.prune` deleted them: the step
+    fails before the user's rows go, so a resumed saga can attribute the names again."""
+
+
+async def prune_entity_names_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """The names the user's rows hold that no other row holds and no person decision
+    names (`G`), removed from the alias map and from the one-time pass's entries: a
+    mention pointing at one of them is mapped as itself first, then every row naming one
+    is deleted, every version, and counted again raw. Bounded by the user's names, so a
+    name another writer's row holds, and that writer's joins, stay; a row of a user whose
+    erasure will still run holds no name. Returns the rows deleted."""
+    ch = ch or _default_client()
+    user: dict[str, Any] = {"org": org, "uid": user_id}
+    holders = {
+        **user,
+        "erasing": sorted({user_id, *await open_user_erasures(org, ch=ch)}),
+        "kinds": list(PERSON_KINDS),
+    }
+    # Names are compared to every row of the org: the DDL class's deadline, as a delete's.
+    with statement_timeout(class_timeout_s("ddl")):
+        rows = await ch.query_all(_USER_NAMES, params=user)
+        gone = sorted(await _not_held(ch, holders, {(r["ns"], r["name"]) for r in rows}))
+    for ns, group in groupby(gone, key=lambda g: g[0]):
+        for names in chunks([n for _, n in group]):
+            await ch.execute(_KEEP_MEMBERS, params={"org": org, "ns": ns, "names": names})
+    deleted = 0
+    for part in chunks(gone):
+        for table, where in ((_MAP, _GONE_MAP_ROWS), (_DECISIONS, _GONE_ENTRIES)):
+            deleted += await delete_scoped(
+                table, org=org, scope_where=where, params={"gone": part}, ch=ch
+            )
+    if left := await _gone_rows_left(ch, org, gone):
+        raise EntityNamesLeft(f"{left} alias map rows or upgrade entries still name an erased name")
+    return deleted
+
+
+async def _not_held(
+    ch: _CHClient, params: dict[str, Any], candidates: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The candidates no other holder names: the cheap holders first, then `loom.memory`
+    for the rest, each one statement per chunk of candidates."""
+    left = set(candidates)
+    for part in chunks(sorted(left)):
+        rows = await ch.query_all(_HELD_BY_LINKS, params={**params, "cands": part})
+        left -= {(str(r["ns"]), str(r["name"])) for r in rows}
+    for part in chunks(sorted(left)):
+        nss = sorted({ns for ns, _ in part})
+        rows = await ch.query_all(_HELD_BY_MEMORY, params={**params, "cands": part, "nss": nss})
+        left -= {(str(r["ns"]), str(r["name"])) for r in rows}
+    return left
+
+
+async def _gone_rows_left(ch: _CHClient, org: str, pairs: list[tuple[str, str]]) -> int:
+    """The map rows and entries still naming a gone name, counted raw after the deletes."""
+    left = 0
+    with statement_timeout(class_timeout_s("ddl")):
+        for part in chunks(pairs):
+            for table, where in ((_MAP, _GONE_MAP_ROWS), (_DECISIONS, _GONE_ENTRIES)):
+                row = await ch.query_one(
+                    f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
+                    params={"org": org, "gone": part},
+                )
+                left += int((row or {}).get("n") or 0)
+    return left
 
 
 async def delete_chunks_by_namespace(
@@ -843,16 +1020,16 @@ async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> 
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
     deadline = time.monotonic() + spelling_rollup_sql.CLAIM_WAIT_S
     while True:
-        row = await ch.query_one(leases.LOCK_ANY_HELD, params={"names": list(claims)})
-        if row is None or row["stale"]:
+        name = await leases.any_live(list(claims), ch=ch)
+        if name is None:
             return
         if time.monotonic() > deadline:
             # the holder, which the saga judges the failure by; one let go meanwhile is
             # read again
-            held = await ch.query_one(leases.LOCK_HOLDER, params={"name": row["name"]})
-            if held is not None and not held["stale"]:
-                namespace, saga = claims[str(row["name"])], current_saga()[0]
-                raise SpellingClaimBusy(namespace, holder=str(held["holder"]), saga=saga)
+            held = await leases.holder_row(name, ch=ch)
+            if held is not None and not held.stale:
+                namespace, saga = claims[name], current_saga()[0]
+                raise SpellingClaimBusy(namespace, holder=held.holder, saga=saga)
         await asyncio.sleep(1.0)
 
 

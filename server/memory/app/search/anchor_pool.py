@@ -10,7 +10,7 @@ from server.core import tenant_slots
 from server.core.hashing import hash_text
 from server.core.vectors.private_first import each
 from server.memory.api.models_search import _MemorySearchHit
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.scoring import _anchor_rank_score
 from server.memory.app.search.sql import _anchor_pool_where, anchor_pool_sql
 from server.memory.app.search_tag_filter import stamp_row_tags as _stamp_row_tags
@@ -97,14 +97,15 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
             }
             # identity + `e.run_id = {run_id}` under a run
             where_parts = _anchor_pool_where(input, params)
-            if ctx.effective_entity_filter:
-                params["ents"] = [t.lower() for t in ctx.effective_entity_filter]
+            ents = [t.lower() for t in entities_for(ctx, ns)]
+            if ents:
+                params["ents"] = ents
             if ctx.resolved_dates:
                 params["anchor_dates"] = list(ctx.resolved_dates)
             # OR of the two anchor predicates. If only one is set,
             # the other is dropped at SQL compose time.
             anchor_preds = []
-            if ctx.effective_entity_filter:
+            if ents:
                 anchor_preds.append("hasAny(e.entities, {ents:Array(String)})")
             if ctx.resolved_dates:
                 anchor_preds.append(
@@ -117,6 +118,8 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                     "          parseDateTimeBestEffortOrNull(d))) <= 14), "
                     "{anchor_dates:Array(String)})"
                 )
+            if not anchor_preds:
+                return ns, []  # every asked name is hidden here, and no date was resolved
             where_sql = " AND ".join(where_parts) + " AND (" + " OR ".join(anchor_preds) + ")"
             anchor_sql = anchor_pool_sql(where_sql, _anchor_limit)
             params["qv"] = ctx.query_vec

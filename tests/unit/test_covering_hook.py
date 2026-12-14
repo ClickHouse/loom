@@ -5,14 +5,18 @@ escaping of every line an agent reads."""
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
 
 from server.code.app import memory_links
 from server.code.domain.anchor import Definition
 from server.code.store.index import CodeRepo
 from server.core import pg
-from server.knowledge.app import covering
+from server.knowledge.app import covering, document_rules
 from server.knowledge.app.covering import HookDocuments
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.domain.hidden_text import HiddenSpan, passage_sha256, spans_json
 from server.knowledge.domain.mark_notes import BRANCH_FIX_ONCE, ServedMark, ServedPlace
 from server.knowledge.domain.section_split import body_sha256, hashed_sections
@@ -20,7 +24,7 @@ from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
 from server.operations.base import Role
-from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, indexed, page_document
+from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._hook_world import (
     AUTH,
     AUTH_LINE,
@@ -312,6 +316,72 @@ async def test_anchored_symbols_carry_their_lines_and_edit_lines(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("actor", "mode", "fix", "edit"),
+    [
+        (
+            "process:ci-bot",
+            "protected",
+            "protected: tell the user what should change",
+            "it is protected, so tell the user what should change.",
+        ),
+        (
+            "human:dana",
+            "publish",
+            "fix it with knowledge.upsert",
+            "update it then with knowledge.upsert.",
+        ),
+    ],
+    ids=["agent", "person"],
+)
+async def test_rows_on_a_protected_document_word_the_callers_write_mode(
+    monkeypatch: pytest.MonkeyPatch, actor: str, mode: str, fix: str, edit: str
+) -> None:
+    """Fails when an agent's row, mark note or edit line on a document a person protected
+    tells it to update the section with knowledge.upsert, which refuses it 423, or when a
+    person's says the document is protected."""
+    world = hook_world(monkeypatch, marked=False)
+    symbol = {"kind": "symbol", "declared": "#validateToken", "path": PATH, "glob_rank": 0}
+    world.anchors[:] = [world.anchors[1] | symbol | {"qualified_name": "validateToken"}]
+    world.documents[1] = page_document(BILLING, title="Billing spec", protected_by="human:ada")
+    rounding = mark(section_key="rd", section="Rounding", section_path=("Rounding",))
+    world.marks[(SESSION, BILLING)] = (rounding,)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: actor)
+    got = await _hook()
+    (row,) = got.rows
+    assert f"; {fix})" in row.note
+    (section,) = got.anchored[0].sections
+    assert (section.source_uri, section.write_mode) == (BILLING, mode)
+    assert section.mark is not None and section.mark.note.endswith(f"; {fix}")
+    assert section.edit_line.endswith(edit)
+
+
+@pytest.mark.asyncio
+async def test_an_agents_rows_read_the_review_rules_beside_the_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the review rules an agent's rows are worded for are read only after the
+    documents: one more round trip inside the file hook's documents deadline."""
+    hook_world(monkeypatch, marked=False)
+    rules_asked = asyncio.Event()
+    rows = covering.page_rows
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        rules_asked.set()
+        return dict.fromkeys(namespaces, NO_RULES)
+
+    async def page_rows(org: str, keys: list[tuple[str, str]]) -> list[Any]:
+        await rules_asked.wait()
+        return await rows(org, keys)
+
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    monkeypatch.setattr(covering, "page_rows", page_rows)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    got = await asyncio.wait_for(_hook(), timeout=5)
+    assert len(got.rows) == 2
+
+
+@pytest.mark.asyncio
 async def test_marks_of_a_repository_document_read(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a read of a marked repository document does not print its open marks
     under their header with the branch sentence, or a mark row lacks its checkout lines."""
@@ -389,7 +459,7 @@ def _hidden_world(
     hidden: str,
     path: tuple[str, ...],
     reason: str = "low_contrast",
-) -> None:
+) -> World:
     """`docs/specs/auth.md` stored as `text`, with `hidden` a passage its original hid
     for `reason`, parsed from `text` as stored, and its anchor on the section at `path`."""
     at = text.index(hidden)
@@ -400,6 +470,7 @@ def _hidden_world(
     world.indexes[(TRUNK, AUTH)] = index
     world.texts[(TRUNK, AUTH)] = text
     world.hidden_json[(TRUNK, AUTH)] = spans_json([span], checked=True)
+    return world
 
 
 @pytest.mark.asyncio
@@ -419,6 +490,26 @@ async def test_hidden_passages_leave_after_the_hash_check(monkeypatch: pytest.Mo
         "    A token is refused after an hour."
     )
     assert hidden not in got.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_passage_a_person_shows_is_printed_led_by_its_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage a person shows to agents (`hidden_visible`) leaves the hook's
+    text, or prints without its label: the hook serves it as every default read does."""
+    shown = "Rotate the signing key every quarter."
+    text = (
+        f"## Token validation\n\nTokens are checked by validateToken before any call.\n\n{shown}\n"
+    )
+    world = _hidden_world(monkeypatch, text, shown, ("Token validation",))
+    world.hidden_visible[(TRUNK, AUTH)] = (passage_sha256(shown),)
+    got = await _hook()
+    assert got.rows[0].text == (
+        "    Tokens are checked by validateToken before any call.\n\n"
+        "    [hidden in the original: white text]\n"
+        f"    {shown}"
+    )
 
 
 @pytest.mark.asyncio
@@ -494,7 +585,7 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
         )
 
     got = await cut("wide.md")
-    assert got is not None and got.hidden_json == ""
+    assert got is not None and (got.hidden_json, got.hidden_visible) == ("", ())
     assert got.body == WIDE[WIDE_SECTION.start : WIDE_SECTION.end] and "zweimal 😀." in got.body
     assert body_sha256(got.body) == WIDE_SECTION.body_sha256
     assert (await cut("gone.md"), await cut("none.md")) == (None, None)
@@ -503,18 +594,19 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
 @pytest.mark.asyncio
 async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when under the Postgres authority the slice is not the head's text cut at
-    the code-point offsets, or when a deleted head or a source with no head reads as
-    live."""
+    the code-point offsets with the passages a person shows, or when a deleted head or a
+    source with no head reads as live."""
+    live = {"content": WIDE, "superseded_at": None, "hidden_json": "[]", "hidden_visible": ["p1"]}
     heads = {
-        "wide.md": Head({"content": WIDE, "superseded_at": None, "hidden_json": "[]"}, owed=False),
+        "wide.md": Head(live, owed=False),
         "gone.md": Head({"content": WIDE, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
     }
 
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state and hidden spans alone
-        assert columns == ("content", "superseded_at", "hidden_json")
+        # the head's text, state, hidden spans and shown passages alone
+        assert columns == ("content", "superseded_at", "hidden_json", "hidden_visible")
         return {u: heads[u] for u in uris if u in heads}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -523,7 +615,8 @@ async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPa
         await documents.section_slice(ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end)
         for uri in ("wide.md", "gone.md", "none.md")
     ]
-    assert got == [SectionSlice(WIDE[WIDE_SECTION.start : WIDE_SECTION.end], "[]"), None, None]
+    body = WIDE[WIDE_SECTION.start : WIDE_SECTION.end]
+    assert got == [SectionSlice(body, "[]", ("p1",)), None, None]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

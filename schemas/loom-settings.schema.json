@@ -894,10 +894,17 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_calibrate_probes": {
+          "default": 200,
+          "maximum": 1000,
+          "minimum": 20,
+          "type": "integer",
+          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus."
+        },
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change); one namespace a pass."
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp); a row from before the record is kept. One namespace a pass."
         },
         "code_calibration_interval_seconds": {
           "default": 3600,
@@ -1817,7 +1824,7 @@
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run."
+          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths one ingest pass retires, with reconciliation on or off."
         },
         "code_reconcile_heal_reserve_share": {
           "default": 0.5,
@@ -1829,7 +1836,7 @@
         "code_reconcile_interval_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Seconds between reconciliation runs per namespace."
+          "description": "Seconds between reconciliation runs per namespace, and between the retirement scans of the paths an entry's rules refuse, which run with reconciliation on or off."
         },
         "code_reconcile_max_commits": {
           "default": 1000,
@@ -3197,7 +3204,7 @@
           "maximum": 89,
           "minimum": 1,
           "type": "integer",
-          "description": "Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads)."
+          "description": "Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it."
         },
         "erasure_mutation_wait_s": {
           "default": 3600,
@@ -4274,7 +4281,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable) and the upstream notes read's (50 ms times this; past it a read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their clusters and reads name changed upstreams."
         },
         "latency_budget_overrides": {
           "default": "",
@@ -5380,6 +5387,11 @@
           "type": "integer",
           "description": "Shortest turn, in characters, the coverage sweep reads; shorter \"thanks!\"-sized turns are skipped."
         },
+        "memory_extract_declared_source_class": {
+          "default": false,
+          "type": "boolean",
+          "description": "Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`); false refuses it. Turn on once every replica and worker runs a build that takes it."
+        },
         "memory_extract_existing_short_limit": {
           "default": 8,
           "type": "integer",
@@ -6111,7 +6123,7 @@
           "default": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most exposure rows one usage-fold pass reads to credit acted-on memories; the watermark holds until a pass drains below it."
+          "description": "Most acted pairs one usage-fold pass reads; a full page moves the watermark to the second before its last write, past that second when one second fills the page (its pairs beyond the limit go uncredited), never past the write lag behind the pass clock."
         },
         "memory_usage_fold_max_memories_per_pass": {
           "default": 1000,
@@ -6844,7 +6856,7 @@
           "default": 3000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND)."
+          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin, merge or background writer) also judges and writes again within it while other commits land in its namespaces, then answers 503 ADMISSION_CONTENDED."
         },
         "pg_admission_gap_rows": {
           "default": 200,
@@ -7442,6 +7454,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
+        },
+        "run_stuck_fail_streak": {
+          "default": 3,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run."
+        },
+        "run_stuck_idle_seconds": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off."
         },
         "runtime_dir": {
           "default": "",

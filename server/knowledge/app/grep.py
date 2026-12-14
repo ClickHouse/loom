@@ -138,7 +138,7 @@ async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
     (403 for the first refused, and for `include_hidden` from anyone but a person over
     HTTP) and its cursor (422 when not issued for this request)."""
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     matcher = grep_match.build(input.pattern, input.mode, input.ignore_case)
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     prefixes = tuple(sorted({p for p in input.uri_prefix if p}))
@@ -425,7 +425,9 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
     if not row.hidden_json:
         return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
-    s = hidden_reads.served(text[1], row.hidden_json, op="knowledge.grep", include=include_hidden)
+    s = hidden_reads.served(
+        text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
+    )
     hidden = _passage_lines(s.text, s.passages)
     return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
 

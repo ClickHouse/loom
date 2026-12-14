@@ -72,6 +72,7 @@ def page_document(uri: str, *, namespace: str = SESSION, **over: Any) -> PageDoc
         tags=[],
         format="",
         source_class="asserted",
+        protected_by="",
     )
     return cast(PageDocument, doc | over)
 
@@ -121,12 +122,13 @@ class World:
     definitions: list[Definition] = field(default_factory=list)  # the index's, any order
     definitions_cut: bool = False  # a read held more rows than these collapse to
     unreadable: set[str] = field(default_factory=set)
-    # the documents' parse records, texts and hidden spans, the indexed files, the check
-    # views a document's marks name, whether the caller administers the trunk and whether
-    # the repository's Markdown files are documents
+    # the documents' parse records, texts, hidden spans and the passages a person shows,
+    # the indexed files, the check views a document's marks name, whether the caller
+    # administers the trunk and whether the repository's Markdown files are documents
     indexes: dict[tuple[str, str], SectionIndex] = field(default_factory=dict)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
     hidden_json: dict[tuple[str, str], str] = field(default_factory=dict)  # by document
+    hidden_visible: dict[tuple[str, str], tuple[str, ...]] = field(default_factory=dict)
     files: dict[str, IndexedFile] = field(default_factory=dict)
     checks: dict[str, CheckView] = field(default_factory=dict)
     admin: bool = False
@@ -228,7 +230,8 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
         world.calls.append(("section_slice", (ns, uri, start, end)))
         text = world.texts.get((ns, uri))
         hidden = world.hidden_json.get((ns, uri), "")
-        return None if text is None else SectionSlice(text[start:end], hidden)
+        shown = world.hidden_visible.get((ns, uri), ())
+        return None if text is None else SectionSlice(text[start:end], hidden, shown)
 
     async def indexed_files(org: str, ns: str, paths: list[str]) -> dict[str, IndexedFile]:
         return {p: world.files[p] for p in paths if p in world.files}

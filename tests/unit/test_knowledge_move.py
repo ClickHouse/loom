@@ -19,6 +19,8 @@ from server.core.object_store import ObjectStoreError
 from server.identity.app import retention_stamp
 from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
+from server.knowledge.app.anchoring import AnchorOutcome
+from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import blobs
 from server.knowledge.store import documents as documents_repo
@@ -85,7 +87,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return None
         return doc
 
-    async def get_many(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
         return [state[ns][u] for u in uris if u in state[ns]]
 
     @asynccontextmanager
@@ -202,6 +204,41 @@ async def test_moves_deletes_where_it_was_and_audits_where_it_went(
         "dst",
         {"from_namespace": "src", "source_uris": [URI]},
     )
+
+
+async def test_the_arrival_ends_the_edges_there_unless_the_carry_ended_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A carry that ran copied the page's edges and ended those a deleted document left
+    where it went, so the arrival's effects keep the live ones (`ended`). A carry that
+    failed copied none: the arrival ends them (`end`), so the page inherits no deleted
+    document's sources."""
+    handed: list[list[WriteContext]] = []
+
+    async def deleted(doc: DocumentRow) -> bool:
+        return True
+
+    async def effects(ctxs: list[WriteContext]) -> list[AnchorOutcome]:
+        handed.append(list(ctxs))
+        return [AnchorOutcome() for _ in ctxs]
+
+    async def carried(doc: DocumentRow, dst: DocumentRow) -> None:
+        return None
+
+    async def fails(doc: DocumentRow, dst: DocumentRow) -> None:
+        raise RuntimeError("ClickHouse is down")
+
+    monkeypatch.setattr(move, "_delete_source", deleted)
+    monkeypatch.setattr(move.document_effects, "after_publish_many", effects)
+    src, there = _doc("src"), _doc("dst", version=99)
+    for carry in (carried, fails):
+        monkeypatch.setattr(move, "_carry", carry)
+        arrival = WriteContext(ORG, "dst", URI, "knowledge.move", "human:ada", None, there)
+        await move._delete_and_record(src, set(), None, arrival)
+    assert [[(c.namespace, c.row is None, c.inert_edges) for c in cs] for cs in handed] == [
+        [("dst", False, "ended"), ("src", True, "end")],
+        [("dst", False, "end"), ("src", True, "end")],
+    ]
 
 
 async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_false(
@@ -363,7 +400,7 @@ async def test_a_source_deleted_meanwhile_is_not_found_and_no_delete_runs(
 ) -> None:
     read = store["src"][URI]
 
-    async def get_many(org: str, ns: str, uris: list[str]) -> list[DocumentRow]:
+    async def get_many(org: str, ns: str, uris: list[str], **_: Any) -> list[DocumentRow]:
         store["src"][URI] = _doc("src", version=11, superseded_at=datetime(2026, 3, 1))
         return [read]
 
@@ -635,6 +672,33 @@ async def test_the_copys_insert_retires_the_source_it_moves(
     monkeypatch.setattr(documents_repo, "publish", publish)
     assert _answers(await _run()) == [(URI, True, "")]
     assert retiring == [("dst", 1)]
+
+
+@pytest.mark.parametrize("moved", ["unprotected", "protected"])
+async def test_a_copy_onto_a_protected_deleted_document_stays_protected(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch, moved: str
+) -> None:
+    """FR-48: a person's move onto an address whose deleted document a person protected
+    keeps that protection, as an upsert there would: only its setter or an admin removes
+    it. A protected document keeps its own."""
+    kept = {"protected_by": "human:ada", "protected_at": datetime(2026, 1, 2)}
+    own = {"protected_by": "human:bo", "protected_at": datetime(2026, 1, 3)}
+    deleted = _doc("dst", version=5, superseded_at=datetime(2026, 2, 1), **kept)
+    real_copy["dst"][URI] = deleted
+    if moved == "protected":
+        real_copy["src"][URI] = _doc("src", **own)
+    real_copy["copy_gate"].set()
+
+    async def insert_one(row: Any, **_: Any) -> None:
+        real_copy["dst"][URI] = documents_repo.row_of(row)
+
+    monkeypatch.setattr(documents_repo, "insert_one", insert_one)
+    monkeypatch.setattr(move.document_rules, "review_actor", lambda: "human:dana")
+    assert _answers(await _run()) == [(URI, True, "")]
+    copy = real_copy["dst"][URI]
+    assert copy.version > deleted.version
+    got = {c: getattr(copy, c) for c in kept}
+    assert got == (kept if moved == "unprotected" else own)
 
 
 async def test_a_cancel_during_the_chunk_copy_takes_the_copy_back_under_the_claims(

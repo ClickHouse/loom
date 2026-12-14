@@ -322,11 +322,11 @@ def summarize() -> dict[str, Any]:
 
 
 def _summarize() -> dict[str, Any]:
-    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module, parse_file
+    from server.code.app.index.ingest_parse import parse_file
     from server.code.domain.extract import py_layouts as pl
     from server.code.domain.extract.chunker import chunk_file
     from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
-    from server.code.domain.extract.lane_units import bind_lane_sites
+    from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, bind_lane_sites, lane_module
     from server.code.domain.extract.lang_gotemplate import (
         chart_dependency_candidates,
         is_chart_manifest,
@@ -424,9 +424,9 @@ def _summarize() -> dict[str, Any]:
                 facets.extend(cell_facets(pf.source))
         elif pf.lang in ("go", "java", "ruby"):
             facets = _code_units(pf).facets
-        elif pf.lang in LANE_UNIT_LANGS and hasattr(_lane_module(pf.lang), "facets"):
+        elif pf.lang in LANE_UNIT_LANGS and hasattr(lane_module(pf.lang), "facets"):
             # the routes of a C# or PHP file
-            facets = _lane_module(pf.lang).facets(pf)
+            facets = lane_module(pf.lang).facets(pf)
         elif pf.lang in ts_langs:
             # The island statement symbols join the parse's,
             # as `ingest._chunks_for` makes them
@@ -518,7 +518,7 @@ def _summarize() -> dict[str, Any]:
             pf.includes = resolve_uses(rel, pf.includes, present)
         elif _resolves_imports(pf.lang):
             # Import candidates settle against the corpus paths
-            lane = _lane_module(pf.lang)
+            lane = lane_module(pf.lang)
             pf.includes = lane.resolve_imports(rel, list(pf.includes), present)
         elif pf.lang == "config" and is_chart_manifest(rel):
             # A chart's dependencies the corpus holds
@@ -647,7 +647,7 @@ def _summarize() -> dict[str, Any]:
             es = [*es, *prisma_edges(pf)]
         if pf.lang in LANE_UNIT_LANGS:
             # The reference sites over the lane's table, as `ingest._lane_site_edges`
-            lane = _lane_module(pf.lang)
+            lane = lane_module(pf.lang)
             es = [*es, *bind_lane_sites(pf, lane, lane.reference_sites(pf), gated)]
         if pf.lang in ("tla", "tla_config", "flatbuffers", "cmake", "doc"):
             # In-file edges plus the references bound
@@ -688,9 +688,9 @@ def _summarize() -> dict[str, Any]:
 def _resolves_imports(lang: str) -> bool:
     """A `LANE_UNIT_LANGS` lane whose imports name repository files (`resolve_imports`), as
     `ingest._resolve_lane_includes` settles them."""
-    from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
+    from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
 
-    return lang in LANE_UNIT_LANGS and hasattr(_lane_module(lang), "resolve_imports")
+    return lang in LANE_UNIT_LANGS and hasattr(lane_module(lang), "resolve_imports")
 
 
 def _code_lane_includes(rel: str, pf: Any, present: set[str]) -> list[str]:

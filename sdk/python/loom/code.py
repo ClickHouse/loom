@@ -18,7 +18,8 @@ you did with the results via `outcome(...)` — it feeds ranking quality.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
 
@@ -465,6 +466,38 @@ class CodeClient:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.callers", body)
 
+    async def rename_plan(
+        self,
+        name: str = "",
+        *,
+        new_name: str,
+        symbol_id: str = "",
+        changed_paths: Sequence[str] = (),
+        include_mentions: bool = False,
+        offset: int = 0,
+        format: Literal["json", "patch"] = "json",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """A rename of the definition `name` (or `symbol_id`) to `new_name` as a diff
+        `git apply` takes, at the index's `as_of`, with the sites it could not bind in
+        `unresolved` and one step per cause in `next_steps`. `changed_paths` are the
+        checkout's files that differ from `as_of`: never edited, their sites listed.
+        Pages by file: pass the reply's `next_offset` as `offset`. `format="patch"`
+        answers every page's diff joined in `diff`. Nothing is written: apply `diff` with
+        the reply's `apply` line, then run its `local_check`."""
+        body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "new_name": new_name}
+        if changed_paths:
+            body["changed_paths"] = list(changed_paths)
+        if include_mentions:
+            body["include_mentions"] = True
+        if offset:
+            body["offset"] = int(offset)
+        if format != "json":
+            body["format"] = format
+        if namespace is not None:
+            body["namespace"] = namespace
+        return await self._agent.transport.post("/v1/code.rename_plan", body)
+
     async def callees(
         self,
         name: str = "",
@@ -667,6 +700,7 @@ class CodeClient:
         token_budget: int = 0,
         store: bool = True,
         open: bool = False,
+        order: Literal["stored", "reading"] = "stored",
     ) -> dict[str, Any]:
         """A merged PR's review brief: the point read of the
         sectioned facts the ingest built at merge — paths, symbols, tests,
@@ -682,7 +716,12 @@ class CodeClient:
         caches).
         `open=True` briefs an OPEN PR's head on the mirror
         against its merge-base, the functions it adds seeded through the
-        post-image overlay; `overlay` / `overlay_head_sha` on the answer."""
+        post-image overlay; `overlay` / `overlay_head_sha` on the answer.
+        `order="reading"` adds `sections.symbols.steps`: the served symbol rows in call
+        order (entry points, their callees depth first, then the PR's test files), the
+        first step on each file with the decisions and conventions on it; the answer's
+        `order` says which order was served. Raises `NotAppliedError` when the server
+        names `order` in `ignored_args` (a server that does not serve it)."""
         body: dict[str, Any] = {"pr_number": pr_number, "tier": tier, "sections": sections or []}
         for key, value in (
             ("merge_sha", merge_sha),
@@ -694,6 +733,8 @@ class CodeClient:
             body["store"] = False
         if open:
             body["open"] = True
+        if order != "stored":  # sent only when asked: an older server names it ignored
+            body["order"] = order
         return await self._agent.transport.post("/v1/code.review_brief", body)
 
     async def examples(

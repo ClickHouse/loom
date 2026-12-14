@@ -1042,6 +1042,18 @@ def _check_server(args: argparse.Namespace) -> None:
         print(f"  ! {warning}", file=sys.stderr)
 
 
+def _print_status(files: list[Path], applied: dict[str, str], report: LedgerReport) -> None:
+    """`--status`: each file applied or not, then the ledger report."""
+    print(f"  applied: {len(applied)} / total: {len(files)}")
+    for f in files:
+        mark = "✓" if f.name in applied else " "
+        note = ""
+        if f.name in report.drift:
+            note = "  (CHECKSUM DRIFT — file was edited after apply)"
+        print(f"    [{mark}] {f.name}{note}")
+    print_ledger_report(report, applied_count=len(applied), file_count=len(files))
+
+
 def _unfenced(apply: Callable[[], int]) -> int:
     return apply()
 
@@ -1085,10 +1097,14 @@ def main(
     *,
     check_server: bool = True,
     fence: Callable[[Callable[[], int]], int] = _unfenced,
+    prepare: Callable[[], int] | None = None,
 ) -> int:
     """The `loom migrate` command. `check_server=False` for the server's boot,
     which ran the ClickHouse preflight before its first connect. `fence` runs the
-    apply of pending files (`loom migrate`'s provider fence; a boot fences before)."""
+    apply of pending files (`loom migrate`'s provider fence; a boot fences before).
+    `prepare` runs after the preflight and the ledger checks, on a run that applies,
+    whether or not a file is pending; its nonzero code ends the run (`loom migrate`'s
+    Postgres files under Postgres)."""
     global FAILED_MIGRATION
     FAILED_MIGRATION = ""
     args = _parser().parse_args(argv)
@@ -1118,14 +1134,7 @@ def main(
     report = ledger_report(applied, files)
 
     if args.status:
-        print(f"  applied: {len(applied)} / total: {len(files)}")
-        for f in files:
-            mark = "✓" if f.name in applied else " "
-            note = ""
-            if f.name in report.drift:
-                note = "  (CHECKSUM DRIFT — file was edited after apply)"
-            print(f"    [{mark}] {f.name}{note}")
-        print_ledger_report(report, applied_count=len(applied), file_count=len(files))
+        _print_status(files, applied, report)
         return 0 if (report.clean or not args.strict) else 1
 
     if args.dry_run or report.stranded:
@@ -1137,6 +1146,8 @@ def main(
 
     if _plain_install_refused(ch):
         return 1
+    if prepare is not None and not args.dry_run and (rc := prepare()) != 0:
+        return rc
 
     # The ledger is classified against every file; the target limits only what runs.
     runnable = files if args.target is None else through_target(files, args.target)

@@ -12,10 +12,12 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from server.core import ch_params
 from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.anchor_rows import KEY, AnchorRow
+from server.knowledge.domain.check_rules import NOT_BROKEN_REASONS
 
 TABLE = "loom.document_anchors"
 _KEY = ", ".join(KEY)
@@ -239,6 +241,25 @@ async def holds_live(org: str, cns: str, *, ch: _CHClient | None = None) -> bool
     return bool(row and int(row["n"]))
 
 
+# not a setting: bounds one read; far above the namespaces one repository's documents fill
+NAMESPACES_OF_MAX = 10_000
+
+
+async def namespaces_of(org: str, cns: str, *, ch: _CHClient | None = None) -> list[str] | None:
+    """The namespaces holding a live anchor in the repository whose trunk code namespace is
+    `cns`: one key-prefix range of two narrow columns; None when more than
+    NAMESPACES_OF_MAX do, which one read does not list, or when their names do not fit
+    one bound parameter, which the reads judging them bind whole. Read without FINAL: an
+    unmerged live version only adds a namespace, which a refusal reads as holding one."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {TABLE} WHERE {_REPO} AND tombstoned_at IS NULL"
+        " ORDER BY namespace LIMIT {n:UInt32}",
+        {"org": org, "cns": cns, "n": NAMESPACES_OF_MAX + 1},
+    )
+    names = [str(r["namespace"]) for r in rows]
+    return names if len(names) <= NAMESPACES_OF_MAX and ch_params.fits(names) else None
+
+
 def followed(row: Mapping[str, Any]) -> bool:
     """`FOLLOW` for a row read back."""
     return (
@@ -443,4 +464,54 @@ async def totals(
         LIMIT 64
         """,
         {"org": org, "ns": namespace, "cns": sorted(set(code_namespaces))},
+    )
+
+
+# `check_rules.broken` of a live row, in SQL.
+_BROKEN = (
+    "state IN ('missing', 'unresolved') AND reason NOT IN {not_broken:Array(String)}"
+    " AND muted_at IS NULL AND tombstoned_at IS NULL"
+)
+
+
+async def broken(
+    org: str,
+    namespace: str,
+    *,
+    code_namespaces: Sequence[str],
+    after: tuple[str, str] | None,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live, unmuted anchors of the namespace's documents that resolve to nothing at
+    the indexed head (missing, or unresolved by a name with no definition or several, or by
+    a target several repositories hold: repo_id ''), after `after` (source_uri, anchor_key)
+    in that order, at most `limit`. Read by repository (`code_namespaces`, '' for rows that
+    found none), one key-prefix range each; with `source_uri`, the one document's rows
+    through the `source_uri` bloom index."""
+    if source_uri:
+        filters = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        where = f"1{keyed_by_index(TABLE, _KEY, filters)}"
+    elif code_namespaces:
+        where = (
+            "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+            " AND namespace = {ns:String}"
+        )
+    else:
+        return []
+    since = f" AND {after_key_sql(('source_uri', 'anchor_key'), ('String',) * 2)}" if after else ""
+    return await (ch or _default_client()).query_all(
+        "SELECT source_uri, anchor_key, section_key, section_path, channel, kind, declared,"
+        f" state, reason, repo_id FROM {TABLE} FINAL WHERE {where} AND {_BROKEN}"
+        f"{since} ORDER BY source_uri, anchor_key LIMIT {{limit:UInt32}}",
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "cns": sorted(set(code_namespaces)),
+            "not_broken": list(NOT_BROKEN_REASONS),
+            "limit": int(limit),
+            **after_key_params(after or ()),
+        },
     )
