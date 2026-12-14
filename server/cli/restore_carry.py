@@ -274,9 +274,9 @@ _SESSION_OF = (
 # The session erasures an `erasure.started` row names that no `erasure.completed` row of
 # the session follows: a saga that never completed, or a receipt that was lost. A session
 # is its parsed namespace and id, however its scope was spelled; one with no completion
-# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since` on: expired
-# rows go at each part's own TTL merge, so a receipt past the bound can leave before its
-# start, and a start between `since` and the bound may be named after its receipt left.
+# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since`, the audit
+# log's retention bound, on: expired rows go at each part's own TTL merge, so a start
+# past the bound may have left while its saga still deleted (`sessions_from`).
 _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
@@ -760,18 +760,14 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             return 2
         now = datetime.now(UTC)
         audited = await _audit_days(ch)  # 0 keeps the audit log for good
-        # A session saga may run until the ledger's TTL drops its rows, 7 days after its
-        # request: a start that much before the audit log's bound may have deleted since.
-        # That bound is on the server's clock, read after the scans, so this is too.
-        since = UNIX_EPOCH
-        if audited:
-            since = await _server_time(ch) - timedelta(days=audited + SESSION_ROW_DAYS + 1)
+        # From the audit log's retention bound, on the server's clock: an older row may be
+        # dropped at any merge.
+        since = await _server_time(ch) - timedelta(days=audited) if audited else UNIX_EPOCH
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
-                f"audit row, and the ledger no longer holds them: {listed}. One older than "
-                "the audit log's retention may have completed, its row since dropped. "
+                f"audit row, and the ledger no longer holds them: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
                 "each session again until it completes (for one that completed, it also "
                 "removes the turns written to the session since), then stop the deployment "
@@ -780,17 +776,20 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         erasures += await _session_erasures(ch, erasures, kept)
-        # The ledger's window and the audit log's retention run on the server's clock and
-        # drop rows while the scans run: the reads hold what they still kept once they
-        # ended, not what they kept at the export's start.
+        # The ledger's window and the audit log's retention run on the server's clock: a
+        # time read after every scan is no earlier than any scan's start.
         read = await _server_time(ch)
+        # A session saga may run until the ledger's TTL drops its rows, 7 days after its
+        # request: one whose start row the retention may have dropped, and whose receipt
+        # never landed, may have deleted until 7 days after the bound.
+        held = timedelta(days=audited - SESSION_ROW_DAYS - 1)
         header = {
             "format": FORMAT,
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
             "erasures_from": (read - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
-            "sessions_from": (read - timedelta(days=audited)).isoformat() if audited else None,
+            "sessions_from": (read - held).isoformat() if audited else None,
             "receipts_from": (await _receipts_from(ch)).isoformat(),
         }
         try:
@@ -924,8 +923,9 @@ async def _apply_refusal(
     if sessions_from is not None and point < sessions_from and not past_window:
         return (
             f"the point {point.isoformat()} is older than the session erasures the record "
-            f"holds (from {sessions_from.isoformat()}): the audit log keeps their rows "
-            "LOOM_RETENTION_AUDIT_LOG_DAYS. Pass --past-erasure-window to carry every other "
+            f"holds (from {sessions_from.isoformat()}): the audit log keeps their rows for "
+            "LOOM_RETENTION_AUDIT_LOG_DAYS, and a session saga deletes for up to 7 days "
+            "after its request. Pass --past-erasure-window to carry every other "
             "kind, then send `erasure.request` again for each session erased since the point"
         )
     receipts_from = _instant(header, "receipts_from", "")
@@ -1178,7 +1178,7 @@ def _uncarried_sessions(run: _Apply) -> bool:
         lines.append(
             f"  the session erasures completed before {run.sessions_from.isoformat()} are "
             "carried only where the ledger still held them: the store's audit log, which "
-            "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, no longer held their receipts"
+            "LOOM_RETENTION_AUDIT_LOG_DAYS bounds, may no longer hold their audit rows"
         )
     if run.point < run.receipts_from:
         lines.append(

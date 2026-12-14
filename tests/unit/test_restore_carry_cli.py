@@ -83,7 +83,7 @@ def _store(
     *,
     patterns: bool = True,
     tombstone: dict[str, Any] | None = None,
-    sessions: list[dict[str, Any]] | None = None,
+    sessions: Answer | None = None,
     started: Answer | None = None,
     states: dict[str, str] | None = None,
     audit_days: int = 0,
@@ -1787,16 +1787,16 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     store = _store(audit_days=30)
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=30)
-    # Open session starts are read from a session saga's 7 days before that: one may have
-    # deleted since, and an older one's receipt may have left before it.
+    # Open session starts are read from the retention's bound, where the audit log holds
+    # every row; a saga whose start it dropped may have deleted for 7 days after it.
     (started,) = store.statements("event_type = 'erasure.started'")
-    assert started.params["since"].replace(tzinfo=UTC) == NOW - timedelta(days=37)
+    assert started.params["since"].replace(tzinfo=UTC) == NOW - timedelta(days=30)
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=23)
     # A store whose server recorded none: this process's setting stands.
     unrecorded = tmp_path / "unrecorded.jsonl"
     assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
     header = json.loads(unrecorded.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=7)
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW  # 7 days: none held
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1860,30 +1860,31 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
     """90 s of scans between the export's clock read and its heartbeat query leave the
     cutoff at the older build's beat itself, plus its live window and drain. The ledger's
-    and the audit log's bounds are taken on the server's clock once the reads ended: their
-    windows drop rows while the scans run."""
+    and the audit log's bounds are taken on the server's clock once every scan ended,
+    the open starts' scan from the retention's bound on the same clock."""
     from server.core import instances
 
     clock = [NOW]
 
     def scanned(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        clock[0] += timedelta(seconds=90)  # the open session starts' scan
+        clock[0] += timedelta(seconds=90)
         return []
 
     out = tmp_path / "carry.jsonl"
-    store = _store(older_build=timedelta(days=2), started=scanned, audit_days=30, clock=clock)
+    store = _store(
+        older_build=timedelta(days=2), started=scanned, sessions=scanned, audit_days=30, clock=clock
+    )
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
     assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=2) + after
-    read = NOW + timedelta(seconds=90)
+    read = NOW + timedelta(seconds=180)  # the open starts' scan, then the receipts'
     sessions_from = datetime.fromisoformat(header["sessions_from"])
-    assert sessions_from == read - timedelta(days=30)
+    assert sessions_from == read - timedelta(days=23)
     assert datetime.fromisoformat(header["erasures_from"]) == read - timedelta(days=89)
-    # The open starts' scan begins a session saga's 7 days before that, on the same clock.
     (started,) = store.statements("event_type = 'erasure.started'")
     since = started.params["since"].replace(tzinfo=UTC)
-    assert sessions_from - since >= timedelta(days=7)
+    assert since == NOW - timedelta(days=30) and sessions_from - since >= timedelta(days=7)
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(

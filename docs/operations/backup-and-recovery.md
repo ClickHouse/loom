@@ -644,9 +644,11 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
   row and no `erasure.completed` row of its session follows: one whose receipt failed until
   the recovery worker abandoned it, one the ledger dropped unfinished, or a request that
-  failed after the row, from 7 days before the audit log's retention on: one older than the
-  retention may be named after its receipt left, and a request for it again also removes the
-  turns written to the session since. It names each, with its org's state when the org is
+  failed after the row, as long as the audit log keeps the row; a request for it again also
+  removes the turns written to the session since. A session saga deletes for up to 7 days
+  after its request, so the file holds session erasures from 7 days after the audit log's
+  retention bound (`sessions_from`): one whose start row the retention dropped may have
+  deleted until then. It names each, with its org's state when the org is
   suspended: start the deployment, resume a suspended org, send `erasure.request` for the
   session until it completes, then stop the deployment and export again. A deleted org's are
   left out: its deletion erased the sessions, and an org a restore brings back is deleted
