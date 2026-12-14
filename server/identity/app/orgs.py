@@ -103,7 +103,8 @@ async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
     no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go"."""
     actor = _admin()
     shown = inp.display_name or inp.name
-    if reason := org_names.label_refusal(inp.name) or org_names.display_name_refusal(shown):
+    reason = org_names.chosen_refusal(inp.name, frozenset())
+    if reason := reason or org_names.display_name_refusal(shown):
         raise ValidationError(reason)
     return _with_claim(*await org_claims.create(inp.name, shown, "admin", actor))
 

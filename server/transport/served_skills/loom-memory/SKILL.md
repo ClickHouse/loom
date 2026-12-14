@@ -31,9 +31,8 @@ Ops are named by their dotted name (`memory.set` is the tool
 | A **checkpoint** you resume from (partial results, step outputs) | `context.offload` with a `summary` and a TTL | a durable memory per step |
 | Reasoning, greetings, intermediate tool output | nothing | anything |
 
-A declarative statement — "the target is X", "we deploy Tuesdays" — IS the
-trigger; the user does not have to say "remember". Do not pre-search before
-saving a stated fact: the server handles duplicates and conflicts.
+A durable statement such as "the target is X" is enough to save a fact.
+Write it without a pre-search. The server handles duplicates and conflicts.
 
 ## Shape
 

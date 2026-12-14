@@ -13,11 +13,13 @@ a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse 
 Postgres as the memory authority ([ClickHouse Cloud and Managed
 Postgres](./clickhouse-cloud.md)). `values-cell.yaml` configures a deployment that holds
 many orgs, over both for a cell behind a router, or over the EKS one alone with ClickHouse
-only ([a multi-org deployment](./clickhouse-cloud.md#a-multi-org-deployment)).
+only ([a multi-org deployment](./clickhouse-cloud.md#a-multi-org-deployment)), and
+`values-cell-postgres.yaml`, over all three, sizes a Postgres cell's web pods ([sizing a
+cell's web tier](./cell-administration.md#size-a-cells-web-tier)).
 
 | Object                                | What it does                                                                                                                                                                                                                       |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment `<release>`                | The web pods. Rolls one pod at a time and takes none down before its replacement is ready.                                                                                                                                         |
+| Deployment `<release>`                | The web pods. Rolls `maxSurge` pods at a time, one by default, and takes none down before its replacement is ready.                                                                                                                |
 | Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                                                              |
 | Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                                                      |
 | ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                                                           |
@@ -223,18 +225,24 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
 
 ## Upgrades and scaling
 
-`helm upgrade` with a new `image.tag` rolls the pods one at a time. A new pod starts
-serving only after its startup probe passes, and the old one is removed after that. The
-mixed-version window is safe: builds N-1 and N run side by side on N's schema
-([rolling upgrades](../architecture/rolling-upgrades.md)). Each pod template carries its
-env, so a pod of the previous ReplicaSet that restarts mid-rollout keeps its own. The
-Secret is one for every pod, so a change to it reaches each pod as it next starts; a
-chart-managed Secret change rolls the pods through its checksum, and an `existingSecret`
-change needs `kubectl rollout restart`. Keep a reloader off the Secret that holds
-`LOOM_JWT_SECRET`: a root change has to go through a publish (below). For an upgrade whose
-release notes ask for every pod at once (state that moves between builds), add
-`--set strategy.rollingUpdate.maxSurge=100%`, and set it back on the next upgrade:
-`--reuse-values` keeps it.
+`helm upgrade` with a new `image.tag` rolls the pods `strategy.rollingUpdate.maxSurge` at a
+time, one by default. A new pod starts serving only after its startup probe passes, and an
+old one is removed after that. With `postgres.connectionBudget` set, a new pod counts as
+available only after `terminationGracePeriodSeconds` (`minReadySeconds`), so the old pods
+one step stops can exit before the next step stops more, which the budget's count of a
+rollout relies on ([connection budget](postgres.md#on-kubernetes)). Each step then takes a
+pod's startup plus that grace period: with `--wait`, give `--timeout` at least the steps
+(the pods over `maxSurge + maxUnavailable`, rounded up) times that. A Postgres cell at 211
+pods rolls in 9 steps, and needs at least 30 minutes. The mixed-version window is safe:
+builds N-1 and N run side by side on N's schema ([rolling
+upgrades](../architecture/rolling-upgrades.md)). Each pod template carries its env, so a pod
+of the previous ReplicaSet that restarts mid-rollout keeps its own. The Secret is one for
+every pod, so a change to it reaches each pod as it next starts; a chart-managed Secret
+change rolls the pods through its checksum, and an `existingSecret` change needs `kubectl
+rollout restart`. Keep a reloader off the Secret that holds `LOOM_JWT_SECRET`: a root change
+has to go through a publish (below). For an upgrade whose release notes ask for every pod at
+once (state that moves between builds), add `--set strategy.rollingUpdate.maxSurge=100%`,
+and set it back on the next upgrade: `--reuse-values` keeps it.
 
 The upgrade to the first release after 1.4 does not roll: every pod stops before the new
 ones start ([the full stop from 1.4](./upgrades.md#the-full-stop-from-14)).
@@ -325,13 +333,14 @@ the publish revision brings that strategy back too: follow it the same way. Then
 - **New embedding model:** run `loom reembed` in a pod
   ([deployment](./deployment.md)).
 
-Run the upgrade with `--wait` and a `--timeout` above the startup budget (15 minutes), and
-never with `--atomic`: a rollback after the Job has published leaves every pod drifted. If
-the upgrade fails after the Job ran (the Job half-done, or the apply refused), every pod
-is drifted: run the same upgrade again with the same token, which publishes again. If
-the upgrade timed out after the rollout started, the pods already carry the token and the
-retry does not publish; while `secrets.jwtSecretPrevious` is set, every upgrade's
-`post-upgrade` Job reseals what is left, and `loom secrets reseal` does it by hand.
+Run the upgrade with `--wait` and a `--timeout` above the startup budget (15 minutes) plus
+`minReadySeconds` (the grace period, with `postgres.connectionBudget` set), and never with
+`--atomic`: a rollback after the Job has published leaves every pod drifted. If the upgrade
+fails after the Job ran (the Job half-done, or the apply refused), every pod is drifted: run
+the same upgrade again with the same token, which publishes again. If the upgrade timed out
+after the rollout started, the pods already carry the token and the retry does not publish;
+while `secrets.jwtSecretPrevious` is set, every upgrade's `post-upgrade` Job reseals what is
+left, and `loom secrets reseal` does it by hand.
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -769,8 +778,9 @@ change them with those settings. The code-index rules' ratios and floors are the
 `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
 `documentIndexCacheMissesPerRead` is the vector index cache misses a replica's document
-searches may average, one for each part whose graph a search loads, and `signupOrgsPerHour`
-the orgs self-service sign-ups may create in an hour.
+searches may average, one for each part whose graph a search loads, `signupOrgsPerHour`
+the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
+orgs platform sign-ins may create in an hour.
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

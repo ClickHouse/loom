@@ -242,7 +242,11 @@ async def write_pending(
 async def read_owed(repo: Any, org: str, ns: str) -> dict[str, Any]:
     """The reconcile's record of owed dependents (`OWED_KEY`): path -> the
     `[name, symbol_id]` pairs it had before the write the step is owed for."""
-    state = await repo.all_state(org, ns)
+    return owed_in(await repo.all_state(org, ns))
+
+
+def owed_in(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The owed-dependents record in a namespace's state rows (`all_state`)."""
     row = state.get(OWED_KEY) or {}
     try:
         detail = json.loads(str(row.get("detail") or "{}"))

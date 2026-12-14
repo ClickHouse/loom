@@ -5,8 +5,9 @@ track of that code: when a trunk commit changes it, Loom marks the section, and 
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
 the repository sees, where the text is fixed, which sections describe a file, the list
-of stale documents and the dashboard's views of them. Needs the anchor worker, on by
-default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
+of stale documents and the dashboard's views of them; and how a person
+[protects documents](#protected-documents) from agents' changes. Needs the anchor worker,
+on by default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
 [code index](./code-index/repositories.md).
 
 ## What a search hit says
@@ -1010,8 +1011,226 @@ Two switches keep a document out of these three checks, never out of the anchor 
 checks:
 
 - `knowledge.update_metadata` with `check: false`, which holds across later writes,
-  mirror passes and syncs until `check: true`; the answer echoes `check`.
+  mirror passes and syncs until `check: true`; the answer echoes `check`. The dashboard's
+  **Leave out of content checks**, on each place of a content finding, sends it.
 - `loom-check: false` in the document's frontmatter.
+
+### A branch's Markdown files: `check_texts`
+
+`check_texts` checks Markdown files a branch adds or changes before they reach the trunk.
+Each entry is a file's `repo`, `repo_path` and `content`, at most 50 entries and 1 MiB of
+UTF-8 text a call. Loom parses each text as the repository's mirror would and resolves its
+anchors and links against the trunk's indexed code, storing nothing. The answer holds
+`check_results` alone, one per entry in the order sent:
+
+- `known: false` when the repository is unknown to the server or you cannot read it,
+  which answer alike, and nothing else is checked;
+- `selected`: whether the repository's document paths select the file;
+- `indexed_commit`: the trunk commit the anchors resolved at;
+- `anchors`, each with `finding: "anchor_broken"` when it resolves to nothing there, a
+  glob's `glob_re2` and the `declared_path` of a file or `path#Name` anchor;
+- `warnings`: the declarations a write could not use (`anchor_invalid`);
+- `links_broken`: links to Loom documents that do not exist for you, with the
+  `target_path` a relative link resolves to.
+
+As in the stored check, a call reads the first 5,000 link targets in other namespaces and
+a text's first 500 links. A link past either is not checked, and `skipped` names the cut
+under `document_link_broken`.
+
+`check_texts` is sent without `source_uri`, `finding` and `sample_cursor` (422
+`VALIDATION_FAILED`, `reason: "field_combination"`). More than 1 MiB of text answers
+`check_texts_too_large`, and a `repo_path` that is not a repository's relative path
+answers `bad_repo_path` with the entry's `index`.
+
+### From a terminal: `loom docs check`
+
+`loom docs check` prints every finding with every place it names, with the stored
+session:
+
+```bash
+loom docs check --namespace team-arch            # a namespace's documents
+loom docs check --repo widgets                   # a repository's documents
+loom docs check docs/specs/auth.md --repo widgets # one document
+loom docs check --changed                        # the branch's Markdown files
+loom docs check --local docs/ README.md          # files at or under these paths
+```
+
+`--changed [<base>]` sends the Markdown files the branch adds or changes since its merge
+base with `<base>` (the checkout's trunk by default), and the untracked ones; `--local`
+the Markdown files at or under the paths. Both send them through `check_texts` in batches
+of 50 files within 1 MiB, and check `anchor_invalid`, `anchor_broken` and
+`document_link_broken` only. An anchor that names a file, glob or symbol the branch
+brings resolves after merge and does not count, nor does a link to a file the checkout
+holds. A file git ignores is not the branch's. Without the base, `--local` still checks
+and counts only the untracked files as the branch's for a symbol anchor.
+
+`--codes` names the findings that count, by default `anchor_broken`, `anchor_invalid`,
+`derived_from_gone` and `document_link_broken`; the others are printed and do not count.
+With `--changed` or `--local` it may name only the three codes those modes check. Under
+each finding, `note:` lines say what its rule did not check, such as documents whose
+parse record is older than the release, or a read cut at its bound.
+
+The command exits 0 when no finding of `--codes` counts and 1 when one does. It exits 2
+when the check could not run or a code of `--codes` was not checked: a usage error, a code
+`--changed` or `--local` does not check, a file over 1 MiB, an unknown repository, a base
+`--changed` cannot find, a refusal, or a server that does not support the check. `--json`
+prints the answers.
+
+In CI, check a pull request's Markdown with the full history, so the merge base is there.
+With only the SDK installed, the command is `python -m loom docs check`:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: pip install clickhouse-loom
+- run: python -m loom docs check --changed origin/${{ github.base_ref }}
+  env:
+    LOOM_BASE_URL: ${{ vars.LOOM_BASE_URL }}
+    LOOM_API_KEY: ${{ secrets.LOOM_API_KEY }}
+```
+
+### In the dashboard
+
+The Library's **Checks** button opens the document check of the namespace shown: links
+and anchors, the repositories' flag precision, and the content checks. Each finding lists
+its places, each opening its document, and **Load more** pages the rest. A check that did
+not run says `Not checked:` with the reason, never clean, and shared boilerplate is
+listed apart and not counted. **Leave out of content checks**, on each place of a content
+finding and in a document's preview, sends `check: false` for that document. A
+repository's card has **Check documents**, which runs the check of its trunk code
+namespace when pressed and links to the Library's Checks of that namespace.
+
+### Counted by the curator
+
+The curator's daily pass counts the document check with its other reports: each code is
+stored as `knowledge.<code>` in the pass's finding counts, which
+`namespace.findings_history` serves with the code's meaning. The curator runs only on
+shared memory namespaces whose curator mode is not `off`, so the daily counts never cover
+repository documents, collections or knowledge namespaces: check those with
+`loom docs check` on a schedule. The pass runs as no reader, so a daily count can differ
+from your own check. A link into another namespace counts as resolved whenever a document
+is at its target, where your check counts a link to a document you cannot read as broken.
+Flag precision is computed from the marks of every namespace, where your check uses the
+namespaces you read, so `anchor_precision_low` can be higher or lower.
+
+## Protected documents
+
+A person protects a document so that agents cannot change it: `knowledge.update_metadata`
+with `protected: true`.
+
+```json
+{ "source_uri": "doc://billing.md", "protected": true }
+```
+
+An agent's change of the document then answers **423** `LOCKED` with
+`reason: "document_protected"`, `protected_by`, `protected_at`, `refused_action` (the
+op's last segment, such as `upsert` or `delete`, or `confirm`) and `prefix` (the
+protected prefix that covers the document, null when none does), and stores nothing:
+
+```text
+knowledge.upsert refused: doc://billing.md is protected by dana (person); only a person can change it. Leave it as it is and tell the user what you would change. Don't look for another way to write it.
+```
+
+Every route an agent changes a document through is refused: new text (`knowledge.upsert`,
+`add`, an `ingest` job, which fails `document_protected`, and a `bulk_add` entry, which
+answers `refused` while the others are stored), `update_metadata` (a confirm included),
+`delete`, `restore`, `move` (from or to the document), `dedup_resolve` and
+`dataset_approve`. `knowledge.bulk_delete` and `knowledge.move` refuse the whole call when
+one of their documents is protected, naming up to ten in `source_uris`. The protection is
+kept through every later write, a person's move onto the address included, and on a
+deleted document, so an agent can neither restore it nor write a new document at its
+address. A person's writes, a source's sync, the repository mirror, `loom rechunk`, the
+hidden-text recheck, erasure, retention and namespace deletion are never refused.
+
+An agent's write whose `replaces` names a protected document, or one under a protected
+prefix, is refused the same way, since it would close the document's marks and serve it
+as replaced: `knowledge.upsert`, `add` and `update_metadata` answer 423 with
+`refused_action: "replaces"`, the protection of the document named and `declared`, the
+entry as sent, and a `bulk_add` entry answers `refused` with the same `reason`,
+`refused_action` and `declared`:
+
+```text
+knowledge.upsert refused: policies/retention.md is protected by dana (person), and only a person can mark it replaced. Leave it out of replaces and tell the user what your document replaces. Don't look for another way to replace it.
+```
+
+A document the page replaces already is not judged: sending the page's stored `replaces`
+again, as `knowledge.get` serves it, closes none of its marks.
+
+### Protected prefixes
+
+An administrator of a namespace protects every document under an address prefix, the
+ones written later included: `namespace.register` with `protected_prefixes`, at most 20
+prefixes of at most 1,024 characters each (`""` covers the whole namespace). The list
+replaces the stored one, and leaving it out keeps it. A prefix matches the start of a
+`source_uri`, case-sensitively; when several match, the longest one applies. An agent's
+change of a document under a prefix answers as for a protected document, and its
+create of one answers:
+
+```text
+Not created: documents under policies/ are protected (prefix set by dana (person)); tell the user what you would write. Don't look for another way to write it.
+```
+
+Under the prefix `""`, which covers the whole namespace, it names the namespace instead:
+`Not created: every document in docs is protected (set by dana (person)); ...`.
+
+`namespace.get` serves the prefixes in `document_rules.protected_prefixes`, each with
+`set_by` and `set_at`.
+
+### Settings that would close marks on protected documents
+
+Some settings close the marks of many documents at once: `namespace.register`
+`document_auto_anchors: false` or a changed `document_repo`, `code.repo.set_documents`
+turning automatic anchors off or excluding a path from them, and `knowledge.source.update`
+with a changed `repo`. When an agent changes one and a namespace it reaches has a
+protected prefix or a protected document, the call answers 423 `document_protected`,
+with `refused_action` naming the setting and no document, before anything is stored.
+When the agent cannot read that namespace, it answers 403 `AUTH_INSUFFICIENT`,
+`reason: "person_only"`, naming nothing of it. When the review settings of the
+namespaces it reaches cannot be read, it answers 503 `OVERLOADED`,
+`reason: "rules_unread"`, naming none of them.
+
+### Who sets and removes protection
+
+Only a person sets or removes a document's protection or a namespace's prefixes: a call
+over HTTP with a person's token. An agent's token, and any call over MCP whatever its
+token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
+(`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
+tools.
+
+| Case                                                                        | Answer                                                                                              |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `protected: false` from neither the protector nor an admin of the namespace | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected: false` when the setter or admin check cannot be read            | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
+| `protected: true` on a repository's document                                | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
+| Turning protection on where the server does not require sign-in             | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
+| Turning protection on before every replica runs a build that enforces it    | 503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s: 30`                               |
+| An agent's write whose namespace's review settings could not be read        | 503 `OVERLOADED`, `reason: "rules_unread"`, `retry_after_s: 5`; nothing is written                  |
+
+`knowledge.get` serves `protected`, `protected_by`, `protected_at` and, when a prefix
+covers the document, `protected_prefix`; a `knowledge.list` row carries them only for a
+protected document, and an `update_metadata` answer carries the first three. On a
+document written in Loom or uploaded, an agent's `write_note`, the notes of its marked
+sections, wherever they are served, and the file hook's edit lines say the document is
+protected and to tell the user. On a synced document they send the agent to fix it in its
+source, and the `write_note` adds that Loom's copy is protected. On a single-user server,
+`loom call` and the dashboard act as the user; any call over MCP acts as the user's agent.
+
+### What protection does not stop
+
+Loom tells a person from an agent by the token alone: signing in, `loom login` and
+`--user-token` tokens are people; Standard and My coding agent tokens are agents. An
+agent that can run commands as you, in a shell holding your `loom login` session, acts
+as you, and protection does not stop it. Give agents their own tokens. `namespace.get`
+says so in `document_rules_note` when the caller's token writes as a person in a
+namespace with a protected prefix or document. `loom call` sends a protection change,
+a choice of the hidden passages agents read (`hidden_visible`), or a confirm of a
+protected document, and `loom namespace set` a prefix change, only after asking at a
+terminal: from a shell with no terminal they send nothing and exit 2.
+
+A document's frontmatter `replaces` and `supersedes` are resolved when the document is
+parsed, after its write, and are not judged: an agent's document can name a protected
+one there.
 
 ## Related
 

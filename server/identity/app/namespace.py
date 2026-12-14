@@ -13,13 +13,14 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
+from server.auth import identity_index
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -71,7 +72,6 @@ from server.knowledge.app.sources import (
     sources_lease,
 )
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.app.provenance import setter_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
@@ -691,6 +691,14 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     budget.forget(org, namespace)
 
 
+def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored row of an account with a contact email that a register puts back to
+    active (`active=True` on a soft-deleted row), else None."""
+    if existing is None or existing.get("active") or not row["active"]:
+        return None
+    return existing if existing.get("contact_email") else None
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -741,13 +749,26 @@ async def handle_namespace_register(
             if row["review_policy"] != rule_was
             else ""
         )
-        # resolved first: a repository the caller cannot read refuses the whole call
+        # resolved and judged first: a repository the caller cannot read, or a change
+        # the review refuses, refuses the whole call
         change = await document_rules.rules_change(
             input.org,
             document_repo=input.document_repo,
             document_auto_anchors=input.document_auto_anchors,
+            protected_prefixes=input.protected_prefixes,
         )
-        async with retention_admitted(row, existing, lengthens, ch):
+        setter = document_rules.review_setter()
+        if change is not None:
+            await document_rules.admit_rules_change(
+                input.org, input.namespace, change, actor=setter
+            )
+        # An account this call reactivates gets its row of the router's email-to-org index
+        # first, and one it deactivates loses it after (`identity_index.account_gone`).
+        revived = _reactivated(existing, row)
+        indexed = identity_index.bounded() if revived else nullcontext()
+        async with retention_admitted(row, existing, lengthens, ch), indexed:
+            if revived:
+                await identity_index.account_reactivated(revived, input.org)
             with identity_write(input.org):
                 # A changed rule is in the table before the call answers: the next
                 # write, through any replica, reads it.
@@ -770,6 +791,8 @@ async def handle_namespace_register(
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
+    if existing is not None and existing.get("active") and not row["active"]:
+        await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
     # re-read.
     from server.identity.app.traffic_class_registry import note_registered
@@ -819,20 +842,19 @@ async def handle_namespace_register(
         visibility=row["visibility"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
-        document_rules=await _document_rules_set(input, change),
+        document_rules=await _document_rules_set(input, change, setter),
     )
 
 
 async def _document_rules_set(
-    input: NamespaceRegisterInput, change: document_rules.RulesChange | None
+    input: NamespaceRegisterInput, change: document_rules.RulesChange | None, actor: str
 ) -> DocumentRulesOut | None:
-    """Store the document rules the call names, as the caller, once its namespace is
+    """Store the document rules the call names, as `actor`, once its namespace is
     registered; None when it names none."""
     if change is None:
         return None
     note_budget_shape("document_rules")
-    actor = setter_actor()
-    return await document_rules.set_anchor_rules(
+    return await document_rules.set_namespace_rules(
         input.org,
         input.namespace,
         change,
@@ -978,6 +1000,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         document_rules.served_of(input.org, input.namespace),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
+    rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(
         found=True,
         namespace=row["namespace"],
@@ -1034,6 +1057,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         guide_revision=int(guide["revision"]),
         guide_summary=str(guide["summary"]),
         document_rules=rules,
+        document_rules_note=rules_note,
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
@@ -1080,6 +1104,13 @@ async def _never_audited(org: str, namespace: str) -> bool:
     except Exception as e:  # noqa: BLE001 — an unread audit reads as "set" and never fails the get
         log.warning("recording switch audit unread for %s/%s: %s", org, namespace, e)
         return False
+
+
+async def namespace_title(org: str, namespace: str) -> str:
+    """The namespace's directory title, else its name: how a notice to people outside
+    Loom names it. A failed read raises."""
+    labels = await namespaces_repo.labels(org, [namespace])
+    return (labels.get(namespace) or {}).get("title") or namespace
 
 
 async def namespace_is_own(org: str, namespace: str, auth: AuthInfo | None = None) -> bool:
@@ -1173,6 +1204,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             )
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(org)
+    await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
     )

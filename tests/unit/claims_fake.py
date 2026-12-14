@@ -4,19 +4,23 @@ ClickHouse fake has no lock table: `memory_claims(monkeypatch)` for claims
 `keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`, and
 `fake_key_locks(monkeypatch)` for the memory keys' write locks. `FakeLockTable` plays the
 lock table itself, and `ClockedLockTable` with `use_fence_clock(monkeypatch)` plays it on a
-fake clock, for the memory refusal fences' waits."""
+fake clock, for the memory refusal fences' waits. `lease_rows(monkeypatch)` puts the
+process in Postgres mode with `FakeLeaseRows` playing `loom.leases`."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
-from server.core import leases
+from server.core import leases, pg
+from server.core.pg import PostgresUnavailableError
 from tests.unit.clock_fake import ManualClock
 
 
@@ -151,6 +155,11 @@ class FakeLockTable:
         idle = idle_s if idle_s is not None else ttl + 1 if stale else 0
         self.keys[name] = {"holder": holder, "renewed": self.now() - idle, "ttl": ttl}
 
+    def acquired_at(self, key: dict[str, Any]) -> datetime:
+        """The key's `acquired_at` as the server reads it: its last renewal, on the wall
+        clock (a take and a renewal stamp both here)."""
+        return datetime.now(UTC) - timedelta(seconds=self.now() - key["renewed"])
+
     def holder(self, name: str) -> str | None:
         key = self.keys.get(name)
         return None if key is None else str(key["holder"])
@@ -197,7 +206,14 @@ class FakeLockTable:
             key = self.keys.get(p["name"])
             if key is None:
                 return []
-            return [{"holder": key["holder"], "ttl_s": key["ttl"], "stale": self._stale(key)}]
+            return [
+                {
+                    "holder": key["holder"],
+                    "acquired_at": self.acquired_at(key),
+                    "ttl_s": key["ttl"],
+                    "stale": self._stale(key),
+                }
+            ]
         raise AssertionError(sql)
 
     async def execute(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> None:
@@ -361,3 +377,211 @@ def no_erasure(monkeypatch: Any) -> None:
         return False
 
     monkeypatch.setattr(queue, "under_erasure", no)
+
+
+class FakeLeaseRows:
+    """`loom.leases` in process memory, for `server.core.leases` in Postgres mode: it
+    answers the module's `ROW_*` statements as Postgres would, with expiry judged on
+    `now()`, which `advance` moves, and a transaction rolls its rows back when its block
+    raises. `sent` holds each statement's kind; while `lose_answer`, a take or a wave's
+    commit lands and raises."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.seq = 0
+        self.offset = 0.0
+        self.sent: list[str] = []
+        self.waves: list[list[str]] = []
+        self.lose_answer = False
+
+    def now(self) -> float:
+        return time.monotonic() + self.offset
+
+    def advance(self, s: float) -> None:
+        self.offset += s
+
+    def seed(self, name: str, holder: str, *, ttl: float = 60, idle_s: float = 0) -> None:
+        """Hold `name` for `holder`, renewed `idle_s` ago."""
+        self._write(name, holder, uuid.uuid4(), ttl)
+        self.rows[name]["renewed"] -= idle_s
+
+    def age(self, name: str, seconds: float) -> None:
+        """Move the row's last renewal `seconds` into the past."""
+        self.rows[name]["renewed"] -= seconds
+
+    def holder(self, name: str) -> str | None:
+        row = self.rows.get(name)
+        return None if row is None else str(row["holder"])
+
+    def token(self, name: str) -> int:
+        return int(self.rows[name]["token"])
+
+    def live(self, name: str) -> bool:
+        row = self.rows.get(name)
+        return row is not None and row["renewed"] + row["ttl"] >= self.now()
+
+    def _write(self, name: str, holder: str, nonce: Any, ttl: float) -> int:
+        self.seq += 1
+        now = self.now()
+        self.rows[name] = {
+            "holder": holder,
+            "nonce": nonce,
+            "token": self.seq,
+            "renewed": now,
+            "acquired": now,
+            "ttl": ttl,
+        }
+        return self.seq
+
+    def _landed(self, token: int) -> list[dict[str, Any]]:
+        if self.lose_answer:
+            raise PostgresUnavailableError("the connection closed")
+        return [{"token": token}]
+
+    def _answer(self, sql: str, args: tuple[Any, ...]) -> list[dict[str, Any]]:
+        if sql == leases.ROW_TAKE:
+            self.sent.append("take")
+            name, holder, nonce, ttl = args
+            before = self.holder(name)
+            if self.live(name):
+                return [{"token": None, "holder": before}]
+            token = self._write(name, holder, nonce, ttl)
+            return [{**self._landed(token)[0], "holder": before}]
+        if sql == leases.ROW_STATE:
+            self.sent.append("state")
+            row = self.rows.get(args[0])
+            if row is None:
+                return []
+            acquired = datetime.now(UTC) - timedelta(seconds=self.now() - row["acquired"])
+            return [{**row, "acquired_at": acquired, "stale": not self.live(args[0])}]
+        if sql == leases.ROW_INSERT:
+            self.sent.append("insert")
+            name, holder, nonce, ttl = args
+            return [] if name in self.rows else self._landed(self._write(name, holder, nonce, ttl))
+        if sql == leases.ROW_TAKEOVER:
+            self.sent.append("takeover")
+            name, holder, nonce, ttl, old = args
+            row = self.rows.get(name)
+            if row is None or row["nonce"] != old or self.live(name):
+                return []
+            return self._landed(self._write(name, holder, nonce, ttl))
+        if sql == leases.ROW_RENEW:
+            self.sent.append("renew")
+            row = self.rows.get(args[0])
+            if row is None or row["nonce"] != args[1]:
+                return []
+            row["renewed"] = self.now()
+            return [{"?column?": 1}]
+        if sql == leases.ROW_HOLDER:
+            self.sent.append("holder")
+            return [{"holder": self.holder(args[0])}] if self.live(args[0]) else []
+        if sql == leases.ROW_ANY_HELD:
+            self.sent.append("any_held")
+            held = [{"name": n, "stale": not self.live(n)} for n in args[0] if n in self.rows]
+            return sorted(held, key=lambda r: r["stale"])[:1]
+        if sql == leases.ROW_HELD:
+            self.sent.append("held")
+            now = self.now()
+            return [
+                {
+                    "name": n,
+                    "stale": not self.live(n),
+                    "idle_ms": (now - row["renewed"]) * 1000,
+                    "left_ms": (row["renewed"] + row["ttl"] - now) * 1000,
+                    "ttl_s": row["ttl"],
+                }
+                for n in args[0]
+                if (row := self.rows.get(n)) is not None
+            ]
+        if sql == leases.ROW_TAKE_WAVE:
+            self.sent.append("take_wave")
+            names, holder, nonce, ttl = args
+            self.waves.append(list(names))
+            free = [n for n in names if n not in self.rows]
+            return [{"name": n, "token": self._write(n, holder, nonce, ttl)} for n in free]
+        raise AssertionError(f"not a lease statement: {sql}")
+
+    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        return self._answer(sql, args)
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        rows = self._answer(sql, args)
+        return rows[0] if rows else None
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        rows = self._answer(sql, args)
+        return next(iter(rows[0].values())) if rows else None
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        if sql == leases.ROW_RELEASE:
+            self.sent.append("release")
+            name, nonce = args
+            if name in self.rows and self.rows[name]["nonce"] == nonce:
+                del self.rows[name]
+        elif sql == leases.ROW_RELEASE_AS:
+            self.sent.append("release_as")
+            name, holder = args
+            if self.holder(name) == holder:
+                del self.rows[name]
+        elif sql == leases.ROW_RELEASE_WAVE:
+            self.sent.append("release_wave")
+            names, nonce = args
+            for name in names:
+                if name in self.rows and self.rows[name]["nonce"] == nonce:
+                    del self.rows[name]
+        elif sql == leases.ROW_SWEEP:
+            self.sent.append("sweep")
+            now = self.now()
+            for name, row in list(self.rows.items()):
+                if row["renewed"] + row["ttl"] < now - 3600:
+                    del self.rows[name]
+        elif sql == "DELETE FROM loom.leases":
+            self.sent.append("forget")
+            self.rows.clear()
+        elif sql == leases.ROW_TOKENS_PAST_RESTORE:
+            self.sent.append("tokens_past_restore")
+            self.seq = max(self.seq, int(time.time() * 1_000_000))
+        else:
+            raise AssertionError(f"not a lease statement: {sql}")
+        return "OK"
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[FakeLeaseRows]:
+        """A transaction on this table: rolled back when the block raises (the sequence
+        keeps what it drew), its commit's answer lost while `lose_answer`."""
+        kept = {name: dict(row) for name, row in self.rows.items()}
+        try:
+            yield self
+        except BaseException:
+            self.rows = kept
+            raise
+        if self.lose_answer:
+            raise PostgresUnavailableError("the commit's answer was lost")
+
+
+class _LeasePg:
+    """`server.core.pg` as `server.core.leases` sees it: its statements go to the lease
+    table, anything else (`enabled`, the error classes) to the module."""
+
+    def __init__(self, table: FakeLeaseRows) -> None:
+        self.fetch = table.fetch
+        self.fetchrow = table.fetchrow
+        self.fetchval = table.fetchval
+        self.execute = table.execute
+        self.transaction = table.transaction
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(pg, name)
+
+
+def install_lease_rows(monkeypatch: Any) -> FakeLeaseRows:
+    """A `FakeLeaseRows` behind every lease statement, in whichever mode the test sets."""
+    table = FakeLeaseRows()
+    monkeypatch.setattr(leases, "pg", _LeasePg(table))
+    return table
+
+
+def lease_rows(monkeypatch: Any) -> FakeLeaseRows:
+    """Postgres mode, with a fresh `FakeLeaseRows` answering the lease statements."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    return install_lease_rows(monkeypatch)

@@ -82,7 +82,9 @@ comments, issue documents (`feed_documents`), checkpoints and provider marker
 repository. Deleting a Loom namespace retires Loom's derived data and grants; it does
 not delete the team's record. This is the same boundary as any registered tracker
 database. The record-writer credential cannot address Loom's own database; copied
-content is never written there. Only the existing deployment-store lease is local.
+content is never written there. In the deployment's store the feed holds its lease and,
+after each `sync`, one `loom.code_index_state` row per source with the provider, the
+time and a result code. That row carries no repository, host, token or copied content.
 
 ## Record and progress
 
@@ -423,7 +425,8 @@ registered trackers are unchanged until an operator initializes and schedules a 
 - [CLI](../../server/cli/tracker_feed.py): `register_tracker_feed` and `_run` select the
   owned record and its separate writer credential; `_validate_writer` checks grants
   and supported table engines; `_application` reads the application values and the key
-  file.
+  file; `_report` records how a `sync` ended on its source's state row, which
+  `tracker.source.list` answers as `feed`.
 - [Feed application](../../server/tracker/app/github_feed.py): `initialize`, `configure`,
   `sync` and `_publish` enforce ownership, stamp publication privacy and fence writes;
   `_scan` observes and scans one stream and mints the run's one further token;

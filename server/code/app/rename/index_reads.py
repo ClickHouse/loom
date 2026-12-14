@@ -1,8 +1,8 @@
 """What a rename plan reads from the index: the other definitions of the old and new
 names, the edges into the old name's definitions by line, a member target's class
-family, each file's resolved includes, and which files the index holds as of their
-blobs. Every read is an existing `CodeRepo` statement, scoped to the caller's
-(org, namespace)."""
+family, each file's resolved includes and the files that import it, and which files the
+index holds as of their blobs. Every read is an existing `CodeRepo` statement, scoped to
+the caller's (org, namespace)."""
 
 from __future__ import annotations
 
@@ -181,26 +181,43 @@ def _members(
     return tuple(dict.fromkeys(found))
 
 
-async def includes(
-    repo: CodeRepo, org: str, ns: str, paths: Collection[str]
-) -> dict[str, frozenset[str]]:
-    """path -> the files its imports resolve to, by the index's include edges."""
+async def _include_reads(
+    repo: CodeRepo, org: str, ns: str, paths: Collection[str], *, direction: str
+) -> list[list[dict[str, Any]]]:
+    """The include edges out of `paths` ("callees") or into them ("callers"), one read of
+    at most _INCLUDES_PER_READ rows per batch of files; an edge's path is its importer's."""
     ids = [file_symbol_id(p) for p in dict.fromkeys(paths)]
-    reads = await asyncio.gather(
+    return await asyncio.gather(
         *(
             repo.edges_for_symbols(
                 org,
                 ns,
                 list(batch),
-                direction="callees",
+                direction=direction,
                 edge_kinds=["includes"],
                 limit=_INCLUDES_PER_READ,
             )
             for batch in itertools.batched(ids, EDGE_READ_IDS_MAX)
         )
     )
+
+
+async def includes(
+    repo: CodeRepo, org: str, ns: str, paths: Collection[str]
+) -> dict[str, frozenset[str]]:
+    """path -> the files its imports resolve to, by the index's include edges."""
     out: dict[str, set[str]] = {}
-    for rows in reads:
+    for rows in await _include_reads(repo, org, ns, paths, direction="callees"):
         for r in rows:
             out.setdefault(str(r["path"]), set()).add(str(r["to_qualified_name"]))
     return {path: frozenset(found) for path, found in out.items()}
+
+
+async def importers(
+    repo: CodeRepo, org: str, ns: str, paths: Collection[str]
+) -> tuple[frozenset[str], bool]:
+    """(the files an import of which resolves to one of `paths`, by the index's include
+    edges; whether a read stopped at _INCLUDES_PER_READ rows, which may leave some out)."""
+    reads = await _include_reads(repo, org, ns, paths, direction="callers")
+    found = frozenset(str(r["path"]) for rows in reads for r in rows)
+    return found, any(len(rows) >= _INCLUDES_PER_READ for rows in reads)

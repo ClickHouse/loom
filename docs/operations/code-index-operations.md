@@ -129,7 +129,7 @@ LOOM_CODE_REPOS_JSON='[
 | `repo`                               | `owner/name` on GitHub, `host/owner/name` on a Forgejo host                                                                   |
 | `git_dir`, `git_remote`              | the bare clone and its remote; entries that share a clone name the same remote                                                |
 | `git_branch`                         | the branch this namespace tracks                                                                                              |
-| `path_prefixes`                      | comma-separated prefixes to index; an entry without it indexes the whole tree minus the built-in denylist                     |
+| `path_prefixes`                      | prefixes to index (list or comma-separated); an entry without it indexes the whole tree minus the built-in denylist           |
 | `exclude`                            | globs never indexed (list or comma-separated)                                                                                 |
 | `embed_exclude`                      | globs indexed but never described or embedded (see below): symbols, edges, the test map and the lexical leg keep them         |
 | `exclude_generated`                  | refuse files whose content marks them generated (`Code generated … DO NOT EDIT.`, `@generated`)                               |
@@ -474,10 +474,13 @@ Then:
   probes' 10th-percentile query-to-function cosine: functions of one repository share
   its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
   close to the right one read without it, and the distractor percentile alone would
-  abstain on many right answers. The cap is skipped when the distractors' 90th
-  percentile reaches the probes' 75th. The 10th-percentile cap is over the probe pairs
-  and does not bound abstention for unsampled functions or a query whose correct hit
-  never enters the candidate set. Run it for every code namespace, and again
+  abstain on many right answers. When the distractors' 90th percentile reaches the
+  probes' 75th, no cosine separates a right function from an unrelated one, so the
+  namespace is calibrated on the fixed corpus, like one with too few probes; when the
+  fixed corpus does not separate either, the cap is skipped and the calibration has no
+  confidence scale. The 10th-percentile cap is over the probe pairs and does not bound
+  abstention for unsampled functions or a query whose correct hit never enters the
+  candidate set. Run it for every code namespace, and again
   after a change of embedding model. A namespace without its own calibration
   (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
   calibration, which is derived from prose. On an embedding model that scores a right
@@ -743,8 +746,8 @@ memory the workers process has. The full index of such a tree takes about an hou
   and set the directory's setgid bit. A full pass waits for
   a delta already on its entry; a delta skips an entry a full pass holds and names it
   under `skipped` ("entry lock held (full pass running)"). Different entries run side by
-  side. These passes also take the entry's key in ClickHouse (`scip_entry:<org>/<namespace>`
-  in `loom._migration_lock`), so
+  side. These passes also take the entry's lease (`scip_entry:<org>/<namespace>`, a key
+  of `loom._migration_lock`, or a `loom.leases` row under the Postgres authority), so
   passes on two hosts exclude each other too; a dead holder's key expires after 120 s.
   A pass that cannot take the key (ClickHouse or Keeper unreachable) fails instead of
   running on the host's file alone. A holder counts its key lost after 60 s without a
@@ -1540,8 +1543,11 @@ index's version stamp. The stamp hashes code tokens only; comment and docstring 
 not move it. When a deploy moves the stamp, `code_ingest` re-derives the live files of
 every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
-symbol, edge, guard) whose stamp moved. `code.index_status` shows progress in its
-`extractor_stamp*` state keys. On a large index this takes hours.
+symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
+over the same files for the edge and guard stages, which re-resolves their calls without
+writing chunks or embedding for a file unchanged since its last ingest, before the stamp
+completes. `code.index_status` shows progress
+in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),
 existing rows are not healed automatically. Re-ingest the affected paths at the
@@ -1591,9 +1597,11 @@ Until the column is filled, a chunk holds `[]`. A unit whose doc the chunker wro
 of the body still gives up that copy, which is arithmetic on the chunk's own text; a unit
 whose doc stands inside the chunk behind other text is refused, so the drawn probe set is
 smaller, and a namespace left below the sampler's twenty usable pairs
-(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus. The answer says which:
+(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus, as does one whose distractors
+score as close as most of its answers. The answer says which:
 `code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
-a large namespace can indicate that its doc rows still need backfilling.
+a large namespace means its doc rows still need backfilling, unless the server logged
+`probes do not separate` for that call, with the distractor and answer percentiles.
 
 The migration adds the column to `loom.code_chunks`. Apply the same column addition to
 every existing full chunk table mapped through `LOOM_CODE_VECTOR_TABLES` before starting
@@ -1690,20 +1698,27 @@ has a gold question set; it is never run in CI, whose embedder is fake
   toolset. The `coding` toolset lists them regardless, and HTTP and the SDKs can always
   call them, so you can evaluate an index before exposing it to chat clients.
 - `LOOM_CODE_INTEL_ENABLED=false` makes every `code.*` operation but `code.repo.remove`
-  return a precondition error. It also stops the coverage import and notify workers and
-  the mirror host loop; every other code worker keeps its own switch
-  ([workers](../reference/workers.md)).
+  and `code.repo.remove_all` return a precondition error. It also stops the coverage
+  import and notify workers and the mirror host loop; every other code worker keeps its
+  own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
-  entries go inactive, and a resumable namespace erasure saga purges selected index
-  tables plus search traces and outcomes. The inactive registry row remains. The index
-  purge excludes `code_answers`; a separate step deletes the namespace's cached answers
-  and any answer in another code namespace that quoted its memories. The bare mirror is
-  deleted when no other branch uses it. An operator-configured entry is refused with
-  `REPO_FROM_CONFIG`: remove it from `LOOM_CODE_REPOS_JSON` instead. With
+  entries go inactive, and a resumable namespace erasure saga purges what Loom stores in
+  the namespace: the index tables, search traces and outcomes, and any memories and
+  documents. Copies sent to an external trace backend stay; an `erasure.request` with
+  scope `namespace` erases them. The inactive registry row remains. The index purge excludes
+  `code_answers`; a separate step deletes the namespace's cached answers and any answer
+  in another code namespace that quoted its memories. The bare mirror is deleted when no
+  other branch uses it. An operator-configured entry is retired the same way and stays
+  retired on every replica while `LOOM_CODE_REPOS_JSON` lists it; remove the entry
+  there. With self-service off it is refused with `REPO_FROM_CONFIG`, and the page does
+  not offer it. **Retire every branch…** (`code.repo.remove_all`) retires each branch its
+  confirmation names that the maintainer administers, and lists any it could not, or
+  retired and could not erase. With
   `LOOM_CODE_INTEL_ENABLED=false` the page cannot list repositories, but
-  `code.repo.remove` over HTTP, MCP or the SDK is still served; the other replicas then
-  sweep their copy of the mirror only once code intelligence is on again.
+  `code.repo.remove` (over HTTP, MCP or the SDK) and `code.repo.remove_all` (over HTTP
+  or the SDK) are still served; the other replicas then sweep their copy of the mirror
+  only once code intelligence is on again.
 - **Erase an index.** `erasure.request` with `scope_type = namespace` on a code namespace
   also purges indexed content and the `git_head` watermark. An active self-service
   entry can bootstrap again; an operator-configured entry needs a full

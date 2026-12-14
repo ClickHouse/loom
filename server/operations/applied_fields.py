@@ -14,17 +14,22 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A read that asked for the reading order: an older server answers the stored order,
     # and names `order` in `ignored_args`.
     "code.review_brief": {"order": ""},
-    # The switches of automatic anchors; a server that stores a namespace's rules answers
-    # them in `document_rules`.
+    # The switches of automatic anchors, which `ignored_args` alone tells.
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # A server a release behind searches `namespace` alone, and names `namespaces` in
+    # `ignored_args`.
+    "decision.precedents": {"namespaces": ""},
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
+    # A namespace's rules, the protected prefixes among them; a server that stores them
+    # answers them in `document_rules`.
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
+        "protected_prefixes": "document_rules",
     },
-    "knowledge.source.add": {"repo": ""},
-    "knowledge.source.update": {"repo": ""},
+    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`.
@@ -41,6 +46,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
+        "check_texts": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
@@ -61,7 +67,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {"include_hidden": ""},
     "knowledge.synthesize": {"include_hidden": ""},
-    # A server that confirms answers `confirm_results`.
+    # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
         "check": "",
@@ -69,6 +75,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",
         "replaces": "",
+        "protected": "protected",
     },
     "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.

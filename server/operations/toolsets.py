@@ -153,6 +153,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.add_branch",
         # Nor does an MCP tool change who may read an index.
         "code.repo.set_access",
+        # Nor retire a whole repository in one call: a person does that in the dashboard.
+        "code.repo.remove_all",
         # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
         # stays callable by name.
         "code.repo_group.set",

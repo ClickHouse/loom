@@ -285,7 +285,11 @@ def test_the_journal_files() -> None:
         "232_document_check_columns.sql",
         "233_run_state.sql",
         "234_code_chunk_doc_lines.sql",
-        "235_code_seed_publication_gate.sql",
+        "235_code_repo_embed_exclude.sql",
+        "236_code_repo_indexing_fields.sql",
+        "237_slack_source_gate.sql",
+        "238_document_protection.sql",
+        "239_code_seed_publication_gate.sql",
     ]
 
 

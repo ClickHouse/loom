@@ -373,7 +373,7 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
             owed += world.owed_tombstones.get(prefix, [])
         return sorted(uri for uri in owed if uri > after)[:limit]
 
-    async def bulk_delete(input: Any) -> None:
+    async def bulk_delete(input: Any, **_: Any) -> None:
         world.calls.append(("bulk_delete", list(input.source_uris)))
         world.pages.append(list(input.source_uris))
         # A tombstone over the newest commit: the copy leaves ClickHouse's live rows and

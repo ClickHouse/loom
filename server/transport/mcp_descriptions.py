@@ -79,6 +79,18 @@ OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.symbol": (("code.repo_group.list", _GROUP_SOURCE),),
 }
 
+# The arguments a `loom_op` help row names although the listed schema leaves them out, by
+# op: each is a field of the op's input model marked `MCP_HIDDEN`. A skill or guide that
+# tells an agent to pass a hidden argument adds it here.
+HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
+    "knowledge.get": ("known_as_of", "revision"),
+    "knowledge.search": ("known_as_of",),
+    "memory.ask": ("known_as_of",),
+    "memory.get": ("version",),
+    "memory.history": ("since", "until", "cursor"),
+    "memory.list": ("known_as_of", "cursor"),
+}
+
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (
@@ -342,7 +354,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "For a page built from other documents, send `derived_from`: each source's "
         "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
         "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
-        "source's new revision. Omitted keeps the stored list; `[]` clears it."
+        "source's new revision. Omitted keeps the stored list; `[]` clears it. "
+        "A document a person protected answers 423 `document_protected`: leave it and tell "
+        "the user what you would change."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "
@@ -2314,7 +2328,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "near-duplicate sections, and sections or documents over their size budgets: "
         "`document_budget_bytes`, `section_budget_bytes`), each naming documents and "
         "`sections`; `finding` with `sample_cursor` pages one "
-        "finding's every place; "
+        "finding's every place; `check_texts` checks a checkout's Markdown files against a "
+        "repository's trunk index and answers `check_results` alone, storing nothing; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
     ),

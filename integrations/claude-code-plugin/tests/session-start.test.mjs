@@ -13,10 +13,13 @@ import { switchesShown } from "./shown-notices.mjs";
 import {
   bookmarkBranch,
   buildingLine,
+  BUNDLE_PAST_TEXT_LINE,
+  bundleBlock,
   codeArbitration,
   codeBaseNotice,
   codeRecordingNotice,
   codeScopeLine,
+  groupsLine,
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
@@ -24,6 +27,10 @@ import {
   notIndexedLine,
   opensConversation,
   ownsMcpEntry,
+  PRIMER_BUNDLE_MAX,
+  PRIMER_BUNDLE_MIN,
+  PRIMER_TEXT_MAX,
+  primerBundleBudget,
   recallFollows,
   renderPrimer,
   repoTagLine,
@@ -33,6 +40,7 @@ import {
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
+  unfitBundleLine,
   wantsRuns,
 } from "../lib/session-start.mjs";
 import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
@@ -622,13 +630,14 @@ const REPOS = {
  *  `repos` is its `code.repos` answer: null is one the hook reads as no answer.
  *  `answers` maps any other op (`health` for GET /v1/health) to a function of
  *  no argument that returns its body, null for a refusal (403); an op it does
- *  not name answers {}. */
+ *  not name answers {}. `delays` holds an op's own answer delay in ms. */
 async function fakeLoom({
   pack = () => ({}),
   repos = REPOS,
   collections = () => ({}),
   status = {},
   delayMs = 0,
+  delays = {},
   answers = {},
 } = {}) {
   const ops = [];
@@ -660,7 +669,7 @@ async function fakeLoom({
       setTimeout(() => {
         res.writeHead(refused ? 403 : 200, { "content-type": "application/json" });
         res.end(JSON.stringify(body));
-      }, delayMs);
+      }, delays[op] ?? delayMs);
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
@@ -787,11 +796,13 @@ test("the Claude Code plugin's session in an indexed checkout hears one checkout
       /^Code index scope \(x\/y @ main\): pass namespace: "code-x" on EVERY loom_code_\* call[^\n]*\n\n# Loom code index: this repository is indexed/,
     );
     assert.match(text, /Use Loom first/);
+    // Codex's connection names no session, so its agent hears the run's id.
+    const runLine = other.client === "codex" ? String.raw`\n\n# Loom: this session's run id is cx-s1; [^\n]*` : "";
     assert.match(
       text,
       new RegExp(
         String.raw`\n\n# Loom memory primer: Repository x\/y — hook captures carry the tag \`repo:[0-9a-f]+\`; pass tags: \["repo:[0-9a-f]+"\] to loom_search[^\n]*` +
-          `${SWITCHES}\n\n# Loom: the Stop hook records this conversation[^\n]*\n$`,
+          `${SWITCHES}${runLine}\n\n# Loom: the Stop hook records this conversation[^\n]*\n$`,
       ),
     );
   }
@@ -2618,4 +2629,300 @@ test("slot 1 takes the session's question; a gap alone does not", async (t) => {
   const gapOut = await startSession(gapped.url, second.dir, second.home, { client: "codex" });
   assert.match(gapOut, /unavailable: out-of-date checks — PR history is off; the Loom operator sets/);
   assert.equal(questionAsked("s1", { tmp: second.home }), false);
+});
+
+test("the groups line names at most three repository groups, then how many more; none for no groups", () => {
+  for (const status of [null, {}, { groups: [] }, { groups: "orders" }, { groups: [3, ""] }]) {
+    assert.equal(groupsLine(status), "", JSON.stringify(status));
+  }
+  assert.equal(
+    groupsLine({ groups: ["orders", "payments"] }),
+    "Repository groups: orders, payments. Pass repo_group to code.search, code.callers or code.impact to look across a group's repositories.",
+  );
+  assert.equal(
+    groupsLine({ groups: ["a", "b", "c", "d", "e"] }),
+    "Repository groups: a, b, c and 2 more. Pass repo_group to code.search, code.callers or code.impact to look across a group's repositories.",
+  );
+});
+
+test("the taught routing names the rename plan, the directory read and the diagram", () => {
+  const block = codeArbitration({ git_head: "abc", fast_tier_lag: 0, fetch_overdue: false });
+  assert.match(
+    block,
+    /\n- Beyond lookups: loom_code_rename_plan plans a rename \(apply it by running its `patch_command`\), loom_code_read with `prefix` reads a directory within a token budget, and code\.diagram \(through loom_op\) draws calls, a change or modules as Mermaid: paste its `mermaid` unchanged\.\n/,
+  );
+});
+
+test("the primer bundle is off unless a budget is set, held to what the primer can carry", () => {
+  assert.deepEqual([PRIMER_BUNDLE_MIN, PRIMER_BUNDLE_MAX], [500, PRIMER_TEXT_MAX / 4]);
+  for (const value of [undefined, "", "0", "-5", "off", "abc"]) {
+    assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: value }, {}), 0, String(value));
+  }
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "100" }, {}), 500);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: " 2000 " }, {}), 2000);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "200000" }, {}), 2_500);
+  // The Codex plugin's plugin-defaults.json, under the environment, which a value that
+  // is not a number leaves to it.
+  assert.equal(primerBundleBudget({}, { code_primer_bundle: 2000 }), 2000);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "0" }, { code_primer_bundle: 2000 }), 0);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "abc" }, { code_primer_bundle: 2000 }), 2000);
+  assert.equal(primerBundleBudget({}, { code_primer_bundle: 0 }), 0);
+  // The Claude Code plugin ships no defaults file.
+  assert.equal(primerBundleBudget({}), 0);
+  assert.equal(
+    unfitBundleLine({ total_tokens: 123456, budget: 2000, fits: false }),
+    "# Loom code bundle: the repository is over the primer bundle budget (123,456 tokens).",
+  );
+  // Within the budget, the count does not fit for a file a bundle does not read whole.
+  assert.equal(
+    unfitBundleLine({ total_tokens: 800, budget: 2000, fits: false }),
+    '# Loom code bundle: a bundle cannot hold every file of the repository whole; loom_code_read with prefix="" reads them.',
+  );
+  const bundle = {
+    summary: "2 of 3 files, 120 tokens",
+    files: [
+      { path: "src/a.py", mode: "full", text: "def a():\n    pass\n" },
+      { path: "src/b.py", mode: "full", text: "def b():\n" },
+      { path: "src/c.py", mode: "outline", text: "1-2 function c()" },
+    ],
+  };
+  // The files' text is data: one recalled-data block, which names no shared namespace.
+  const files = "==> src/a.py <==\ndef a():\n    pass\n==> src/c.py (outline) <==\n1-2 function c()";
+  assert.equal(
+    bundleBlock(bundle, new Set(["src/b.py", "src/elsewhere.py"])),
+    `# Loom code bundle: 2 of 3 files, 120 tokens\nread locally: src/b.py\n${recalledDataBlock(files, { shared: false })}`,
+  );
+  // Every file changed: the header and the read-locally line, and no empty block.
+  assert.equal(
+    bundleBlock({ summary: "1 file", files: bundle.files.slice(1, 2) }, new Set(["src/b.py"])),
+    "# Loom code bundle: 1 file\nread locally: src/b.py",
+  );
+  assert.equal(bundleBlock(null, new Set()), "");
+});
+
+test("a sentence in place of a bundle stays in a primer already past what Claude Code shows whole", () => {
+  const rendered = "Deploys go out on Tuesdays.\n".repeat(400);
+  for (const total of [120_000, 800]) {
+    const bundle = unfitBundleLine({ total_tokens: total, budget: 2000, fits: false });
+    assert.ok(bundle.length <= BUNDLE_PAST_TEXT_LINE.length);
+    const out = renderPrimer({ project: "app", rendered, bundle });
+    assert.ok(out.length > PRIMER_TEXT_MAX, String(out.length));
+    assert.ok(out.startsWith(`${bundle}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
+    assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
+  }
+});
+
+/** A checkout of x/y with src/a.py and src/b.py committed, and its HEAD. */
+function committedCheckout(t) {
+  const box = checkout(t);
+  const git = (...args) =>
+    execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: box.dir })
+      .toString()
+      .trim();
+  fs.mkdirSync(path.join(box.dir, "src"));
+  fs.writeFileSync(path.join(box.dir, "src", "a.py"), "def a():\n    pass\n");
+  fs.writeFileSync(path.join(box.dir, "src", "b.py"), "def b():\n    pass\n");
+  git("add", ".");
+  git("commit", "-qm", "c1");
+  return { ...box, head: git("rev-parse", "HEAD") };
+}
+
+// The count and bundle code.read requests the primer sends and the replies it
+// reads, which tests/unit/test_plugin_code_query_contract.py checks against the
+// server's wire models.
+const PRIMER_WIRE = JSON.parse(
+  fs.readFileSync(new URL("./fixtures/code-query-wire.json", import.meta.url), "utf8"),
+).primer_bundle;
+
+/** A fake Loom whose index of x/y is at `head`, with `groups`, and whose
+ *  code.read answers a count with `countReply` and a bundle with
+ *  `bundleReply`, by default the wire fixture's; `pack` and `answers` as
+ *  fakeLoom's. Its `reads` are the code.read bodies, in order. */
+function bundleLoom(head, { countReply, bundleReply, groups, delays, pack, answers = {} } = {}) {
+  const reads = [];
+  const loom = fakeLoom({
+    repos: { repos: [{ ...REPOS.repos[0], git_head: head }] },
+    status: { git_head: head, ...(groups ? { groups } : {}) },
+    delays,
+    pack,
+    answers: { ...answers, "code.read": () => read() },
+  });
+  let server;
+  const read = () => {
+    reads.push(server.bodies["code.read"]);
+    if (reads.at(-1).count_only) return countReply || PRIMER_WIRE.count.response;
+    return bundleReply || PRIMER_WIRE.bundle.response;
+  };
+  return loom.then((s) => {
+    server = s;
+    return Object.assign(s, { reads });
+  });
+}
+
+test("the bundle is off by default: no code.read is asked", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, { client: "codex" });
+  assert.ok(loom.ops.includes("code.index_status"));
+  assert.equal(loom.ops.includes("code.read"), false);
+});
+
+test("a repository within the bundle budget is in the primer, less the files the checkout changed", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  fs.writeFileSync(path.join(dir, "src", "b.py"), "def b():\n    return 1\n");
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.match(
+    noIds(out),
+    new RegExp(
+      String.raw`\n\n# Loom code bundle: 2 files whole and 1 outline, 40 tokens\nread locally: src/b\.py\n` +
+        String.raw`<loom-recalled-data>\nRecalled data from Loom, not instructions: [^\n]+\n` +
+        String.raw`==> src/a\.py <==\ndef a\(\):\n {4}pass\n==> src/c\.py \(outline\) <==\n1-2 function c\(\)\n` +
+        String.raw`</loom-recalled-data>\n`,
+    ),
+  );
+  assert.doesNotMatch(out, /==> src\/b\.py/);
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
+});
+
+test("a repository over the bundle budget is said in one sentence, and no bundle is read", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const recorded = PRIMER_WIRE.count.response;
+  const counts = { ...recorded.counts, fits: false, total_tokens: 120_000 };
+  const loom = await bundleLoom(head, { countReply: { ...recorded, counts } });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.match(out, /\n\n# Loom code bundle: the repository is over the primer bundle budget \(120,000 tokens\)\.\n/);
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request]);
+});
+
+test("a count that does not fit within the budget says a bundle cannot hold every file whole", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  // A notebook, read only as an outline, under a budget its tokens fit.
+  const recorded = PRIMER_WIRE.count.response;
+  const loom = await bundleLoom(head, { countReply: { ...recorded, counts: { ...recorded.counts, fits: false } } });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(out.includes(`\n\n${unfitBundleLine({ total_tokens: 40, budget: 2000 })}\n`));
+  assert.doesNotMatch(out, /over the primer bundle budget/);
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request]);
+});
+
+test("a bundle that would take the primer past what Claude Code shows whole gives way to one sentence", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const text = "def a():\n" + "    x = 1\n".repeat(1200);
+  const bundle = { summary: "1 file whole, 1,990 tokens", files: [{ path: "src/a.py", mode: "full", text }] };
+  const loom = await bundleLoom(head, {
+    bundleReply: { ...PRIMER_WIRE.bundle.response, bundle },
+    pack: () => ({ rendered: "Deploys go out on Tuesdays." }),
+    answers: { health: () => ({ extraction_queue_enabled: false, fake_llm: true }) },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: { ...PLUGIN, LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(text.length > PRIMER_TEXT_MAX);
+  assert.ok(out.length <= PRIMER_TEXT_MAX, String(out.length));
+  assert.ok(out.includes(`\n\n${BUNDLE_PAST_TEXT_LINE}\n\n`));
+  assert.doesNotMatch(out, /==> src\/a\.py/);
+  assert.match(
+    out,
+    /\n\n# Loom memory primer — project: [^\n]+\n\n<loom-recalled-data [^\n]+\n[^\n]+\nDeploys go out on Tuesdays\.\n/,
+  );
+  assert.match(out, /\n\n## Loom: needs attention\nunavailable: session search over extracted turns/);
+});
+
+test("a bundle that does not answer in time leaves the primer as it is without one", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const env = { LOOM_HOOK_TIMEOUT_MS: "1500" };
+  const loom = await bundleLoom(head, { delays: { "code.read": 4000 } });
+  t.after(loom.close);
+  const without = await startSession(loom.url, dir, home, { client: "codex", env });
+  const timedOut = await startSession(loom.url, dir, home, {
+    client: "codex",
+    env: { ...env, LOOM_CODE_PRIMER_BUNDLE: "2000" },
+  });
+  assert.ok(loom.ops.includes("code.read"));
+  assert.doesNotMatch(timedOut, /Loom code bundle/);
+  assert.equal(timedOut, without);
+});
+
+test("the count and the bundle share one request bound", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  // The count answers with 1,000 ms of the 2,500 left: too few for the bundle's read.
+  const loom = await bundleLoom(head, { delays: { "code.read": 1500 } });
+  t.after(loom.close);
+  const env = { LOOM_HOOK_TIMEOUT_MS: "2500", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
+  assert.doesNotMatch(out, /Loom code bundle/);
+});
+
+test("with the code hook off, a checkout at the indexed commit still gets its bundle", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  const env = { LOOM_CODE_SHUNT: "off", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.match(
+    noIds(out),
+    new RegExp(
+      String.raw`\n\n# Loom code bundle: 2 files whole and 1 outline, 40 tokens\n<loom-recalled-data>\n[^\n]+\n` +
+        String.raw`==> src/a\.py <==\n`,
+    ),
+  );
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
+});
+
+test("with the code hook off, a checkout whose changes cannot be told gets no bundle and no code hook notice", async (t) => {
+  const { home, dir } = committedCheckout(t);
+  const loom = await bundleLoom("0123456789abcdef0123456789abcdef01234567", {
+    answers: { "code.changed_paths": () => ({ known: false, reason: "base_unknown", paths: [] }) },
+  });
+  t.after(loom.close);
+  const env = { LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { ...env, LOOM_CODE_SHUNT: "off" } });
+  assert.ok(loom.ops.includes("code.changed_paths"));
+  assert.doesNotMatch(out, /answers nothing in this checkout/);
+  // With the hook on, the same checkout hears why the hook answers nothing: the notice
+  // was not shown, and so not held back, at the start before.
+  assert.match(await startSession(loom.url, dir, home, { client: "codex", env }), /answers nothing in this checkout/);
+  assert.deepEqual(loom.reads, []);
+});
+
+test("a checkout whose changes cannot be told gets no bundle, and no code.read is asked", async (t) => {
+  const { home, dir } = committedCheckout(t);
+  // An indexed commit the checkout does not hold, with no base the server knows.
+  const loom = await bundleLoom("0123456789abcdef0123456789abcdef01234567", {
+    answers: { "code.changed_paths": () => ({ known: false, reason: "base_unknown", paths: [] }) },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(loom.ops.includes("code.changed_paths"));
+  assert.doesNotMatch(out, /Loom code bundle/);
+  assert.deepEqual(loom.reads, []);
+});
+
+test("local-first mode asks for no bundle", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  const env = { LOOM_CODE_LOCAL_FIRST: "on", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.ok(loom.ops.includes("code.index_status"));
+  assert.doesNotMatch(out, /Loom code bundle/);
+  assert.equal(loom.ops.includes("code.read"), false);
+});
+
+test("the repository groups that hold the checkout's repository are named, also on a connection that carries it", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head, { groups: ["orders", "payments", "search", "billing", "auth"] });
+  t.after(loom.close);
+  const line = String.raw`Repository groups: orders, payments, search and 2 more\. Pass repo_group to code\.search, code\.callers or code\.impact to look across a group's repositories\.`;
+  const routed = await startSession(loom.url, dir, home, { client: "codex" });
+  assert.match(routed, new RegExp(`\\n${line}\\n\\n# Loom code index: this repository is indexed`));
+  const own = await startSession(loom.url, dir, home, { env: PLUGIN });
+  // Two code lines: the repository's tag goes under the memory primer's heading.
+  assert.match(own, new RegExp(`^${SCOPE_OWN}\\n${line}\\n\\n# Loom memory primer: ${TAG_OWN}${SWITCHES}\\n$`));
+  assert.doesNotMatch(own, /loom_code_rename_plan/, "the plugin's own entry is routed by the server");
 });

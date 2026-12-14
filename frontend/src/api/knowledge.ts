@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
-import type { Coverage, Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, KnowledgeInspection, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -481,6 +481,8 @@ export async function updateKnowledgeMetadata(
     /** The documents this one replaces (its field-declared list), each an address in its
      *  namespace or `knowledge:<namespace>/<address>`. */
     replaces?: string[];
+    /** False keeps the document out of the content checks across later writes; true puts it back. */
+    check?: boolean;
   } & RevisionGuard,
 ): Promise<
   {
@@ -504,6 +506,7 @@ export async function updateKnowledgeMetadata(
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
     ...(patch.replaces !== undefined ? { replaces: patch.replaces } : {}),
+    ...(patch.check !== undefined ? { check: patch.check } : {}),
     ...guardOf(patch),
     ...(patch.hidden_visible !== undefined ? { hidden_visible: patch.hidden_visible } : {}),
   });
@@ -1096,14 +1099,30 @@ export interface VectorSearchStatus {
   state: string;
   /** Whether a search that sets only its query uses the index now. */
   serving: boolean;
+  /** The word for why such a search does not use the index (`building`, `merging`,
+   *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
+   *  `recall_check_failed`, `cache_too_small`, `disabled`); "" when it does. The control
+   *  shows `detail`, the sentence for it. */
+  reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
   detail?: string;
+  /** The embedding model and the vector width, in dimensions, the build is of, or would be. */
+  embedding_model?: string;
+  embedding_dim?: number;
   /** The namespace's live chunks, and the rows the index holds. */
   chunks_live: number;
   chunks_indexed?: number;
+  /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
+  dead_share?: number;
+  /** The parts the index is stored in. */
+  parts?: number;
   /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
    *  null before a build checked it. */
   checked_recall?: number | null;
+  /** When the build was first ready; null before that. */
+  built_at?: string | null;
+  /** When the index build last verified the index; null unless the state is `ready`. */
+  verified_at?: string | null;
   /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
   index_bytes?: number;
   memory_bytes?: number;
@@ -1496,4 +1515,39 @@ export async function importCuratedDoc(
     heading_level: opts.heading_level ?? 2,
     extra_tags: opts.extra_tags || [],
   });
+}
+
+// ===== Document checks =====
+
+/** The document check's codes, in report order (server/knowledge/domain/check_rules.py CODES;
+ *  tests/unit/test_dashboard_check_codes.py keeps the two equal). */
+export const DOCUMENT_CHECK_CODES = [
+  "anchor_broken",
+  "anchor_invalid",
+  "document_link_broken",
+  "derived_from_gone",
+  "anchor_precision_low",
+  "near_duplicate_sections",
+  "document_over_budget",
+  "section_over_budget",
+] as const;
+
+export type DocumentCheckCode = (typeof DOCUMENT_CHECK_CODES)[number];
+
+/** POST /v1/knowledge.inspect: the namespace's report, each finding with at most
+ *  `sample_limit` places. */
+export async function inspectChecks(
+  args: { org: string; namespace: string; sample_limit: number },
+  signal?: AbortSignal,
+): Promise<KnowledgeInspection> {
+  return post<KnowledgeInspection>("/v1/knowledge.inspect", args, signal);
+}
+
+/** POST /v1/knowledge.inspect of one finding: its next places from `sample_cursor` (a
+ *  finding's `next_sample_cursor`). */
+export async function inspectFinding(
+  args: { org: string; namespace: string; finding: DocumentCheckCode; sample_cursor: string },
+  signal?: AbortSignal,
+): Promise<KnowledgeInspection> {
+  return post<KnowledgeInspection>("/v1/knowledge.inspect", args, signal);
 }

@@ -540,8 +540,8 @@ _USER_ROWS = f"({UID} OR {USER_SUMMARY_IDS})"
 _OTHERS_ROWS = f"NOT (user_id IN {{erasing:Array(String)}} OR {USER_SUMMARY_IDS})"
 # Every name the user's rows hold, per namespace: every version, no FINAL.
 _USER_NAMES = f"""
-    SELECT toString(namespace) AS ns, toString(name) AS name FROM (
-        SELECT namespace, entity_a AS name FROM loom.entity_edge_rows
+    SELECT toString(namespace) AS ns, toString(held) AS name FROM (
+        SELECT namespace, entity_a AS held FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND {_USER_ROWS}
         UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND {_USER_ROWS}
@@ -553,7 +553,7 @@ _USER_NAMES = f"""
         WHERE org = {{org:String}} AND {_USER_ROWS}
         UNION ALL SELECT namespace, arrayJoin(entities) FROM loom.memory
         WHERE org = {{org:String}} AND {_USER_ROWS})
-    WHERE name != ''
+    WHERE held != ''
     GROUP BY ns, name
     """
 _CANDIDATES = "{cands:Array(Tuple(String, String))}"
@@ -1020,16 +1020,16 @@ async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> 
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
     deadline = time.monotonic() + spelling_rollup_sql.CLAIM_WAIT_S
     while True:
-        row = await ch.query_one(leases.LOCK_ANY_HELD, params={"names": list(claims)})
-        if row is None or row["stale"]:
+        name = await leases.any_live(list(claims), ch=ch)
+        if name is None:
             return
         if time.monotonic() > deadline:
             # the holder, which the saga judges the failure by; one let go meanwhile is
             # read again
-            held = await ch.query_one(leases.LOCK_HOLDER, params={"name": row["name"]})
-            if held is not None and not held["stale"]:
-                namespace, saga = claims[str(row["name"])], current_saga()[0]
-                raise SpellingClaimBusy(namespace, holder=str(held["holder"]), saga=saga)
+            held = await leases.holder_row(name, ch=ch)
+            if held is not None and not held.stale:
+                namespace, saga = claims[name], current_saga()[0]
+                raise SpellingClaimBusy(namespace, holder=held.holder, saga=saga)
         await asyncio.sleep(1.0)
 
 

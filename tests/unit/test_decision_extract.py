@@ -19,6 +19,7 @@ from server.memory.app import decisions as svc
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
+from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.store import WriterRecord
 
 DOC = (
@@ -324,7 +325,9 @@ class _World:
         async def floor(org, ns, memory_type):
             return 0.85, 0.15
 
-        async def decision_record(inp):
+        async def decision_record(inp, *, provenance):
+            # The extractor's decision answers no question, whatever transport runs it.
+            assert provenance == DecisionProvenance()
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
@@ -2352,10 +2355,10 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     world = _two(monkeypatch)
     record = decision.handle_decision_record
 
-    async def held_second(inp):
+    async def held_second(inp, *, provenance):
         if world.recorded:
             raise ModelCallsDisabled("off")
-        await record(inp)
+        await record(inp, provenance=provenance)
 
     monkeypatch.setattr(decision, "handle_decision_record", held_second)
     report = await _run()
@@ -2377,10 +2380,10 @@ async def test_a_cancelled_run_finishes_its_current_write_and_shutdown_drains_it
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp):
+    async def slow(inp, *, provenance):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp)
+        await record(inp, provenance=provenance)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run())
@@ -2410,10 +2413,10 @@ async def test_a_run_s_writes_are_its_own_and_finish_writes_waits_for_those_only
     record = decision.handle_decision_record
     started = asyncio.Event()
 
-    async def slow(inp):
+    async def slow(inp, *, provenance):
         started.set()
         await asyncio.sleep(0.05)
-        await record(inp)
+        await record(inp, provenance=provenance)
 
     monkeypatch.setattr(decision, "handle_decision_record", slow)
     run = asyncio.create_task(_run(writes=mine))

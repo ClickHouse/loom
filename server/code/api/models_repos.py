@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
 from server.code.domain.index.repo_documents import BodyMarks
+from server.core.naming import NAMESPACE_MAX_LEN
+from server.erasure.api.erasure import NAMESPACE_LIST_MAX
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -211,6 +213,10 @@ class CodeReposOutput(BaseModel):
     # Readable entries and permitted request-only or adoption metadata, narrowed to
     # the `repo` / `repos` match when either was given; [] when none.
     repos: list[CodeRepoSummary]
+    # Whether this deployment adds and retires repositories from the page
+    # (LOOM_CODE_SELF_SERVICE_ENABLED). Off: `code.repo.add` refuses with SELF_SERVICE_OFF,
+    # and `code.repo.remove` refuses an operator entry with REPO_FROM_CONFIG.
+    self_service: bool = True
 
 
 class CodeRepoAddInput(BaseModel):
@@ -339,11 +345,15 @@ class CodeRepoAddBranchInput(BaseModel):
 
 
 class CodeRepoRemoveInput(BaseModel):
-    """Retire a repository index a person added. `confirm` must equal the namespace. The
-    registry row and the directory row go inactive at once; every code_* table keyed by
-    the namespace is purged (asynchronous mutations); the bare mirror is deleted when no
-    other branch of the repository uses it. Operator-configured entries are refused
-    (REPO_FROM_CONFIG)."""
+    """Retire a repository index. `confirm` must equal the namespace. The registry row and
+    the directory row go inactive at once; what Loom stores in the namespace (its code_*
+    rows and any memories and documents) is erased by a background saga, and copies an
+    external trace backend holds stay until `erasure.request` with scope `namespace`; the
+    bare mirror Loom made is deleted when no other branch of the repository uses it. An
+    operator entry whose namespace is not a code namespace is refused
+    (REPO_NAMESPACE_SHARED). An operator-configured entry is retired the same way and stays
+    retired on every replica while the configuration still lists it, until the repository is
+    added again; with self-service off it is refused (REPO_FROM_CONFIG)."""
 
     org: str
     namespace: str
@@ -490,7 +500,8 @@ class CodeRepoRemoveOutput(BaseModel):
     repo: str
     # The branch the retired index followed.
     branch: str
-    # True when the registry row went inactive by this call.
+    # True when the registry row went inactive by this call, or an operator entry's
+    # retirement was recorded.
     registry_deactivated: bool
     # True when the namespace's directory row was deleted.
     directory_deactivated: bool
@@ -504,6 +515,54 @@ class CodeRepoRemoveOutput(BaseModel):
     # The document sources registered on the namespace (knowledge.source.add), now inactive
     # with their credentials cleared.
     sources_deactivated: list[str] = Field(default_factory=list)
+
+
+class CodeRepoRemoveAllInput(BaseModel):
+    """Retire the listed `namespaces`, branches of one repository, in one call. `namespace`
+    is any branch's index (the ADMIN gate is checked on it, then on each branch);
+    `confirm` must equal the repository's name as `code.repos` lists it. A listed
+    namespace that is not a branch of the repository, or that the caller does not
+    administer, is reported in `refused` as NOT_A_REPO; an unlisted branch is left
+    alone."""
+
+    org: str
+    # Any branch of the repository: the ADMIN check runs on it first, and when it is listed
+    # it is retired last, so a retry still has its anchor.
+    namespace: str
+    # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
+    confirm: str = ""
+    # The branch indexes to retire, as the confirmation named them; nothing else is retired.
+    # Each listed name is echoed in the answer and the audit row, so both are bounded, and
+    # one erasure saga purges them all.
+    namespaces: list[Annotated[str, Field(max_length=NAMESPACE_MAX_LEN)]] = Field(
+        min_length=1, max_length=NAMESPACE_LIST_MAX
+    )
+
+
+class CodeRepoRemoveRefused(BaseModel):
+    # The branch's index that was not retired.
+    namespace: str
+    # The branch the index followed; '' for a namespace that is no branch of the repository.
+    branch: str
+    # The error code a single `code.repo.remove` would have answered (REPO_FROM_CONFIG, ...).
+    code: str
+    # Why, for a person: a refusal's own message, a generic one for an internal error, or
+    # "retired, and not erased" for a branch left unlisted with its rows to erase.
+    message: str
+    # True for a branch retired and not erased: it is no longer listed, so a retry cannot
+    # reach it, and its rows wait for `erasure.request`. False: still listed, to retry.
+    retired: bool = False
+
+
+class CodeRepoRemoveAllOutput(BaseModel):
+    org: str
+    # The retired repository's owner/name.
+    repo: str
+    # One entry per retired branch, as `code.repo.remove` answers it.
+    removed: list[CodeRepoRemoveOutput] = Field(default_factory=list)
+    # The listed namespaces that were not retired, or retired and not erased (`retired`),
+    # with why.
+    refused: list[CodeRepoRemoveRefused] = Field(default_factory=list)
 
 
 class CodeRepoAddOutput(BaseModel):

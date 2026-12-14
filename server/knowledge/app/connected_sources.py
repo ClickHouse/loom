@@ -171,7 +171,7 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
     with private_work():
         deadline = time.monotonic() + settings.knowledge_source_probe_timeout_s
         authority = await accounts.resolve_probe(source, deadline=deadline)
-        checked = source_probes.sample(source.items)
+        checked = source_probes.sample(source.items, source.kind)
         if authority.requester != source.owner_subject:
             # An administrator may check source-level credential standing. Reading
             # the owner's selected items would make item failures an existence oracle.

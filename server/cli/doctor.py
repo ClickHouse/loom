@@ -317,9 +317,11 @@ def _doctor_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
-    """The `keeper` doctor line: FAIL without a ClickHouse Keeper (Loom's leases and
-    claims are KeeperMap keys), WARN before `loom migrate` made the lock table or
-    when `graph_projections` is not the KeeperMap table its migration makes."""
+    """The `keeper` doctor line: FAIL without a ClickHouse Keeper, which holds the
+    KeeperMap tables (the boot migrator's lock in both modes, and under ClickHouse-only
+    every lease and claim), WARN before `loom migrate` made the lock table or when
+    `graph_projections` is not the KeeperMap table its migration makes."""
+    from server.core import pg
     from server.core.schema.migrate_lease import KeeperRequired
 
     sql = (
@@ -347,6 +349,12 @@ def _doctor_keeper_check(settings: Any) -> tuple[str, str, str]:
             WARN,
             f"loom.graph_projections is a {engine} (a part per memory.set): drop it and run "
             "the KeeperMap statement of 034_graph_projections.sql",
+        )
+    if pg.enabled():
+        return (
+            "keeper",
+            PASS,
+            "Keeper present; it holds the KeeperMap tables, the boot migrator's lock among them",
         )
     return ("keeper", PASS, "Keeper present; leases and claims are KeeperMap keys")
 

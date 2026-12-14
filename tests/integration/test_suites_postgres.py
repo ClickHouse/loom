@@ -34,8 +34,10 @@ from server.knowledge.app import suite_checks, suite_stores, suites_boot
 from server.knowledge.app import suite_drafts as drafts_app
 from server.knowledge.app import suite_results as results_app
 from server.knowledge.app import suites as suites_app
+from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain.suites import PG_TABLES
 from server.knowledge.store import pg_suites
+from server.memory.domain.worklist import Caller
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -56,6 +58,8 @@ async def stores(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     if not os.environ.get("LOOM_CH_HOST"):
         pytest.skip("LOOM_CH_HOST not set")
     async with own_database() as dsn:
+        # A pool an earlier test opened on this loop still points at the shared database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
 
@@ -392,19 +396,34 @@ async def test_a_copy_of_many_result_sets_lands_once(stores: Any, scope: tuple[s
     assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == n
 
 
+async def _waiting_suites(org: str, ns: str) -> tuple[int, list[tuple[str, str]]]:
+    """What the worklist lists of the namespace's suites whose draft cases wait: the
+    count, and each entry's suite and label."""
+    total, capped, entries = await knowledge_worklist.suite_drafts_waiting(
+        org, ns, 10, Caller("admin", "")
+    )
+    assert not capped
+    return total, [(e.ref, e.label) for e in entries]
+
+
 async def test_drafts_are_pending_until_dismissed_or_taken(
     stores: Any, scope: tuple[str, str]
 ) -> None:
     org, ns = scope
     await _publish(org, ns, 0, "a")
+    assert await _waiting_suites(org, ns) == (0, [])
     first = await _add_draft(org, ns, "Is a refund due after 30 days?")
     second = await _add_draft(org, ns, "Is a refund due after 60 days?")
     assert await _drafts(org, ns) == (sorted([first, second]), 2)
+    # The worklist reads the drafts where they are: one suite, with both of them.
+    assert await _waiting_suites(org, ns) == (1, [("billing", "2 draft cases")])
     assert await _dismiss(org, ns, [first]) == 1
     assert await _drafts(org, ns) == ([second], 1)
+    assert await _waiting_suites(org, ns) == (1, [("billing", "1 draft case")])
     assert await _dismiss(org, ns, [first]) == 0
     assert (await _publish(org, ns, 1, second)).revision == 2
     assert await _drafts(org, ns) == ([], 0)
+    assert await _waiting_suites(org, ns) == (0, [])
     assert await _dismiss(org, ns, [first, second]) == 0
     # two drafts and one dismissal
     assert await _pg_count(stores, "loom.suite_drafts", org, ns) == 3

@@ -175,11 +175,16 @@ async def test_a_users_names_are_blanked_in_the_rules_rows_that_hold_them(
     deletes: list[Any],
 ) -> None:
     """A namespace's rules row outlives its setter: the user's identity tuple and the
-    setter names that are theirs go blank, and the rest of the row stays."""
+    setter names that are theirs, a protected prefix's among them, go blank, and the rest
+    of the row stays (the prefix stays protected)."""
     ch = _user_ch(rules=1)
     await living_steps.delete_by_user("acme", ["ada"], ch=ch)
     (rewrite,) = ch.statements("INSERT INTO loom.document_rules", kind="execute")
     assert "if(auto_anchors_set_by IN {actors:Array(String)}, ''" in rewrite.sql
+    assert "arrayExists(p -> has({actors:Array(String)}, p.set_by), protected_prefixes)" in (
+        rewrite.sql
+    )
+    assert "(p.prefix, if(has({actors:Array(String)}, p.set_by), '', p.set_by)," in rewrite.sql
     assert "if(lowerUTF8(user_id) IN {uids:Array(String)}, '-', user_id)" in rewrite.sql
     assert rewrite.params == {
         "org": "acme",

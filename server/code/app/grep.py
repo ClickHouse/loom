@@ -57,6 +57,7 @@ from server.code.app.spans import (
     start_stage_wall,
 )
 from server.code.domain import deadline as code_deadline
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.index.grep_plan import ascii_lower
 from server.code.domain.repo_groups import named_group
 from server.code.domain.search_scope import SearchScope
@@ -1234,10 +1235,6 @@ async def _grep_neighbours(
     return entries, capped, tokens, route + "+neighbours"
 
 
-# server/code/domain/extract/chunker.py::_split_oversized prefixes every
-# window after the first with this marker + the unit's header line.
-_CONTINUED_PREFIXES = ("// … continued from ", "# … continued from ", "/* … continued from ")
-
 # Most chunk text the line step scans per call: 200 chunks of at most
 # LOOM_CODE_CHUNK_MAX_CHARS (6000) is 1.2 MB, so 2 MB leaves room for older, larger
 # chunks and still bounds the work one request can ask of a worker.
@@ -1746,7 +1743,7 @@ async def _unit_spans(
         else:
             spans[key] = (min(prev[0], start) if start else prev[0], max(prev[1], end))
             windowed.add(key)
-        if str(c.get("content") or "").startswith(_CONTINUED_PREFIXES):
+        if str(c.get("content") or "").startswith(continuation_prefixes()):
             windowed.add(key)
         sym_ids.setdefault(key, []).extend(str(s) for s in (c.get("symbol_ids") or []) if s)
     ids = list(dict.fromkeys(s for key in windowed for s in sym_ids.get(key, [])))

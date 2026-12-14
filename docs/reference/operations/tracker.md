@@ -346,7 +346,7 @@ The tracker sources of an org: every configured source with its contract verdict
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, contract: {ok: bool\|None, summary, checked_at, optional_present[], features{}}, breaker: {state, consecutive_failures}, freshness: {issues, prs, last_refresh_at} (a… |
+| `sources` | `list[dict[str, Any]]` | [{name, origin: config\|registry, host, port, database, configured, feed: {provider, last_run_at, ok, error}\|None (the last feed run; None when none was reported), contract: {ok: bool\|None, summary, checked_at, optional_present[]… |
 | `self_service` | `bool` | Whether tracker.source.add/rotate/remove answer on this deployment (LOOM_TRACKER_SELF_SERVICE_ENABLED) — the page offers the form only when they do |
 
 ## `tracker.source.remove`

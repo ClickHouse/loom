@@ -155,7 +155,11 @@ full stop covers it.
    index N records; when they do not, each build restarts the heal onto its own stamp, and
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
-   of the commits N-1 ingests.
+   of the commits N-1 ingests. The edge walk N starts after a walk that re-derived symbols
+   is a record of the same fields whose `stages` name `edge` and `guard`, and it moves no
+   stage key until it completes. N-1 on the same stamp continues and completes it, and a
+   symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
+   from the recorded keys, as it does mid-walk.
    The build-from-a-base state (the `seed_cursor`, `seed_from`, `seed_carried_from` and
    `chunk_id_seed` rows of `code_index_state`) is N's, and an N-1 build reads none of it. On a
    namespace N seeded, N-1 ignores `seed_cursor` and builds the branch in full over the branch's
@@ -180,7 +184,7 @@ full stop covers it.
    (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An
    add asks the fleet nothing, but the copy does: it runs only while every live replica carries
-   migration 235 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
+   migration 239 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
    read of a namespace being seeded (`gates.refuse_unpublished`), and drops the answer of a read that
    a seed started, went on or ended under (`gates.serve_published`, by the version of the seed cursor
    row). A build without it never sees
@@ -5539,6 +5543,126 @@ full stop covers it.
      ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
      leases; the mixed-version gate does not check this rule.
 
+282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
+     nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
+     it names the field in `ignored_args` and answers the namespace's report with no
+     `check_results`, and `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError`
+     and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
+     `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
+     on N reads that day's keys as not counted, never as zero, and on N-1 serves a
+     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     the repository card's Check documents call only fields of rules 272 and 279, and
+     read a code a report does not run as not checked. A rollback leaves the stored keys,
+     which N-1 serves as above.
+
+283. **Token subjects and role maps that N refuses** (no migration): N answers 401
+     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
+     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
+     (an empty object, or an empty, zero or false value of another type); N-1 admits
+     both. No product path mints such a token unless an operator types such a subject,
+     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
+     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
+
+284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
+     `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
+     registry row N writes for one has `kind` empty, the kind in `source_kind` and the
+     credential in `secret_enc`. N adds or updates a `slack` source only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), so no N-1 process is live when the
+     first `slack` row exists, and N-1 never reads the Slack keys of a sync state
+     (`slack_channels`, `slack_config`, `next_due_at` of a Slack turn). N-1's
+     `_write_state` keeps keys it does not know, so a turn N-1 runs on a `slack` row
+     leaves them as N wrote them. Rolled back to N-1 with `slack` rows stored: N-1's
+     sync runs its shared-folder turn on the row, which cannot open the bot token and
+     ends `credential_invalid`, writing and retiring nothing; its lists show the source.
+     An N-1 process that rewrites a `slack` row (a `mine_decisions` or `repo` switch, a
+     rotation) writes `config_json` from its own `options_in`, which answers `{}` for an
+     unknown kind, so `team_id` and `backfill_days` leave the row. N keeps a copy in the
+     sync state (`slack_config`): its turn, `check`, `rotate`, `update`, `list` and
+     `inspect` read `slack_sources.config_of`, which answers the row's values, else the
+     copy, else `backfill_days` 0 (nothing before each channel's `read_from` is read);
+     the next N `update` or `rotate` writes the config back. `members_notified` and
+     `backfill_days` on `add` and `members_notified` on `update` are request fields N-1
+     does not know: it names them in `ignored_args`, and the SDKs (`APPLIED_FIELDS`),
+     the server CLI and the dashboard report them as not applied. The answer fields
+     `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
+     additive; an older dashboard ignores them.
+
+285. **A document's protection and a namespace's protected prefixes**
+     (`loom.documents.protected_by`, `protected_at` and `protected_channel`;
+     `loom.document_rules.protected_prefixes`; migration `238_document_protection.sql`):
+     turning protection on is gated. N's `update_metadata` `protected: true` and a
+     `namespace.register` that adds a prefix answer 503 `rollout_incomplete` until
+     every live replica runs migration 238 (`machines.fleet_at`), since N-1 judges no
+     agent write against protection. Removing protection or a prefix is not gated. N-1
+     names `protected` and `protected_prefixes` in `ignored_args` and stores nothing;
+     `APPLIED_FIELDS` names `protected` and `document_rules` as the proof, so the SDKs
+     raise `NotAppliedError`. What a document N-1 rewrites keeps depends on the storage
+     authority. Under the ClickHouse authority its version row keeps the three columns
+     (rule 2), except the copy a move makes, which is a new key. Under the Postgres
+     authority N-1 commits a head without them: until ClickHouse holds that version N
+     reads the document as unprotected, and a publication N's worker makes stores it
+     unprotected (N knows the columns, so nothing carries them); one N-1 makes keeps
+     them (rule 2). N's `knowledge.get` and `knowledge.list` rows carry `protected`,
+     `protected_by`, `protected_at` and `protected_prefix`, its `update_metadata`
+     answers carry the first three, and its `namespace.get` carries
+     `document_rules.protected_prefixes` and `document_rules_note`; N-1 serves none of
+     them, and a client reads an absent field as not served. A
+     rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
+     so list what is protected before rolling back
+     ([upgrades](../operations/upgrades.md)).
+286. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+     entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
+     row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
+     entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
+     that a member added the namespace from the page. N-1's `code.repo.remove` refuses
+     an operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
+     `code.repo.remove_all`: send either call again through N. N-1's `code.repos`
+     answers no `self_service`, which the dashboard reads as on, so it offers the
+     retirement and N-1 refuses it as above. N refuses both ops to a token narrowed below
+     its namespace; N-1 still serves its `code.repo.remove` to one, so during a rollout
+     such a token with ADMIN can retire a page entry there and erase every user's rows in
+     its namespace, as it can on N-1 alone. No gate holds the rollout, and a rollback
+     keeps the entry retired.
+     `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+286. **Decision provenance is stored by N only** (no migration; three optional fields of
+     the built-in `decision` record schema): N-1 names `answered_via` on
+     `decision.record` in `ignored_args` and stores the decision without it, so an
+     in-session decision a client sends to N-1 is a plain decision. It names
+     `namespaces` on `decision.precedents` in `ignored_args` and searches `namespace`
+     alone; `APPLIED_FIELDS` names the field, so the SDKs raise `NotAppliedError`, and
+     the Python SDK sends it only when it names a namespace. N adds `answered_via`,
+     `addressed_to` and `question_id` to a namespace's active `decision` schema on its
+     next `decision.record` or `decision.outcome` there. N-1's `ensure_schema` leaves an
+     active schema alone, and N-1's record writes, which leave the three fields out,
+     pass its validation against the stored field list. A record N-1 writes in a
+     namespace N has not evolved holds the ten fields N-1 knows, and N's next write
+     there evolves the schema. An outcome N-1 records rewrites the record with the ten
+     fields it knows, so a decision N recorded loses its provenance and reads as
+     unaddressed with no `answered_via`. N-1 answers none of the new fields
+     (`answered_via`, `addressed_to` and `ignored_args` of `decision.record`;
+     `namespace`, `answered_via`, `addressed_to`, `question_id` and `record_id` of a
+     decision row), which a client reads as no value. N declares `decision.record`
+     session content: on a deployment that mirrors sources, N refuses a call without
+     session protection, which N-1 admits. Nothing is erased differently. A rollback
+     leaves the evolved schema and the records that hold the fields; N-1 validates
+     against the stored field list and reads the fields as record fields it does not
+     serve. The mixed-version gate checks that a schema the base build registered gains
+     the fields and that the base build still records into it.
+
+288. **A tracker source's feed report** (the `feed` row of `loom.code_index_state` under
+     `tracker-source:<name>`, no migration): build N's `loom tracker-feed sync` writes
+     the row after each run and N's `tracker.source.list` answers it as `feed` on the
+     source's row. N-1 writes none and ignores it (its listing takes its own key of the
+     namespace by name), so its rows carry no `feed`, which the dashboard reads as not
+     known and marks nothing on. A feed host still on N-1 leaves `feed` `null` on N for
+     that source until the host is upgraded. A `tracker.source.remove` that N-1 serves
+     leaves the row, so a source registered again under that name answers the earlier
+     report until its next reported run. A rollback leaves the rows; nothing reads
+     them, and N reads them again with their own time.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -5612,6 +5736,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   override of `knowledge_source_worker_copy_withhold_seconds` (`withheld_copy_across`,
   rule 148). The check prints which reads of the base build served the copy and does not
   judge them: a base build without the bound serves it;
+- in a namespace whose `decision` schema the base build registered, this build's
+  `decision.record` and `decision.outcome` leave one schema of the name that holds the
+  provenance fields, and the base build records a decision into it after them. What N
+  reads of its decision after the base build records an outcome on it is printed and not
+  judged: a base build that knows the fields keeps them (`decision_schema_across`,
+  rule 286);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

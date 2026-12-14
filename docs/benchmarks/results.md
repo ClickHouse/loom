@@ -1424,10 +1424,10 @@ cells at 100% fill, the high end at 80%.
 | Postgres                                       | 3 i8g instances of 128 GiB of memory a cell                                        |      20.44 |      25.55 |
 | Embeddings                                     | 88.3 tokens a set; 18.2 a query, 2 query embeds a search; `text-embedding-3-large` |      25.13 |      25.13 |
 | Entity extraction                              | 99.2 input and 10.6 output tokens a set; `gpt-6-luna`                              |      18.26 |      18.26 |
-| Loom web                                       | 354 to 421 one-vCPU processes a cell                                               |      42.17 |      50.16 |
+| Loom web                                       | 354 to 421 processes a cell at 0.5 vCPU each                                       |      21.09 |      25.08 |
 | Loom workers                                   | 32 vCPU of nodes a cell, general-purpose to memory-optimized                       |       3.81 |       6.25 |
-| Loom volumes                                   | 2,198 GiB a cell                                                                   |       0.76 |       0.94 |
-| **Total**                                      |                                                                                    | **472.43** | **591.28** |
+| Loom volumes                                   | 2,048 GiB a cell                                                                   |       0.70 |       0.88 |
+| **Total**                                      |                                                                                    | **451.29** | **566.14** |
 
 **Ops**, p50 / p99 in ms at concurrency 5, 400 calls each (40 for `memory.bulk_set`, 20
 entries a call), with the calls refused:

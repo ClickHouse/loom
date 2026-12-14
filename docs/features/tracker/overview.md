@@ -304,7 +304,52 @@ repository stays closed to anyone the gate refuses. `tracker.binding` reports wh
 namespace resolves to; unbound, refused and "no tracker" are the same answer
 (`kind: "none"`), so a refusal reveals nothing.
 
+## What fills a tracker
+
+Loom reads a tracker's database and never writes it. Something else writes the issues
+and pull requests:
+
+- the tracker feed, `loom tracker-feed sync`, run on a schedule on a host, for
+  [GitHub](github-feed.md) or [Linear](linear-feed.md);
+- or a job of the team's own, which writes rows of the [record contract](record-contract.md).
+
+After each `sync` the feed records how the run ended, and `tracker.source.list` answers
+it as `feed` on the source's row:
+
+| Key           | Value                                                                    |
+| ------------- | ------------------------------------------------------------------------ |
+| `provider`    | `github` or `linear`; empty when the run could not read it               |
+| `last_run_at` | When the run ended, as the feed host's clock read it, in UTC             |
+| `ok`          | Whether the run ended without an error                                   |
+| `error`       | Empty for a run that ended without an error, else one of the codes below |
+
+| `error`      | The run ended because                                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `credential` | GitHub answered that the feed's token expired or was revoked                                                                      |
+| `provider`   | the provider did not answer, or answered with a status or in a form the feed refuses; a key that Linear refuses reports this code |
+| `capacity`   | the run reached its page limit before it could move on                                                                            |
+| `refused`    | one of the feed's own checks refused its settings, a credential or the record                                                     |
+| `timeout`    | the run passed its time limit                                                                                                     |
+| `internal`   | of any other error, a busy writer lease included; the job's output names it                                                       |
+
+The report holds a provider name, a time and a code. It never holds the error's text, a
+repository, a host or a token. There is one report per source: the last run of any of
+its repositories replaces it. `feed` is `null` when no run was reported, which is also
+what a source filled by the team's own job answers, and the key is absent when the
+report could not be read. `init`, `configure`, `documents` and `ignore` report nothing,
+and a `sync` refused before its source is known to be registered reports nothing either.
+
+On the Repositories page a tracker read through Loom's views that has no reported run,
+and whose counts show no issue and no pull request, is marked _Nothing fills it yet_, in
+the Trackers list and on the repository's card. The counts come from a standard
+namespace's view, so a tracker with only restricted namespaces is never marked. A
+maintainer's Settings on the card show the provider, the last run and the last error.
+Retiring the source clears the report.
+
 ## Adding a tracker from the dashboard
+
+Adding a tracker registers a database for Loom to read;
+[what fills a tracker](#what-fills-a-tracker) says what writes its rows.
 
 Any signed-in org member can add a tracker from the Trackers list on the Repositories
 page, while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on (default) and the org holds fewer

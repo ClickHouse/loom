@@ -77,6 +77,7 @@ from server.memory.api.models_decision import DecisionRecordInput
 from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window, windows
+from server.memory.domain.decision_provenance import DecisionProvenance
 from server.memory.domain.decision_schema import CONSTRAINT_TAG, PROPOSED_TAG, SOURCE_CHANGED_TAG
 from server.memory.domain.decision_statement import alternatives, collapse_ws, memory_value
 from server.memory.domain.files import detect_value_files, normalize_files
@@ -1291,8 +1292,9 @@ async def _reconcile(
         from server.memory.app.decision import handle_decision_record
 
         # decision.record takes no precondition: a decision.outcome that lands between the
-        # read above and this write is replaced by the new record, outcome and all.
-        await handle_decision_record(inp)
+        # read above and this write is replaced by the new record, outcome and all. The
+        # extractor's decision answers no question, whichever transport runs the pass.
+        await handle_decision_record(inp, provenance=DecisionProvenance())
         await _audit("decision.record", inp)
     return rec
 

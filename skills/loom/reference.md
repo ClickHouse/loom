@@ -57,6 +57,24 @@ If `diff` is empty, change nothing. Otherwise write `new_text` only if the
 file still has the text you sent, show the diff, and never commit. Hiding
 merged rules from later sessions needs the Loom plugin or the CI workflow.
 
+## History — what memory held at another time
+
+Two clocks. `known_as_of` is record time: what Loom had recorded by that
+instant. `as_of` is world time: what held on that date. `search.query`†,
+`memory.search`‡, `memory.get`, `memory.list` and `memory.ask` take both;
+`knowledge.get` takes `known_as_of` or `revision`, `knowledge.search`
+`known_as_of`. An answer for another time carries a `coverage` block
+(`history_coverage` on a document) that says what it could answer for. An
+answer without the block, or one that names the argument in
+`ignored_args`, is today's state.
+
+| Op | Use it to |
+|---|---|
+| `namespace.history_coverage`† | Learn, before a read of the past, from when history is retained and what a read at that time can answer for. Reads no content. |
+| `memory.changes`† | List the keys that changed between two record times (`since`, `until`), how and by whom. No values: read a text with `memory.get` and `version`. |
+| `memory.history`† | One key's versions, newest first; `since`, `until` and `cursor` page a period. |
+| `memory.amend`† | Correct what a key said about a past period that is over (`valid_from`, `valid_to`); the current text stays the newest version. |
+
 ## Typed records — tables of facts with identity
 
 When the facts are rows (a PR by number, an alert by id, a service by name),
@@ -86,6 +104,9 @@ here and one short claim pointing at it in memory.
 | `knowledge.synthesize`† | Run a task (a summary, an evidence sweep) over whole documents. |
 | `knowledge.list` | Inventory by tag or URI prefix. |
 | `knowledge.corrections.open`†, `knowledge.corrections.checkpoint`†, `knowledge.corrections.close`†, `knowledge.corrections.get`† | Investigate a reported or doubtful fact as one bounded record and end it with a change plan that cites its evidence; a person who administers the namespace accepts the plan. |
+| `knowledge.corrections.list`†, `knowledge.corrections.cancel`† | Your corrections, every one for an admin (`interrupted: true`: open and gone idle); end an open one, or reject a closed one's plan, with a `reason`. |
+| `knowledge.reports.submit`†, `knowledge.reports.get`†, `knowledge.reports.list`†, `knowledge.reports.evidence`† | Report a problem with a fact or document that is not yours to change; read your report's `state` and the maintainer's `reason`; list the ones you filed (`filed_by_me`); add references (`run:<id>`, `gap:<id>`), never text, when the state is `needs_evidence`. |
+| `knowledge.suites.add_draft`† | File a draft test case for the regression suite that covers a `memory_key`, when an answer was wrong in a way a later change must not repeat; a maintainer adds or dismisses it. |
 
 ## Working memory — state you are told, not state you search for
 
@@ -203,6 +224,7 @@ the billing service".
 | Op | Use it to |
 |---|---|
 | `conflicts.list`, `conflicts.resolve` | Contradictions waiting for a decision; settle one (admin, or a workload trust's agent on its own namespace). |
+| `memory.definitions.disputes`† | The names whose current definitions differ; none is preferred, so show both or ask which applies. |
 | `blacklist.add`†, `blacklist.list`‡ | Refuse a pattern the user never wants stored (422 `BLACKLISTED`). |
 | `namespace.validate` | An integrity report for the namespace; fix the findings on keys you wrote. |
 | `namespace.audit` | Find whole-namespace mistakes (documents as memories, hash keys, coordination as memory). |

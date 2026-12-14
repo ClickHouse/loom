@@ -123,7 +123,8 @@ class WorklistEntry(BaseModel):
     text of the thing it names."""
 
     kind: str
-    # What waits: `memory`, `document`, `definition`, `skill`, `report` or `correction`.
+    # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report` or
+    # `correction`.
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

@@ -25,6 +25,7 @@ import asyncio
 import base64
 import contextlib
 import json
+import logging
 import time
 import uuid
 from collections import Counter
@@ -81,6 +82,8 @@ from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_mem
 
 if TYPE_CHECKING:
     from server.storage import retention_state
+
+log = logging.getLogger(__name__)
 
 LANDED = "instance.import"
 MERGED = "instance.import.merge"  # a merge lands in the target's own namespace
@@ -1825,6 +1828,25 @@ class Planned(NamedTuple):
     lines: list[str]  # the plan as the dry run prints it
 
 
+async def _reindex(orgs: list[str]) -> None:
+    """The router's email-to-org index for the orgs an import wrote accounts, links and
+    grants into, which post nothing on their own (`identity_reindex`). An org the router
+    cannot reconcile now is left to the daily worker, and the import stands."""
+    from server.auth import identity_index
+    from server.core.errors import LoomServerError
+    from server.identity.app import identity_reindex
+
+    if not identity_index.on():
+        return
+    for org in orgs:
+        try:
+            await identity_reindex.reconcile_org(org)
+        except LoomServerError as e:
+            log.warning(
+                "instance import: %s's identity index is left to its worker: %s", org, e.code
+            )
+
+
 async def plan_import(ch: Any, bundle: Bundle, rules: MapFile) -> Planned:
     """The plan of importing `bundle` by `rules`, checked against the target: the CLI's
     and the transfer worker's, which write it with `apply`."""
@@ -1888,6 +1910,7 @@ async def apply(
     for d in todo:  # a row-only landing stays unfinished: a later bundle brings its content
         if (d.source_org, d.source) in content:
             await run.audit(DONE, d.target_org, d.target, run.key(d.source_org, d.source))
+    await _reindex(sorted({d.target_org for d in todo}))
     return {
         **run.digests,
         "counts": run.counts,

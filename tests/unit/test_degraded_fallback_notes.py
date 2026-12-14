@@ -506,6 +506,14 @@ async def _freshness(mp: pytest.MonkeyPatch) -> Any:
     return await sources._freshness("o", "n")
 
 
+async def _feed_unread(mp: pytest.MonkeyPatch) -> Any:
+    from server.code.app import reads
+    from server.tracker.app import sources
+
+    mp.setattr(reads, "code_index", lambda: _src("all_state_many"))
+    return await sources._feed_views("o", ["qa"])
+
+
 async def _authorized(_org: str, _ns: str) -> tuple[str, str, str]:
     return "o", "code", ""
 
@@ -688,6 +696,7 @@ _CASES: list[tuple[Driver, str]] = [
     (_vector_catch_up, "tracker: vector_fresh_dropped (RuntimeError)"),
     (_contract_unchecked, "tracker: contract_unchecked (RuntimeError)"),
     (_freshness, "tracker: freshness_unread (RuntimeError)"),
+    (_feed_unread, "tracker: feed_unread (RuntimeError)"),
     (_churn_ledger, "code_index: churn_ledger_unread (RuntimeError)"),
     (_smell_chunks, "code_index: smell_chunks_unread (RuntimeError)"),
     (_test_candidates, "tracker: test_candidates_dropped (RuntimeError)"),

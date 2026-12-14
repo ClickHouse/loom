@@ -109,10 +109,11 @@ WHERE {_ACTIVE}
 ORDER BY version DESC
 LIMIT 1"""
 
-# The active decision records of several keys, each with whether its writer's live row
-# records it as proposed: the stage is on the row, not the record.
+# The active decision records of several keys, each with its version's id and whether
+# its writer's live row records it as proposed: the stage is on the row, not the record.
+# `AS rid`, never `AS record_id`: the alias would shadow the column.
 _ACTIVE_DECISION_RECORDS = f"""
-SELECT memory_key, record_json, created_at,
+SELECT memory_key, toString(record_id) AS rid, record_json, created_at,
   (memory_key, identity_agent, user_id, session_id) IN ({_PROPOSED_WRITERS}) AS proposed
 FROM loom.memory_records FINAL
 WHERE {_ACTIVE}
@@ -142,13 +143,14 @@ class ActiveRecord(NamedTuple):
 
 
 class DecisionRecord(NamedTuple):
-    """An active decision record of one key; `proposed` when its writer's live row is
-    tagged decision:proposed."""
+    """An active decision record of one key, the id of its version; `proposed` when its
+    writer's live row is tagged decision:proposed."""
 
     memory_key: str
     record_json: str
     created_at: datetime
     proposed: bool
+    record_id: str
 
 
 class WriterRecord(NamedTuple):
@@ -280,7 +282,9 @@ async def active_decision_records(
     }
     rows = await query_all_sliced(ch, _ACTIVE_DECISION_RECORDS, params, "keys")
     return [
-        DecisionRecord(r["memory_key"], r["record_json"], r["created_at"], bool(r["proposed"]))
+        DecisionRecord(
+            r["memory_key"], r["record_json"], r["created_at"], bool(r["proposed"]), r["rid"]
+        )
         for r in rows
     ]
 
