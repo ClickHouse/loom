@@ -25,6 +25,7 @@ CLASSES = [
     ("lookups.py", "Lower", "Transform"),  # a subclass in the rewritten class's own file
     ("functions/upper.py", "Upper", "Lower"),  # below it, in another file
     ("functions/math.py", "Round", "Transform"),
+    ("functions/math.py", "Half", "Round"),  # beside its base, which another file's changed
     ("functions/sub.py", "Floor", "Round"),
     ("functions/sub.py", "Window", "Frame"),
     ("functions/stub.pyi", "Trunc", "Floor"),  # a stub parses as Python; three levels down
@@ -177,7 +178,7 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
 
     second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    for cls in ("Round", "Floor", "Trunc", "Lower", "Upper", "StdDev"):
+    for cls in ("Round", "Half", "Floor", "Trunc", "Lower", "Upper", "StdDev"):
         assert store.calls_func(cls), cls
     # one more round over the pass's files below Transform and Aggregate, each read
     # sequentially after other connections' writes, and none after it; lookups.py binds

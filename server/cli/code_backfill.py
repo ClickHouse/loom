@@ -986,7 +986,7 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
     a `python` file whose `inherits` rows were written from `since` on: the levels a
     file's hierarchy read climbs; the walk passes through classes of other files. A row
     whose base its own file declares leaves that file out, since the file binds the base
-    from its parse and never reads its rows; the walk still passes through the subclass.
+    from its parse and never uses its rows; the walk still passes through the subclass.
     Read sequentially, right after other connections' inserts: a replica that lags them
     would miss a class."""
     from server.code.app.index.ingest_edges import PY_BASES_DEPTH
@@ -997,14 +997,14 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
     repo, org, ns = run.repo, run.org, run.ns
     paths: set[str] = set()
     with sequential_reads():
-        ids, after = [], ""
+        after = ""
         file_of: dict[str, str] = {}  # each walked class's declaring file
         while page := await repo.inherits_written_since(org, ns, since, after=after):
             file_of |= {cls: path for cls, path in page if path in python}
-            ids += [cls for cls, path in page if path in python]
             if len(page) < INHERITS_WRITTEN_PAGE:
                 break
             after = page[-1][0]
+        ids = list(file_of)
         seen = set(ids)
         for _ in range(PY_BASES_DEPTH):
             below = []
