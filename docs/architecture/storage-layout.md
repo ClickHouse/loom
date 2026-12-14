@@ -290,7 +290,10 @@ token, and the kind's arguments in an opaque `jsonb` payload. Knowledge ingestio
 a `jobs` kind: it keeps its own `knowledge_jobs`, a named exception: it already holds
 its jobs in Postgres with a fencing token and a cancel column, `knowledge_ingestions` is
 its ClickHouse projection for reports, and folding it into `jobs` would be a
-Postgres-to-Postgres move this page does not need. Requirements:
+Postgres-to-Postgres move this page does not need. `server/core/jobs.py` holds its
+statements; each queue moves onto it in a change of its own, and a ClickHouse-only
+deployment has no such table and keeps its own queues. Requirements, as the module meets
+them:
 
 - **Claim.** `FOR UPDATE SKIP LOCKED` on due rows of a kind, one org per statement, orgs
   taken in turn so one backlog does not starve the rest, and inside an org the kind's
@@ -298,35 +301,61 @@ Postgres-to-Postgres move this page does not need. Requirements:
   webhooks today, `due_events` in `server/memory/store/webhooks.py`), a webhook's events
   still going out in order, its id their serial key; a claim raises the token and sets
   the lease from the database clock; an expired `running` row is reclaimed in place.
+  `claim` takes the org past the one its caller served last. `lease_until` is a ready job's
+  due time and a running job's lease end, so one index on it finds both.
 - **Serialization.** A kind that runs one at a time per key (extraction per namespace,
   user and enqueuer while a request is held, as `claim_batch` in
   `server/memory/app/extraction_queue.py` rules today; `knowledge_jobs` keeps its
   one-at-a-time per source) has that key and its held state as typed columns, enforced
   by a partial unique index, with an advisory-lock pre-filter so claims do not wait on
-  each other.
+  each other. The key is `serial_key` and the held state `running` under its lease;
+  `jobs_serial` holds one running job per key, and a claim takes only the keys whose
+  `pg_try_advisory_xact_lock` it wins. The jobs waiting behind a running job of their key
+  stay in `jobs_due`: a claim that reaches their org reads past them, checking each against
+  the running keys in `jobs_serial`.
 - **Dedup.** One ready job per `(org, kind, dedup_key)`; work enqueued while a job runs
   is a ready job of its own, never folded into a run that already read its inputs.
+  `jobs_dedup` holds only ready jobs no run has started (`attempts = 0`), so a failed run's
+  retry is outside it too, and an enqueue that folds into one locks it to the enqueuing
+  commit (`ON CONFLICT DO UPDATE`), so no claim starts it before that commit's inputs are
+  visible.
 - **Fencing.** Every save and the completion name the token; a job whose effect is a
   Postgres commit locks its row with its token in that commit; effects outside Postgres
-  are bounded by the lease, as publications are (`server/core/pg_lease.py`).
+  are bounded by the lease, as publications are (`server/core/pg_lease.py`). A write under a
+  raised token raises `JobLost`; a cancel raises the token too.
 - **Transactional outbox.** A job a commit causes (a webhook event, a delete's
-  follow-up) is inserted in that commit.
+  follow-up) is inserted in that commit: `enqueue` takes the commit's connection.
 - **Erasure and redaction.** `job_users (org, user_id, job_id)` and
-  `job_memories (org, namespace, memory_id, job_id)`, each `ON DELETE CASCADE`, index
-  the users and memories a job carries. A user's erasure deletes a job that names only
-  that user and, from one that names several, removes the user and scrubs the user's
-  content (an extraction job's messages) from its payload; a redaction scrubs the
-  redacted text from the jobs that name the memory, matched by namespace and id, since a
-  memory id is not unique within an org. A scrub raises the token, and a delete or scrub
-  returns the jobs' `lease_until` for the saga's ClickHouse steps to wait out. Jobs a
-  memory commit causes are deleted in the memory step's own transaction under the
-  scope's lock; the jobs step keeps today's exclusion of the saga's own `memory.erased`
+  `job_memories (org, namespace, memory_id, job_id)`, each `ON DELETE CASCADE`, index the
+  users and memories a job carries: a payload's `users` maps each user id to that user's
+  content and its `memories` maps each namespace to each user's memories by id, and
+  `enqueue` and `save` write the index rows from them, a memory's with its user. A user's
+  erasure deletes a job that names only that user and, from one that names several, removes
+  the user and scrubs the user's content (an extraction job's messages) and memories from
+  its payload; a namespace's erasure deletes the namespace's own jobs and scrubs its
+  memories from the jobs of other namespaces; a redaction scrubs the redacted text from the
+  jobs that name the memory, matched by namespace and id, since a memory id is not unique
+  within an org. A scrub raises the token, and the fenced runs' leases are waited out before
+  the saga's ClickHouse steps: a running or cancelled job's `lease_until`, or, for a ready
+  job whose last run failed with a retry, `fenced_until`, when that run stopped. The step
+  `pg_cell_jobs.delete` waits between two transactions: the first cancels the jobs it
+  deletes and scrubs the rest; the second deletes the cancelled jobs and, from the scrubbed
+  ones, locked, the index rows of what their payloads no longer hold, and marks the step. A
+  run after a crash between them fences and waits again. A scrubbed job stays claimable
+  during the wait, so a run may save the scope's content again: its index row stays, the
+  residue census counts it, and the saga runs the step again. A redaction scrubs in
+  `pg_memory.redact`'s transaction, waits with its deliveries' leases and keeps the index
+  rows, so a retry after a crash before its ClickHouse scrub finds the same jobs. A job
+  holds its namespace in use, and an org's deletion deletes its jobs with its other rows. A
+  kind whose jobs a memory commit causes deletes them in the memory step's own transaction
+  under the scope's lock, and keeps today's exclusion of the saga's own `memory.erased`
   events (`server/erasure/store/census.py`).
 - **Retention.** A kind keeps what its table keeps today: a finished job keeps its row
   for its kind's status op, then the sweep for its kind deletes it on its table's TTL
   today (an extraction job 30 days after enqueue, a `projection_repair` job 30 days
   after it is resolved, one that failed kept until resolved); each attempt is also an
-  `events` row.
+  `events` row. `sweep` deletes a kind's jobs in the finished states it names by when they
+  finished, and `sweep_enqueued` its jobs in every state by when they were enqueued.
 
 `memory_code_link_queue` is not merged: the journal already orders every write, so the
 code-link worker reads `memory_revisions` from its [cursor](#cursors).
@@ -1332,7 +1361,7 @@ Postgres step the flip splits off it, which joins `PG_ONLY_STEPS`
 | `mcp_worker_approvals`                                                                                                                                                                                                                                              | `(org, namespace, worker_id, profile_digest)`                                                                                                                          | SoR                                                                                                                                                                                                                                  | a collection's allowed modes and approval generations, naming no subject (`user_id` is `-`), erased with the collection; census `pg:loom.mcp_worker_approvals`, namespace step `pg_knowledge.delete`                                                                                                                                                                                                                                                                                                                                                                            |
 | `mcp_worker_source_readers`                                                                                                                                                                                                                                         | `(org, namespace, source_id, subject)`                                                                                                                                 | SoR                                                                                                                                                                                                                                  | explicit team reader bindings of a canonical sign-in reader (`subject`; `user_id` is `-`), erased with the collection or by the reader's deletion (`pg_mcp_worker_enrollment.erase_subject`), never by a user erasure; census `pg:loom.mcp_worker_source_readers`, namespace step `pg_knowledge.delete`                                                                                                                                                                                                                                                                         |
 | `knowledge_heads`, `knowledge_deliveries`                                                                                                                                                                                                                           | [storage authority](storage-authority.md#the-tables)                                                                                                                   | SoR                                                                                                                                                                                                                                  | census `pg:loom.knowledge_heads`, `pg:loom.knowledge_deliveries`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `jobs`, `job_users`, `job_memories`                                                                                                                                                                                                                                 | `(org, id)`, `(org, user_id, job_id)`, `(org, namespace, memory_id, job_id)`                                                                                           | SoR                                                                                                                                                                                                                                  | a census row, a step by namespace and user, a redaction step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `jobs`, `job_users`, `job_memories`                                                                                                                                                                                                                                 | `(org, id)`, `(org, user_id, job_id)`, `(org, namespace, memory_id, job_id)`                                                                                           | SoR                                                                                                                                                                                                                                  | census `pg:loom.jobs`, step `pg_cell_jobs.delete` by namespace and user, redaction in `pg_memory.redact`; `job_users` and `job_memories` hold ids, no content                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `leases`                                                                                                                                                                                                                                                            | `name`; one row per held name, with its token from the `lease_tokens` sequence ([leases](#leases))                                                                     | Coord                                                                                                                                                                                                                                | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `write_marks`                                                                                                                                                                                                                                                       | `(org, namespace, surface)`                                                                                                                                            | Coord                                                                                                                                                                                                                                | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `graph_inflight`                                                                                                                                                                                                                                                    | `(org, namespace, token)`; a begin deletes its namespace's rows past the stale bound                                                                                   | Coord                                                                                                                                                                                                                                | no content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
