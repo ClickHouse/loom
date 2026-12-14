@@ -21,6 +21,7 @@ import {
   setBody,
   stateFingerprint,
 } from "../lib/working-memory.mjs";
+import { TAIL_BYTES } from "../lib/transcript.mjs";
 import { appendTurn } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -450,6 +451,16 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-working-memory.mjs", import.me
 /** The `working_memory.set` bodies the hook sends at a Stop with `payload`,
  *  in a fresh home and temp directory that `setup(dir)` fills first. */
 async function notesAtStop(payload, setup = () => {}) {
+  return notesAtStops(async (dir, stop) => {
+    setup(dir);
+    await stop(payload(dir));
+  });
+}
+
+/** The `working_memory.set` bodies the hook sends while `run(dir, stop)`
+ *  runs, in a fresh home and temp directory `dir`; `stop(payload)` runs the
+ *  hook's Stop with `payload` and resolves once it exits. */
+async function notesAtStops(run) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-wm-hook-")));
   const notes = [];
   const server = http.createServer((req, res) => {
@@ -463,7 +474,6 @@ async function notesAtStop(payload, setup = () => {}) {
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   try {
-    setup(dir);
     const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
     const env = hostEnv({
       PATH: process.env.PATH,
@@ -472,11 +482,13 @@ async function notesAtStop(payload, setup = () => {}) {
       LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
       LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
     });
-    await new Promise((resolve) => {
-      const child = spawn(process.execPath, [HOOK, "Stop"], { cwd: dir, env, stdio: ["pipe", "ignore", "ignore"] });
-      child.on("exit", resolve);
-      child.stdin.end(JSON.stringify({ cwd: dir, ...payload(dir) }));
-    });
+    const stop = (payload) =>
+      new Promise((resolve) => {
+        const child = spawn(process.execPath, [HOOK, "Stop"], { cwd: dir, env, stdio: ["pipe", "ignore", "ignore"] });
+        child.on("exit", resolve);
+        child.stdin.end(JSON.stringify({ cwd: dir, ...payload }));
+      });
+    await run(dir, stop);
   } finally {
     server.closeAllConnections();
     server.close();
@@ -525,4 +537,39 @@ test("an off-record line no prompt hook recorded leaves no note, whatever sits b
   // A session with no switch keeps its note.
   const [note] = await notesAtStop(transcript(before));
   assert.match(JSON.parse(note).content, /\ngoal: fix the parser\n/);
+});
+
+test("an off-record line the hook kept as a span leaves no note once it is out of what the hook reads", async () => {
+  // Neither the conversation hook nor session memory runs to keep the line.
+  const t0 = Date.now() - 3_600_000;
+  const row = (i, type, text) => ({
+    type,
+    timestamp: new Date(t0 + i * 1000).toISOString(),
+    message: { role: type, content: [{ type: "text", text }] },
+  });
+  const filler = (from, n, what) =>
+    Array.from({ length: n }, (_, k) => [
+      row(from + 2 * k, "user", `${what} ${k}`),
+      row(from + 2 * k + 1, "assistant", `${what} reply ${k} ${"x".repeat(4000)}`),
+    ]).flat();
+  // Past the 256 KiB head the hook reads.
+  const before = filler(0, 80, "fix the parser");
+  const off = [
+    row(200, "user", "loom: off-record\nOFF-SECRET typed with the switch"),
+    row(201, "assistant", "OFF-SECRET in the reply to the switch"),
+  ];
+  // More than the 1 MiB tail the hook reads.
+  const after = filler(202, 300, "OFF-SECRET later turn");
+  const notes = await notesAtStops(async (dir, stop) => {
+    const file = path.join(dir, "t.jsonl");
+    const write = (rows) => fs.writeFileSync(file, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const payload = { session_id: "wm-off-out", transcript_path: file };
+    write([...before, ...off]);
+    await stop(payload);
+    write([...before, ...off, ...after]);
+    const text = fs.readFileSync(file, "utf8");
+    assert.ok(text.indexOf("loom: off-record") > 256 * 1024 && !text.slice(-TAIL_BYTES).includes("loom: off-record"));
+    await stop(payload);
+  });
+  assert.deepEqual(notes, []);
 });

@@ -209,10 +209,13 @@ from a session that ever went off or holds copied history. A switch line found i
 turns that no span accounts for (a prompt hook that did not run, such as an untrusted Codex
 hook) becomes a span of the record (`noteLineSpans`). A session brief condenses its whole
 window, so it skips a window that touches a span, and one whose unaccounted line could not
-be kept as a span holds its cursor until it can. The working-memory note reads the whole
-session, so none is written for a session that ever went off, nor for one whose transcript
-or turn journal holds a line no span accounts for: the hooks that keep it as a span run
-beside the note's at the same Stop.
+be kept as a span holds its cursor until it can. The working-memory note sums up the
+session from its first prompt, so none is written for a session that ever went off. Its
+hook reads only the transcript's first 256 KiB and last MiB and the turn journal's last 400
+rows, and conversation capture or session memory may be off, so it keeps as a span an
+`off-record` line no span accounts for in what it reads, and writes no note while such a
+line cannot be kept. Once later turns push the line out of what the hook reads, the span
+still stops the note.
 
 ### Lineage at session start
 
