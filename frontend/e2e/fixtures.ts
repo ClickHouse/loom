@@ -239,7 +239,7 @@ export interface RecordedCalls {
   list: Record<string, unknown>[];
   /** Every `knowledge.list` body — the Library page asks for the fields its rows read. */
   knowledge: Record<string, unknown>[];
-  /** Every `audit.list` body — the Audit log page asks for the four fields its rows read. */
+  /** Every `audit.list` body — the Audit log page asks for the six fields its rows read. */
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
@@ -2168,6 +2168,7 @@ function auditRowsFixture(n: number): Record<string, unknown>[] {
     ts: `2026-09-19T${String(23 - (i % 24)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
     event_type: ["memory.set", "memory.delete", "memory.pin"][i % 3],
     actor: i % 2 ? "alice@example.com" : "alert-bot",
+    namespace: "team-alerts",
     subject: JSON.stringify({
       namespace: "team-alerts",
       memory_key: `alerts/2026-09-19/${String(i).padStart(4, "0")}`,
