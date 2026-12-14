@@ -112,9 +112,9 @@ class FileReport:
     skipped: str = ""  # why the file was not linted (over the byte cap)
     # How a copy `loom instructions sync` generated differs from its source.
     drift: list[sync.Drift] = field(default_factory=list)
-    # A file outside the run's instruction files, such as the config, the source or a
-    # configured target missing from the tree, reported for its drift alone; or a source
-    # over the byte cap, reported as not linted.
+    # A file outside the run's instruction files: one reported for its drift alone, such as
+    # the config, the source or a configured target missing from the tree, or a source over
+    # the byte cap, reported as not linted.
     drift_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -368,11 +368,11 @@ async def lint_repo(
     order = {path: i for i, path in enumerate(targets)}
     reports.sort(key=lambda r: order[r.path])
     by_path = {r.path: r for r in reports}
-    drifts, unread = await _sync_drift(cfg, head, regular, links, texts, copies)
-    if unread and unread not in by_path:
+    drifts, unread_source = await _sync_drift(cfg, head, regular, links, texts, copies)
+    if unread_source and unread_source not in by_path:
         # A source outside the run's files: its line says why its copies show no drift.
         reports.append(
-            FileReport(path=unread, tokens=0, refs=0, skipped=_OVER_CAP, drift_only=True)
+            FileReport(path=unread_source, tokens=0, refs=0, skipped=_OVER_CAP, drift_only=True)
         )
     for path, drift in drifts.items():
         named = by_path.get(path)

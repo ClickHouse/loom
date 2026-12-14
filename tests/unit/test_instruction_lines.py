@@ -200,8 +200,9 @@ def test_a_comment_left_open_above_a_block_ends_at_its_marker(
 ) -> None:
     """The `-->` of a block's marker line ends a comment block left open above it, so the
     client reads the block and the command that wrote it finds it there. The block starts
-    at the comment's first line: no line of it is edited, and a new section goes above
-    the comment, where the client reads it and the next plan finds it."""
+    at the comment's first line: no line of it is edited, and a new section that would go
+    above the block goes above the comment, where the client reads it and the next plan
+    finds it."""
     head = "# Mine\n\n<!-- draft notes\n"
     doc = parse(head + block)
     span = set(range(2, 3 + lines))

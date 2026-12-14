@@ -83,9 +83,9 @@ copy, so its lines state rules and its markers count as they do outside it, and 
 learned section ends at its header, but a change to the copy goes into its source, then
 `loom instructions sync --apply`. A comment left open above a setup or generated block ends
 at the block's first line, whose `-->` closes it: the block is read and not edited, and a
-new section that would go above the block goes above that comment. A copied line the plan would rewrite, remove or mark is
-listed with `applied` false. Untouched lines keep their bytes, line ends and byte-order
-mark.
+new section that would go above the block goes above that comment. A copied line the
+plan would rewrite, remove or mark is listed with `applied` false. Untouched lines keep
+their bytes, line ends and byte-order mark.
 
 ## What counts as already stated
 

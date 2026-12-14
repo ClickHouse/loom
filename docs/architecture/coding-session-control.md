@@ -72,8 +72,9 @@ marker patterns are the plugins' and the server's. `memory.instructions_plan`
 rules, but for its code fences and comment blocks, and edits none of them. Its learned
 section ends at the header, and a new one goes above the copy wherever the copy sits, so a
 rule it adds stays above the copy. A comment left open above the header ends there, as for
-the client, so the new section goes above that comment. `tests/unit/test_instruction_sync_parity.py` fails
-when the server copy, a shared pattern, a removal or the plan's block markers differ.
+the client, so the new section goes above that comment.
+`tests/unit/test_instruction_sync_parity.py` fails when the server copy, a shared pattern,
+a removal or the plan's block markers differ.
 
 **Limits.** A copy holds the source's lesson lines, so one lesson marker can sit in two
 files of a commit; `memory.instructions_sync` records the marker at the first of those
