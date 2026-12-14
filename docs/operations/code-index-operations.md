@@ -1686,9 +1686,10 @@ has a gold question set; it is never run in CI, whose embedder is fake
   own switch ([workers](../reference/workers.md)).
 - **Retire a repository.** A maintainer uses **Retire…** on the repository's Access tab
   (`code.repo.remove` with `confirm` set to the namespace). The registry and directory
-  entries go inactive, and a resumable namespace erasure saga purges everything in the
-  namespace: the index tables, search traces and outcomes, and any memories and
-  documents stored there. The inactive registry row remains. The index purge excludes
+  entries go inactive, and a resumable namespace erasure saga purges what Loom stores in
+  the namespace: the index tables, search traces and outcomes, and any memories and
+  documents. Copies sent to an external trace backend stay; an `erasure.request` with
+  scope `namespace` erases them. The inactive registry row remains. The index purge excludes
   `code_answers`; a separate step deletes the namespace's cached answers and any answer
   in another code namespace that quoted its memories. The bare mirror is deleted when no
   other branch uses it. An operator-configured entry is retired the same way and stays

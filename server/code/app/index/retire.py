@@ -1,8 +1,7 @@
 """Retiring a repository index.
 
-`namespace.delete` alone soft-deletes a directory row and nothing else, and
-the code tables sit outside the memory erasure saga (they are the repository's
-content, not anyone's memory). A retired index must leave no readable rows.
+`namespace.delete` alone soft-deletes a directory row and nothing else; a retired index must
+leave no readable rows.
 
 Retiring does four things in order: registry row `active = false` (the worker stops on its next
 refresh), directory row `active = false` (the page and tokens stop listing it), an erasure saga

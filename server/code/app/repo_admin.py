@@ -693,15 +693,8 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             await _require_retirable(branch)
             registry_off, sources_off = await _deactivate_branch(branch, requester=requester)
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
-            # A lease cut while the registry row's insert was in flight can still commit it.
-            retired = await _no_longer_listed(branch)
-            logger.warning(
-                "code.repo.remove_all: %s %s: %s",
-                branch.label,
-                "retired, not erased" if retired else "not retired",
-                e,
-            )
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=retired))
+            logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
+            out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
             continue
         try:
             done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
@@ -747,19 +740,6 @@ _RETIRED_NOT_ERASED = (
     "retired, and not erased: the server log names the step; erase the namespace with "
     "erasure.request"
 )
-
-
-async def _no_longer_listed(cfg: Any) -> bool:
-    """Whether a branch whose retirement raised is off the list anyway. A registry that
-    cannot be read answers no: the branch is reported still listed, to retry."""
-    from server.code.domain.index.repos import repo_for_namespace
-
-    try:
-        await reg.refresh_db_repos(force=True)
-    except Exception as e:  # noqa: BLE001 — an unread registry reads as still listed
-        logger.warning("code.repo.remove_all: registry not read after a failure: %s", e)
-        return False
-    return repo_for_namespace(cfg.org, cfg.namespace) is None
 
 
 def _refusal(
@@ -814,42 +794,59 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
     registry row goes inactive and an operator entry gets a removed `page` row for its
     namespace, which every replica reads as an entry not to list. Answers whether a
     registry row changed and the sources retired. `requester` is the caller's principal,
-    or the op with none. A failure here leaves the entry listed, to retry."""
+    or the op with none. A failure before the registry write lands leaves the entry
+    listed, to retry; one after it (the change's bound, the claims' release) is logged
+    and the retirement goes on, as a retry would find no entry."""
     from server.code.app.index import retire
     from server.core.ch import get_client
     from server.knowledge.app.sources import deactivate_namespace_sources, sources_lease
 
     org, namespace = cfg.org, cfg.namespace
     ch = get_client()
-    # set_access's account claim: it cannot write the row back to life; busy refuses.
-    async with sources_lease(org, namespace), account_change(org, namespace):
-        # Past the registry row a retry finds no repository to purge, so the namespace
-        # delete and the purge's registration after it start with about a minute in hand.
-        # Checked before the first write, so a refused branch keeps its links and sources.
-        left = write_deadline.left_s()
-        if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
-            raise RequestDeadlineError(
-                "too close to the request's write deadline to retire the repository; retry it"
-            )
-        # First, so a failed clear stops the removal while it can be retried.
-        await _empty_tracker_links(org, namespace, detail="repository removed")
-        # Sources before the registry row, so a failure in between leaves the repository
-        # registered to retry.
-        sources_off = await deactivate_namespace_sources(org, namespace)
+    landed: list[bool] = []  # whether a registry row changed, once its write landed
+
+    async def _unlist() -> None:
         if cfg.source == "registry":
-            registry_off = await retire.deactivate_registry_row(ch, org, namespace)
+            landed.append(await retire.deactivate_registry_row(ch, org, namespace))
         else:
             await reg.retire_operator_entry(cfg, retired_by=requester, ch=ch)
-            logger.warning(
-                "code repo %s retired; the deployment configuration still lists it: "
-                "remove the entry there",
-                cfg.label,
-            )
-            registry_off = True
-    # Until the caller's saga is registered only this line names the namespace, for an
-    # `erasure.request` if the process dies first.
-    logger.info("code repo %s retired; namespace %s awaits its erasure", cfg.label, namespace)
-    return registry_off, sources_off
+            landed.append(True)
+        # Until the caller's saga is registered this line names the namespace for an
+        # `erasure.request`, should the process die first.
+        logger.info("code repo %s retired; awaiting its erasure", cfg.label)
+
+    sources_off: list[str] = []
+    try:
+        # set_access's account claim: it cannot write the row back to life; busy refuses.
+        async with sources_lease(org, namespace), account_change(org, namespace):
+            # Past the registry row a retry finds no repository to purge, so the namespace
+            # delete and the purge's registration after it start with about a minute in
+            # hand. Checked before the first write, so a refused branch keeps its links
+            # and sources.
+            left = write_deadline.left_s()
+            if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
+                raise RequestDeadlineError(
+                    "too close to the request's write deadline to retire the repository; retry it"
+                )
+            # First, so a failed clear stops the removal while it can be retried.
+            await _empty_tracker_links(org, namespace, detail="repository removed")
+            # Sources before the registry row, so a failure in between leaves the
+            # repository registered to retry.
+            sources_off = await deactivate_namespace_sources(org, namespace)
+            # To its end within the claims, as code.repo.add's write: one the change's
+            # bound cuts is known to have landed.
+            await to_its_end_within_claims(_unlist(), name=f"code.repo.remove {namespace}")
+    except Exception as e:  # past the registry write, the retirement goes on
+        if not landed:
+            raise
+        logger.warning("code repo %s retired, then: %s", cfg.label, e)
+    if cfg.source != "registry":
+        logger.warning(
+            "code repo %s retired; the deployment configuration still lists it: "
+            "remove the entry there",
+            cfg.label,
+        )
+    return landed[0], sources_off
 
 
 async def _finish_retirement(

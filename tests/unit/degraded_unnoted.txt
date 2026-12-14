@@ -102,6 +102,7 @@ server/code/app/outcome.py::handle_code_outcome::1                              
 server/code/app/outcome.py::handle_code_outcome::2                                     write
 server/code/app/prose_candidates.py::discover_candidates::1                            logged_only_nonanswer
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
+server/code/app/repo_admin.py::_deactivate_branch::1                                   write  # a failure after the registry write landed is logged and the retirement goes on
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
 server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not

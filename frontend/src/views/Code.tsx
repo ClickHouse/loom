@@ -68,7 +68,7 @@ import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
 import { CopyButton } from "../components/CopyButton";
 import {
-  readCodeReposAnswer,
+  codeRepos,
   codeRefresh,
   codeSearch,
   codeSymbol,
@@ -228,7 +228,7 @@ export function CodeView() {
   const seen = useRef<CodeRepoSummary[] | null>(null);
   const load = useCallback(
     (signal?: AbortSignal, live: () => boolean = () => true) => {
-      readCodeReposAnswer(identity.org, { signal })
+      codeRepos(identity.org, { signal })
         .then(({ repos: rows, self_service }) => {
           if (!live()) return;
           for (const f of stageFlips(seen.current, rows)) {
