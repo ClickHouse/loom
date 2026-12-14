@@ -478,6 +478,7 @@ python scripts/codegen/docs_reference.py
 | `loom docs` | Loom's documents from a terminal with the stored session (`loom docs --help`; `loom knowledge` runs on the server host). |  |
 | `loom agent-use` | Print how coding agents used the code index, one row per repository (`loom agent-use --help`). |  |
 | `loom suites` | List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`). |  |
+| `loom definitions` | List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`). |  |
 | `loom tasks` | List the tasks of an inbox or the ones you posted, read one with a weekly reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`). |  |
 
 <!-- prettier-ignore-end -->

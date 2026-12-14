@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | tasks`:
+instructions | repo-group | docs | agent-use | suites | definitions | tasks`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -90,6 +90,11 @@ drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the c
 went for one content and `loom suites submit` records a result set
 (`loom suites --help`).
 
+`loom definitions disputes` prints the names whose definitions in a namespace differ,
+`loom definitions allow` and `loom definitions confirm` record, under the hashes of the
+two texts read, that two definitions both apply or that they disagree, and
+`loom definitions withdraw` removes such a record (`loom definitions --help`).
+
 `loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`
 prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,
 `dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
@@ -152,6 +157,7 @@ from loom import (
     cli_copy_rule,
     cli_corrections,
     cli_curator,
+    cli_definitions,
     cli_docs,
     cli_fields,
     cli_history,
@@ -210,6 +216,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
     ("suites", cli_suites),
+    ("definitions", cli_definitions),
     ("tasks", cli_tasks),
 )
 

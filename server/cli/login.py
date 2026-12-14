@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | tasks`:
+instructions | repo-group | docs | agent-use | suites | definitions | tasks`:
 use a Loom server from the terminal with the session `loom login` stores. They are the
 Python SDK's commands (`loom.cli`), so the CLI and `loom.login()` share one implementation and one
 credentials file; `main` hands their arguments straight to the SDK's parser.
@@ -54,6 +54,9 @@ SDK_COMMANDS = {
     "suites": "List and read a namespace's regression suites, publish one from a file, retire "
     "one, dismiss draft cases, and read or record the results of its cases "
     "(`loom suites --help`).",
+    "definitions": "List the names whose definitions in a namespace differ, and record by hash "
+    "that two both apply or that they disagree, or withdraw that record "
+    "(`loom definitions --help`).",
     "tasks": "List the tasks of an inbox or the ones you posted, read one with a weekly "
     "reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
 }
