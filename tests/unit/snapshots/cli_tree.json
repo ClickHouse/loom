@@ -26499,6 +26499,7 @@
         "discover",
         "project",
         "client",
+        "extract",
         "undo",
         "newest",
         "retention_days",
@@ -26710,6 +26711,21 @@
        "type": null,
        "required": false,
        "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--extract"
+       ],
+       "dest": "extract",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Also have the server extract memories, stored as imported, from the turns of the Claude Code, Codex and Cursor sessions the import writes, in the windows the coding-agent plugins send; needs a server with LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns it finds stored.",
        "metavar": null
       },
       {
@@ -27973,6 +27989,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "guardrails": {
+     "prog": "loom guardrails",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -28077,7 +28117,8 @@
     "stewardship": "loom stewardship",
     "tasks": "loom tasks",
     "git-hook": "loom git-hook",
-    "runs": "loom runs"
+    "runs": "loom runs",
+    "guardrails": "loom guardrails"
    },
    "choices_help": [
     {
@@ -28589,6 +28630,11 @@
      "dest": "runs",
      "help": "List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served).",
      "metavar": "runs"
+    },
+    {
+     "dest": "guardrails",
+     "help": "Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`).",
+     "metavar": "guardrails"
     }
    ]
   }

@@ -171,6 +171,7 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "proposed",
         "expire_offered_before",
         "count_user_corrections",
+        "source_class",
     }
 )
 

@@ -2465,6 +2465,9 @@ class ExtractionSettings(BaseModel):
     # Whether extraction files an assistant's rules about itself as learnings to review; a request
     # can only turn it off. Turn on once every replica's build erases loom.learnings_supporters.
     memory_extract_agent_learnings: Annotated[bool, LIVE] = False
+    # Whether memory.set_from_messages takes a declared `source_class` downgrade (`imported`);
+    # false refuses it. Turn on once every replica and worker runs a build that takes it.
+    memory_extract_declared_source_class: Annotated[bool, LIVE] = False
     # Whether a model reads a coding plugin's session capture (a `source:` tag). false: such a
     # capture makes no model call, so no model extracts a fact from its turns (the lowest cost).
     memory_extract_session_captures: Annotated[bool, LIVE] = True
@@ -6535,7 +6538,9 @@ class StorageSettings(BaseModel):
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
     # Its wait to measure the gap on ClickHouse's copy ends there too (503
-    # PROJECTION_BEHIND).
+    # PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin,
+    # merge or background writer) also judges and writes again within it while other
+    # commits land in its namespaces, then answers 503 ADMISSION_CONTENDED.
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
@@ -8089,6 +8094,14 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # store's round trips. A `count_only` read, one aggregate over the scope's file rows
     # (p99 113 ms), takes the base budget.
     "code.read": {"prefix_bundle": 2000},
+    # "reading": a brief served in call order (`order: reading`). Its reads (the touched
+    # files' functions, then the calls among them, and one `code.conventions` call cut at
+    # 1.5 s) run beside the rationale's memory read, after the point read or, on a miss,
+    # after the build the base prices: the shape is the base plus that cut. On a three-file
+    # fixture, a stored brief read in call order measured p99 103 ms (94 ms in the trivial
+    # tier, which has no rationale read of its own) against 100 ms (20 ms) in the stored
+    # order; the fixture's conventions call had no mirror to read. A miss was not measured.
+    "code.review_brief": {"reading": 9500},
     "code.search": {
         "group": 3500,
         "hybrid": 1500,

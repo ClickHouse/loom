@@ -546,7 +546,7 @@ async def test_a_head_sha_is_read_for_an_unmerged_change_only(
         async def pr_facts(self, org: str, ns: str, pr_number: int) -> None:
             return None  # the ledger read is bounded too: a later merge is not in it
 
-    async def mirror(cfg: Any) -> tuple[str, str]:
+    async def mirror(cfg: Any, *, clone: bool = True) -> tuple[str, str]:
         return git_dir, ""
 
     monkeypatch.setattr(conventions, "history_dir", mirror)
@@ -620,7 +620,7 @@ async def test_a_head_sha_the_store_cannot_place_leaves_the_diff_unknown(
         async def merged_past_head(self, org: str, ns: str, pr_number: int) -> bool:
             raise ConnectionError("the store did not answer")
 
-    async def mirror(cfg: Any) -> tuple[str, str]:
+    async def mirror(cfg: Any, *, clone: bool = True) -> tuple[str, str]:
         return git_dir, ""
 
     async def tips_unread(*a: Any) -> dict[str, str]:

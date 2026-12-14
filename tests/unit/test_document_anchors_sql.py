@@ -33,7 +33,7 @@ from server.knowledge.store import document_anchors, document_marks, document_pa
 from server.knowledge.store.document_marks import DocIdentity, DocRow
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, view
 
 pytestmark = [
     pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
@@ -75,6 +75,8 @@ def ch(tmp_path: Path) -> KeptCH:
         *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
         *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
         *(ddl(t) for t in ("code_index_state", "document_rules")),
+        *(ddl(t) for t in ("document_links", "document_link_targets")),
+        view("document_link_targets_mv"),
     )
 
 
@@ -431,7 +433,8 @@ async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
 async def test_a_namespaces_erasure_deletes_its_rows(ch: KeptCH) -> None:
     await document_anchors.insert([_anchor("a1")], ch=ch)  # type: ignore[arg-type]
     await document_parses.insert([_record()], ch=ch)  # type: ignore[arg-type]
-    assert await living_steps.delete_by_namespace("acme", "docs", ch=ch) == 2  # type: ignore[arg-type]
+    deleted, scrubbed = await living_steps.delete_by_namespace("acme", "docs", ch=ch)  # type: ignore[arg-type]
+    assert (deleted, scrubbed) == (2, set())
     assert (
         await living_steps.count_before(
             "acme",

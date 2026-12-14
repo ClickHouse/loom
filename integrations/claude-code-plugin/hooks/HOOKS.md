@@ -138,6 +138,11 @@ is JSON on stdin.
 - **Hooks do not retry.** A write that must land (conversation turns, a
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
+- **Conversation turns land in transcript order.** The server stamps a turn
+  when its `conversation.append` arrives, so the flusher sends a Stop's turns
+  one at a time, starts none after four request bounds, and stops at the
+  first that fails; turns sent side by side could store a reply before its
+  own prompt.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -191,7 +196,9 @@ the agent to reply with the answer (`lib/session-switches.mjs`).
   as a span), no compaction summary written over a span, no switch line. A
   session that ever went off writes no working-memory note, sends no brief
   window that touches a span and no repository rows at its end, and its runs
-  keep the mark.
+  keep the mark. The working-memory hook keeps an `off-record` line no span
+  accounts for, in the transcript or the turn journal, as a span too, and
+  writes no note while one cannot be kept.
 - **No recall.** A `loom: no-recall` prompt starts no prompt lookup, and its
   tool calls get no file context or shunt until the next prompt; a first
   prompt's recall is not spent. Typed alone, it covers the next prompt.
@@ -2806,7 +2813,12 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   session's unless its checkout is on another branch than the note names. With
   `LOOM_PLUGIN_SCRATCHPAD=on`
   each Stop also appends the turn's one-line conclusion to the run's
-  scratchpad block.
+  scratchpad block. No note is written for a session that ever went off the
+  record. An `off-record` line no span accounts for, in the transcript rows it
+  reads (the first 256 KiB and the last MiB) or the turn journal's last 400
+  rows, is kept as a span first, so the session stays noteless once later
+  turns push the line out of what the hook reads; where the span cannot be
+  written, no note is written either.
 - **loom-conversation.** See the guarantees above. It reads at most 8 MB and
   sends at most 50 turns per Stop from its byte cursor; the rest follows at
   the next Stop. In a checkout with a remote each append carries
@@ -2934,7 +2946,8 @@ own session and no inherited stdio, so neither the hook's exit nor the
 client's ends it, and the client has nothing to cancel: `run.complete`, the
 `observe.crystallize` that starts the server's extraction, and the flushers
 that carry the last turns, session memory and the brief finish after the
-client has exited, each inside the hooks' own request bound. Run in the
+client has exited, each request inside the hooks' own bound; a flusher
+starts a batch's turns for up to four bounds, one at a time. Run in the
 hook, they would be cancelled, and the session's close lost, whenever the
 server took longer than the budget to answer.
 

@@ -36,6 +36,9 @@ class WorkflowState:
     operator_policy: str = ""
     max_tokens: int = 4096
     extra_tags: list[str] = field(default_factory=list)
+    # The downgrade the request declared for every extracted fact (`imported`); None
+    # stores the class the fact's trace implies, `extracted`.
+    source_class: str | None = None
     # Per-call fallback for bi-temporal `valid_at`: the first stand-in start for a fact
     # the extractor gave no start, or one on a later day than its end, unless the fact
     # ended on or before it (`_stand_in_start`). None = no call default.
@@ -163,6 +166,12 @@ class WorkflowState:
     dropped_parse: int = 0
     dropped_judge_wrong: int = 0
     key_collisions: int = 0
+
+    @property
+    def declared(self) -> bool:
+        """Whether the request declared a class for its facts (`imported` for an
+        imported transcript)."""
+        return self.source_class is not None
 
     def prompt_memories(self) -> list[dict[str, str]]:
         """The memories the corrections call is shown, in the order its indices name them:

@@ -5229,8 +5229,89 @@ full stop covers it.
      ([consolidation](../operations/consolidation.md)). A rollback leaves the table and
      the projection, which N-1 ignores.
 
-268. **A session erasure's audit rows around its ledger rows** (migration
-     `229_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+268. **A declared class on extracted facts** (`source_class` on
+     `memory.set_from_messages`, setting `memory_extract_declared_source_class`, default
+     off; no migration): N stores every fact the request extracts with the declared
+     downgrade, and its queued payload carries the field. N-1 does not know it: a
+     request N-1 serves, and a payload an N-1 worker replays, store the facts
+     `extracted`, a promotion over the `imported` that `loom ingest-transcript`
+     declares. So N answers a request that declares one with 422 `VALIDATION_FAILED`
+     (`detail.reason` `declared_source_class_off`) while the setting is off, and
+     `loom ingest-transcript --extract` then holds back the turns it was to extract and
+     exits with code 4. N-1 refuses nothing: it drops the field it does not know and
+     queues the request, whose facts it stores `extracted`, and extracts the turns
+     removed from the session's thread that N leaves out. `APPLIED_FIELDS` names the
+     field, so the Python and TypeScript SDKs raise `NotAppliedError` on that answer;
+     the import, which posts without the SDK, reads `ignored_args` itself. The import
+     checks `ops.capabilities` before it starts, and holds back every session to extract
+     when N-1 answered it, so this reaches one call only when an N replica answered that
+     check and an N-1 replica took the call: the import names that call's queue id,
+     whose facts carry its `import-batch:` tag, writes that window's turns, holds back
+     the rest as on the refusal, and exits with code 4 even when no window was left to
+     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
+     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
+     and off before a rollback; a payload queued while it was on replays on N with its
+     class whatever the setting says. A rollback with such payloads still queued lets an
+     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
+     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
+     mixed-version gate does not check this rule.
+
+269. **Pages built from other documents** (`loom.document_links` and
+     `loom.document_link_targets`, filled by `document_link_targets_mv`, migration
+     `229_document_links.sql`): nothing is gated. N's `knowledge.add`, `knowledge.upsert`
+     and `knowledge.bulk_add` entries take `derived_from`; N-1 names it in
+     `ignored_args`, stores the text with no link and answers no `sources_linked`, which
+     `APPLIED_FIELDS` names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1
+     runs no link effects: a source N-1 revises or deletes marks no page until N's links
+     leg of `code_doc_anchors_reconcile` observes the edges naming it (its next cycle),
+     and a page N-1 deletes or moves keeps its edges, inert, since effects skip a page
+     that is not live and a move by N-1 carries none. N's delete closes a page's source
+     mark `document_deleted` whether or not the page holds anchors, and N-1's restore
+     reopens what a delete closed only when that delete tombstoned anchor rows less than
+     six days before (N's reopens the source mark after any delete): a page without
+     anchors that N deleted and N-1 restores comes back with no open source mark
+     while its edges keep their `revised` or `deleted` state, and the links leg raises a
+     part only on a change it observes in a source. Until one of its sources changes
+     again, or the page is rebuilt from its sources' live text, N serves it with
+     `freshness.source` `unchanged` and no built-from note, though its `derived_from`
+     lists those sources `revised` or `deleted`. N-1 refuses a confirm entry that
+     names `seen_source` or `mark_id` (it reads one with no `seen_commit`) and stores
+     nothing, so `loom docs confirm --seen-revision` or `--mark` exits 2 with that
+     refusal. N serves `derived_from` on `knowledge.get` and `knowledge.inspect`,
+     `derived_into` on `knowledge.inspect`, `derived_from_changes` on a hit, and a
+     built-from state in `freshness.source`; N-1 serves none of them. The `links` cursor
+     under the `code_doc_anchors` state namespace of `loom.code_index_state` is N's
+     alone. N-1's erasure has no step for the two tables:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` scrubs and
+     deletes them (rule 247). A rollback leaves the tables, which N-1 ignores; their
+     source marks stay open until N runs again.
+
+270. **A commit takes its namespace's generation row last** (no migration, no setting):
+     under the Postgres authority N's commit locks its heads first and the namespace's
+     generation row in its one write statement, only while the row holds the generation
+     the commit judged; a commit that judges again holding the row takes its heads
+     without waiting (`NOWAIT`), so no N transaction waits for a head while it holds the
+     row. N's redaction and erasure page lock their heads before the row too. N-1's
+     commit, redaction and erasure page take the row before the heads, so an N-1 and an
+     N transaction of one namespace can each hold what the other waits for; Postgres
+     then aborts one (`40P01`), which answers 503 `POSTGRES_UNAVAILABLE` with nothing of
+     it committed. N is the first release after 1.4, whose upgrade is a full stop, so no
+     N-1 process commits beside it, and N retries no deadlock. Under the ClickHouse
+     authority nothing changes. A rollback is the full stop's restore: the rows are the
+     same, and N-1 reads the generations N advanced.
+     `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
+     gate does not check this rule.
+
+271. **Reading order is served by N only** (no migration): nothing is stored. N-1 names
+     `order` in `ignored_args` and answers `code.review_brief` in the stored order, with no
+     `steps` in its symbols section and no `order` field; the Python and TypeScript SDKs
+     raise `NotAppliedError` on such an answer, and a client that calls the op directly
+     checks `ignored_args` before it reads the steps. N answers a request without `order`
+     as N-1 does. A rollback changes no data; the mixed-version gate does not check this
+     rule.
+
+272. **A session erasure's audit rows around its ledger rows** (migration
+     `230_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -5240,7 +5321,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 228: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 229: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window, the shutdown drain and the 7 days a session

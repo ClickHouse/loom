@@ -73,6 +73,7 @@ CACHE_NAMES = frozenset(
         "code.blame",
         "code.blame_wide",
         "code.blame_wide_locks",
+        "code.brief_conventions",
         "code.calibration_failed",
         "code.changed_paths_not_known",
         "code.commit.changed_paths",

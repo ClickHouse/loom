@@ -52,6 +52,7 @@ from server.knowledge.app import (
     copy_freshness,
     document_rules,
     hidden_reads,
+    links_read,
     list_living,
     marks_read,
     pg_serving,
@@ -828,7 +829,8 @@ async def _page_marks(
 
 def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None) -> None:
     """Set where the document's text is changed, the line on how to change it and, when
-    its marks were read, its open marks with each section's heading line."""
+    its marks were read, its open marks with each section's heading line and, when its
+    links were read too, the documents it was built from."""
     owner = text_owner(
         source_uri=row.source_uri,
         tags=row.tags,
@@ -848,6 +850,8 @@ def _living(output: KnowledgeGetOutput, row: DocumentRow, page: PageMarks | None
     index = doc.trusted(row.content_sha256, row.version)
     lines = marks_read.section_lines(row.content, index, hidden=output._hidden_cuts)
     output.stale_sections = marks_read.mark_outs(doc, owner=owner, mode=mode, lines=lines)
+    if doc.sources is not None:
+        output.derived_from = links_read.derived_from_out(doc.sources)
 
 
 async def document_copy(

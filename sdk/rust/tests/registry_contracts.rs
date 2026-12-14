@@ -4528,6 +4528,11 @@ fn knowledge_get() {
         "knowledge.get:stale_sections"
     );
     assert_eq!(
+        encoded["derived_from"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:derived_from"
+    );
+    assert_eq!(
         encoded["as_recorded"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.get:as_recorded"
@@ -4804,6 +4809,11 @@ fn knowledge_bulk_add() {
         encoded["outcomes"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:outcomes"
+    );
+    assert_eq!(
+        encoded["sources_linked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:sources_linked"
     );
 }
 #[test]
@@ -13710,6 +13720,11 @@ fn code_review_brief() {
         encoded["trace_run_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.review_brief:trace_run_id"
+    );
+    assert_eq!(
+        encoded["order"],
+        serde_json::from_str::<serde_json::Value>("\"stored\"").unwrap(),
+        "code.review_brief:order"
     );
 }
 #[test]

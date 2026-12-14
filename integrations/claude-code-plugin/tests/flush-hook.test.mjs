@@ -13,24 +13,38 @@ import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-flush.mjs", import.meta.url));
 
-async function server(status = 200) {
+/** A fake Loom answering `status` `delayMs` after each request; `appended`
+ *  holds the conversation.append msg_ids in arrival order. */
+async function server(status = 200, { delayMs = 0 } = {}) {
+  const appended = [];
   const srv = http.createServer((req, res) => {
-    req.resume();
+    let body = "";
+    req.on("data", (c) => (body += c));
     req.on("end", () => {
-      res.writeHead(status, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
+      if (req.url === "/v1/conversation.append") appended.push(JSON.parse(body).msg_id);
+      setTimeout(() => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      }, delayMs);
     });
   });
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-  return { srv, url: `http://127.0.0.1:${srv.address().port}` };
+  return { srv, url: `http://127.0.0.1:${srv.address().port}`, appended };
 }
 
-function flush(dir, url, job) {
+function flush(dir, url, job, env = {}) {
   const jobPath = path.join(dir, "loom-flush-1700000000000-1.json");
   fs.writeFileSync(jobPath, JSON.stringify(job), { mode: 0o600 });
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [HOOK, jobPath], {
-      env: hostEnv({ PATH: process.env.PATH, HOME: dir, TMPDIR: dir, LOOM_BASE_URL: url, LOOM_API_KEY: "t.tok" }),
+      env: hostEnv({
+        PATH: process.env.PATH,
+        HOME: dir,
+        TMPDIR: dir,
+        LOOM_BASE_URL: url,
+        LOOM_API_KEY: "t.tok",
+        ...env,
+      }),
     });
     child.on("close", () => resolve(jobPath));
   });
@@ -88,6 +102,29 @@ test("a failed post rolls back a cursor it owns and never a symlink at the curso
     assert.equal(fs.readFileSync(victim, "utf8"), "42");
     assert.ok(fs.lstatSync(planted).isSymbolicLink());
     assert.equal(fs.existsSync(jobPath), false);
+  } finally {
+    srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fifty appends that together outlast one request bound all land, and the cursor moves", {
+  skip: !posix,
+}, async () => {
+  // Each append takes longer than a fiftieth of the bound, as one awaiting its
+  // embedding does: sent one at a time, the batch outlasts a single bound.
+  const bound = 1000;
+  const { srv, url, appended } = await server(200, { delayMs: bound / 40 });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-flushhook-"));
+  try {
+    const own = path.join(dir, "loom-conv-c.offset");
+    const appends = Array.from({ length: 50 }, (_, i) => ({ ...append, msg_id: `m${i}` }));
+    await flush(dir, url, { appends, cursorPath: own, advanceTo: 42 }, { LOOM_HOOK_TIMEOUT_MS: String(bound) });
+    assert.deepEqual(
+      appended,
+      appends.map((a) => a.msg_id),
+    );
+    assert.equal(fs.readFileSync(own, "utf8"), "42");
   } finally {
     srv.close();
     fs.rmSync(dir, { recursive: true, force: true });

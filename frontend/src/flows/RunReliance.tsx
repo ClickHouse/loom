@@ -6,6 +6,7 @@ import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
   ApiError,
   type Coverage,
+  getRequestServed,
   getRunAsServed,
   getRunReliance,
   type Identity,
@@ -21,11 +22,14 @@ import { useStore } from "../lib/state";
 import { isOpAbsent } from "../lib/opAbsent";
 import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { MAX_RUN_NAMESPACES, runNamespaces } from "../lib/runNamespaces";
+import * as words from "../lib/runsWords";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
 import { ReportProblemButton } from "./ReportProblemButton";
 
 const TITLE = "What this run read";
+/** The heading of a request's panel: a control that leaves with the page's state hands it the focus. */
+export const REQUEST_HEADING_ID = "runs-request-heading";
 /** Rows drawn before the first Show more. */
 const FIRST_SHOWN = 10;
 /** Revisions of one item drawn; the rest are counted. */
@@ -58,10 +62,18 @@ const itemId = (item: Placed) => `${item.namespace}:${item.kind}:${item.key}`;
 const reportable = (item: RunRelianceItem) =>
   (item.kind === "memory" || item.kind === "document") && item.revisions.length > 0;
 
-/** The run a report from this list names. */
+/** The run a report from this list names; a request's list names none. */
 interface Run {
   org: string;
-  id: string;
+  id: string | undefined;
+}
+
+/** What the rows are the reads of: a run, or one request. */
+interface Listing {
+  /** The table's name: the panel's title. */
+  title: string;
+  /** A request's list: the sentences about a run are not drawn. */
+  request: boolean;
 }
 
 const others = (n: number) =>
@@ -101,19 +113,25 @@ type Load =
  *  served from them; the server refuses the whole read when it may not read one.
  *  `ranAt` is the time the run completed, or started while it is open: the search
  *  page opens on it from "Search as of this run". A memory or document row offers
- *  "Report a problem…", filed in the namespace that holds the item. */
+ *  "Report a problem…", filed in the namespace that holds the item.
+ *
+ *  With `requestId` in place of a run, the panel lists what that one request served in the
+ *  namespace: a read of that namespace alone, which names no run, so the sentences and the
+ *  search about a run are not drawn and a row's report names none. A failed read offers
+ *  Retry, and a server that does not know the read says so in the panel. */
 export function RunReliance({
   identity,
   runId,
+  requestId,
   metadata,
   ranAt,
-}: {
-  identity: Pick<Identity, "org" | "namespace">;
-  runId: string;
-  metadata?: Record<string, unknown>;
-  ranAt?: string | null;
-}) {
+}: { identity: Pick<Identity, "org" | "namespace"> } & (
+  | { runId: string; requestId?: undefined; metadata?: Record<string, unknown>; ranAt?: string | null }
+  | { requestId: string; runId?: undefined; metadata?: undefined; ranAt?: undefined }
+)) {
   const [load, setLoad] = useState<Load>({ at: "loading" });
+  // Retry reads the request once more.
+  const [attempt, setAttempt] = useState(0);
   // Set by "Read this namespace alone" after a refusal: the read then names nothing.
   const [alone, setAlone] = useState(false);
   // Set by "Show as served": the read then asks for the text, in the run's namespace alone.
@@ -122,11 +140,13 @@ export function RunReliance({
   const mine = useStore((s) => s.myNamespaces);
   const { names, leftOut } = useMemo(() => runNamespaces(mine, namespace), [mine, namespace]);
   // One read for each set of names: the rows reload with the same names more often than not.
-  const sent = alone ? "" : names.join("\n");
+  const sent = alone || requestId !== undefined ? "" : names.join("\n");
   const sessionRun = metadata?.session_run;
   const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
   // One object for each run: the rows are built again only when it changes.
   const run = useMemo(() => ({ org, id: runId }), [org, runId]);
+  const title = requestId === undefined ? TITLE : words.servedByRequest(requestId);
+  const listing = useMemo(() => ({ title, request: requestId !== undefined }), [title, requestId]);
   const navigate = useStore((s) => s.navigate);
   // The instant as the search page's address takes it; none for a time that does not parse.
   const searchAt = parseChTime(ranAt)?.toISOString() ?? null;
@@ -134,7 +154,12 @@ export function RunReliance({
     let live = true;
     setLoad({ at: "loading" });
     const named = sent && !asServed ? sent.split("\n") : NONE;
-    (asServed ? getRunAsServed({ org, namespace }, runId) : getRunReliance({ org, namespace }, runId, named))
+    (requestId !== undefined
+      ? getRequestServed({ org, namespace }, requestId, asServed)
+      : asServed
+        ? getRunAsServed({ org, namespace }, runId)
+        : getRunReliance({ org, namespace }, runId, named)
+    )
       .then((answer) => {
         if (live) setLoad({ at: "ready", answer, named });
       })
@@ -149,14 +174,50 @@ export function RunReliance({
     return () => {
       live = false;
     };
-  }, [org, namespace, runId, sent, asServed]);
+  }, [org, namespace, runId, requestId, sent, asServed, attempt]);
 
   // A server a release behind: the rest of the run's detail stays as it is.
-  if (load.at === "absent") return null;
+  if (load.at === "absent" && requestId === undefined) return null;
   return (
-    <Panel tone="surface-2" header={<SectionHeading label={TITLE} />}>
-      {load.at === "loading" && <Loading layout="inline" label="Loading what this run read" />}
-      {load.at === "failed" && (
+    <Panel
+      tone="surface-2"
+      header={
+        requestId === undefined ? (
+          <SectionHeading label={TITLE} />
+        ) : (
+          <div>
+            <SectionHeading label={title} level={2} focusable id={REQUEST_HEADING_ID} />
+            <div className="break-all font-mono text-xs text-text-muted">{requestId}</div>
+          </div>
+        )
+      }
+    >
+      {load.at === "loading" && (
+        <Loading
+          layout="inline"
+          label={requestId === undefined ? "Loading what this run read" : words.REQUEST_LOADING}
+        />
+      )}
+      {load.at === "absent" && <p className="m-0 text-sm">{words.REQUEST_RELEASE_BEHIND}</p>}
+      {load.at === "failed" && requestId !== undefined && (
+        <div className="space-y-2">
+          <div role="alert" className="text-xs text-text-muted">
+            {words.REQUEST_FAILED} {load.line}
+          </div>
+          <Button
+            type="secondary"
+            htmlType="button"
+            onClick={() => {
+              // Retry leaves with the error: focus goes to the panel's heading.
+              document.getElementById(REQUEST_HEADING_ID)?.focus();
+              setAttempt((n) => n + 1);
+            }}
+          >
+            {words.RETRY}
+          </Button>
+        </div>
+      )}
+      {load.at === "failed" && requestId === undefined && (
         <div className="space-y-2">
           <div role="alert" className="text-xs text-text-muted">
             Couldn't load what this run read: {load.line}
@@ -174,11 +235,11 @@ export function RunReliance({
             {load.answer.found && (load.answer.items.length > 0 || asServed) && (
               <Checkbox label="Show as served" checked={asServed} onCheckedChange={(c) => setAsServed(c === true)} />
             )}
-            {load.answer.found && searchAt && (
+            {requestId === undefined && load.answer.found && searchAt && (
               <Button
                 type="empty"
                 htmlType="button"
-                onClick={() => navigate("recall", { query: { known_as_of: searchAt }, back: "the run" })}
+                onClick={() => navigate("recall", { query: { known_as_of: searchAt }, back: words.BACK_TO_RUN })}
               >
                 Search as of this run
               </Button>
@@ -191,6 +252,7 @@ export function RunReliance({
           ) : (
             <Answer
               answer={load.answer}
+              listing={listing}
               run={run}
               text={asServed}
               sessionReads={sessionReads}
@@ -222,17 +284,29 @@ function reachOf(
 
 function Answer({
   answer,
+  listing,
   run,
   text,
   sessionReads,
   reach,
 }: {
   answer: RunRelianceResponse;
+  listing: Listing;
   run: Run;
   text: boolean;
   sessionReads: boolean;
   reach: Reach;
 }) {
+  // One state for a request of another namespace, one that never was and one that served
+  // nothing here: the server answers them alike.
+  if (listing.request && (!answer.found || answer.items.length === 0)) {
+    return (
+      <div className="space-y-2">
+        <p className="m-0 text-sm">{words.REQUEST_NOTHING}</p>
+        <CoverageLine coverage={answer.coverage} />
+      </div>
+    );
+  }
   if (!answer.found) return <p className="text-sm">This run was not found in this namespace.</p>;
   if (answer.items.length === 0) {
     return (
@@ -251,6 +325,7 @@ function Answer({
       <Items
         items={answer.items}
         cut={answer.truncated}
+        listing={listing}
         run={run}
         text={text}
         sessionReads={sessionReads}
@@ -314,6 +389,7 @@ function Covers({ sessionReads, reach }: { sessionReads: boolean; reach: Reach }
 function Items({
   items: listed,
   cut,
+  listing,
   run,
   text,
   sessionReads,
@@ -321,6 +397,7 @@ function Items({
 }: {
   items: RunRelianceItem[];
   cut: boolean;
+  listing: Listing;
   run: Run;
   text: boolean;
   sessionReads: boolean;
@@ -356,14 +433,15 @@ function Items({
   };
   const more = useShowMore(items, FIRST_SHOWN, how);
   const drawn = more.shown.length;
+  const back = listing.request ? words.BACK_TO_REQUEST : words.BACK_TO_RUN;
   // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
   const rows = useMemo(
-    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text, reports ? run : null)),
-    [items, drawn, home, elsewhere, text, reports, run],
+    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text, reports ? run : null, back)),
+    [items, drawn, home, elsewhere, text, reports, run, back],
   );
   return (
     <div className="space-y-2">
-      <Table ref={more.list} aria-label={TITLE} size="sm" headers={headers} rows={rows} />
+      <Table ref={more.list} aria-label={listing.title} size="sm" headers={headers} rows={rows} />
       {more.moreLabel && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="empty" htmlType="button" onClick={more.showMore}>
@@ -372,7 +450,7 @@ function Items({
           <span className="text-xs text-text-muted">{`Showing ${fmtInt(drawn)} of ${fmtInt(items.length)}`}</span>
         </div>
       )}
-      <Covers sessionReads={sessionReads} reach={reach} />
+      {!listing.request && <Covers sessionReads={sessionReads} reach={reach} />}
       {items.some((item) => item.state === "reported" && !item.reported_version) && (
         <p className="text-xs text-text-muted">
           A report names no revision, so for a reported memory the revisions shown are what this run was served, not
@@ -389,12 +467,19 @@ function Items({
   );
 }
 
-function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean, run: Run | null): TableRowType {
+function itemRow(
+  item: Placed,
+  home: string,
+  elsewhere: boolean,
+  text: boolean,
+  run: Run | null,
+  back: string,
+): TableRowType {
   const label = LABELS.get(item.state);
   return {
     id: itemId(item),
     items: [
-      { label: <ItemChip item={item} opens={item.namespace === home} /> },
+      { label: <ItemChip item={item} opens={item.namespace === home} back={back} /> },
       ...(elsewhere ? [{ label: <span className="font-mono">{item.namespace}</span> }] : []),
       { label: <Revisions item={item} /> },
       { label: label ? <Badge text={label} state="neutral" size="sm" ellipsisContent={false} /> : null },
@@ -433,13 +518,16 @@ function ReportItem({ item, home, run }: { item: Placed; home: string; run: Run 
   );
 }
 
-/** The item as the chip that opens it: a memory in the inspector, a document in the Library.
- *  A kind this build does not know opens nothing and is named beside its key. An item of
- *  another namespace opens nothing either: the inspector and the Library open the namespace
- *  the page reads. */
-function ItemChip({ item, opens }: { item: Placed; opens: boolean }) {
+/** The item as the chip that opens it: a memory in the inspector, a document in the Library,
+ *  a skill on its page of Skills, with its kind beside its name. A memory or a document of
+ *  another namespace opens nothing: the inspector and the Library open the namespace the
+ *  page reads. A skill's address names its namespace, so it opens from any. A kind this
+ *  build does not know opens nothing and is named beside its key. `back` is what Back
+ *  names on the skill's page. */
+function ItemChip({ item, opens, back }: { item: Placed; opens: boolean; back: string }) {
   const inspect = useStore((s) => s.inspect);
   const openDocument = useStore((s) => s.openDocument);
+  const navigate = useStore((s) => s.navigate);
   return (
     <div className="flex min-w-0 items-center gap-2" data-reliance-item={itemId(item)}>
       {!opens && (item.kind === "memory" || item.kind === "document") ? (
@@ -450,7 +538,16 @@ function ItemChip({ item, opens }: { item: Placed; opens: boolean }) {
         <Chip label={item.key} mono tip="Open this document in the Library" onClick={() => openDocument(item.key)} />
       ) : (
         <>
-          <Chip label={item.key} mono />
+          {item.kind === "skill" ? (
+            <Chip
+              label={item.key}
+              mono
+              tip={words.OPEN_SKILL}
+              onClick={() => navigate("skills", { query: { skill: `${item.namespace}/${item.key}` }, back })}
+            />
+          ) : (
+            <Chip label={item.key} mono />
+          )}
           <span className="shrink-0 text-xs text-text-muted">{item.kind}</span>
         </>
       )}

@@ -259,6 +259,7 @@
   "memory.set_from_messages::proposed": 1,
   "memory.set_from_messages::served_keys": 1,
   "memory.set_from_messages::session_values": 1,
+  "memory.set_from_messages::source_class": 1,
   "memory.unlock::unlocked_by": 1,
   "namespace.register::budget_alert_inbox": 1,
   "namespace.register::capture_generation_io": 1,

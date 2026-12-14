@@ -34,15 +34,28 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 class _Conn:
-    """The counter statement's answer: the org's sum and whether it is counted."""
+    """The counter statement's answer (`usage_counts.USAGE_ANSWER`): the org's sum, whether
+    it is counted and whether the delta was applied, beside the delta and limit sent."""
 
     def __init__(self, n: int, *, counted: bool = True, applied: bool = True) -> None:
-        self.row = {"n": n, "counted_at": AT if counted else None, "applied": applied}
+        self.n, self.counted, self.applied = n, counted, applied
         self.calls: list[tuple[Any, ...]] = []
 
-    async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append(args)
-        return self.row
+        orgs, _shards, deltas, caps, retiring, _unit = args
+        return [
+            {
+                "org": org,
+                "n": self.n,
+                "counted_at": AT if self.counted else None,
+                "cap": cap,
+                "delta": delta,
+                "retiring": retiring,
+                "applied": self.applied,
+            }
+            for org, delta, cap in zip(orgs, deltas, caps, strict=True)
+        ]
 
 
 @pytest.mark.asyncio
@@ -55,8 +68,8 @@ async def test_a_refused_commit_raises_with_the_count_it_read_and_holds_a_hint()
     assert refused.value.extra["usage"] == 10 and refused.value.extra["limit"] == 10
     assert refused.value.extra["measured_at"]
     [args] = conn.calls
-    assert args[:2] == ("o", "memories") and args[3:] == (1, 10, 0)
-    assert 0 <= args[2] < usage_counts.USAGE_SHARDS
+    assert args[0] == ["o"] and args[2:] == ([1], [10], 0, "memories")
+    assert 0 <= args[1][0] < usage_counts.USAGE_SHARDS
     assert org_quota._state()["hints"] == [("o", "memories")]
 
 
@@ -71,11 +84,11 @@ async def test_a_commit_that_changes_no_count_runs_no_statement() -> None:
 async def test_no_limit_is_sent_as_null_and_the_offset_rides_the_statement() -> None:
     conn = _Conn(3)
     await usage_counts.apply(conn, "o", org_quota.DOCUMENTS, 1, key="k")
-    assert conn.calls[-1][4] is None  # no limit: always applied
+    assert conn.calls[-1][3] == [None]  # no limit: always applied
     org_quota.set_limit("o", org_quota.DOCUMENTS, 4)
     with org_quota.retiring(1):
         await usage_counts.apply(conn, "o", org_quota.DOCUMENTS, 1, key="k")
-    assert conn.calls[-1][4:] == (4, 1)
+    assert conn.calls[-1][3:5] == ([4], 1)
 
 
 @pytest.mark.asyncio

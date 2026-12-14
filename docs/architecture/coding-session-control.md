@@ -201,12 +201,26 @@ drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 `off-record` line that no span accounts for up to the next `on-record` line, every switch
 line and skill echo, and a compaction summary written after the session first went off. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
-as far as that span reaches: a bare `on-record` that ended it may leave no row. A turn
-with no time is dropped from a session that ever went off or holds copied history. A
-switch line found in sent turns that no span accounts for (a prompt hook that did not run,
-such as an untrusted Codex hook) becomes a span of the record (`noteLineSpans`). A session
-brief condenses its whole window, so it skips a window that touches a span, and one whose
-unaccounted line could not be kept as a span holds its cursor until it can.
+as far as that span reaches: a bare `on-record` that ended it may leave no row. A
+transcript prompt's switch is read from its text blocks, each without the blocks a client
+writes to open it or in place of a prompt, the ones `loom ingest` strips too, such as an
+IDE's open file, a system reminder or a shell command's output (`promptText`), so neither a
+pasted image nor such a block before the line hides it. The text after them stays as typed,
+so the rest of an `on-record` matches the key its prompt hook stored. A block ends at the
+first closing tag of its name, even one inside its own content, such as a file a shell
+command printed: text left after the strip that still holds such a tag reads as no switch
+unless it is an `off-record` line. A turn with no time is dropped from a session that ever
+went off or holds copied history. A switch line found in sent
+turns that no span accounts for (a prompt hook that did not run, such as an untrusted Codex
+hook) becomes a span of the record (`noteLineSpans`). A session brief condenses its whole
+window, so it skips a window that touches a span, and one whose unaccounted line could not
+be kept as a span holds its cursor until it can. The working-memory note sums up the
+session from its first prompt, so none is written for a session that ever went off. Its
+hook reads only the transcript's first 256 KiB and last MiB and the turn journal's last 400
+rows, and conversation capture or session memory may be off, so it keeps as a span an
+`off-record` line no span accounts for in what it reads, and writes no note while such a
+line cannot be kept. Once later turns push the line out of what the hook reads, the span
+still stops the note.
 
 ### Lineage at session start
 
