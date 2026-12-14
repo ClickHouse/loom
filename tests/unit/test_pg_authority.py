@@ -7435,15 +7435,20 @@ async def test_a_commit_of_two_namespaces_that_misses_lets_go_before_it_judges_a
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("seq", "reread"), [(5, False), (6, True)])
+@pytest.mark.parametrize(
+    ("seq", "guard", "reread"), [(5, False, False), (6, False, True), (6, True, False)]
+)
 async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_again(
-    monkeypatch: pytest.MonkeyPatch, seq: int, reread: bool
+    monkeypatch: pytest.MonkeyPatch, seq: int, guard: bool, reread: bool
 ) -> None:
     """The judgement read generation 5 at its snapshot and locked k's head. A head at seq
     6 was written after that snapshot, by a commit its lock waited for, so the commit
     reads the generation again, under the head's lock, and writes at the newer one; a
-    head at seq 5 or below needs no new read. Fails when the commit writes at the
-    generation its judgement's snapshot read, which then always misses."""
+    head at seq 5 or below needs no new read. A guard key with no head is not locked, so
+    a newer generation could hide a commit that created it: the commit writes at the
+    generation judged, and misses if one did. Fails when the commit writes at the
+    generation its judgement's snapshot read with every key locked, which then always
+    misses, or reads it again with a key it does not hold."""
     row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
     head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": seq}
@@ -7462,7 +7467,8 @@ async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_agai
             return await super().fetchval(sql, *args)
 
     conn = _HeadConn([5], [True])
-    await _commit_on(monkeypatch, conn)
+    head_keys = [("o", "n", "a", "-", "-", "guard")] if guard else []
+    await _commit_on(monkeypatch, conn, admission=pg_memory.Admission(head_keys=head_keys))
     assert (pg_memory._GENERATIONS in [sql for sql, _ in conn.sent]) is reread
     [args] = conn.writes()
     assert (args.judged, args.seqs) == (([6], [7]) if reread else ([5], [6]))

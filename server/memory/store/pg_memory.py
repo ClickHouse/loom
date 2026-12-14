@@ -824,13 +824,13 @@ async def _with_keys(conn: Any, heads: Sequence[Mapping[str, Any]]) -> list[Mapp
     return out
 
 
-def _generations_sql(orgs: int) -> str:
+def _generations_sql(p: int) -> str:
     """Each namespace's generation, 0 before its first commit, read with no row lock:
-    one array in the order of the namespaces, whose orgs and scopes are `$orgs` and the
-    parameter after it."""
+    one array in the order of the namespaces, whose orgs and scopes are parameters `$p`
+    and `$p+1`."""
     return f"""
     SELECT coalesce(array_agg(coalesce(g.generation, 0) ORDER BY s.n), '{{}}') AS generations
-    FROM unnest(${orgs}::text[], ${orgs + 1}::text[]) WITH ORDINALITY AS s(org, scope, n)
+    FROM unnest(${p}::text[], ${p + 1}::text[]) WITH ORDINALITY AS s(org, scope, n)
     LEFT JOIN loom.scope_generations g ON g.org = s.org AND g.scope = s.scope
     """
 
@@ -840,8 +840,10 @@ def _generations_sql(orgs: int) -> str:
 # with its seq. It returns one row for each locked head, each carrying the generations
 # array, or a single row with NULL head columns when no key has a head. A lock returns
 # the head's newest version: one a commit wrote after the snapshot, which a lock that
-# waited for that commit always finds, has a seq past the snapshot's generation, and the
-# commit then reads the generations again (`_GENERATIONS`).
+# waited for that commit always finds, has a seq past the snapshot's generation. When
+# every key has a head, the commit then reads the generations again (`_GENERATIONS`);
+# a key with no head has no lock, and a commit that created it since the snapshot must
+# make the write miss.
 _JUDGE = f"""
 SELECT g.generations, h.*
 FROM ({_generations_sql(7)}) g
@@ -910,7 +912,7 @@ class _WriteArgs(NamedTuple):
 # (`held`), each advanced past the commit's revisions, the heads upserted, the revisions,
 # their deliveries, the idempotency key's committed state and the usage deltas written.
 # Otherwise it writes nothing, but keeps the rows it locked, a row found moved after a
-# wait among them, until the commit rolls back to before its judgement (`_RETRY`). Its
+# wait among them; the loop in `commit_versions` says when it lets go of them. Its
 # parameters are `_WriteArgs`, then `usage_counts.apply_args`. It answers a row for each
 # org whose live heads it changes (`usage_counts.USAGE_ANSWER`), or one with no org when
 # it changes none.
@@ -1149,28 +1151,31 @@ async def _judge(
     got = await conn.fetch(_JUDGE if wait else _JUDGE_NOWAIT, *_key_arrays(keys), orgs, names)
     judged = dict(zip(scopes, map(int, got[0]["generations"]), strict=True))
     heads = [h for h in got if h["row"] is not None]
-    if any(h["seq"] > judged.get((h["org"], h["namespace"]), math.inf) for h in heads):
+    newer = any(h["seq"] > judged.get((h["org"], h["namespace"]), math.inf) for h in heads)
+    if newer and len(heads) == len(keys):
         # A head written after the statement's snapshot: read the generations as they
-        # are now, under the heads' locks, or the write would miss for it.
+        # are now, under the heads' locks, or the write would miss for it. Not when a key
+        # has no head: nothing holds it, and a newer generation could hide its creation.
         generations = await conn.fetchval(_GENERATIONS, orgs, names)
         judged = dict(zip(scopes, map(int, generations), strict=True))
     locked = await _with_keys(conn, heads)
     return judged, {identity_key(h): decode_head(h) for h in locked}
 
 
-async def _judge_holding(
+async def _judge_again(
     conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey]
-) -> _Judgement | None:
-    """`_judge` again after a write that missed, holding what the commit locked and taking
-    no head another transaction holds: None when one does, the commit rolled back to its
-    savepoint (`_RETRY`), so that it waits for that head holding no generation row."""
+) -> tuple[_Judgement, bool]:
+    """`_judge` after a write that missed, and whether the try still holds what that write
+    locked. It judges holding them, taking no head another transaction holds; when one
+    does, it rolls back to the savepoint (`_RETRY`) and waits for that head holding no
+    generation row."""
     import asyncpg
 
     try:
-        return await _judge(conn, scopes, keys, wait=False)
+        return await _judge(conn, scopes, keys, wait=False), True
     except asyncpg.exceptions.LockNotAvailableError:
         await conn.execute(_RETRY)
-        return None
+        return await _judge(conn, scopes, keys), False
 
 
 async def _judge_gap(
@@ -1349,15 +1354,16 @@ async def commit_versions(
         # What a try rolls back to (`_RETRY`) to let go of every head and generation row
         # it locked, so that the next takes them in the lock order, heads first.
         await conn.execute(_SAVEPOINT)
-        kept = False  # whether this try keeps what the write that missed before it locked
+        kept = False  # whether this try holds what the last try's write locked
         while True:
             # Judge: the generations, read with no row lock, and each written key's head,
-            # locked, without waiting while the commit keeps its locks (`_judge_holding`):
+            # locked, without waiting while the commit holds its locks (`_judge_again`):
             # checked against what the write read, and a row not embedded over one that
             # was owes its vectors' retirement (`_replaces_vectors`).
-            judgement = await _judge_holding(conn, scopes, check_keys) if kept else None
-            kept = judgement is not None
-            judged, current = judgement or await _judge(conn, scopes, check_keys)
+            if kept:
+                (judged, current), kept = await _judge_again(conn, scopes, check_keys)
+            else:
+                judged, current = await _judge(conn, scopes, check_keys)
             admit(stored, current, writer=writer, rules=rules, suite=required)
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule

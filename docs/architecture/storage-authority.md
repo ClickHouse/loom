@@ -610,11 +610,14 @@ sequenceDiagram
    - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
      generation at the statement's snapshot, with no row lock, and locks each written
      key's head in key order. A head lock that waited for another commit returns the
-     head that commit wrote, whose seq is past the generation read; the commit then
-     reads the generations again in a statement of its own, the heads held, so a write
-     that waited for a head does not miss for it. When a generation had moved past the
-     captured one, the rows committed in the gap are read in this transaction and the
-     admission's gap check runs on them ([admission](#admission-under-concurrency));
+     head that commit wrote, whose seq is past the generation read. When every checked
+     key has a head, the commit then reads the generations again in a statement of its
+     own, the heads held, so a write that waited for a head does not miss for it. When a
+     key has none, nothing holds it, and a newer generation could hide a head created
+     since: the write misses and the commit judges again. When a generation had moved
+     past the captured one, the rows committed in the gap are read in this transaction
+     and the admission's gap check runs on them
+     ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
      write read: never a delete, a pin, a lock, a status or a redaction the write did not
      see. A `memory.set` or `memory.bulk_set` that found no live row is held to the

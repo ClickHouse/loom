@@ -274,6 +274,54 @@ async def test_a_judgement_that_waits_for_a_head_lands_on_its_first_write(
     assert await _seqs() == {"k": 1, "holder": 2, "waiter": 3}
 
 
+async def test_a_judgement_that_waits_for_a_head_beside_a_new_key_judges_again(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`holder` has judged k, holding its head, when `batch` judges a, which has no head,
+    and k: its judgement reads generation 1 and waits on k. `new` then creates a, and
+    holder lands after it. batch's lock returns holder's head, newer than the generation
+    it read, but a had no head at that snapshot and nothing holds it, so batch does not
+    read the generation again: its write misses, and its next judgement finds new's head
+    of a, which its recheck sees. The org's live count stays its two heads. Fails when
+    batch reads the generation again and writes over a as a key with no head."""
+    await _commit("k")
+    seen: dict[str, list[str | None]] = {}
+    writes: list[str] = []
+    holder_judged, holder_writes = asyncio.Event(), asyncio.Event()
+
+    def recheck(key: tuple[str, ...], head: dict[str, Any] | None) -> None:
+        seen.setdefault(key[-1], []).append(None if head is None else str(head["memory_id"]))
+
+    async def before(request: str) -> None:
+        writes.append(request)
+        if writes == ["holder"]:
+            holder_judged.set()
+            await holder_writes.wait()
+
+    _around_writes(monkeypatch, before)
+    holder = asyncio.create_task(_commit("k", request="holder"))
+    await asyncio.wait_for(holder_judged.wait(), 30)
+    admission = pg_memory.Admission(recheck=recheck)
+    batch = asyncio.create_task(_commit("a", "k", request="batch", admission=admission))
+    try:
+        await eventually(lambda: _waiting_on("memory_current"), description="batch waits")
+        new = await _commit("a", request="new")
+    finally:
+        holder_writes.set()
+    await asyncio.wait_for(asyncio.gather(holder, batch), 60)
+    assert seen["a"] == [None, str(new.rows[0]["memory_id"])]
+    live = await pg.fetchval(
+        "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND row->>'tombstoned_at' IS NULL",
+        ORG,
+    )
+    counted = await pg.fetchval(
+        "SELECT sum(n) FROM loom.org_usage_counts WHERE org = $1 AND unit = 'memories'", ORG
+    )
+    assert live == counted == 2
+    assert writes == ["holder", "new", "holder", "batch", "batch"]
+    assert await _seqs() == {"k": 1, "new": 2, "holder": 3, "batch": 5}
+
+
 async def test_a_write_that_waited_for_the_generation_row_keeps_it_and_lands_next(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
