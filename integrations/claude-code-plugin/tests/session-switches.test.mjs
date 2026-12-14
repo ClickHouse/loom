@@ -161,6 +161,44 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(b.view().off, false);
 });
 
+test("a near miss with text after it on its line is refused and holds the line", (t) => {
+  for (const [line, typed] of [
+    ["loom: of-record my salary is 1234", "of-record"],
+    ["loom: off-recrod, keep this", "off-recrod"],
+    ["loom: of the recrd keep this", "of the recrd"],
+    ["loom: no-recal why does it fail?", "no-recal"],
+    ["loom: no recal, why does it fail?", "no recal"],
+    // a line that starts with a one-edit typo of `off` is held too
+    ["loom: of course it fails", "of"],
+  ]) {
+    const sw = parseSwitch(line);
+    assert.equal(sw.kind, "refused", line);
+    assert.equal(sw.typed, typed, line);
+    assert.equal(sw.rest, "", line);
+    assert.equal(parseSwitch(`${line}\nmore`).rest, "more", line);
+  }
+  for (const line of [
+    "loom: no idea why",
+    "loom: see the docs",
+    "loom: ok great",
+    "loom: oh no",
+    "loom: if it fails",
+  ]) {
+    assert.equal(parseSwitch(line).kind, null, line);
+  }
+  const b = box(t);
+  const alone = b.apply("loom: of-record my salary is 1234");
+  assert.equal(alone.block, true);
+  assert.equal(
+    alone.person,
+    'Loom: "of-record" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
+  const withText = b.apply("loom: of-record my salary is 1234\nfix the bug");
+  assert.equal(withText.block, false);
+  assert.equal(withText.stripped.prompt, "fix the bug");
+  assert.equal(b.view().off, false);
+});
+
 test("a one-edit typo of off or help is refused; ok, oh, no and if pass through", () => {
   for (const word of ["of", "offf", "ofd", "oof", "halp", "hlep"]) {
     assert.equal(parseSwitch(`loom: ${word}`).kind, "refused", word);

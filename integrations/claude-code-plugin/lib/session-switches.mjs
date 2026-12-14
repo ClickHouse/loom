@@ -275,15 +275,19 @@ function nearMiss(norm) {
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
 
+// What a refusal quotes of a switch argument: no quotes or control characters, at most 40.
+// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
+const clean = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+
 /**
  * The switch a prompt's first non-blank line names:
  * {kind: "off-record" | "on-record" | "no-recall" | "help" | "refused" | null,
  *  typed, rest, skill}. `rest` is what follows the switch: the rest of its
  * line after any punctuation, then the lines after it. A one-word form (`off`,
  * `on`, `help`) with text after it on its line is refused, since that line
- * may be ordinary text. A `loom:` line that names no switch and is no near
- * miss is null: pasted text such as `loom: Node.js 18+ is required` passes
- * through.
+ * may be ordinary text, and so is a line whose first one to three words are a
+ * near miss. A `loom:` line that names no switch and is no near miss is null:
+ * pasted text such as `loom: Node.js 18+ is required` passes through.
  */
 export function parseSwitch(prompt) {
   const none = { kind: null, typed: "", rest: "", skill: false };
@@ -309,8 +313,7 @@ export function parseSwitch(prompt) {
           .slice(end + 1)
           .replace(/\r\n/g, "\n")
           .trim();
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
-  const typed = arg.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+  const typed = clean(arg);
   const head = SWITCH_HEAD.exec(arg);
   if (head) {
     const form = head[1].toLowerCase().replace(/[-\s]+/g, " ");
@@ -318,11 +321,22 @@ export function parseSwitch(prompt) {
     if (text && !form.includes(" ")) return { kind: "refused", typed, rest: after, skill };
     return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
   }
-  const norm = arg
-    .toLowerCase()
-    .replace(/[-\s]+/g, " ")
-    .trim();
-  if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
+  if (skill) return { kind: "refused", typed, rest: after, skill };
+  // A near miss in the first one to three words, the longest first, refuses the line, text
+  // after it on the line too, as a one-word form with text does: the person may have meant
+  // the switch.
+  const words = arg.trim().split(/\s+/);
+  for (let n = Math.min(3, words.length); n >= 1; n -= 1) {
+    const lead = words
+      .slice(0, n)
+      .join(" ")
+      .replace(/[,:;.!?—–]+$/, "");
+    const norm = lead
+      .toLowerCase()
+      .replace(/[-\s]+/g, " ")
+      .trim();
+    if (nearMiss(norm)) return { kind: "refused", typed: n < words.length ? clean(lead) : typed, rest: after, skill };
+  }
   return none;
 }
 

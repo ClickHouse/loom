@@ -154,10 +154,12 @@ then removes it once the transcript it names is gone, and always after 90 days.
 `lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the
 switch words in any case and spacing, then any punctuation and the prompt's text
 (`loom: off the record, fix it`), the skill form `/…:loom-switch <word>` or
-`$loom-switch <word>`, and a near miss (`loom: offrecrd`, a one-edit typo of `off` or
-`help`), which is refused rather than passed to the model as text. A one-word form
-(`off`, `on`, `help`) with text after it on its line is refused too, since the line may
-be ordinary text. A `loom:` line that names no switch passes through. Claude Code's
+`$loom-switch <word>`, and a near miss in the line's first one to three words
+(`loom: offrecrd`, `loom: of-record keep this`, a one-edit typo of `off` or `help`), which
+is refused rather than passed to the model as text. A one-word form (`off`, `on`, `help`)
+with text after it on its line is refused too, since the line may be ordinary text. A
+refused line is held whole, so a typo of `off-record` with text after it sends none of it;
+only the lines after it run as the prompt. A `loom:` line that names no switch passes through. Claude Code's
 launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
 (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
 returns one line for the person and one for the agent. An `off-record` that neither the

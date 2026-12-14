@@ -364,6 +364,8 @@ SWITCH_CASES = [
     ("the loom: off-record switch", None),
     ("<task-notification>\nloom: off-record", None),
     ("loom: offrecrd", None),  # a near miss the plugin refuses is text here
+    ("loom: of-record keep this", None),
+    ("loom: no-recal why does it fail", None),
     ("loom: off-record.", ("off-record", "")),
     ("loom: off the record, keep this between us", ("off-record", "keep this between us")),
     ("loom: off record please\nmore", ("off-record", "please\nmore")),
