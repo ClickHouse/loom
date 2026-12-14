@@ -84,18 +84,18 @@ expires. When that is past its wait, a forget answers
 503 `BACKEND_UNAVAILABLE` with `retry_after_s`, the seconds until that stripe expires (1
 to 60), and an erasure step fails without spending one of the saga's attempts. A stripe
 already expired it takes over at once. An erasure drains before capture, so it waits out
-admitted sends before deleting content. Postgres stores policy
-beside canonical memory. Native writers try their namespaces' locks and their users'
-erasure locks together, then take their user locks, then generation and head locks. A
-namespace erasure takes its namespaces' locks exclusively. A user erasure page takes its
-user's erasure lock exclusively, reads its cut, then takes the locks of the cut's
-namespaces, so the page's locks hold back only its user's writes and those namespaces'
-writes; the erasure's open ledger row still blocks the intake it may reach (below).
-Erasure pages order among themselves on the organization lock, which writers do not take:
-a user erasure holds it exclusively, and a namespace erasure shares it, including when it
-spans several namespaces. Under Postgres, once the erasure has waited out the publishers
-of the deliveries it removed, its next step captures the scope's memory rows and search
-documents again, so a send that lands after the first capture is refused too.
+admitted sends before deleting content. Postgres stores policy beside canonical memory.
+Native writers try their namespaces' locks and their users' erasure locks together, then
+take their user locks, then generation and head locks. A namespace erasure takes its
+namespaces' locks exclusively. A user erasure page takes its user's erasure lock
+exclusively, reads its cut, then takes the locks of the cut's namespaces, so the page's
+locks hold back only its user's writes and those namespaces' writes; the erasure's open
+ledger row still blocks the intake it may reach (below). Erasure pages order among
+themselves on the organization lock, which writers do not take: a user erasure holds it
+exclusively, and a namespace erasure shares it, including when it spans several
+namespaces. Under Postgres, once the erasure has waited out the publishers of the
+deliveries it removed, its next step captures the scope's memory rows and search documents
+again, so a send that lands after the first capture is refused too.
 
 Why the fences hold: a deletion holds every stripe of each scope it covers, and a write
 holds at least one stripe of each scope it is in, so the two hold a common key, and a

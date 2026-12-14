@@ -199,3 +199,36 @@ async def test_an_erasure_holding_one_org_holds_back_only_its_vectors(
     result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
     assert result.embedded == [{"namespace": "n", "memory_key": "k"}]
     assert [orgs for orgs in sent if orgs] == [{"o", "held"}, {"o"}, {"held"}]
+
+
+@pytest.mark.asyncio
+async def test_a_session_erasure_holds_back_only_its_sessions_vectors(
+    worker_env, monkeypatch
+) -> None:
+    """A session erasure's ledger row refuses the namespace's send whenever one of its
+    rows is of the erased session: the namespace is sent again a session at a time, so
+    the other sessions' vectors land and only the erased session's stub waits."""
+    from server.memory import store as memory_repo
+    from server.memory.store import refusals
+
+    worker_env["stubs"][:] = [
+        _stub(session_id="s1", memory_key="k1"),
+        _stub(session_id="s2", memory_key="k2"),
+        _stub(session_id="s3", memory_key="k3"),
+    ]
+    sent: list[list[str]] = []
+
+    async def insert_rows(rows, *a, **kw):
+        sent.append([r["memory_key"] for r in rows])
+        if any(r["session_id"] == "s1" for r in rows):
+            raise refusals.ErasureUnfinished("an erasure may reach session s1")
+        return rows
+
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
+    result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
+    assert result.embedded == [
+        {"namespace": "n", "memory_key": "k2"},
+        {"namespace": "n", "memory_key": "k3"},
+    ]
+    together = ["k1", "k2", "k3"]
+    assert [keys for keys in sent if keys] == [together, together, ["k1"], ["k2"], ["k3"]]

@@ -4555,6 +4555,38 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_its_stub(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A claim's last full publish fails, and an unfinished erasure refuses the stub
+    sent in its place: the failed publish counts, unparked, so the next pass finds the
+    claim past the limit and sends only the stub."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import refusals
+    from server.settings import settings
+
+    async def _publish(batch: list[Any]) -> None:
+        raise RuntimeError("the embedder failed")
+
+    seen = _delivery_pass(monkeypatch, _publish)
+    parked: list[bool] = []
+
+    async def _record(batch: list[Any], error: BaseException, *, park: bool = False) -> int:
+        seen["counted"].extend(c.seq for c in batch)
+        parked.append(park)
+        return len(batch)
+
+    async def _stub(c: Any, run: Any) -> bool:
+        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+
+    monkeypatch.setattr(pg_memory, "record_failure", _record)
+    monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
+    claims = [_pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts - 1)]
+    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 1)
+    assert seen["counted"] == [1] and parked == [False] and seen["released"] == []
+
+
+@pytest.mark.asyncio
 async def test_a_postgres_outage_ends_the_pass_and_releases_every_claim(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

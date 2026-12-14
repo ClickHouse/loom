@@ -474,7 +474,9 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
 async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None:
     """A claim whose publish failed on its last attempt (`error`), or that comes back
     past the limit (None): a stub of its search document when that is all it owes,
-    otherwise parked; counted on `run`."""
+    otherwise parked; counted on `run`. A stub an unfinished erasure refuses was not
+    tried: a failed publish (`error`) still counts, unparked, so the next pass sends
+    only the stub; a claim past the limit is released."""
     try:
         if await _publish_stub(c, run):
             run.landed += 1
@@ -482,7 +484,10 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
     except pg.PostgresUnavailableError:
         raise
     except refusals.ErasureUnfinished:
-        await pg_memory.release([c])  # not tried: no attempt counted
+        if error is None:
+            await pg_memory.release([c])
+        else:
+            run.failed += await pg_memory.record_failure([c], error)
         return
     except Exception as e:  # the stub's refusal is the attempt's
         if await ch_errors.refused_nothing(e, probe=run.worker):

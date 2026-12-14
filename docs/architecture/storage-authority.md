@@ -1349,7 +1349,8 @@ worker leaves that namespace's stubs for its next pass. A send the open ledger r
 (`refusals.ErasureUnfinished`) is held back with no attempt counted: the flush sends each
 commit alone; a delivery pass releases each claim the row refuses, so a session erasure
 holds back only its own session's, and publishes the others; and the embedding worker
-leaves that namespace's stubs for its next pass.
+sends that namespace's vectors again a session at a time, leaving only the refused
+sessions' stubs for its next pass.
 A commit that holds the locks makes the erasure wait, and the erasure removes what
 that commit wrote in the erased scope. A user's page takes, before the user's own rows,
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the
