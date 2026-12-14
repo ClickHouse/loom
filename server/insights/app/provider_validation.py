@@ -137,11 +137,11 @@ async def _check(
         check.code = "timeout"
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        # The body's error code only: its message can quote part of the key.
-        code = provider_error_code(exc)
         # Gemini refuses a key with a 400 (refused_credentials).
-        refused = refused_credentials(exc) if status == 400 else ""
-        check.detail = refused or (f"HTTP {status} ({code})" if code else f"HTTP {status}")
+        refused = status == 400 and bool(refused_credentials(exc))
+        # The body's error code only: its message can quote part of the key.
+        code = "API_KEY_INVALID" if refused else provider_error_code(exc)
+        check.detail = f"HTTP {status} ({code})" if code else f"HTTP {status}"
         if status in (401, 403) or refused:
             check.code = "invalid_credentials"
         elif status == 404:
