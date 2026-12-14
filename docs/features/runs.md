@@ -146,14 +146,16 @@ save's own additions count, because a brief keyed by project and branch also hol
 work of earlier sessions on that line. As each save adds its own, a session that
 compacts and saves once a window gets every window's items. A summary `run.complete`
 sent is never changed by a save; a close that sends none keeps the briefs' summary,
-which later saves still add to. The fill writes one version above the row it read, so a
-`run.complete` that lands at the same moment keeps the summary it sent or kept, and of
-two saves that land together only one's additions are kept. A run the caller's token does not
-reach and a save that adds no done item or dead end are left alone. With conversation
-recording off, an automatic save (`precompact`, `session_end`, `stop`) stores nothing
-and fills nothing; a `manual` or `model` save stores the brief and fills the summary. A
-fill that fails never fails the save: the answer lists
-`session.brief_save: run_summary_failed` in `degraded`.
+which later saves still add to. The fill writes one version above the row it read, and
+a close writes above it (`run.complete` at the clock's version, the idle close two
+above the row it read), so a close that lands at the same moment stands with the
+summary it sent or kept, and of two saves that land together only one's additions are
+kept. A run the caller's token does not reach, a curator pass or request
+([ids the server reserves](#ids-the-server-reserves)) and a save that adds no done item
+or dead end are left alone. With conversation recording off, an automatic save
+(`precompact`, `session_end`, `stop`) stores nothing and fills nothing; a `manual` or
+`model` save stores the brief and fills the summary. A fill that fails never fails the
+save: the answer lists `session.brief_save: run_summary_failed` in `degraded`.
 
 **Requirements.** `run.begin` takes up to 20 `requirements`, each `{"id": "…", "text": "…"}`:
 an `id` of 1 to 40 characters from letters, digits and `._:-`, unique in the run (a
@@ -1205,8 +1207,9 @@ worker closes such a run once no request has named it for
 - **A later `run.complete` replaces it.** The client's own close, sent after the sweep's,
   stands as on any closed run: its status, outcome and `retain` apply, and `closed_by`
   goes. A `run.complete` or `run.begin` that lands while the sweep is closing the run
-  wins too: the sweep's row is written one version above the row it read, below any
-  write made since.
+  wins too: the sweep's row is written two versions above the row it read, below any
+  write made since at the clock's version. A session brief's summary fill from the same
+  row writes one above it, so the sweep's close stands over the fill.
 - **After the close.** `run.grade` lands on the run. A request that names the run again
   does not re-open it; a `run.begin` sent again with its id does.
 

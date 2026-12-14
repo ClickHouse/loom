@@ -82,6 +82,10 @@ RUN_COLUMNS = (
     "requirements",
 )
 _RUN_SELECT = ", ".join(RUN_COLUMNS)
+# The columns a read that only answers selects (`run.list`, the session-run probe): all
+# but the summary and requirements, which it never serves. A row read with them is never
+# written back, as `run_row` would write the two columns' defaults over the stored ones.
+_LISTED_SELECT = ", ".join(c for c in RUN_COLUMNS if c not in ("summary", "requirements"))
 # A row read without a column (a replica behind the migration that adds it, a fake)
 # still writes it: the columns' own defaults, never a KeyError on close.
 _COLUMN_DEFAULTS: dict[str, Any] = {
@@ -470,7 +474,7 @@ async def list_runs(
     clauses = ["org = {org:String}", "namespace = {ns:String}", *where]
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
-        SELECT {_RUN_SELECT}
+        SELECT {_LISTED_SELECT}
         FROM loom.agent_runs FINAL
         WHERE {" AND ".join(clauses)}
         ORDER BY {order}
@@ -628,7 +632,7 @@ async def active_runs_by_id(ch: Any, org: str, run_id: str) -> list[RunLedgerRow
     one per namespace when the subject's tokens default to different ones."""
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
-        SELECT {_RUN_SELECT}
+        SELECT {_LISTED_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND run_id = {{rid:String}} AND status = 'active'
           AND environment = 'mcp' AND match(run_id, '^mcp-[0-9a-f]{{40}}$')

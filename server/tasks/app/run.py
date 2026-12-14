@@ -535,9 +535,11 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         existing,
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
-        # One above the row the sweep read: a begin or complete that landed since
-        # carries the clock's version and stands under FINAL, whatever the insert order.
-        version=version + 1,
+        # Two above the row the sweep read: a begin or complete that landed since
+        # carries the clock's version and stands under FINAL, whatever the insert order,
+        # and a session brief's summary fill from the same row takes one above it
+        # (`fill_summary_from_brief`), so the close stands over the fill.
+        version=version + 2,
     )
     return True
 

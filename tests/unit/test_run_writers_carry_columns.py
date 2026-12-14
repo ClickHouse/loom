@@ -128,9 +128,23 @@ def test_the_idle_close_keeps_both(env) -> None:
     ch, h = env
     picked = {"org": "o", "namespace": "n", "run_id": "r1", "version": 7}
     assert asyncio.run(h._complete_idle_client_run(picked, 3600))
-    written = _written(ch)
-    assert _columns(written) == (SUMMARY, REQUIREMENTS)
-    assert written["version"] == 8
+    assert _columns(_written(ch)) == (SUMMARY, REQUIREMENTS)
+
+
+def test_the_idle_close_stands_over_a_brief_fill_from_the_same_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both read version 7: the fill writes 8 and the close 9, so under FINAL the run is
+    closed, never put back to active by the fill."""
+    from server.tasks.app import run as h
+
+    ch = _store(monkeypatch, _run_row(requirements=REQUIREMENTS, version=7))
+    picked = {"org": "o", "namespace": "n", "run_id": "r1", "version": 7}
+    assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["a"], []))
+    assert asyncio.run(h._complete_idle_client_run(picked, 3600))
+    filled, closed = ch.inserted("agent_runs")
+    assert (filled["status"], filled["version"]) == ("active", 8)
+    assert (closed["status"], closed["version"]) == ("completed", 9)
 
 
 def test_a_grade_keeps_both(env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,3 +193,28 @@ def test_a_brief_fills_a_summary_the_close_did_not_send(
     written = _written(ch)
     assert json.loads(written["summary"]) == {**filled, "done": "a; b; d"}
     assert (written["requirements"], written["version"]) == (REQUIREMENTS, 9)
+
+
+def test_a_brief_fills_only_a_run_inside_the_callers_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A token narrowed to user u1 names a run filed under u2: the run is left as a missing
+    one is. The same save under u2's scope fills it."""
+    from server.identity.domain.read_scope import ReadFilters, read_filters_bound
+    from server.tasks.app import run as h
+
+    ch = _store(monkeypatch, _run_row(user_id="u2", version=7))
+    for user, fills in (("u1", False), ("u2", True)):
+        scope = ReadFilters(scope="own_user", user_id=user, session_id=None)
+        with read_filters_bound(None, scope):
+            assert asyncio.run(h.fill_summary_from_brief("o", "n", "r1", ["a"], [])) is fills
+    assert [r["user_id"] for r in ch.inserted("agent_runs")] == ["u2"]
+
+
+@pytest.mark.parametrize("run_id", ["cur-1765000000", "curq-1765000001"])
+def test_a_brief_reads_and_fills_no_curator_row(
+    monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    from server.tasks.app import run as h
+
+    ch = _store(monkeypatch, _run_row(run_id=run_id, version=7))
+    assert not asyncio.run(h.fill_summary_from_brief("o", "n", run_id, ["a"], ["b"]))
+    assert ch.calls == []

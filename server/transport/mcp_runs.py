@@ -37,8 +37,9 @@ _NEVER_STAMPED_PREFIXES = ("run.", "code.")
 # addressed without it ever reads it. They stay labelled on the ledger.
 _RUN_SCOPED_PREFIXES = ("working_memory.",)
 # The same, by op name: a conversation thread's `run_id` is its binding, so an
-# update that names none keeps it; a brief save's names the run whose change summary
-# the save fills, which the session's run is not, so a save that names none fills none.
+# update that names none keeps it; a brief save's `run_id` names the run whose change
+# summary the save fills, which the session's run is not, so a save that names none
+# fills none.
 _RUN_SCOPED_OPS = frozenset({"conversation.update", "session.brief_save"})
 # Ops whose handler reads the `run_id` it is given in the call's own namespace and refuses
 # one that namespace does not hold. The session's run is filed in the session's default
