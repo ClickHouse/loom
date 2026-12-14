@@ -175,9 +175,9 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
     names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name. `-` and
-    a blank name no namespace: an org-level row is filed under `-`, and no claim reaches
-    it."""
+    another org it names none, as a namespace there only shares a claimed name. A `-` or
+    blank entry names no namespace: an org-level row is filed under `-`, which is no
+    namespace a claim names."""
     if auth.org not in ("*", org):
         return []
     return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
