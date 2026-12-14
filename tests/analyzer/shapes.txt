@@ -2770,7 +2770,6 @@ de196d72cb67	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.
 de2873bc124f	SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line, argMax(from_qualified_name, version) AS from_qualified_name, argMax(to_qualified_name, version) AS to_qualified_name, argMax(confidenc
 de2bc685b545	SELECT DISTINCT toString(memory_id) AS id, memory_key FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String} AND memory_id IN {ids:Array(UUID)}
 de30d98d7045	SELECT count() AS n FROM loom.run_state WHERE org = {org:String} AND namespace = {ns:String} AND session_id = {sid:String}
-de32b9778a47	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.agent AS agent, c.user
 de3923759329	ALTER TABLE loom.entity_type_rows DELETE WHERE (org = {org:String} AND user_id = {uid:String}) AND ({erasure_mutation_tag:String} = {erasure_mutation_tag:String}) SETTINGS mutations_sync = ?
 de3d65f436bc	SELECT name, seq, origin FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String} AND (name, seq) IN {pairs:Array(Tuple(String, UInt32))}
 de6e3a798fff	DELETE FROM loom.entity_vectors WHERE (org = {org:String} AND (user_id = {uid:String} OR (namespace, memory_key) IN {keys:Array(Tuple(String, String))})) AND ({erasure_mutation_tag:String} = {erasure_
