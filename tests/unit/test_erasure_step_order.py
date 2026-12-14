@@ -131,6 +131,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
+    ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
     (
@@ -358,6 +359,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
         ),
     ),
     ("entity_vectors.delete", ((L, "loom.entity_vectors"), (L, "loom.entity_vectors"))),
+    ("entity_names.prune", ()),  # the stub's link tables hold no names
     (
         "graph_links.delete",
         (
@@ -468,6 +470,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom._migration_lock"),
         ),
     ),
+    ("entity_decisions.scrub", ((U, "loom.entity_decisions"),)),
     (
         "tasks.reminder_delete",
         (("OTHER", "INSERT"), (D, "loom.tasks"), (D, "loom._migration_lock")),

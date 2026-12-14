@@ -273,6 +273,15 @@ async def _step_scrub_schema_checks_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_schema_checks_by_user(org, await folded_spellings(org, user_id))
 
 
+async def _step_scrub_entity_decisions_by_user(org: str, user_id: str) -> int:
+    """The user as the principal that made or revoked an identity decision, under every
+    spelling the directory ties to them. The decisions stay, in force or revoked as they
+    were."""
+    return await ledger_steps.scrub_entity_decisions_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked
     (which moves the watermark) and then deleted; then the user's id off the
@@ -719,6 +728,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("memory_chunks.tombstone", memory_steps.delete_memory_chunks_by_user),
     ("source_links.tombstone", graph_steps.delete_source_links_by_user),
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
+    # The alias map rows and upgrade entries of the names only the user's rows held, read
+    # from those rows before the links below and `memory.retire` delete them.
+    ("entity_names.prune", memory_steps.prune_entity_names_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
@@ -761,6 +773,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # A definition written after the step can name the user again: the census counts
     # that row, and a resumed saga runs the step again.
     ("schema_checks.scrub", _step_scrub_schema_checks_by_user),
+    # An identity decision made after the step can name the user again: the census counts
+    # that row, and a resumed saga runs the step again.
+    ("entity_decisions.scrub", _step_scrub_entity_decisions_by_user),
     # The reminder tasks whose brief names the user. A transition a person makes after
     # the step can write a row version that still holds the brief: the census counts it,
     # and a resumed saga runs the step again.
@@ -802,6 +817,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
         "entity_canonical_map.tombstone",
         memory_steps.delete_entity_canonical_map_by_namespace,
     ),
+    ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),
     ("raw_evidence.delete", memory_steps.delete_raw_evidence_by_namespace),

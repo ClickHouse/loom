@@ -17,6 +17,7 @@ import re
 import secrets
 import subprocess
 import sys
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from server.cli.instance_bundle import ORIGINALS, Bundle
 from server.core import pg
 from server.core.ch import get_client
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.memory.store.entity_identity import decision_rows, insert_decision_rows
 from tests.integration._resources import unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,7 +82,7 @@ PIN = "the badge PIN of the release manager is 4711"
 GATE = "the side gate code is 2580"
 LUNCH = "the team lunch is on Thursdays at the canteen"  # the target's writers deleted it
 # A created namespace's own rows, each compared field for field but for its org and name.
-CARRIED = ("namespace_types", "namespace_policies", "namespace_guides")
+CARRIED = ("namespace_types", "namespace_policies", "namespace_guides", "entity_decisions")
 
 
 @pytest.fixture(autouse=True)
@@ -199,6 +201,35 @@ async def _seed_source(ch: Any, src: _Api) -> None:
     for key in KEYS:
         src.set("team", key, f"the team's {key} rule")
     src.set("team", "vault", "the vault code is SECRET-123")
+    src.op(
+        "memory.set",
+        namespace="team",
+        agent="a",
+        memory_key="author",
+        value="Ada Lovelace wrote the first program",
+        entities=["Ada Lovelace"],
+    )
+    # alice's identity decision, revoked by the minted token's subject
+    now = datetime.now(UTC)
+    await insert_decision_rows(
+        ch,
+        decision_rows(
+            org=src.org,
+            namespace="team",
+            decision_id=str(uuid.uuid4()),
+            kind="same",
+            entity="ada lovelace",
+            other="ada",
+            reason="the same person",
+            actor="human:alice",
+            source_class="direct",
+            decided_at=now,
+            version=1,
+            revoked_at=now,
+            revoked_by="human:test-suite",
+            revoke_reason="two people",
+        ),
+    )
     # Deleted on the source, which refuses the value since: a namespace's row, and an end
     # user's of the namespace the target's team merges.
     src.set("team", "home", HOME)
@@ -579,11 +610,22 @@ async def test_an_org_moves_into_a_live_one_under_the_map(
             )
             for org, ns in ((src_org, "team"), (dst_org, "team-legacy"))
         ]
-        if by := {"namespace_policies": "created_by", "namespace_guides": "updated_by"}.get(table):
+        if table == "entity_decisions":  # its maker under the account the map claims
+            assert {r.pop("actor") for r in both[0]} == {"human:alice"}
+            assert {r.pop("actor") for r in both[1]} == {"human:alice-legacy"}
+        writers = {"namespace_policies": "created_by", "namespace_guides": "updated_by"}
+        if by := {**writers, "entity_decisions": "revoked_by"}.get(table):
             # Written by the minted token's subject, whom the plan drops: by no one there.
             assert {r.pop(by).partition(":")[2] for r in both[0]} == {"test-suite"}, table
             assert {r.pop(by) for r in both[1]} == {""}, table
         assert both[0] and both[0] == both[1], table
+    # The alias map, which the bundle leaves behind, built again from the names it carried.
+    mapped = await ch.query_all(
+        "SELECT mention_text FROM loom.entity_canonical_map FINAL WHERE org = {org:String} "
+        "AND namespace = 'team-legacy'" + SEQ,
+        params={"org": dst_org},
+    )
+    assert "ada lovelace" in {r["mention_text"] for r in mapped}
     found = {
         uri: dst.op("knowledge.get", namespace="team-legacy", source_uri=uri)
         for uri in ("synced.md", "retiring.md", "kept.md", "meeting.md")

@@ -375,6 +375,25 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
         )
 
 
+async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The users of the org whose erasure will still run (`WILL_RUN`). Read with
+    sequential consistency: a step that judges what another user's rows hold must see an
+    erasure another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
+            "AND scope_type = 'user_id' AND " + WILL_RUN,
+            params={
+                "org": org,
+                "abandoned": ABANDONED_REASON_PREFIX,
+                "pending": REPLAY_PENDING_REASON,
+            },
+        )
+    return [str(r["user_id"]) for r in rows]
+
+
 async def open_session_sagas(
     org: str, namespace: str, session_id: str, *, requester: str, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
