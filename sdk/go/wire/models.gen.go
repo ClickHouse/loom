@@ -5438,6 +5438,7 @@ type DecisionRecordInput struct {
 	DecisionMaker    *string            `json:"decision_maker,omitempty"`
 	CausedBy         *[]string          `json:"caused_by,omitempty"`
 	InfluencedBy     *[]string          `json:"influenced_by,omitempty"`
+	DependsOn        *[]string          `json:"depends_on,omitempty"`
 	Tags             *[]string          `json:"tags,omitempty"`
 	ValidAt          Optional[string]   `json:"valid_at,omitempty"`
 	Files            Optional[[]string] `json:"files,omitempty"`
@@ -5447,15 +5448,20 @@ type DecisionRecordInput struct {
 
 // DecisionRecordOutput is the response from decision.record.
 type DecisionRecordOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	MemoryKey       string             `json:"memory_key"`
-	RecordID        string             `json:"record_id"`
-	SupersededPrior *bool              `json:"superseded_prior,omitempty"`
-	EdgesWritten    *int64             `json:"edges_written,omitempty"`
-	Next            *string            `json:"next,omitempty"`
+	IgnoredArgs      *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean       *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored         *bool              `json:"mirrored,omitempty"`
+	Degraded         *[]string          `json:"degraded,omitempty"`
+	MemoryKey        string             `json:"memory_key"`
+	RecordID         string             `json:"record_id"`
+	SupersededPrior  *bool              `json:"superseded_prior,omitempty"`
+	EdgesWritten     *int64             `json:"edges_written,omitempty"`
+	DependsOnLinked  *[]string          `json:"depends_on_linked,omitempty"`
+	DependsOnUnknown *[]string          `json:"depends_on_unknown,omitempty"`
+	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
+	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
+	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	Next             *string            `json:"next,omitempty"`
 }
 
 // DecisionRow is a model used by Loom operations.
@@ -7276,6 +7282,28 @@ type InviteEntry struct {
 	CreatedAt string `json:"created_at"`
 	ExpiresAt string `json:"expires_at"`
 	Stopped   *bool  `json:"stopped,omitempty"`
+}
+
+// KeepCall is a model used by Loom operations.
+type KeepCall struct {
+	Op        *string           `json:"op,omitempty"`
+	Arguments KeepCallArguments `json:"arguments"`
+}
+
+// KeepCallArguments is a model used by Loom operations.
+type KeepCallArguments struct {
+	Namespace    string           `json:"namespace"`
+	FromKey      string           `json:"from_key"`
+	ToKey        string           `json:"to_key"`
+	Relation     string           `json:"relation"`
+	Reaffirm     *bool            `json:"reaffirm,omitempty"`
+	SuccessorKey Optional[string] `json:"successor_key,omitempty"`
+}
+
+// KeptOldEdge is a model used by Loom operations.
+type KeptOldEdge struct {
+	Reason          string    `json:"reason"`
+	OtherSuccessors *[]string `json:"other_successors,omitempty"`
 }
 
 // KindCoverage is a model used by Loom operations.
@@ -11556,33 +11584,41 @@ type MemoryLineageOutput struct {
 
 // MemoryLinkInput is the request to memory.link.
 type MemoryLinkInput struct {
-	Org         string    `json:"org"`
-	Namespace   string    `json:"namespace"`
-	FromKey     string    `json:"from_key"`
-	ToKey       string    `json:"to_key"`
-	Relation    *string   `json:"relation,omitempty"`
-	Label       *string   `json:"label,omitempty"`
-	Explanation *string   `json:"explanation,omitempty"`
-	Evidence    *[]string `json:"evidence,omitempty"`
-	Confidence  *float64  `json:"confidence,omitempty"`
-	RunID       *string   `json:"run_id,omitempty"`
-	Weight      *float64  `json:"weight,omitempty"`
-	Tombstone   *bool     `json:"tombstone,omitempty"`
+	Org          string           `json:"org"`
+	Namespace    string           `json:"namespace"`
+	FromKey      string           `json:"from_key"`
+	ToKey        string           `json:"to_key"`
+	Relation     *string          `json:"relation,omitempty"`
+	Label        *string          `json:"label,omitempty"`
+	Explanation  *string          `json:"explanation,omitempty"`
+	Evidence     *[]string        `json:"evidence,omitempty"`
+	Confidence   *float64         `json:"confidence,omitempty"`
+	RunID        *string          `json:"run_id,omitempty"`
+	Weight       *float64         `json:"weight,omitempty"`
+	Tombstone    *bool            `json:"tombstone,omitempty"`
+	Reaffirm     *bool            `json:"reaffirm,omitempty"`
+	SuccessorKey Optional[string] `json:"successor_key,omitempty"`
 }
 
 // MemoryLinkOutput is the response from memory.link.
 type MemoryLinkOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Linked            bool               `json:"linked"`
-	FromKey           string             `json:"from_key"`
-	ToKey             string             `json:"to_key"`
-	Relation          string             `json:"relation"`
-	Confidence        *float64           `json:"confidence,omitempty"`
-	ConflictOpened    *bool              `json:"conflict_opened,omitempty"`
-	RelationDefaulted *bool              `json:"relation_defaulted,omitempty"`
+	IgnoredArgs       *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                 `json:"mirrored,omitempty"`
+	Degraded          *[]string             `json:"degraded,omitempty"`
+	Linked            bool                  `json:"linked"`
+	FromKey           string                `json:"from_key"`
+	ToKey             string                `json:"to_key"`
+	Relation          string                `json:"relation"`
+	Confidence        *float64              `json:"confidence,omitempty"`
+	ConflictOpened    *bool                 `json:"conflict_opened,omitempty"`
+	RelationDefaulted *bool                 `json:"relation_defaulted,omitempty"`
+	WatchesUpstream   *bool                 `json:"watches_upstream,omitempty"`
+	NotesSettled      *[]SettledNote        `json:"notes_settled,omitempty"`
+	UpstreamNotLive   *[]NotLive            `json:"upstream_not_live,omitempty"`
+	UpstreamUnknown   *bool                 `json:"upstream_unknown,omitempty"`
+	RepointedTo       Optional[string]      `json:"repointed_to,omitempty"`
+	KeptOldEdge       Optional[KeptOldEdge] `json:"kept_old_edge,omitempty"`
 }
 
 // MemoryListEntry is a model used by Loom operations.
@@ -14325,6 +14361,12 @@ type NamespaceWorklistOutput struct {
 	GradedCovers    *string              `json:"graded_covers,omitempty"`
 	FallbackSteward Optional[string]     `json:"fallback_steward,omitempty"`
 	FallbackProblem Optional[string]     `json:"fallback_problem,omitempty"`
+}
+
+// NotLive is a model used by Loom operations.
+type NotLive struct {
+	Key          string           `json:"key"`
+	SuccessorKey Optional[string] `json:"successor_key,omitempty"`
 }
 
 // ObserveCrystallizeInput is the request to observe.crystallize.
@@ -17266,6 +17308,23 @@ type SessionTurn struct {
 	Truncated *bool   `json:"truncated,omitempty"`
 }
 
+// SettledNote is a model used by Loom operations.
+type SettledNote struct {
+	UpstreamKey string       `json:"upstream_key"`
+	Relation    string       `json:"relation"`
+	Change      string       `json:"change"`
+	ChangedAt   string       `json:"changed_at"`
+	Rows        []SettledRow `json:"rows"`
+}
+
+// SettledRow is a model used by Loom operations.
+type SettledRow struct {
+	MemoryID  string `json:"memory_id"`
+	Agent     string `json:"agent"`
+	UserID    string `json:"user_id"`
+	SessionID string `json:"session_id"`
+}
+
 // SkillBinding is a model used by Loom operations.
 type SkillBinding struct {
 	Namespace *string `json:"namespace,omitempty"`
@@ -19218,6 +19277,7 @@ type UpstreamChange struct {
 	VersionThenBy           Optional[string]       `json:"version_then_by,omitempty"`
 	VersionNow              Optional[string]       `json:"version_now,omitempty"`
 	AlsoSettlesOtherWriters *int64                 `json:"also_settles_other_writers,omitempty"`
+	KeepCall                Optional[KeepCall]     `json:"keep_call,omitempty"`
 }
 
 // UpstreamFlag is a model used by Loom operations.

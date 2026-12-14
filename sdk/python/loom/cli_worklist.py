@@ -39,10 +39,13 @@ the agent of a memory, for how long it has waited, and its steward.
 after they were written or confirmed, under one header per upstream key: the key, how it
 changed, when and by whom, how many memories rest on it and the key that replaced it.
 Each memory prints its key, the relation of its link, its writer and how many rows of
-other writers at its key the same settle covers. Under a memory whose upstream was
-retired or expired, a `remove:` line is the `call memory.link` that removes the link,
-for when the memory no longer rests on that upstream, printed as the kind's command is.
-`--upstream KEY` lists the memories resting on that one key.
+other writers at its key the same settle covers. Under it a `settle:` line is the
+`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory
+resting on the upstream, moved to the key that replaced it when one did. Under a memory
+whose upstream was retired or expired, a `remove:` line is the `call memory.link` that
+removes the link, for when the memory no longer rests on that upstream. Both are
+printed as the kind's command is. `--upstream KEY` lists the memories resting on that
+one key.
 
 `--window-days` sets the UTC days, today included, the served reads and the runs are
 counted over (1 to 90; default: the operation's).
@@ -341,28 +344,55 @@ def _listed_lines(answer: Mapping[str, Any], kind: str, total: object) -> list[s
     return lines
 
 
-def _text_field(name: str, value: object) -> str:
-    """A `loom call` field that sends `value` as text: as JSON when it starts with `@`,
-    which `loom call` would read as a file to send."""
-    text = str(value)
-    return f"{name}:={json.dumps(text)}" if text.startswith("@") else f"{name}={text}"
-
-
-def _remove_command(
-    entry: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+def _link_command(
+    fields: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
 ) -> str:
-    """The `call memory.link` that removes an entry's link, printed as the kind's
-    command is. The fields follow the session flags, out of the reach of `{ns}`, so a key
-    is sent as it is."""
-    upstream = entry["upstream"]
-    fields = [
-        _text_field("from_key", entry.get("target_key")),
-        _text_field("to_key", upstream.get("key")),
-        _text_field("relation", upstream.get("relation")),
-        "tombstone:=true",
+    """A `call memory.link` in `namespace` that sends `fields`, printed as the kind's
+    command is; a field that is None is left out. The fields follow the session flags,
+    out of the reach of `{ns}`, so a key is sent as it is. `true` is sent as JSON, and so
+    is a text that starts with `@`, which `loom call` would read as a file to send."""
+    words = [
+        f"{name}:={json.dumps(value)}"
+        if value is True or str(value).startswith("@")
+        else f"{name}={value}"
+        for name, value in fields.items()
+        if value is not None
     ]
-    words = ["call", "memory.link", "--namespace", "{ns}"]
-    return f"{_command_line(program, namespace, session, words)} {_line(shlex.join(fields))}"
+    command = _command_line(
+        program, namespace, session, ["call", "memory.link", "--namespace", "{ns}"]
+    )
+    return f"{command} {_line(shlex.join(words))}"
+
+
+def _member_lines(
+    entry: Mapping[str, Any], program: Sequence[str], namespace: str, session: Sequence[str]
+) -> list[str]:
+    """One memory under its upstream: its key, its link's relation and its writer, then
+    the `settle:` command its entry's `keep_call` holds and, when its upstream left or
+    expired, a `remove:` command."""
+    change = entry["upstream"]
+    line = f"    {_line(entry.get('target_key'))}  {_line(change.get('relation'))}"
+    line += f"  by {_line(entry.get('agent') or '-')}"
+    # Two users' copies at one key are two entries, told apart by the user.
+    if entry.get("user_id") not in (None, "", "-"):
+        line += f" user {_line(entry['user_id'])}"
+    if others := change.get("also_settles_other_writers"):
+        line += f"  (+{_line(others)} rows of other writers at this key)"
+    lines = [line]
+    if isinstance(call := change.get("keep_call"), Mapping):
+        keep = dict(call.get("arguments") or {})
+        # The call names the namespace the row lives in.
+        home = str(keep.pop("namespace", namespace))
+        lines.append(f"      settle: {_link_command(keep, program, home, session)}")
+    if change.get("change") in _REMOVABLE:
+        remove = {
+            "from_key": entry.get("target_key"),
+            "to_key": change.get("key"),
+            "relation": change.get("relation"),
+            "tombstone": True,
+        }
+        lines.append(f"      remove: {_link_command(remove, program, namespace, session)}")
+    return lines
 
 
 def _upstream_lines(
@@ -373,8 +403,7 @@ def _upstream_lines(
     session: Sequence[str],
 ) -> list[str]:
     """The `upstream_changed` entries under one header per upstream key, in the
-    server's order, each memory with its relation and writer, and a `remove:` command
-    under a memory whose upstream left or expired."""
+    server's order, each memory under it (`_member_lines`)."""
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for e in _mappings(answer.get("entries")):
         if e.get("kind") == UPSTREAM:
@@ -395,17 +424,7 @@ def _upstream_lines(
             head += f"; replaced by {_line(successor.get('key'))}"
         lines.append(head)
         for e in members:
-            change = e["upstream"]
-            line = f"    {_line(e.get('target_key'))}  {_line(change.get('relation'))}"
-            line += f"  by {_line(e.get('agent') or '-')}"
-            # Two users' copies at one key are two entries, told apart by the user.
-            if e.get("user_id") not in (None, "", "-"):
-                line += f" user {_line(e['user_id'])}"
-            if others := change.get("also_settles_other_writers"):
-                line += f"  (+{_line(others)} rows of other writers at this key)"
-            lines.append(line)
-            if change.get("change") in _REMOVABLE:
-                lines.append(f"      remove: {_remove_command(e, program, namespace, session)}")
+            lines += _member_lines(e, program, namespace, session)
     return lines
 
 

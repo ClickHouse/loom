@@ -36,7 +36,12 @@ from server.identity.api.models_worklist import (
     WorklistKind,
     WorklistNotListed,
 )
-from server.memory.api.models_upstream import SuccessorRef, UpstreamChange
+from server.memory.api.models_upstream import (
+    KeepCall,
+    KeepCallArguments,
+    SuccessorRef,
+    UpstreamChange,
+)
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.worklist import GRADED_COVERS, KINDS, SERVED_COVERS, Kind
 from tests.unit.clock_fake import ManualClock
@@ -851,15 +856,17 @@ def test_the_help_names_the_window_the_limit_and_the_placeholders(
 def _upstream_entry(
     key: str, upstream_key: str, change: str = "revised", **more: Any
 ) -> WorklistEntry:
-    """An `upstream_changed` entry: the row at `key` rests on `upstream_key`."""
-    change_fields = {
-        "relation": more.pop("relation", "depends_on"),
-        "changed_by": more.pop(
-            "changed_by", None if change in ("retired", "expired") else "human:ana"
-        ),
-        "successor": more.pop("successor", None),
-        "also_settles_other_writers": more.pop("others", 0),
-    }
+    """An `upstream_changed` entry: the row at `key` rests on `upstream_key`, with the
+    call that keeps it resting there as the server builds it."""
+    relation = more.pop("relation", "depends_on")
+    successor = more.pop("successor", None)
+    keep = KeepCallArguments(
+        namespace="team",
+        from_key=key,
+        to_key=upstream_key,
+        relation=relation,
+        successor_key=successor.key if successor else None,
+    )
     return WorklistEntry(
         kind="upstream_changed",
         target_kind="memory",
@@ -878,10 +885,14 @@ def _upstream_entry(
             agent="docs",
             user_id="-",
             session_id="-",
+            relation=relation,
             change=change,
             changed_at=AT,
+            changed_by=None if change in ("retired", "expired") else "human:ana",
+            successor=successor,
             since=AT,
-            **change_fields,
+            also_settles_other_writers=more.pop("others", 0),
+            keep_call=KeepCall(arguments=keep),
         ),
         upstream_changed_rows=1,
         upstream_dependents_flagged=more.pop("flagged"),
@@ -905,7 +916,7 @@ UPSTREAM_ENTRIES = [
 ]
 
 
-def test_upstream_changes_print_under_their_upstream_with_a_command_that_removes_the_link(
+def test_upstream_changes_print_under_their_upstream_with_the_commands_that_settle_them(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = _wired(
@@ -929,57 +940,58 @@ def test_upstream_changes_print_under_their_upstream_with_a_command_that_removes
         f"  settle one with `python -m loom call memory.link --namespace team {session}`"
         f" {SETTLE_HINT}",
     ]
-    remove = (
-        f"python -m loom call memory.link --namespace team {session} {{}} to_key=policy/old"
-        " relation={} tombstone:=true"
-    )
-    assert lines[-10:] == [
+
+    def link(*fields: str) -> str:
+        return f"python -m loom call memory.link --namespace team {session} {' '.join(fields)}"
+
+    ops, inbox = "'from_key=ops/{ns} $env'", "'from_key:=\"@inbox/triage\"'"
+    keep, old = "reaffirm:=true", "to_key=policy/old"
+    assert lines[-14:] == [
         "upstream_changed: 2 of at least 2 changed upstreams",
         # The walk was capped, so each upstream's count is a floor too.
         "  runbooks/deploy revised 2027-01-12 by human:ana: at least 2 memories rest on it",
         "    decisions/db  depends_on  by sre-agent",
+        "      settle: "
+        + link("from_key=decisions/db", "to_key=runbooks/deploy", "relation=depends_on", keep),
         "    decisions/cache  depends_on  by sre-agent user ada"
         "  (+1 rows of other writers at this key)",
-        # A retired upstream names no writer, and names what replaced it.
+        "      settle: "
+        + link("from_key=decisions/cache", "to_key=runbooks/deploy", "relation=depends_on", keep),
+        # A retired upstream names no writer, and names what replaced it, where its
+        # settle moves the link.
         "  policy/old retired 2027-01-12: at least 2 memories rest on it; replaced by policy/new",
         "    ops/{ns} $env  derived_from  by sre-agent",
-        "      remove: " + remove.format("'from_key=ops/{ns} $env'", "derived_from"),
+        "      settle: "
+        + link(ops, old, "relation=derived_from", keep, "successor_key=policy/new"),
+        "      remove: " + link(ops, old, "relation=derived_from", "tombstone:=true"),
         "    @inbox/triage  depends_on  by sre-agent",
         # A key that starts with `@` is sent as JSON, which `loom call` reads as no file.
-        "      remove: " + remove.format("'from_key:=\"@inbox/triage\"'", "depends_on"),
+        "      settle: " + link(inbox, old, "relation=depends_on", keep),
+        "      remove: " + link(inbox, old, "relation=depends_on", "tombstone:=true"),
         "",
     ]
-    # Each command, as a shell splits it and this build parses it, removes the row's
-    # link in its namespace, its key sent as it is.
+    # Each command, as a shell splits it and this build parses it, sends the row's link
+    # to its namespace with this run's session, each key as it is.
     parser = cli.build_parser("loom")
     sent = []
     for line in lines:
-        if line.startswith("      remove: "):
-            words = shlex.split(line.split("remove: ", 1)[1])
+        if line.startswith(("      settle: ", "      remove: ")):
+            words = shlex.split(line.split(": ", 1)[1])
             assert words[:3] == ["python", "-m", "loom"]
             args, extra = parser.parse_known_args(words[3:])
             cli._take_tokens(parser, args, extra)
-            sent.append((args.target, args.namespace, args.org, args.server, args.body))
-    link = ("memory.link", "team", "acme", "http://example.invalid")
+            assert (args.target, args.namespace) == ("memory.link", "team")
+            assert (args.org, args.server) == ("acme", "http://example.invalid")
+            sent.append(args.body)
+    kept = [e.upstream.keep_call.arguments.model_dump(exclude_none=True) for e in UPSTREAM_ENTRIES]
+    for call in kept:
+        del call["namespace"]
+    removed = {"to_key": "policy/old", "tombstone": True}
     assert sent == [
-        (
-            *link,
-            {
-                "from_key": "ops/{ns} $env",
-                "to_key": "policy/old",
-                "relation": "derived_from",
-                "tombstone": True,
-            },
-        ),
-        (
-            *link,
-            {
-                "from_key": "@inbox/triage",
-                "to_key": "policy/old",
-                "relation": "depends_on",
-                "tombstone": True,
-            },
-        ),
+        *kept[:3],
+        {"from_key": "ops/{ns} $env", **removed, "relation": "derived_from"},
+        kept[3],
+        {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
     ]
 
 
@@ -998,7 +1010,8 @@ def test_an_upstream_key_lists_its_kind_alone(
             "limit": 5,
         }
     ]
-    assert out.split("\n")[-5:] == [
+    # The settle lines are as the test above prints them.
+    assert [line for line in out.split("\n") if "settle: " not in line][-5:] == [
         "upstream_changed: 1 of 1 changed upstream",
         "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
         "    decisions/db  depends_on  by sre-agent",

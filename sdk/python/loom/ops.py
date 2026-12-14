@@ -7195,6 +7195,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "decision.record": {"depends_on": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
@@ -7221,6 +7222,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     "memory.for_file": {"include_documents": ""},
+    "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
 }
@@ -13131,6 +13133,7 @@ class DecisionRecordInput(TypedDict, total=False):
     decision_maker: NotRequired[str]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
+    depends_on: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
     files: NotRequired[Optional[list[str]]]
@@ -13155,6 +13158,7 @@ class DecisionRecordBody(TypedDict, total=False):
     decision_maker: NotRequired[str]
     caused_by: NotRequired[list[str]]
     influenced_by: NotRequired[list[str]]
+    depends_on: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
     files: NotRequired[Optional[list[str]]]
@@ -13167,7 +13171,38 @@ class DecisionRecordOutput(TypedDict, total=False):
     record_id: Required[str]
     superseded_prior: NotRequired[bool]
     edges_written: NotRequired[int]
+    depends_on_linked: NotRequired[list[str]]
+    depends_on_unknown: NotRequired[list[str]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
     next: NotRequired[str]
+
+
+class NotLive(TypedDict, total=False):
+    "An upstream key an edge was written to that has memory history but no live row."
+
+    key: Required[str]
+    successor_key: NotRequired[Optional[str]]
+
+
+class SettledNote(TypedDict, total=False):
+    "An upstream change a write cleared on one edge, with every row it cleared it on."
+
+    upstream_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    change: Required[Literal["revised", "superseded", "retired", "expired"]]
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    rows: Required[list["SettledRow"]]
+
+
+class SettledRow(TypedDict, total=False):
+    "A row whose note a write cleared."
+
+    memory_id: Required[str]
+    agent: Required[str]
+    user_id: Required[str]
+    session_id: Required[str]
 
 
 class ErasureExportInput(TypedDict, total=False):
@@ -20496,6 +20531,7 @@ class UpstreamChange(TypedDict, total=False):
     version_then_by: NotRequired[Optional[str]]
     version_now: NotRequired[Optional[str]]
     also_settles_other_writers: NotRequired[int]
+    keep_call: NotRequired[Optional["KeepCall"]]
 
 
 class SuccessorRef(TypedDict, total=False):
@@ -20506,6 +20542,24 @@ class SuccessorRef(TypedDict, total=False):
     agent: Required[str]
     user_id: Required[str]
     session_id: Required[str]
+
+
+class KeepCall(TypedDict, total=False):
+    "A ready memory.link call that keeps the served row resting on its upstream."
+
+    op: NotRequired[Literal["memory.link"]]
+    arguments: Required["KeepCallArguments"]
+
+
+class KeepCallArguments(TypedDict, total=False):
+    "The `memory.link` arguments that re-affirm one edge of the served row."
+
+    namespace: Required[str]
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    reaffirm: NotRequired[Literal[True]]
+    successor_key: NotRequired[Optional[str]]
 
 
 class RecallByAgent(TypedDict, total=False):
@@ -22795,6 +22849,8 @@ class MemoryLinkInput(TypedDict, total=False):
     run_id: NotRequired[str]
     weight: NotRequired[float]
     tombstone: NotRequired[bool]
+    reaffirm: NotRequired[bool]
+    successor_key: NotRequired[Optional[str]]
 
 
 class MemoryLinkBody(TypedDict, total=False):
@@ -22812,6 +22868,8 @@ class MemoryLinkBody(TypedDict, total=False):
     run_id: NotRequired[str]
     weight: NotRequired[float]
     tombstone: NotRequired[bool]
+    reaffirm: NotRequired[bool]
+    successor_key: NotRequired[Optional[str]]
 
 
 class MemoryLinkOutput(TypedDict, total=False):
@@ -22822,6 +22880,19 @@ class MemoryLinkOutput(TypedDict, total=False):
     confidence: NotRequired[float]
     conflict_opened: NotRequired[bool]
     relation_defaulted: NotRequired[bool]
+    watches_upstream: NotRequired[bool]
+    notes_settled: NotRequired[list["SettledNote"]]
+    upstream_not_live: NotRequired[list["NotLive"]]
+    upstream_unknown: NotRequired[bool]
+    repointed_to: NotRequired[Optional[str]]
+    kept_old_edge: NotRequired[Optional["KeptOldEdge"]]
+
+
+class KeptOldEdge(TypedDict, total=False):
+    "Why a re-point kept the edge to the old upstream key, re-affirmed."
+
+    reason: Required[Literal["live_rows_remain", "other_successors"]]
+    other_successors: NotRequired[list[str]]
 
 
 class MemoryListInput(TypedDict, total=False):

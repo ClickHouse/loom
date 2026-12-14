@@ -3,11 +3,12 @@
 versions held in memory.
 
 These tests fail when a page lists one upstream's rows before another's first, when an
-entry names the upstream in place of the row that rests on it, when a walk that stopped
-early is not capped, when a walk outruns what is left of its op's budget, when a namespace
-with no counted edge is walked, when the health count reads past its slice or answers 0
-for a count it could not make, when the count of other writers' rows is not the caller's,
-and when `upstream_key` is taken beside another kind.
+entry names the upstream in place of the row that rests on it or carries no call that
+keeps the row resting on it, when a walk that stopped early is not capped, when a walk
+outruns what is left of its op's budget, when a namespace with no counted edge is walked,
+when the health count reads past its slice or answers 0 for a count it could not make,
+when the count of other writers' rows is not the caller's, and when `upstream_key` is
+taken beside another kind.
 """
 
 from __future__ import annotations
@@ -189,6 +190,18 @@ async def test_an_entry_names_the_row_that_rests_on_the_change(store: Store) -> 
     )
     assert (entry.upstream["relation"], entry.upstream["changed_by"]) == ("depends_on", "human:a")
     assert (entry.upstream_changed_rows, entry.upstream_dependents_flagged) == (1, 1)
+    # The call that keeps the row resting on its upstream, in the row's namespace.
+    assert entry.upstream["keep_call"] == {
+        "op": "memory.link",
+        "arguments": {
+            "namespace": "n",
+            "from_key": "decisions/db",
+            "to_key": "assumption/pg",
+            "relation": "depends_on",
+            "reaffirm": True,
+            "successor_key": None,
+        },
+    }
 
 
 async def test_an_upstream_key_reads_only_the_edges_into_it(store: Store) -> None:

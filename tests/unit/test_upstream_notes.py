@@ -100,11 +100,23 @@ async def test_a_revised_upstream_is_listed(store: Store, degraded: list) -> Non
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, with_others=True)
     notes = found[DEP]
     assert notes.state == "changed"
-    entries, more = upstream.change_entries(notes)
+    entries, more = upstream.change_entries(notes, NS)
     assert more == 0 and len(entries) == 1
     entry = entries[0].model_dump(mode="json")
     assert entry["key"] == "assumption/pg" and entry["change"] == "revised"
     assert entry["changed_by"] == "human:a" and entry["version_then"] is not None
+    # The call that settles the note re-affirms this edge; the row was revised in place.
+    assert entry["keep_call"] == {
+        "op": "memory.link",
+        "arguments": {
+            "namespace": NS,
+            "from_key": "decisions/db",
+            "to_key": "assumption/pg",
+            "relation": "depends_on",
+            "reaffirm": True,
+            "successor_key": None,
+        },
+    }
     flag = upstream.upstream_flag(notes)
     assert flag is not None and (flag.key, flag.change, flag.more) == (
         "assumption/pg",
@@ -149,11 +161,73 @@ async def test_a_lagging_history_answers_unknown(store: Store, degraded: list) -
     ]
 
 
+def _edge_row(to_key: str) -> dict[str, Any]:
+    """A `memory.link` row from the decision, as the handler builds it."""
+    return {
+        "org": "o",
+        "namespace": NS,
+        "from_key": "decisions/db",
+        "to_key": to_key,
+        "relation": "depends_on",
+        "label": "",
+        "explanation": "the lock order rests on it",
+        "evidence": [],
+        "confidence": 1.0,
+        "weight": 1.0,
+        "author": "ana",
+        "run_id": "-",
+        "created_at": T0.replace(tzinfo=None),
+        "tombstoned_at": None,
+    }
+
+
+async def test_a_key_the_history_has_not_caught_up_with_is_written_and_live(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under the Postgres authority a first write answers at its commit, before its
+    # ClickHouse flush. Fails when the link that follows at once calls the key unknown,
+    # or a re-point removes the edge to a row that is live.
+    from server.memory.app import upstream_settle
+    from server.memory.domain.upstream import Successor
+
+    stored: list[dict[str, Any]] = []
+
+    async def watched_edge_rows(*_: Any, **__: Any) -> list[dict[str, Any]]:
+        return stored
+
+    monkeypatch.setattr(operator_edges, "watched_edge_rows", watched_edge_rows)
+    store.heads = {("a", "-", "-", "assumption/new"): ("new", 1)}
+    plan = await upstream_settle.plan_link(
+        _edge_row("assumption/new"), reaffirm=False, successor_key=None
+    )
+    assert not plan.upstream_unknown and plan.upstream_not_live == []
+
+    # The row the decision rested on was replaced at another key, and another writer's
+    # row at the old key is committed but not flushed yet.
+    replaced = replace(store.versions[2], version=store.versions[2].version + 1)
+    store.versions.append(replace(replaced, status="superseded", superseded_by="s2"))
+    store.heads = {("b", "-", "-", "assumption/pg"): ("up-b", 1)}
+    stored.append(_edge_row("assumption/pg"))
+
+    async def successor_chains(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"s2": (Successor("assumption/pg-v2", "s2", "a", "-", "-"), "human:a")}
+
+    monkeypatch.setattr(upstream, "successor_chains", successor_chains)
+    plan = await upstream_settle.plan_link(
+        _edge_row("assumption/pg"), reaffirm=True, successor_key="assumption/pg-v2"
+    )
+    assert plan.kept_old_edge is not None and plan.kept_old_edge.reason == "live_rows_remain"
+    assert [(w["to_key"], w["tombstoned_at"]) for w in plan.writes] == [
+        ("assumption/pg-v2", None),
+        ("assumption/pg", None),
+    ]
+
+
 async def test_other_writers_rows_at_the_key_are_counted(store: Store) -> None:
     store.versions.append(ver("decisions/db", "dep-b", -10, "d1", agent="b"))
     found = await upstream.notes_for_rows("o", [DEP], scope=WHOLE_NAMESPACE, with_others=True)
     assert found[DEP].others == {("assumption/pg", "depends_on"): 1}
-    entries, _ = upstream.change_entries(found[DEP])
+    entries, _ = upstream.change_entries(found[DEP], NS)
     assert entries[0].also_settles_other_writers == 1
 
 

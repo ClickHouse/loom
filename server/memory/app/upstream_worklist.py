@@ -38,7 +38,7 @@ from server.core.errors import BackendTimeoutError
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.app import upstream
-from server.memory.domain.upstream import Change, Edge, Note, counted
+from server.memory.domain.upstream import Change, Edge, Note, counted, keep_args
 from server.memory.domain.worklist import UPSTREAM_CHANGED, Caller, Entry
 from server.memory.store import operator_edges, upstream_reads
 from server.observability import degradations
@@ -180,9 +180,7 @@ async def _walk(
         for start in range(0, len(keys), BATCH):
             batch = [e for key in keys[start : start + BATCH] for e in into[key]]
             with statement_timeout(left()):
-                found = await upstream.edge_notes(
-                    org, namespace, batch, None, scope, True, progress
-                )
+                found = await upstream.edge_notes(org, namespace, batch, scope, progress)
             flagged += [
                 Flagged(ref, note, dict(notes.others))
                 for ref, notes in found.items()
@@ -223,8 +221,9 @@ def _spread(flagged: Sequence[Flagged], limit: int) -> list[Entry]:
 
 def _entry(f: Flagged, flagged_in_group: int) -> Entry:
     """The entry of one note: the dependent row as its target, the edge's newest change
-    as its `upstream`."""
+    as its `upstream`, with the call that keeps the row resting on the edge."""
     change = _newest(f)
+    call = upstream.keep_call(keep_args(f.row.namespace, f.note))
     return Entry(
         kind=UPSTREAM_CHANGED,
         target_kind="memory",
@@ -237,7 +236,7 @@ def _entry(f: Flagged, flagged_in_group: int) -> Entry:
         waiting_since=to_naive_utc(change.changed_at),
         user_id=f.row.user_id,
         session_id=f.row.session_id,
-        upstream=upstream.change_entry(f.note, change, f.others).model_dump(),
+        upstream=upstream.change_entry(f.note, change, f.others, call).model_dump(),
         upstream_changed_rows=len(f.note.changes),
         upstream_dependents_flagged=flagged_in_group,
     )
