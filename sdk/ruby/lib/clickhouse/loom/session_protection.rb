@@ -46,13 +46,21 @@ module ClickHouse
       NODE_LIMIT = 10_000
       TEXT_BYTE_LIMIT = 4 * 1024 * 1024
 
+      # A character of a text block that is not padding. Padding is every character the
+      # walk of another client trims from a block before it looks for the brace (Unicode
+      # white space, U+001C to U+001F, U+FEFF), and NUL.
+      UNPADDED = /[^[:space:]\u0000\u001c-\u001f\ufeff]/
+      private_constant :UNPADDED
+
       module_function
 
       # Whether a decoded answer carries "mirrored": true: at the top level, under
       # result, structuredContent or error.data, in a row of items, or in the JSON object
-      # a text block of content holds. Raises SessionProtectionUnavailable, and nothing
-      # else, for a mark that is not a Boolean, a text block that starts an object and is
-      # not one, and an answer past the limits.
+      # a text block of content holds. +envelope+ is the answer as JSON.parse returns it:
+      # its keys are Strings, and a mark under a Symbol key is not seen. Raises
+      # SessionProtectionUnavailable, and nothing else, for a mark that is not a Boolean,
+      # a text block that starts an object after its padding and is not one, and an
+      # answer past the limits.
       def marked?(envelope)
         stack = [envelope]
         remaining = NODE_LIMIT
@@ -86,11 +94,13 @@ module ClickHouse
           content.each do |block|
             next unless block.is_a?(Hash) && block["type"] == "text" && block["text"].is_a?(String)
 
-            text_bytes -= block["text"].bytesize
+            text = block["text"]
+            text_bytes -= text.bytesize
             raise SessionProtectionUnavailable.new, cause: nil if text_bytes.negative?
 
-            trimmed = block["text"].strip
-            stack << JSON.parse(trimmed) if trimmed.start_with?("{")
+            # The object a block holds runs from its first to its last character that is not padding.
+            first = text.index(UNPADDED)
+            stack << JSON.parse(text[first..text.rindex(UNPADDED)]) if first && text[first] == "{"
           end
         end
         false

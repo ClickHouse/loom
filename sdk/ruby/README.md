@@ -111,6 +111,8 @@ class ConversationProtection
   end
 
   def mark
+    # Written outside any open transaction, on its own connection or after the commit:
+    # a mark that rolls back protects nothing.
     Conversation.find(@conversation_id).update!(loom_protected: true)
   end
 end
@@ -124,9 +126,12 @@ With a store, the client reads every answer before it returns it:
 - An answer that carries `mirrored: true` marks the store before it is returned. It is
   withheld, with `Loom::SessionProtectionUnavailable`, when the store does not then read
   `:protected`.
-- An answer the client cannot check (a body that is not one JSON object, a mark that is
-  not a Boolean, an answer cut off after its head) is withheld the same way, marks the
-  store and is not resent.
+- An answer the client cannot check is withheld the same way, marks the store and is not
+  resent: a body that is not one JSON object, an empty body with a status other than 204
+  or 304, a mark that is not a Boolean, an answer cut off after its head, one nested
+  deeper than 100 levels, and one past the limits of the check (10,000 nodes, 4 MiB of
+  text blocks). The store stays marked afterwards, so a session-content call the
+  application sends on its own stays refused for that conversation.
 - A call the application sends on its own, from a callback, a background job or a hook,
   passes `request_options: { automatic_capture: true }` (or `automatic_capture: true` to
   `client.call`). For an operation of `Loom::Generated::SESSION_CONTENT_OPS`, or one this

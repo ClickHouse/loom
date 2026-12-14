@@ -67,6 +67,13 @@ class SessionProtectionTest < LoomTest
     end
   end
 
+  # A store that another client of the conversation marks after this one's first read.
+  class TurningStore < Store
+    def read
+      super.tap { @state = :protected }
+    end
+  end
+
   # A store that breaks its contract: read sends a call of its own on the client that
   # holds it, and lets that call's error pass.
   class CallingStore < Store
@@ -145,6 +152,29 @@ class SessionProtectionTest < LoomTest
     assert_equal %w[0 1], @server.requests.last(2).map { |r| r.headers["x-loom-retry-count"] }
   end
 
+  EXPIRED = { code: "AUTH_INVALID", message: "token expired" }.freeze
+  LIMITED = { code: "RATE_LIMITED", message: "slow" }.freeze
+
+  def test_the_resend_after_a_401_and_after_a_429_carries_the_header
+    waits = []
+    respond_json(401, { detail: EXPIRED })
+    respond_json(200, { found: false })
+    respond_json(429, { detail: LIMITED }, { "Retry-After" => "1" })
+    respond_json(200, { found: false })
+    c = client(session_protection: Store.new, declare_session_protection: true, rate_limit_max_wait: 5,
+               token_provider: ->(refused) { refused ? "fresh" : "stale" }, sleeper: ->(seconds) { waits << seconds })
+
+    2.times { c.memory.get(memory_key: "k") }
+
+    assert_equal ["Bearer stale", "Bearer fresh", "Bearer stale", "Bearer stale"],
+                 @server.requests.map { |request| request.headers["authorization"] }
+    assert_equal [1.0], waits
+    @server.requests.each do |request|
+      assert_equal "v1", request.headers[HEADER]
+      assert_equal 1, request.header_names.count(HEADER)
+    end
+  end
+
   def test_a_store_alone_and_no_store_send_no_header
     3.times { respond_json(200, { found: false }) }
 
@@ -200,6 +230,16 @@ class SessionProtectionTest < LoomTest
     assert_equal "private words", out["value"]
     assert_equal 1, store.marks
     assert_equal :protected, store.state
+  end
+
+  def test_a_mark_in_a_text_block_behind_a_no_break_space_marks_the_store
+    store = Store.new
+    respond_json(200, { content: [{ type: "text", text: "\u00a0{\"mirrored\":true,\"value\":\"private words\"}" }] })
+
+    out = client(session_protection: store).memory.get(memory_key: "k")
+
+    assert_includes out["content"].first["text"], "private words"
+    assert_equal [1, :protected], [store.marks, store.state]
   end
 
   def test_a_mirrored_answer_is_withheld_when_the_mark_raises
@@ -438,6 +478,36 @@ class SessionProtectionTest < LoomTest
     assert_equal :protected, store.state
   end
 
+  # An automatic memory.set whose first answer is already queued and has the client send
+  # again. The store reads clean before the first attempt and protected before the
+  # second, so the second is refused and not sent.
+  def assert_resend_refused(**options)
+    store = TurningStore.new
+    respond_json(200, { memory_id: "m1" })
+
+    assert_raises(Loom::AutomaticCaptureSuppressed) do
+      client(session_protection: store, **options).memory.set(memory_key: "k", value: "v", request_options: AUTOMATIC)
+    end
+
+    assert_equal 1, @server.requests.size
+    assert_equal [2, 0], [store.reads, store.marks]
+  end
+
+  def test_a_store_marked_after_a_401_stops_the_automatic_resend
+    respond_json(401, { detail: EXPIRED })
+
+    assert_resend_refused(token_provider: ->(refused) { refused ? "fresh" : "stale" })
+  end
+
+  def test_a_store_marked_after_a_429_stops_the_automatic_resend
+    waits = []
+    respond_json(429, { detail: LIMITED }, { "Retry-After" => "1" })
+
+    assert_resend_refused(rate_limit_max_wait: 5, sleeper: ->(seconds) { waits << seconds })
+
+    assert_equal [1.0], waits
+  end
+
   def test_a_failed_mark_still_stops_later_automatic_capture
     store = Store.new
     store.inert = true
@@ -527,5 +597,34 @@ class SessionProtectionTest < LoomTest
   def test_the_walk_follows_error_data
     assert Loom::SessionProtection.marked?({ "error" => { "data" => { "mirrored" => true } } })
     refute Loom::SessionProtection.marked?({ "error" => { "data" => { "mirrored" => false } } })
+  end
+
+  # White space that the walk of another client trims from a text block, and NUL.
+  PADDING = { "U+00A0" => "\u00a0", "U+0085" => "\u0085", "U+2028" => "\u2028", "U+3000" => "\u3000",
+              "U+FEFF" => "\ufeff", "U+001C" => "\u001c", "NUL" => "\u0000" }.freeze
+
+  def walk_text(text)
+    Loom::SessionProtection.marked?({ "content" => [{ "type" => "text", "text" => text }] })
+  end
+
+  def test_the_walk_reads_a_text_block_padded_with_any_white_space
+    PADDING.each do |name, pad|
+      assert walk_text("#{pad}{\"mirrored\":true}"), "#{name} before the object"
+      assert walk_text("{\"mirrored\":true}#{pad}"), "#{name} after the object"
+      refute walk_text("#{pad} {\"mirrored\":false}\n#{pad}"), "#{name} around an object with no mark"
+      refute walk_text("#{pad}mirrored: true"), "#{name} before plain text"
+      assert_raises(Loom::SessionProtectionUnavailable, "#{name} before a cut-off object") do
+        walk_text("#{pad}{\"mirrored\":true")
+      end
+    end
+    refute walk_text(PADDING.values.join)
+  end
+
+  def test_the_walk_refuses_a_text_block_that_is_not_valid_utf8
+    ["\xFF{\"mirrored\":true}", "plain \xFF words"].each do |text|
+      refute_predicate text, :valid_encoding?
+
+      assert_withheld(raised { walk_text(text) })
+    end
   end
 end
