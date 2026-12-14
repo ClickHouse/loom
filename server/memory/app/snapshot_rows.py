@@ -157,20 +157,16 @@ def restore_rows(
     identity a restore owns (target namespace, agent, restoring actor, an `imported`
     source class, a fresh version, no tombstone). Restore is an import by the restorer;
     the row keeps its attestation and provenance, less a `source_trace` only the server
-    writes: a payload does not say that a copy rule's run wrote a row. A redacted row
-    keeps no recheck time: it never falls due, and the Postgres rollout check
-    (`pg_publish.refuse_recheck_before_rollout`) lets a redaction through."""
+    writes: a payload does not say that a copy rule's run wrote a row."""
     rows: list[dict[str, Any]] = []
     for i, m in enumerate(memories):
         agent = rebind_agent or m.agent
         source = store.MemoryRow.from_snapshot(
             m, org=org, namespace=target_namespace, agent=agent, value=m.value
         )
-        untimed = {"recheck_at": None, "recheck_after_seconds": 0} if source.redacted_at else {}
         rows.append(
             store.build_memory_version_row(
                 source,
-                **untimed,
                 org=org,
                 namespace=target_namespace,
                 agent=agent,
@@ -216,9 +212,9 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
 async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """Under Postgres, refuse a restore whose rows hold a recheck time with the rollout's
     503 before it creates, reactivates or grants anything
-    (`pg_publish.refuse_recheck_before_rollout`)."""
+    (`pg_publish.refuse_recheck_before_rollout`), a redacted row's included."""
     if pg.enabled():
-        await pg_publish.refuse_recheck_before_rollout(rows)
+        await pg_publish.refuse_recheck_before_rollout(rows, carried=True)
 
 
 async def insert_version_rows(
@@ -243,7 +239,7 @@ async def insert_version_rows(
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
             await queue_written(rows[start : start + step], ch=ch)
         return False
-    await pg_publish.refuse_recheck_before_rollout(rows)
+    await pg_publish.refuse_recheck_before_rollout(rows, carried=True)
     publish_now = True
     step = settings.pg_restore_batch_rows
     for start in range(0, len(rows), step):
