@@ -69,15 +69,6 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
-def _google_reason(resp: httpx.Response) -> str:
-    """The `ErrorInfo` reason of a Google-shaped error body (`error.details[]`); ''."""
-    try:
-        details = resp.json()["error"]["details"]
-        return next(str(d["reason"]) for d in details if isinstance(d, dict) and d.get("reason"))
-    except Exception:  # noqa: BLE001 — any other body has no reason
-        return ""
-
-
 _KEY_MESSAGES = ("api key", "please pass a valid api key")
 
 
@@ -88,12 +79,13 @@ def _google_refused_key(resp: httpx.Response) -> bool:
     the native API words it, "API key not valid…", "API Key not found…" or "API key
     expired…". Anchored at the start and in any case, so a message that quotes an input
     naming a key is not read as one."""
-    if _google_reason(resp) == "API_KEY_INVALID":
-        return True
     try:
         err = resp.json()["error"]
-        message = str(err["message"]).lower()
-        return err["status"] == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
+        reasons = {d.get("reason") for d in err.get("details") or () if isinstance(d, dict)}
+        message = str(err.get("message", "")).lower()
+        return "API_KEY_INVALID" in reasons or (
+            err.get("status") == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
+        )
     except Exception:  # noqa: BLE001 — any other body names no key
         return False
 

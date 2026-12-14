@@ -175,23 +175,12 @@ async def test_provider_errors_do_not_expose_response(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("refused", "provider", "base_url"),
-    [
-        (_gemini_bad_key, "gemini", ""),
-        (_gemini_compatible_bad_key, "compatible", "https://provider.test/v1beta/openai"),
-    ],
-)
+@pytest.mark.parametrize("refused", [_gemini_bad_key, _gemini_compatible_bad_key])
 async def test_geminis_400_for_a_bad_key_is_invalid_credentials(
-    monkeypatch: pytest.MonkeyPatch,
-    refused: Callable[[], httpx.HTTPStatusError],
-    provider: str,
-    base_url: str,
+    monkeypatch: pytest.MonkeyPatch, refused: Callable[[], httpx.HTTPStatusError]
 ) -> None:
     monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=refused()))
-    result = await validation._check(
-        "embedding", provider, "gemini-embedding-001", "key", 768, base_url
-    )
+    result = await validation._check("embedding", "gemini", "gemini-embedding-001", "key", 768)
     assert (result.code, result.detail) == ("invalid_credentials", "HTTP 400 API_KEY_INVALID")
     assert "valid API key" not in result.model_dump_json()
 
