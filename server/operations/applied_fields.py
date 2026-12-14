@@ -23,8 +23,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
     },
-    "knowledge.source.add": {"repo": ""},
-    "knowledge.source.update": {"repo": ""},
+    "knowledge.source.add": {"repo": "", "members_notified": "", "backfill_days": ""},
+    "knowledge.source.update": {"repo": "", "members_notified": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
     # `replaces_linked`.
@@ -40,7 +40,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # hidden passages answers alike with or without `include_hidden`.
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
-    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.inspect": {
+        "check_texts": "",
+        "document_budget_bytes": "",
+        "finding": "",
+        "sample_cursor": "",
+        "section_budget_bytes": "",
+    },
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
@@ -59,6 +65,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that confirms answers `confirm_results`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
+        "check": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",

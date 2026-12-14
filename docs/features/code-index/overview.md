@@ -428,6 +428,9 @@ generated from the same schemas.
 - Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
   overlays one open PR's post-image when the mirror holds its head
   (`git_fetch_pr_heads`); those edges carry tier `overlay`.
+- Renames are planned, never applied on the server: `code.rename_plan` answers a diff
+  that you apply to your checkout ([rename a symbol](../../guides/rename-a-symbol.md)).
+  Moving a definition or changing its signature is out of its scope.
 
 ## Troubleshooting
 

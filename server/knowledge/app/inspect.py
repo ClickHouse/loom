@@ -9,10 +9,12 @@ retired ingestions, the postings' chunk rows and the state rows the postings wor
 a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
 document section, namespace.audit's findings on memory rows shaped like documents,
 called in process and cited by code and count, the anchors and open marks of living
-documents (`inspect_living`), and the document check's findings on anchors, links and
-built-from sources, each naming its documents and sections (`document_checks`; `finding`
-pages one of them). Nothing parses a document, nothing calls an extractor, and nothing is
-written but what `knowledge.get`'s read repairs under the Postgres authority (below).
+documents (`inspect_living`), and the document check's findings on anchors, links,
+built-from sources, near-duplicate sections and size budgets, each naming its documents
+and sections (`document_checks`; `finding` pages one of them). Nothing parses a stored
+document (`check_texts` parses the texts it is sent and answers nothing else), nothing
+calls an extractor, and nothing is written but what `knowledge.get`'s read repairs under
+the Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -276,12 +278,15 @@ _TEXT_RANKING_DETAIL = {
 }
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "
-    "checks the namespace, and this report's postings section says how far it is. The "
-    "status command lists the state of every namespace of the org. If a namespace's "
-    "postings stay incomplete or short of its chunks across checks, the reset command "
-    "has the worker delete them and write them again; it touches no chunk, and searches "
-    "of the namespace rank from chunk text until the worker has refilled it."
+    "checks the namespace, and this report's postings section says how far it is. If "
+    "the namespace's postings stay incomplete or short of its chunks across checks, ask "
+    "the deployment's operator for a postings reset. The reset is the operator's step "
+    "and no operation requests one: the status command and the reset command run on the "
+    "server host. A reset has the worker delete the namespace's postings and write them "
+    "again; it touches no chunk, and searches of the namespace rank from chunk text "
+    "until the worker has refilled it."
 )
+# The two commands are the operator's, and the remedy says so.
 _TEXT_RANKING_REFS = [
     "knowledge.search",
     "postings.state",
@@ -884,11 +889,16 @@ class _Inspect:
         )
 
     async def document_checks(
-        self, *, codes: Collection[str] = check_rules.CODES, after: Key | None = None
+        self,
+        *,
+        codes: Collection[str] = check_rules.CODES,
+        after: Key | None = None,
+        full: bool = False,
     ) -> list[DocumentFinding]:
         """The document check's findings on `codes`, over the namespace or the one document
-        `source_uri` names, the places of a single code resumed after `after`. A failed
-        read skips every code."""
+        `source_uri` names, the places of a single code resumed after `after`; `full` (the
+        report of one finding) widens the near-duplicate rule's bound. A failed read skips
+        every code."""
         i = self.inp
         result = await self.guarded(
             "document_checks",
@@ -901,6 +911,8 @@ class _Inspect:
                 mark_namespaces=self.mark_namespaces,
                 source_uri=i.source_uri,
                 after=after,
+                budgets=check_rules.Budgets(i.document_budget_bytes, i.section_budget_bytes),
+                full=full,
             ),
             None,
         )
@@ -1445,11 +1457,24 @@ async def _finding_inspect(
     if plan is not None and plan.marked:
         findings = run.copies([input.finding])
     else:
-        findings = await run.document_checks(codes=[input.finding], after=after)
+        findings = await run.document_checks(codes=[input.finding], after=after, full=True)
     for name in ("listed", *_NAMESPACE_SECTIONS):
         if name != "findings":  # it holds the one finding
             run.skipped.append(f"{name}: not read for one finding")
     return _unread_report(run, computed_at, listed=[], findings=findings)
+
+
+async def _check_texts_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    """The checks of the Markdown texts `check_texts` sends, alone: every section of the
+    namespace is left unread and named in `skipped`."""
+    run = _Inspect(input)
+    computed_at = naive_utc_now()
+    checked = await document_checks.check_texts(input.org, input.check_texts)
+    run.skipped += checked.skipped
+    for name in ("listed", *_NAMESPACE_SECTIONS):
+        run.skipped.append(f"{name}: not read with check_texts")
+    report = _unread_report(run, computed_at, listed=[], findings=[])
+    return report.model_copy(update={"check_results": checked.results})
 
 
 def _unread_report(
@@ -1477,9 +1502,42 @@ def _unread_report(
     )
 
 
+def _check_texts_valid(input: KnowledgeInspectInput) -> None:
+    """A 422 for `check_texts` sent with another mode's field, holding more than
+    CHECK_TEXTS_BYTES_MAX bytes of text, or naming a path that is not a repository's."""
+    sent = {
+        "source_uri": bool(input.source_uri),
+        "finding": bool(input.finding),
+        "sample_cursor": input.sample_cursor is not None,
+    }
+    if any(sent.values()):
+        raise ValidationError(
+            "check_texts is answered alone: send it without source_uri, finding and sample_cursor",
+            reason="field_combination",
+            fields=["check_texts", *(name for name, on in sent.items() if on)],
+        )
+    total = sum(check_rules.utf8_bytes(t.content) for t in input.check_texts)
+    if total > check_rules.CHECK_TEXTS_BYTES_MAX:
+        raise ValidationError(
+            f"check_texts hold {total} bytes of text; one call takes at most "
+            f"{check_rules.CHECK_TEXTS_BYTES_MAX}: send them in batches",
+            reason="check_texts_too_large",
+            limit_bytes=check_rules.CHECK_TEXTS_BYTES_MAX,
+            total_bytes=total,
+        )
+    for index, entry in enumerate(input.check_texts):
+        if problem := check_rules.repo_path_problem(entry.repo_path):
+            raise ValidationError(
+                f"check_texts[{index}]: {problem}", reason="bad_repo_path", index=index
+            )
+
+
 def _check_combination(input: KnowledgeInspectInput) -> Key | None:
     """The key `sample_cursor` resumes `finding`'s places after; a 422 for a `finding` or
-    `sample_cursor` the document check cannot answer."""
+    `sample_cursor` the document check cannot answer, or for `check_texts` it cannot."""
+    if input.check_texts:
+        _check_texts_valid(input)
+        return None
     if input.sample_cursor is not None and not input.finding:
         raise ValidationError(
             "sample_cursor pages one finding: name it in finding",
@@ -1505,6 +1563,8 @@ def _check_combination(input: KnowledgeInspectInput) -> Key | None:
 
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     after = _check_combination(input)
+    if input.check_texts:
+        return await _check_texts_inspect(input)
     if input.finding:
         return await _finding_inspect(input, after)
     if input.source_uri:

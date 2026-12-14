@@ -84,6 +84,7 @@ _graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
+_run_progress_parts: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -149,6 +150,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_procedure_instruments(meter)
+        _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
@@ -423,6 +425,18 @@ def _init_procedure_instruments(meter: Any) -> None:
     _procedure_evolve = meter.create_counter(
         name="loom.procedure.evolve",
         description="procedure.evolve calls by result (changed/stable/template)",
+        unit="1",
+    )
+
+
+def _init_run_instruments(meter: Any) -> None:
+    """The run coordination instruments."""
+    global _run_progress_parts
+    # The parts of each run.progress call (its live state), by whether they were applied:
+    # a rising share not applied means clients report on runs that are closed or not theirs.
+    _run_progress_parts = meter.create_counter(
+        name="loom.run.progress.parts",
+        description="Parts of run.progress calls, by part and whether they were applied",
         unit="1",
     )
 
@@ -1264,6 +1278,19 @@ def record_procedure_run(*, ok: bool) -> None:
         return
     try:
         _procedure_runs.add(1, attributes={"outcome": "ok" if ok else "fail"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_progress(*, part: str, accepted: bool) -> None:
+    """Count one part of a run.progress call (`state`) by whether it was applied."""
+    if _run_progress_parts is None:
+        return
+    try:
+        _run_progress_parts.add(
+            1, attributes={"part": part, "accepted": "true" if accepted else "false"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -64,6 +64,8 @@ def fault(args: argparse.Namespace) -> str:
         return "--from-memory needs --name and --description: the draft's frontmatter"
     if args.source_repo or args.source_path or args.source_commit:
         return "--source-repo, --source-path and --source-commit go with a folder"
+    if args.source_class:
+        return "--source-class goes with a folder: a draft built from memories is saved as derived"
     refs = memory_refs(args.from_memory)
     if isinstance(refs, str):
         return refs
@@ -157,6 +159,7 @@ def _plan(
     print(cli_skill.render(answer, [], build))
     if answer.get("ok"):
         print(render_plan(args, replaced, dropped))
+    cli_skill._print_notes(args, answer)
     return 0 if answer.get("ok") else 1
 
 

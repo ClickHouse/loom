@@ -6,7 +6,9 @@ the declarations that need it on the code index of the repositories the writer r
 and merges the result (`anchor_plan.plan`). The plans of a wave share their record, open
 mark and scope reads (`WaveReads`). `write_plans` inserts a wave's plans, one insert per
 table, anchors before parse records: the record is the next write's previous revision,
-so it lands last. A metadata-only write in an unchanged scope plans nothing.
+so it lands last. A metadata-only write in an unchanged scope plans nothing. `dry_run`
+plans a text the same way and inserts nothing: the document check of a checkout's
+Markdown.
 
 Resolution reads only repositories the writer reads. A declaration in one the writer
 cannot read is stored refused (`resolvable = 0`), as is one found in none they read when
@@ -49,6 +51,7 @@ from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repo_documents import repo_path_of
 from server.core.ch import sequential_reads
+from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
 from server.knowledge.api.models_anchors import MarkRef
 from server.knowledge.app import client_channel, mark_refs
@@ -59,7 +62,7 @@ from server.knowledge.app.document_rules import (
 )
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import anchor_grammar as grammar
-from server.knowledge.domain import hidden_text, md_links
+from server.knowledge.domain import check_rules, hidden_text, md_links
 from server.knowledge.domain.anchor_grammar import (
     AnchorRules,
     AnchorWarning,
@@ -258,6 +261,41 @@ async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> Anchor
     return rules_of(namespace_rules, targets)
 
 
+@dataclass(frozen=True)
+class _Setting:
+    """What a revision is parsed in: its stored record, its frontmatter, what decides its
+    repository scope, the scope, the anchor rules it is parsed under, and the scope's
+    repositories, all and those the writer reads."""
+
+    rec: ParseRow | None
+    fm: Frontmatter
+    inputs: _ScopeInputs
+    scope: RepoScope
+    targets: Mapping[str, AnchorTarget]
+    rules: AnchorRules
+    readable: dict[str, AnchorTarget]
+
+    @classmethod
+    async def read(
+        cls, row: DocumentRow, wave: WaveReads, writer_reads: WriterReads | None
+    ) -> _Setting:
+        org, ns = row.org, row.namespace
+        fm = await _frontmatter(row.content)
+        inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
+        scope = inputs.scope(row, fm)
+        targets = await wave.targets(org, scope.repo_ids)
+        readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
+        return cls(
+            wave.record(org, ns, row.source_uri),
+            fm,
+            inputs,
+            scope,
+            targets,
+            rules_of(inputs.rules, targets),
+            readable,
+        )
+
+
 def decode_warnings(text: str) -> list[AnchorWarning]:
     """The warnings a parse record stores."""
     return [AnchorWarning(**w) for w in json.loads(text or "[]")]
@@ -426,39 +464,54 @@ async def plan_revision(
     planned in; without one, the plan reads its own."""
     org, ns, uri = row.org, row.namespace, row.source_uri
     wave = wave or await WaveReads.read([(org, ns, uri)])
-    rec = wave.record(org, ns, uri)
-    fm = await _frontmatter(row.content)
-    inputs = _ScopeInputs.of(org, ns, fm, await wave.rules(org, ns))
-    scope = inputs.scope(row, fm)
-    targets = await wave.targets(org, scope.repo_ids)
-    rules = rules_of(inputs.rules, targets)
-    readable = await _readable(targets, writer_reads or worker_reads(org, ns, row, scope))
-    reads_scope = not _unread(scope, readable)
-    current = _current(org, row, rec, scope=scope, rules=rules, readable=readable)
+    setting = await _Setting.read(row, wave, writer_reads)
+    readable = setting.readable
+    reads_scope = not _unread(setting.scope, readable)
+    current = _current(
+        org, row, setting.rec, scope=setting.scope, rules=setting.rules, readable=readable
+    )
     held = wave.open_marks(org, ns, uri)
     if current is not None and reads_scope:
         warnings = decode_warnings(current["anchor_warnings"])
         return _unchanged(row, current, warnings, held, writer=writer, at=at)
-    parsed, links, stored = await _parsed_and_stored(
-        row, fm, inputs, rules, rec, prior, scope, held
-    )
+    parsed, text, stored = await _parsed_and_stored(row, setting, prior, held)
     if current is not None:  # the record's warnings may name what this writer cannot read
         answered = _answered(parsed, [], stored.anchors, readable)
         return _unchanged(row, current, answered, stored.marks, writer=writer, at=at)
     return await _plan_parsed(
-        row,
+        row, parsed, stored, setting, writer=writer, at=at, prior=prior, close=close, text=text
+    )
+
+
+@dataclass(frozen=True)
+class DryRun:
+    """What writing a text would anchor, with nothing written."""
+
+    parsed: ParsedDocument
+    anchors: list[AnchorRow]  # the live rows after the write
+    warnings: list[AnchorWarning]  # what the write would answer its writer
+    links: TextLinks
+    readable: frozenset[str]  # the code namespaces resolution read
+
+
+async def dry_run(
+    row: DocumentRow, *, prior: DocumentRow | None, writer_reads: WriterReads, wave: WaveReads
+) -> DryRun:
+    """What writing `row` over `prior`, the row at its address (None for none), would
+    anchor, planned as `plan_revision` plans it and inserting nothing. The record and rows
+    stored at its address are merged with, as the write would merge them: a section keeps
+    its key, a muted anchor stays muted and a pending name stays pending."""
+    setting = await _Setting.read(row, wave, writer_reads)
+    parsed, text, stored = await _parsed_and_stored(row, setting, prior, [])
+    anchored = await _anchored(
+        row, parsed, stored.anchors, setting, writer=row.actor, at=utc_now(), prior=prior
+    )
+    return DryRun(
         parsed,
-        stored,
-        rec,
-        targets,
-        readable,
-        rules,
-        writer=writer,
-        at=at,
-        prior=prior,
-        close=close,
-        namespace_rules=inputs.rules,
-        links=links,
+        list(anchored.merged.live),
+        anchored.answered,
+        text.links,
+        frozenset(t.repository.code_namespace for t in setting.readable.values()),
     )
 
 
@@ -479,27 +532,21 @@ class _Stored:
 
 
 async def _parsed_and_stored(
-    row: DocumentRow,
-    fm: Frontmatter,
-    inputs: _ScopeInputs,
-    rules: AnchorRules,
-    rec: ParseRow | None,
-    prior: DocumentRow | None,
-    scope: RepoScope,
-    marks: list[Mark],
-) -> tuple[ParsedDocument, TextLinks, _Stored]:
-    """The parse, its links and what it merges with, beside `marks`, the open marks the
-    wave read. The rows are read beside the parse when the record may hold anchors, else
-    only once the text declares some or names code an automatic anchor may follow (a
-    tombstone of an earlier one may hold its key): a document without anchors costs no
-    row read."""
-    parse = _parse(row, fm, inputs, rules, rec, prior)
+    row: DocumentRow, setting: _Setting, prior: DocumentRow | None, marks: list[Mark]
+) -> tuple[ParsedDocument, TextFacts, _Stored]:
+    """The parse, its links and sizes, and what it merges with, beside `marks`, the open
+    marks the wave read. The rows are read beside the parse when the record may hold
+    anchors, else only once the text declares some or names code an automatic anchor may
+    follow (a tombstone of an earlier one may hold its key): a document without anchors
+    costs no row read."""
+    rec, scope = setting.rec, setting.scope
+    parse = _parse(row, setting.fm, setting.inputs, setting.rules, rec, prior)
     if _holds_anchors(rec):
-        (parsed, links), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
-        return parsed, links, _Stored(anchors, marks)
-    parsed, links = await parse
+        (parsed, text), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
+        return parsed, text, _Stored(anchors, marks)
+    parsed, text = await parse
     named = parsed.explicit or parsed.automatic
-    return parsed, links, _Stored(await _stored(row, rec, scope) if named else [], marks)
+    return parsed, text, _Stored(await _stored(row, rec, scope) if named else [], marks)
 
 
 def _holds_anchors(rec: ParseRow | None) -> TypeGuard[ParseRow]:
@@ -537,6 +584,16 @@ def _mark_writes(
     return out
 
 
+@dataclass(frozen=True)
+class TextFacts:
+    """What the document check reads of a parsed text: the links it follows, and the
+    text's UTF-8 bytes and each section's (`check_rules.sizes`)."""
+
+    links: TextLinks
+    content_bytes: int
+    section_bytes: Sequence[int]
+
+
 async def _parse(
     row: DocumentRow,
     fm: Frontmatter,
@@ -544,8 +601,9 @@ async def _parse(
     rules: AnchorRules,
     rec: ParseRow | None,
     prior: DocumentRow | None,
-) -> tuple[ParsedDocument, TextLinks]:
-    """The revision's parse and the links of its text the document check follows."""
+) -> tuple[ParsedDocument, TextFacts]:
+    """The revision's parse, the links of its text the document check follows and its
+    sizes."""
     previous = from_record(rec["sections"]) if rec is not None else []
     same_text = (
         prior is not None and rec is not None and prior.content_sha256 == rec["content_sha256"]
@@ -567,7 +625,7 @@ async def _parse(
     }
     owner = text_owner_of(row, uri=row.source_uri)
 
-    def parse() -> tuple[ParsedDocument, TextLinks]:
+    def parse() -> tuple[ParsedDocument, TextFacts]:
         parsed = grammar.parse_document(**kwargs)
         found = md_links.links(
             row.content,
@@ -578,7 +636,8 @@ async def _parse(
             repo_path=owner.repo_path,
             hidden=hidden,
         )
-        return parsed, found
+        total, by_section = check_rules.sizes(row.content, parsed.sections)
+        return parsed, TextFacts(found, total, by_section)
 
     if len(row.content) > _PARSE_IN_THREAD_CHARS:
         return await asyncio.to_thread(parse)
@@ -633,22 +692,29 @@ class _Head:
     commit: str  # the fetched tip, else the indexed head
 
 
-async def _plan_parsed(
+@dataclass(frozen=True)
+class _Anchored:
+    """A parse's anchors resolved and merged with the stored rows."""
+
+    inp: PlanInput
+    heads: Mapping[str, _Head]  # the indexed scope repositories the writer reads
+    merged: AnchorPlan
+    warnings: list[AnchorWarning]  # what the record stores
+    answered: list[AnchorWarning]  # what the write answers its writer
+    read_index: bool  # resolution read a repository's code index
+
+
+async def _anchored(
     row: DocumentRow,
     parsed: ParsedDocument,
-    stored: _Stored,
-    rec: ParseRow | None,
-    targets: Mapping[str, AnchorTarget],
-    readable: Mapping[str, AnchorTarget],
-    rules: AnchorRules,
+    stored: list[AnchorRow],
+    setting: _Setting,
     *,
     writer: str,
     at: datetime,
     prior: DocumentRow | None,
-    close: Close,
-    namespace_rules: NamespaceAnchorRules,
-    links: TextLinks,
-) -> RevisionPlan:
+) -> _Anchored:
+    targets, readable, rec = setting.targets, setting.readable, setting.rec
     heads = {
         rid: _Head(t.repository.code_namespace, t.tip or t.head)
         for rid, t in readable.items()
@@ -659,9 +725,9 @@ async def _plan_parsed(
     inp = _plan_input(
         row,
         parsed,
-        stored.anchors,
+        stored,
         rec,
-        rules,
+        setting.rules,
         _anchor_commit(row, heads),
         writer,
         unread,
@@ -678,17 +744,9 @@ async def _plan_parsed(
         readable=set(readable),
         targets=targets,
         need=need,
-        stored=stored.anchors,
+        stored=stored,
     )
     merged = plan(inp, need, resolution.rows, at=at)
-    # the setter of a switch closes the parts only when the switch changed since the
-    # previous parse; a scope change is the writer's own act
-    switched = inp.rules_changed and inp.previous_scope == inp.scope
-    auto_close = _auto_close(parsed.auto, namespace_rules, targets, close, switched=switched)
-    mark_input = _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close)
-    marked = plan_marks(mark_input, at=at)
-    if marked.opens and await _replaced(row):
-        marked = plan_marks(replace(mark_input, replaced=True), at=at)
     limits = [*resolution.warnings, *_kept_limits(parsed, rec, need)]
     if merged.dropped:
         limits.append(_rows_bound())
@@ -698,6 +756,35 @@ async def _plan_parsed(
         answered = _answered(parsed, resolution.warnings, merged.live, readable, resolved)
     else:
         answered = warnings
+    return _Anchored(inp, heads, merged, warnings, answered, resolution.read_index)
+
+
+async def _plan_parsed(
+    row: DocumentRow,
+    parsed: ParsedDocument,
+    stored: _Stored,
+    setting: _Setting,
+    *,
+    writer: str,
+    at: datetime,
+    prior: DocumentRow | None,
+    close: Close,
+    text: TextFacts,
+) -> RevisionPlan:
+    anchored = await _anchored(
+        row, parsed, stored.anchors, setting, writer=writer, at=at, prior=prior
+    )
+    rec, merged, inp = setting.rec, anchored.merged, anchored.inp
+    # the setter of a switch closes the parts only when the switch changed since the
+    # previous parse; a scope change is the writer's own act
+    switched = inp.rules_changed and inp.previous_scope == inp.scope
+    auto_close = _auto_close(
+        parsed.auto, setting.inputs.rules, setting.targets, close, switched=switched
+    )
+    mark_input = _mark_input(row, parsed, rec, merged, inp, stored.marks, close, auto_close)
+    marked = plan_marks(mark_input, at=at)
+    if marked.opens and await _replaced(row):
+        marked = plan_marks(replace(mark_input, replaced=True), at=at)
     identity = DocIdentity(row.agent, row.user_id, row.session_id)
     cleared, still = mark_refs.settled(stored.marks, marked.changes, parsed.sections)
     return RevisionPlan(
@@ -707,17 +794,17 @@ async def _plan_parsed(
         parse=record_of(
             row,
             parsed,
-            rules,
-            warnings,
+            setting.rules,
+            anchored.warnings,
             writer=writer,
             at=at,
             rec=rec,
-            auto_anchors=_auto_found(inp, heads),
-            links=links,
+            auto_anchors=_auto_found(inp, anchored.heads),
+            text=text,
         ),
-        outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped), cleared, still),
+        outcome=AnchorOutcome(anchored.answered, list(parsed.frontmatter.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
-        read_index=resolution.read_index,
+        read_index=anchored.read_index,
         marks=_mark_writes(row.org, identity, marked.changes, actor=writer),
         fm_links=parsed.frontmatter.links,
         previous_fm_links=_links(rec),
@@ -1522,12 +1609,12 @@ def record_of(
     at: datetime,
     rec: ParseRow | None,
     auto_anchors: bool,
-    links: TextLinks,
+    text: TextFacts,
 ) -> ParseRow:
-    """The parse record of `row`; `auto_anchors`: whether its automatic anchors are found
-    (`_auto_found`). A re-parse of the live record's title and text (its
-    `content_sha256`) keeps the revision it was first parsed at; after a delete the text
-    is parsed anew."""
+    """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
+    whether its automatic anchors are found (`_auto_found`). A re-parse of the live
+    record's title and text (its `content_sha256`) keeps the revision it was first parsed
+    at; after a delete the text is parsed anew."""
     fm = parsed.frontmatter
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
@@ -1554,10 +1641,12 @@ def record_of(
         properties=dict(fm.properties),
         properties_skipped=list(fm.skipped),
         fm_links=list(fm.links),
-        md_links=[link.as_column() for link in links.found],
-        md_links_cut=int(links.cut),
+        md_links=[link.as_column() for link in text.links.found],
+        md_links_cut=int(text.links.cut),
         fm_auto_anchors=_tristate(fm.auto_anchors),
         fm_check=_tristate(fm.check),
+        content_bytes=text.content_bytes,
+        section_bytes=list(text.section_bytes),
         anchor_warnings=json.dumps([w.as_json() for w in warnings]),
         link_warnings="[]",
         explicit_anchors=len(parsed.explicit),

@@ -1,31 +1,47 @@
-// The Suite checks panel of a proposal's review: how the regression suite that covers the
-// proposal's key went for the exact text under review, case by case, against the published
-// state. Every state, count and change shown is the server's; the panel decides nothing.
+// The Suite checks panel: how the regression suite that covers a key or a document went
+// for one exact text, case by case, against the published state. A proposal's review draws
+// it for the text under review, and a hold of a required suite draws it for the text the
+// suite refused. Every state, count and change shown is the server's; the panel decides
+// nothing.
 import { useId, useRef, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
-import type { Scope, SuiteChecks } from "../../api";
-import { getSuiteAt, readSuiteResults, type SuiteCaseResult, type SuiteResults } from "../../api/suiteResults";
-import type { SuiteCase } from "../../api/suites";
-import { NameBadge } from "../../components/AgentBadge";
-import { ExternalLink } from "../../components/ui/ExternalLink";
-import { ListTime } from "../../components/ui/ListTime";
-import { Loading } from "../../components/ui/Loading";
-import { SectionHeading } from "../../components/ui/SectionHeading";
-import { docsUrl } from "../../lib/docsLinks";
-import { errorLine } from "../../lib/errorWords";
-import { fmtInt } from "../../lib/format";
-import { useAbortableEffect } from "../../lib/hooks";
-import { isOpAbsent } from "../../lib/opAbsent";
-import { useStore } from "../../lib/state";
-import { actorName } from "../../lib/tasks";
-import { useOpReason } from "../../lib/useOpReason";
-import { type ShowMoreRows, useShowMore } from "../../lib/useShowMore";
-import { checksWords } from "./ProposalChecksCell";
-import { CaseDetail, CaseToggle, useOpenCases } from "./SuiteCaseDetail";
-import { KINDS, kindLabel } from "../../lib/suiteCaseWords";
+import type { Scope, SuiteChecks } from "../api";
+import {
+  getSuiteAt,
+  readSuiteResults,
+  type SuiteCaseResult,
+  type SuiteResults,
+  type SuiteTarget,
+} from "../api/suiteResults";
+import type { SuiteCase } from "../api/suites";
+import { docsUrl } from "../lib/docsLinks";
+import { errorLine } from "../lib/errorWords";
+import { fmtInt } from "../lib/format";
+import { useAbortableEffect } from "../lib/hooks";
+import { isOpAbsent } from "../lib/opAbsent";
+import { useStore } from "../lib/state";
+import {
+  CASES_NOT_SERVED,
+  CONFIG_WORDS,
+  KINDS,
+  kindLabel,
+  NO_RESULTS_FOR_HASH,
+  NO_SUITE_COVERS_DOCUMENT,
+  RESULTS_UNREAD,
+} from "../lib/suiteCaseWords";
+import { actorName } from "../lib/tasks";
+import { useOpReason } from "../lib/useOpReason";
+import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
+import { checksWords } from "../views/admin/ProposalChecksCell";
+import { CaseDetail, CaseToggle, useOpenCases } from "../views/admin/SuiteCaseDetail";
+import { NameBadge } from "./AgentBadge";
+import { ExternalLink } from "./ui/ExternalLink";
+import { ListTime } from "./ui/ListTime";
+import { Loading } from "./ui/Loading";
+import { SectionHeading } from "./ui/SectionHeading";
 
 /** The cases drawn before Show more. */
 const FIRST_SHOWN = 20;
@@ -35,6 +51,8 @@ const OUTCOMES: Record<string, string> = { pass: "Passed", fail: "Failed", unava
 
 const MUTED_LINE = "m-0 text-xs text-text-muted";
 const DASH = <span className="text-text-muted">—</span>;
+const NO_SUITE_COVERS_KEY = "No regression suite covers this key.";
+const LOADING = "Loading suite checks";
 
 /** What the panel's reads answered: the results and the text of their cases, or the failure. */
 interface Read {
@@ -74,11 +92,54 @@ function headline(r: SuiteResults): Words {
   return words;
 }
 
+/** The panel's reads for the content `contentSha256` names: the results of the suite that
+ *  covers `target`, then the cases of the revision they answer for. The read is null while
+ *  it is out, and `enabled` false sends nothing. The function reads again. `onResults` is
+ *  told what the results read answered for the hash: null until it answers and when it
+ *  fails. */
+function useSuiteChecks(
+  scope: Scope,
+  target: SuiteTarget,
+  contentSha256: string,
+  enabled: boolean,
+  onResults?: (results: SuiteResults | null, contentSha256: string) => void,
+): [Read | null, () => void] {
+  const [read, setRead] = useState<Read | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  // The newest callback, kept out of the read's dependencies.
+  const report = useRef(onResults);
+  report.current = onResults;
+  const byAddress = "sourceUri" in target;
+  const named = byAddress ? target.sourceUri : target.memoryKey;
+
+  useAbortableEffect(
+    async (signal, live) => {
+      setRead(null);
+      report.current?.(null, contentSha256);
+      if (!enabled) return;
+      try {
+        const asked: SuiteTarget = byAddress ? { sourceUri: named } : { memoryKey: named };
+        const results = await readSuiteResults(scope, asked, contentSha256, { signal });
+        if (live()) report.current?.(results, contentSha256);
+        // The answer holds case ids and no case text: one read of the revision it names.
+        const suite =
+          results.covered && (results.cases ?? []).length > 0
+            ? await getSuiteAt(scope, results.suite, results.revision, { signal })
+            : null;
+        if (live()) setRead({ results, cases: suite?.cases ?? [], error: null });
+      } catch (e) {
+        if (live()) setRead({ results: null, cases: [], error: e });
+      }
+    },
+    [scope.org, scope.namespace, byAddress, named, contentSha256, enabled, attempt],
+  );
+  return [read, () => setAttempt((n) => n + 1)];
+}
+
 /** How the regression suite that covers `memoryKey` went for the content `contentSha256`
- *  names: the hash the review read with the text it shows, which an accept sends. It reads
- *  the results, then the cases of the revision they answer for. A role below admin sends
- *  no call: it reads `checks`, the state the list served on the row. A server that does not
- *  serve the results draws no panel. */
+ *  names: the hash the review read with the text it shows, which an accept sends. A role
+ *  below admin sends no call: it reads `checks`, the state the list served on the row. A
+ *  server that does not serve the results draws no panel. */
 export function ProposalChecks({
   scope,
   memoryKey,
@@ -95,32 +156,8 @@ export function ProposalChecks({
   onResults?: (results: SuiteResults | null, contentSha256: string) => void;
 }) {
   const reason = useOpReason("knowledge.suites.results", scope.namespace);
-  const [read, setRead] = useState<Read | null>(null);
+  const [read] = useSuiteChecks(scope, { memoryKey }, contentSha256, !reason, onResults);
   const heading = useId();
-  // The newest callback, kept out of the read's dependencies.
-  const report = useRef(onResults);
-  report.current = onResults;
-
-  useAbortableEffect(
-    async (signal, live) => {
-      setRead(null);
-      report.current?.(null, contentSha256);
-      if (reason) return;
-      try {
-        const results = await readSuiteResults(scope, memoryKey, contentSha256, { signal });
-        if (live()) report.current?.(results, contentSha256);
-        // The answer holds case ids and no case text: one read of the revision it names.
-        const suite =
-          results.covered && (results.cases ?? []).length > 0
-            ? await getSuiteAt(scope, results.suite, results.revision, { signal })
-            : null;
-        if (live()) setRead({ results, cases: suite?.cases ?? [], error: null });
-      } catch (e) {
-        if (live()) setRead({ results: null, cases: [], error: e });
-      }
-    },
-    [scope.org, scope.namespace, memoryKey, contentSha256, reason],
-  );
 
   // The comparison is an administrator's read; the state is every reader's, from the row.
   if (reason)
@@ -145,14 +182,14 @@ export function ProposalChecks({
       <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
         {results && !results.covered && (
           <>
-            <span>No regression suite covers this key.</span>
+            <span>{NO_SUITE_COVERS_KEY}</span>
             <SuitesLink />
           </>
         )}
         {results?.covered && <Headline words={headline(results)} suite={results.suite} revision={results.revision} />}
       </div>
       {/* The loader takes its space when it shows, 300 ms into the wait. */}
-      {read === null && <Loading layout="inline" label="Loading suite checks" className="mt-4 empty:mt-0" />}
+      {read === null && <Loading layout="inline" label={LOADING} className="mt-4 empty:mt-0" />}
       {read?.error != null && (
         <p role="alert" className="m-0 text-sm">
           Couldn't load the suite checks: {errorLine(read.error, { read: true })}
@@ -160,6 +197,60 @@ export function ProposalChecks({
       )}
       {results?.covered && <Checks results={results} cases={read?.cases ?? []} />}
     </section>
+  );
+}
+
+/** The cases of the text a required suite holds, under the hold's notice: the suite's state
+ *  for the hash the refusal served, its deciding set and its cases, as a review draws them.
+ *  The read can answer for a newer revision or result set than the refusal named, and the
+ *  headline says which. It holds no role check: its callers mount it for an administrator,
+ *  and the server decides the read. `refocus` puts the focus back on the control that
+ *  opened the cases, where Retry leaves with its block. */
+export function HeldSuiteCases({
+  scope,
+  target,
+  contentSha256,
+  id,
+  refocus,
+}: {
+  scope: Scope;
+  target: SuiteTarget;
+  contentSha256: string;
+  id: string;
+  refocus: () => void;
+}) {
+  const [read, again] = useSuiteChecks(scope, target, contentSha256, true);
+  const results = read?.results ?? null;
+  return (
+    <div id={id}>
+      {/* Mounted before the read answers, so the state is announced when it does. */}
+      <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+        {results && !results.covered && (
+          <span>{"sourceUri" in target ? NO_SUITE_COVERS_DOCUMENT : NO_SUITE_COVERS_KEY}</span>
+        )}
+        {results?.covered && <Headline words={headline(results)} suite={results.suite} revision={results.revision} />}
+      </div>
+      {read === null && <Loading layout="inline" label={LOADING} />}
+      {read?.error != null && (
+        <div role="alert" className="space-y-2 text-sm">
+          <p className="m-0">
+            {isOpAbsent(read.error) ? CASES_NOT_SERVED : `${RESULTS_UNREAD} ${errorLine(read.error, { read: true })}`}
+          </p>
+          <Button
+            type="secondary"
+            htmlType="button"
+            onClick={() => {
+              // Retry leaves with this block.
+              refocus();
+              again();
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+      {results?.covered && <Checks results={results} cases={read?.cases ?? []} held />}
+    </div>
   );
 }
 
@@ -200,9 +291,19 @@ const ROWS: ShowMoreRows<Row, HTMLDivElement> = {
     [...(box?.querySelectorAll<HTMLElement>("[data-case]") ?? [])].map((el) => [el.dataset.case ?? "", el]),
 };
 
-/** Under the headline of a covered key: who recorded the deciding set, its cases, and what
- *  the suite does not check. Without a deciding set, who records one. */
-function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] }) {
+/** A result set's config as pairs: the keys that have a word first, in the words' order,
+ *  then every other key in code-unit order, so the line reads the same on every read. */
+function configPairs(config: Record<string, string>): Array<{ key: string; word: string | null }> {
+  const keys = Object.keys(config);
+  const worded = CONFIG_WORDS.filter(([key]) => keys.includes(key)).map(([key, word]) => ({ key, word }));
+  const others = keys.filter((key) => !CONFIG_WORDS.some(([known]) => known === key)).sort();
+  return [...worded, ...others.map((key) => ({ key, word: null }))];
+}
+
+/** Under the headline of a covered key or document: who recorded the deciding set and what
+ *  it said produced the outcomes, its cases, and what the suite does not check. Without a
+ *  deciding set, who records one; under a hold (`held`), that the hash has none. */
+function Checks({ results, cases, held = false }: { results: SuiteResults; cases: SuiteCase[]; held?: boolean }) {
   const ids = useId();
   const [open, toggle] = useOpenCases();
   const text = new Map(cases.map((c) => [c.case_id, c]));
@@ -212,11 +313,14 @@ function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] 
     .map((result) => ({ result, text: text.get(result.case_id) }));
   const { shown, list, moreLabel, showMore } = useShowMore<Row, HTMLDivElement>(rows, FIRST_SHOWN, ROWS);
   const kinds = results.kinds ?? {};
-  const model = results.config?.model ?? "";
+  const config = results.config ?? {};
+  const pairs = configPairs(config);
 
   return (
     <div className="mt-2 space-y-2">
-      {rows.length === 0 ? (
+      {rows.length === 0 && held ? (
+        <p className={MUTED_LINE}>{NO_RESULTS_FOR_HASH}</p>
+      ) : rows.length === 0 ? (
         // A div: Click UI draws the link's icon as one.
         <div className={MUTED_LINE}>
           <span>A runner records results.</span>{" "}
@@ -233,12 +337,17 @@ function Checks({ results, cases }: { results: SuiteResults; cases: SuiteCase[] 
                 <NameBadge name={actorName(results.runner)} quiet />
               </>
             )}
-            {model && (
-              <span>
-                with <span className="break-all font-mono text-text">{model}</span>
-              </span>
-            )}
             <ListTime time={results.recorded_at} />
+            {pairs.length > 0 && (
+              <dl className="m-0 flex min-w-0 flex-wrap gap-x-3 gap-y-1">
+                {pairs.map(({ key, word }) => (
+                  <div key={key} className="flex min-w-0 gap-x-1">
+                    <dt className={word === null ? "break-all font-mono" : undefined}>{word ?? key}</dt>
+                    <dd className="m-0 break-all font-mono text-text">{config[key]}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </div>
           {results.earlier > 0 && (
             <p className={MUTED_LINE}>

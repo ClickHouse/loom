@@ -15,6 +15,7 @@ from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
+from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search import pg_validation, taken_up, term_leg
 from server.memory.app.search.context import SearchContext
@@ -51,6 +52,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_types import is_shared_row
+from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -473,7 +475,68 @@ async def _shape_final_hits(
         actual_work["relative_excerpts_grounded"] = ground_hits(final_hits)
 
     actual_work.update(await _fill_optional_hit_fields(final_hits, input, _namespaces_searched))
+    await _fill_entity_via(ctx, final_hits)
     return _unit_bodies, _namespaces_searched
+
+
+async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None:
+    """Each served hit's `entity_via`, against its own namespace's identity, when some
+    namespace widened an asked name. A hit's `entities` the legs did not select are
+    point-read once, within the request's read scope, from the row the hit serves
+    (`_row_identity`), or from its key's one row when the hit does not name its writer;
+    a failed read leaves `entity_via` unset."""
+    asked = ctx.effective_entity_filter
+    widened = {
+        ns for ns, identity in ctx.identity_by_ns.items() if any(map(identity.widened, asked))
+    }
+    hits = [h for h in hits if (h.namespace or ctx.input.namespace) in widened]
+    missing = [h for h in hits if not h.entities]
+    held: RowEntities = {}
+    if missing:
+        try:
+            held = await row_entities(
+                get_client(),
+                org=ctx.input.org,
+                namespaces=sorted(widened),
+                keys=[h.memory_key for h in missing],
+                scope=request_scope(),
+            )
+        except Exception as e:  # noqa: BLE001 — `entity_via` explains a hit, never fails it
+            _degradations.partial("memory.search", "entity_via_unread", e)
+            return
+    for h in hits:
+        ns = h.namespace or ctx.input.namespace
+        writers = held.get((ns, h.memory_key), {})
+        if h.entities:
+            entities = h.entities
+        elif h._row_identity is not None:
+            entities = writers.get(h._row_identity, [])
+        else:
+            entities = next(iter(writers.values())) if len(writers) == 1 else []
+        identity = ctx.identity_by_ns[ns]
+        h.entity_via = next(
+            (via for raw in asked if (via := identity.via(raw, entities)) is not None), None
+        )
+
+
+def _identity_block(ctx: SearchContext, hits: Sequence[_MemorySearchHit]) -> list[IdentityEntry]:
+    """The `identity` entries of every searched namespace; under a narrowed read scope
+    each names only the stored names the served hits matched through (`entity_via`)."""
+    several = len(ctx.identity_by_ns) > 1
+    scope = request_scope()
+    return [
+        entry
+        for ns, identity in ctx.identity_by_ns.items()
+        for entry in identity.block(
+            scope=scope,
+            matched={
+                h.entity_via
+                for h in hits
+                if h.entity_via and (h.namespace or ctx.input.namespace) == ns
+            },
+            namespace=ns if several else None,
+        )
+    ]
 
 
 def _build_search_output(
@@ -508,6 +571,7 @@ def _build_search_output(
         bodies_elided=_unit_bodies[1],
         tokens_returned=_unit_bodies[2],
         degraded=_degradations.current(),
+        identity=_identity_block(ctx, final_hits) or None,
         embedding_model=embedder.model_name,
         graph_seeds=run.graph_seeds,
         graph_neighbors_added=run.graph_neighbors,

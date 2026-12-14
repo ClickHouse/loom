@@ -1959,6 +1959,7 @@
   "tests/unit/test_helm_metadata_egress.py": 5.66,
   "tests/unit/test_helm_org_host.py": 2.98,
   "tests/unit/test_helm_postgres.py": 17.94,
+  "tests/unit/test_helm_secret_name.py": 8.0,
   "tests/unit/test_helm_tls.py": 12.24,
   "tests/unit/test_helm_workers.py": 10.93,
   "tests/unit/test_help_docs.py": 16.0,

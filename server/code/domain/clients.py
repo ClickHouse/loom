@@ -106,7 +106,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 observed_tools=(),
                 mcp_attributed="client",
                 refusal_verified=True,
-                tool_follow_verified=False,
+                tool_follow_verified=True,
                 allow_verified=True,
             ),
             HookClient(

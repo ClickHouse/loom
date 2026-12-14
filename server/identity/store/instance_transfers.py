@@ -44,6 +44,9 @@ COLUMNS = (
     "updated_at",
     "expires_at",
 )
+# An upload that took no part for this long was left: it is failed and its parts dropped. Not
+# a setting: far longer than any client waits between parts.
+UPLOAD_IDLE = timedelta(hours=1)
 # Committed before the call returns: the next read, a poll or the worker, must see it.
 _SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
 
@@ -217,6 +220,21 @@ async def held_parts(transfer_id: str, *, ch: _CHClient | None = None) -> list[i
             params={"id": transfer_id},
         )
     return [int(r["seq"]) for r in rows]
+
+
+async def holding_parts(transfer_ids: Sequence[str], *, ch: _CHClient | None = None) -> list[str]:
+    """Which of the transfers still hold a part."""
+    ch = ch or _default_client()
+    held: list[str] = []
+    with own_write_reads():
+        for some in chunks(sorted(transfer_ids)):
+            rows = await ch.query_all(
+                f"SELECT DISTINCT transfer_id FROM {PARTS} "
+                "WHERE transfer_id IN {ids:Array(String)}",
+                params={"ids": some},
+            )
+            held += [str(r["transfer_id"]) for r in rows]
+    return held
 
 
 async def index_orgs(

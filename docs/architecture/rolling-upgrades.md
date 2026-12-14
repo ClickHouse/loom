@@ -2951,24 +2951,24 @@ full stop covers it.
      does not apply. No gate holds the rollout.
 
 151. **A conditional write, a pin and a `memory.delete_version` commit only over the head
-     they read under the Postgres authority** (no migration, no setting): N holds a
-     `memory.set` with `if_match_sha256`, and a pin that changes the value or adds the pin,
-     to the very head they read, checks the hash against the head its guards read, and
-     copies a row back above a delete's tombstone only over that tombstone. N still takes
-     the key's lease for each, as N-1 does, so while both serve the lease orders them and no
-     N-1 write runs inside one of N's. Without it, three N-1 paths would each write over a
-     write that already answered success: its pin, held only to the head's protection; its
-     conditional `memory.set`, which reads the head again for the hash and commits over that
-     second read; and its `memory.delete_version`, which copies a row back with no head
-     check. The release after N takes no lease for them under Postgres: N and that release
-     both compare-and-set at commit, and both send back a `memory.set` whose key a tombstone
-     covered after its read (an `if_match_sha256='absent'` creator and a pin of a key with
-     no live row among them), so in either order the write whose head moved starts over. An
-     N-1 plain `memory.set` or `memory.bulk_set` that found no live row can still land under
-     such a tombstone, as before N. After a rollback every replica takes the lease.
-     `tests/integration/test_pg_authority.py` checks the orders with the lease off,
-     `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
-     gate does not check this rule.
+     they read under the Postgres authority, and no write takes the key's lease there** (no
+     migration, no setting): N holds a `memory.set` with `if_match_sha256`, and a pin that
+     changes the value or adds the pin, to the very head they read, checks the hash against
+     the head its guards read, and copies a row back above a delete's tombstone only over
+     that tombstone; every other write that takes the key's write lock commits only over the
+     heads it read (`pg_memory.heads_unchanged`). So under the Postgres authority N holds
+     the key's write lock in its own process alone and sends Keeper no `memory_key/` lease:
+     the commit's lock on the head orders the writes of two replicas, and the one whose head
+     moved is sent back ([the write path](storage-authority.md#the-write-path)). A build
+     before N orders these writes by the lease alone, and its pin, its conditional
+     `memory.set` and its `memory.delete_version` could each write over a write that already
+     answered success; N is the first release after 1.4, whose upgrade is a full stop, so no
+     such process serves beside it. Under the ClickHouse authority every build takes the
+     lease, as before. A rollback is the full stop's restore.
+     `tests/integration/test_pg_authority.py` checks the orders of two writes, between two
+     replicas and with this process's lock off, `tests/unit/test_memory_key_write_lock.py`
+     that N takes the lease under ClickHouse alone, and the mixed-version gate does not
+     check this rule.
 
 152. **An entry indexed by another Loom instance** (`indexer` on an entry of
      `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
@@ -5447,6 +5447,109 @@ full stop covers it.
      `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
      leaves the copied edges, which N-1 reads as plain edges, the markers, and the
      tombstones' `duplicate_of`; the mixed-version gate does not check this rule.
+
+279. **Content checks and the switch that keeps a document out**
+     (`loom.documents.check_off`, `loom.document_parses.content_bytes` and
+     `section_bytes`, migration `232_document_check_columns.sql`): nothing is gated. N
+     parses at `PARSE_VERSION` 6 and stores the UTF-8 size of each document and section;
+     its reconcile re-parses every record N-1 wrote at 5, quietly, and N-1 never re-parses
+     a record down. A record N-1 writes holds no sizes: N's `document_over_budget` and
+     `section_over_budget` read sizes only from a record at 6 or later and count every
+     other document in `skipped` as not checked, never as clean, as for links (rule 272).
+     N-1 does not know `knowledge.inspect`'s `document_budget_bytes` and
+     `section_budget_bytes` or `knowledge.update_metadata`'s `check`: it names them in
+     `ignored_args` and stores nothing of them, and `APPLIED_FIELDS` names all three, so
+     the SDKs raise `NotAppliedError`. On ClickHouse, N-1's version writes keep
+     `check_off` (rule 2). Under the Postgres memory authority, the head row of a write
+     N-1 commits holds no `check_off`, so N serves the document with the content checks
+     on again: its near-duplicate and budget findings return, nothing is refused or
+     exposed, and `check: false` set again after the rollout holds
+     ([upgrades](../operations/upgrades.md)). `loom-check: false` frontmatter is read from
+     the text and holds once N parses it. N's findings carry the three new codes and each
+     section's `group` and `boilerplate`; N-1 serves none of them, and a client reads a
+     code's absence from `coverage` as not checked. A rollback leaves the columns, which
+     N-1 ignores.
+
+280. **A run's live state is written by N only** (`loom.run_state`, migration
+     `233_run_state.sql`): N-1 drops `repo`, `branch`, `head_sha`, `base_commit`,
+     `task_id` and `presence` on `run.begin` and names them in `ignored_args`, answers 404
+     to `run.progress`, and never writes `loom.run_state`: a run N-1 begins has no
+     live-state row, and N-1's `run.complete` and idle close leave the row of a run N
+     began `active`. N reads a run's status from `agent_runs`, which both builds write,
+     so such a run reads closed. N's `run.progress` on a run with no live-state row writes
+     one from the run row, with `presence` `off` and the caller as the run's person:
+     `agent_runs` holds no actor, so for a run N-1 began the first writer of the namespace
+     that reports its state owns its turn and wait state. That writer already holds the
+     writer role on the namespace, and only the session's own client knows the run id; a
+     re-begin on N keeps the stored person. A client that sends the new `run.begin` fields
+     reads `ignored_args` to tell an answer of N-1. N-1's erasure has no step for
+     `loom.run_state`: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes the rows in its scope. A rollback leaves the rows, which N-1 neither reads nor
+     writes and which expire 30 days after their last write. N-1 also stores a
+     requirement's text, a close's summary and a brief's items as sent, where N masks
+     credentials and empties a blacklisted text: a run row N-1 wrote keeps those texts
+     until a `run.begin` with requirements or a `run.complete` with a summary on N
+     replaces them.
+     `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
+     the mixed-version gate does not check this rule.
+
+281. **A knowledge job is held by its row's lease** (Postgres migration
+     `049_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
+     authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
+     alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
+     under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the
+     token without reading `lease_until`, so an N-1 run and an N run could hold one job at
+     once. N is the first release after 1.4, whose upgrade is a full stop, so no N-1 run
+     is beside it, and the migration leases each processing job for the job lease's TTL
+     from N's first boot, as a stopped N-1 run's KeeperMap key held it. Under the
+     ClickHouse authority nothing changes. A rollback is the full stop's restore: N-1
+     ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
+     leases; the mixed-version gate does not check this rule.
+
+282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
+     nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
+     it names the field in `ignored_args` and answers the namespace's report with no
+     `check_results`, and `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError`
+     and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
+     `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
+     on N reads that day's keys as not counted, never as zero, and on N-1 serves a
+     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     the repository card's Check documents call only fields of rules 272 and 279, and
+     read a code a report does not run as not checked. A rollback leaves the stored keys,
+     which N-1 serves as above.
+
+283. **Token subjects and role maps that N refuses** (no migration): N answers 401
+     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
+     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
+     (an empty object, or an empty, zero or false value of another type); N-1 admits
+     both. No product path mints such a token unless an operator types such a subject,
+     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
+     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
+
+284. **A Slack source** (`237_slack_source_gate.sql`, no statement). N-1 knows no
+     `slack` kind: its `knowledge.source.add` refuses the kind (`BAD_KIND`), and a
+     registry row N writes for one has `kind` empty, the kind in `source_kind` and the
+     credential in `secret_enc`. N adds or updates a `slack` source only once
+     `machines.fleet_at` says every live process runs the gate migration (503
+     `OVERLOADED`, `retry_after_s` 30 until then), so no N-1 process is live when the
+     first `slack` row exists, and N-1 never reads the Slack keys of a sync state
+     (`slack_channels`, `slack_config`, `next_due_at` of a Slack turn). N-1's
+     `_write_state` keeps keys it does not know, so a turn N-1 runs on a `slack` row
+     leaves them as N wrote them. Rolled back to N-1 with `slack` rows stored: N-1's
+     sync runs its shared-folder turn on the row, which cannot open the bot token and
+     ends `credential_invalid`, writing and retiring nothing; its lists show the source.
+     An N-1 process that rewrites a `slack` row (a `mine_decisions` or `repo` switch, a
+     rotation) writes `config_json` from its own `options_in`, which answers `{}` for an
+     unknown kind, so `team_id` and `backfill_days` leave the row. N keeps a copy in the
+     sync state (`slack_config`): its turn, `check`, `rotate`, `update`, `list` and
+     `inspect` read `slack_sources.config_of`, which answers the row's values, else the
+     copy, else `backfill_days` 0 (nothing before each channel's `read_from` is read);
+     the next N `update` or `rotate` writes the config back. `members_notified` and
+     `backfill_days` on `add` and `members_notified` on `update` are request fields N-1
+     does not know: it names them in `ignored_args`, and the SDKs (`APPLIED_FIELDS`),
+     the server CLI and the dashboard report them as not applied. The answer fields
+     `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
+     additive; an older dashboard ignores them.
 
 ## What checks them
 

@@ -2160,6 +2160,37 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     )
 
 
+def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.progress names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist, never with A's text, and A's live state stays as it was."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "doing": "tenant B", "last_action": "tenant B"}
+    # B's own namespace passes the gate, so the answer is the handler's: no such run.
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.progress",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    got = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id},
+    ).json()
+    state = got.get("state") or {}
+    assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
+
+
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:
     """A guarded knowledge write's `conflict` names the live revision, its hash, its
     writer and its time: a caller without the role on namespace A gets a refusal with
@@ -5471,6 +5502,63 @@ def test_a_namespace_or_source_naming_an_unreadable_repository_is_refused_as_an_
     refused("knowledge.source.update", named, "repo")
     listed = _post(base, admin, "knowledge.source.list", at).json()["sources"]
     assert [s["repo"] for s in listed if s["name"] == NAME] == [r.rid]
+
+
+def _checked_texts(base: str, token: str, org: str, ns: str, texts: list[Any]) -> list[Any]:
+    r = _post(base, token, "knowledge.inspect", {"org": org, "namespace": ns, "check_texts": texts})
+    assert r.status_code == 200, r.text[:300]
+    return r.json()["check_results"]
+
+
+def test_check_texts_answer_an_unreadable_repository_and_namespace_as_unknown_ones(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token
+) -> None:
+    """`knowledge.inspect check_texts` answers a writer who cannot read the repository
+    exactly what it answers for a repository Loom does not know: not checked, one
+    repository_unknown warning, no commit, anchor or link. A link into a namespace the
+    caller cannot read is broken as one to a missing document is, so the check tells
+    nobody that a page exists there. A reader of the repository and of the namespace is
+    told both (the positive control)."""
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    ns, hidden = f"docs-{tag}", f"hidden-{tag}"
+    owner = mint_test_token(org=r.org, namespaces=[hidden], roles=["writer"], subject="owner")
+    reader = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns, hidden], roles=["writer"], subject="reader"
+    )
+    writer = mint_test_token(
+        org=r.org, namespaces=[ns, r.code_ns], roles=["writer"], subject="writer"
+    )
+    stranger = mint_test_token(org=r.org, namespaces=[ns], roles=["writer"], subject="stranger")
+    page = {"org": r.org, "namespace": hidden, "source_uri": "runbook.md"}
+    added = _post(base, owner, "knowledge.add", {**page, "content": "# Runbook\n\nPage.\n"})
+    assert added.status_code == 200, added.text[:300]
+    text = (
+        f"{_ANCHORED}\nSee [runbook](knowledge:{hidden}/runbook.md) and"
+        f" [gone](knowledge:{hidden}/gone.md).\n"
+    )
+
+    def sent(repo: str) -> list[dict[str, str]]:
+        return [{"repo": repo, "repo_path": "docs/guide.md", "content": text}]
+
+    (known,) = _checked_texts(base, reader, r.org, ns, sent(r.name))
+    assert (known["known"], known["indexed_commit"]) == (True, r.head), known
+    assert len(known["anchors"]) == 3 and r.head in json.dumps(known)
+    assert [link["link"] for link in known["links_broken"]] == [f"knowledge:{hidden}/gone.md"]
+
+    (unreadable,) = _checked_texts(base, stranger, r.org, ns, sent(r.name))
+    (unknown,) = _checked_texts(base, stranger, r.org, ns, sent("acme/nothing"))
+    assert unknown["known"] is False and unknown["warnings"][0]["code"] == "repository_unknown"
+    assert {**unreadable, "repo": "acme/nothing"} == unknown
+    assert r.head not in json.dumps(unreadable)
+
+    (linked,) = _checked_texts(base, writer, r.org, ns, sent(r.name))
+    assert linked["known"] is True, linked
+    broken = [(link["section"], link["link"]) for link in linked["links_broken"]]
+    assert broken == [
+        ("Guide", f"knowledge:{hidden}/runbook.md"),
+        ("Guide", f"knowledge:{hidden}/gone.md"),
+    ]
 
 
 # ---- memory.for_file where the default scope is all_mine: the caller's rows elsewhere ----

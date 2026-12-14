@@ -5,19 +5,24 @@ The commands print what `skill.list` and `skill.get` answer. These tests fail wh
 reads a row it does not print, when `show` prints the text before the notice, leaves out
 what the notice says of the namespace token or names the wrong source, when a missing
 skill exits 0, or when a character of an answer reaches the terminal as a control
-sequence.
+sequence. They also fail when `--scope` or `--path` is not sent as the op's field, when a
+list the server cut reads as complete, when `--path` prints more than its one file under
+the notice, or when what the server did not apply or could not read is not printed on
+standard error.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import shlex
+import typing
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_skill
+from loom import cli, cli_output, cli_skill
 
 from server.core.paths import AGENT_GUIDE_DIR, SERVED_SKILLS_DIR
 from server.identity.api.models_skills import SkillGetInput, SkillListInput
@@ -51,6 +56,9 @@ class _Server:
         self.rows: list[dict[str, Any]] | None = None
         # The cursor whose page answers 503; None for no failure.
         self.fails_at: str | None = None
+        # The `degraded` entries a page of `rows` answers, by its cursor; a page whose
+        # cursor is absent answers no such key.
+        self.page_notes: dict[str, list[str]] = {}
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -81,16 +89,16 @@ class _Server:
         assert self.rows is not None
         start = int(cursor or 0)
         end = start + SkillListInput(**body).limit
-        return httpx.Response(
-            200,
-            json={
-                "skills": self.rows[start:end],
-                "total": len(self.rows),
-                "next_cursor": str(end) if end < len(self.rows) else "",
-                "namespaces_skipped": [],
-                "namespaces_not_listed": ["team-b"],
-            },
-        )
+        answer: dict[str, Any] = {
+            "skills": self.rows[start:end],
+            "total": len(self.rows),
+            "next_cursor": str(end) if end < len(self.rows) else "",
+            "namespaces_skipped": [],
+            "namespaces_not_listed": ["team-b"],
+        }
+        if cursor in self.page_notes:
+            answer["degraded"] = self.page_notes[cursor]
+        return httpx.Response(200, json=answer)
 
 
 @pytest.fixture
@@ -213,6 +221,88 @@ def test_list_names_the_namespaces_not_listed_and_how_to_take_one_up() -> None:
     ]
     for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_not_listed": []}):
         assert cli_skill.render_list(quiet) == "0 skills"
+
+
+NOT_READ = [
+    "Not read: team-d, team-e",
+    "  A list reads the namespace addressed and a capped number of your others. "
+    "To list one of these:",
+    "  loom skill list --namespace <namespace> --scope this",
+]
+NOT_LISTED = [
+    "Not listed to your sessions: team-b, team-c",
+    "  You can read these namespaces and have not taken them up. To take one up:",
+    "  loom call namespace.mark_seen --namespace <namespace>",
+]
+
+
+def test_list_scope_is_sent_only_when_given(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if `--scope` is not sent as the op's `namespace_scope` on every page, if a
+    listing without the flag sends the field, so the op's default no longer decides, or
+    if a word the flag does not take sends a request."""
+    server.rows = _catalog(450)
+    for word, scope in (("this", "this"), ("all", "all_mine")):
+        server.calls.clear()
+        assert cli.main(["skill", "list", "--scope", word]) == 0
+        # `_page` reads each body as the op's input: a value the op refuses fails there.
+        assert [sent["namespace_scope"] for _, sent in server.calls] == [scope] * 3
+    server.calls.clear()
+    assert cli.main(["skill", "list"]) == 0
+    assert len(server.calls) == 3
+    assert not [sent for _, sent in server.calls if "namespace_scope" in sent]
+    server.calls.clear()
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["skill", "list", "--scope", "mine"])
+    assert refused.value.code == 2 and server.calls == []
+    assert "argument --scope: invalid choice: 'mine'" in capsys.readouterr().err
+
+
+def test_the_scope_values_are_the_ops() -> None:
+    """Fails if `--scope` can send a `namespace_scope` the op refuses, or the op takes a
+    scope no word of the flag sends."""
+    annotation = SkillListInput.model_fields["namespace_scope"].annotation
+    assert set(cli_skill.SCOPES.values()) == set(typing.get_args(annotation))
+
+
+def test_list_names_the_namespaces_not_read_and_how_to_list_one(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a list the server cut at its cap of namespaces prints as complete, the
+    command that lists one of them is missing or does not run, the block stands
+    anywhere but under the count line, a long list of names is printed whole or cut
+    without the count of the rest, an answer that names none prints the block, or a
+    name reaches the terminal as a control sequence."""
+    answer = {"skills": [], "total": 0, "namespaces_skipped": ["team-d", "team-e"]}
+    assert cli_skill.render_list(answer).splitlines() == ["0 skills", *NOT_READ]
+    both = {**answer, "namespaces_not_listed": ["team-b", "team-c"]}
+    assert cli_skill.render_list(both).splitlines() == ["0 skills", *NOT_READ, *NOT_LISTED]
+    many = [f"team-{at:04}" for at in range(23)]
+    assert cli_skill.SKIPPED_NAMED == 20
+    assert cli_skill.render_list({**answer, "namespaces_skipped": many}).splitlines()[1] == (
+        f"Not read: {', '.join(many[:20])} and 3 more (--json names them all)"
+    )
+    thousands = [f"team-{at:04}" for at in range(1520)]
+    cut = cli_skill.render_list({**answer, "namespaces_skipped": thousands}).splitlines()[1]
+    assert cut.endswith("team-0019 and 1,500 more (--json names them all)")
+    for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_skipped": []}):
+        assert cli_skill.render_list(quiet) == "0 skills"
+    hostile = cli_skill.render_list({**answer, "namespaces_skipped": ["team\x1b[2J"]})
+    assert "\x1b" not in hostile and "Not read: team\\x1b[2J\n" in hostile
+    # Through the command: the block in the text, the answer unchanged with --json.
+    server.answers["skill.list"] = answer
+    assert cli.main(["skill", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["0 skills", *NOT_READ]
+    assert cli.main(["skill", "list", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == answer
+    # The printed command runs, and reads the namespace it names alone.
+    argv = ["skill", "list", "--namespace", "team-d", "--scope", "this"]
+    assert shlex.split(NOT_READ[2].replace("<namespace>", "team-d"))[1:] == argv
+    server.calls.clear()
+    assert cli.main(argv) == 0
+    ((_, sent),) = server.calls
+    assert (sent["namespace"], sent["namespace_scope"]) == ("team-d", "this")
 
 
 def test_list_follows_the_cursor_to_the_end(
@@ -339,6 +429,35 @@ def test_list_prints_what_it_read_when_a_page_fails(
     assert cli.main(["skill", "list"]) == 1
     printed = capsys.readouterr()
     assert printed.out == "" and "the store is away" in printed.err
+
+
+def test_list_prints_the_notes_of_every_page_read(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if what an earlier page could not read is lost because the last page
+    answered none, an entry two pages answer is printed twice, `--json` holds only the
+    last page's entries or prints them on standard error too, or a listing that failed
+    part way prints its error before the notes of the pages it read."""
+    server.rows = _catalog(450)
+    # The last page, of cursor 400, answers no `degraded`.
+    server.page_notes = {"": ["a"], "200": ["a", "b"]}
+    assert cli.main(["skill", "list"]) == 0
+    printed = capsys.readouterr()
+    assert _listed(printed.out) == [f"team/{row['name']}" for row in server.rows]
+    assert printed.err == "degraded: a\ndegraded: b\n"
+    assert cli.main(["skill", "list", "--json"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["degraded"] == ["a", "b"] and printed.err == ""
+    server.fails_at = "400"
+    assert cli.main(["skill", "list"]) == 1
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[400] == "400 of 450 skills read before the failure"
+    noted = printed.err.splitlines()
+    assert noted[:2] == ["degraded: a", "degraded: b"] and noted[2].startswith("loom skill: ")
+    assert cli.main(["skill", "list", "--json"]) == 1
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["degraded"] == ["a", "b"]
+    assert printed.err.startswith("loom skill: ")
 
 
 def test_check_and_show_print_the_listing_line_the_server_answers() -> None:
@@ -691,12 +810,16 @@ def test_show_says_when_the_server_answers_no_evidence(
     server.answers["skill.get"] = _draft(ignored_args=["include_evidence"])
     assert cli.main(["skill", "show", "team/runbook", "--revision", "3", "--evidence"]) == 0
     streams = capsys.readouterr()
-    assert streams.err == "This server answers no evidence: it is one release behind.\n"
+    assert streams.err == (
+        "not applied by the server: include_evidence\n"
+        "This server answers no evidence: it is one release behind.\n"
+    )
     assert "evidence" not in streams.out and streams.out.startswith(DRAFT_NOTICE)
 
     server.answers["skill.get"] = {"found": False, "ignored_args": ["include_evidence"]}
     assert cli.main(["skill", "show", "team/runbook", "--evidence"]) == 1
     assert capsys.readouterr().err == (
+        "not applied by the server: include_evidence\n"
         "This server answers no evidence: it is one release behind.\n"
         "loom skill show: no such skill\n"
     )
@@ -803,7 +926,162 @@ def test_an_answer_cannot_carry_terminal_escapes_into_the_output(
     assert "\x1b" not in out and "d\\x1b[8m\\nx\n1 skills\n" in out
 
 
+REFERENCE = {"path": "reference.md", "bytes": 12, "sha256": "0" * 64, "text": "# Reference\n"}
+NO_FILE = (
+    "loom skill show: {skill} holds no file {path}; without --path the command prints "
+    "SKILL.md and lists the files beside it\n"
+)
+NOTHING_PUBLISHED = (
+    "loom skill show: no revision of team/runbook is published; name one with --revision N\n"
+)
+PATH_ALONE = (
+    "loom skill show: --path names one file; it goes with --builtin, --revision and --json, "
+    "and not with --files, --history or --evidence\n"
+)
+
+
+def test_show_path_prints_that_file_alone_under_the_notice(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if `--path` is not sent as the op's `path`, the read asks for every file's
+    text or counts as a session's fetch, a second read is made, anything but the notice
+    and the one file is printed, the text of a revision that is not published is printed
+    without the line that says so, or a control character of the text reaches the
+    terminal."""
+    assert cli.main(["skill", "show", "loom", "--builtin", "--path", "reference.md"]) == 0
+    notice = _answer("skill.get", name="loom", kind="builtin")["notice"]
+    # Neither `SKILL.md`, the `source:` line nor the file list.
+    assert capsys.readouterr().out == f"{notice}\n\n{GUIDE_REFERENCE.removesuffix(chr(10))}\n"
+    ((op, sent),) = server.calls
+    asked = (sent["name"], sent["kind"], sent["path"], sent["include_files"], sent["consumer"])
+    assert op == "skill.get"
+    assert asked == ("loom", "builtin", "reference.md", False, cli_skill.INSPECT_CONSUMER)
+    # A draft's file, which the server answers under `unserved_files`.
+    draft = _draft(unserved_files=[REFERENCE])
+    assert cli_skill.render_file(draft, REFERENCE).splitlines() == [
+        DRAFT_NOTICE,
+        "",
+        cli_skill._UNSERVED,
+        "",
+        "# Reference",
+    ]
+    # A published revision's: the notice, an empty line and the text.
+    hostile = {**REFERENCE, "text": "one\n\ttwo\x1b[8m\r\n"}
+    assert cli_skill.render_file(_revision(files=[hostile]), hostile) == (
+        "Revision 2 is the published revision of this skill.\n\none\n\ttwo\\x1b[8m\\r"
+    )
+    # An open draft the answer names is not read: the file is all the command prints.
+    server.calls.clear()
+    server.revisions = {0: _revision(files=[REFERENCE], open_draft={"revision": 3})}
+    assert cli.main(["skill", "show", "team/runbook", "--path", "reference.md"]) == 0
+    assert capsys.readouterr().out == (
+        "Revision 2 is the published revision of this skill.\n\n# Reference\n"
+    )
+    assert len(server.calls) == 1
+
+
+def test_show_path_of_a_file_the_skill_does_not_hold_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a path the skill does not hold exits 0 or prints text, `SKILL.md` is
+    printed as a file beside itself, `--json` changes the exit code, a skill with
+    nothing published is told it holds no such file, a missing skill is told anything
+    but that, or the path typed reaches the terminal as a control sequence."""
+    for path in ("nosuch.md", "SKILL.md"):
+        assert cli.main(["skill", "show", "loom", "--builtin", "--path", path]) == 1
+        printed = capsys.readouterr()
+        assert printed.out == "" and printed.err == NO_FILE.format(skill="loom", path=path)
+    assert cli.main(["skill", "show", "loom", "--builtin", "--path", "nosuch.md", "--json"]) == 1
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert answer["found"] is True and answer["files"] == []
+    assert printed.err == NO_FILE.format(skill="loom", path="nosuch.md")
+    # Nothing is published and no revision is named: the draft may hold the file.
+    server.calls.clear()
+    server.answers["skill.get"] = _revision(
+        revision=0, notice="", content="", open_draft={"revision": 1}
+    )
+    assert cli.main(["skill", "show", "team/runbook", "--path", "reference.md"]) == 1
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == ("", NOTHING_PUBLISHED)
+    assert len(server.calls) == 1
+    server.answers["skill.get"] = {"found": False}
+    assert cli.main(["skill", "show", "team/runbook", "--path", "reference.md"]) == 1
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == ("", "loom skill show: no such skill\n")
+    del server.answers["skill.get"]
+    assert cli.main(["skill", "show", "loom", "--builtin", "--path", "a\x1b[8m.md"]) == 1
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "loom holds no file a\\x1b[8m.md; " in err
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--path", "a.md", "--files"],
+        ["--path", "a.md", "--history"],
+        ["--path", "a.md", "--evidence"],
+        ["--path", ""],
+    ],
+)
+def test_show_path_goes_with_no_flag_that_prints_more(
+    server: _Server, capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    """Fails if `--path` beside a flag whose output it would leave out, or with no file
+    named, sends a request."""
+    assert cli.main(["skill", "show", "team/runbook", *flags]) == 2
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == ("", PATH_ALONE)
+    assert server.calls == [] and server.capability_reads == 0
+
+
 # ---------------------------------------------------------------- both
+
+
+def test_list_and_show_print_the_servers_notes_on_standard_error(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a field the server did not apply or a part it could not read is not
+    printed, is printed on standard output or with `--json`, changes the text, or
+    follows the line that explains the exit code."""
+    noted = {"ignored_args": ["namespace_scope"], "degraded": ["skills: team-b was not read"]}
+    lines = [
+        "not applied by the server: namespace_scope",
+        "degraded: skills: team-b was not read",
+    ]
+    assert cli_output.notes(noted) == lines
+    runs = (
+        ("skill.list", ["list"], {"skills": [], "total": 0}),
+        ("skill.get", ["show", "team/runbook"], _revision()),
+        (
+            "skill.get",
+            ["show", "team/runbook", "--path", "reference.md"],
+            _revision(files=[REFERENCE]),
+        ),
+    )
+    for op, argv, plain in runs:
+        server.answers = {op: plain}
+        assert cli.main(["skill", *argv]) == 0
+        quiet = capsys.readouterr()
+        assert quiet.err == ""
+        server.answers = {op: {**plain, **noted}}
+        assert cli.main(["skill", *argv]) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err.splitlines()) == (quiet.out, lines)
+        assert cli.main(["skill", *argv, "--json"]) == 0
+        printed = capsys.readouterr()
+        assert printed.err == "" and json.loads(printed.out) == {**plain, **noted}
+    # The notes stand above the command's own line, so the reason for the exit is last.
+    server.answers = {"skill.get": {**_revision(), **noted}}
+    assert cli.main(["skill", "show", "team/runbook", "--path", "nosuch.md"]) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        *lines,
+        NO_FILE.format(skill="team/runbook", path="nosuch.md").rstrip(),
+    ]
+    server.answers = {"skill.get": {"found": False, **noted}}
+    for flags in ([], ["--path", "reference.md"]):
+        assert cli.main(["skill", "show", "team/runbook", *flags]) == 1
+        assert capsys.readouterr().err.splitlines() == [*lines, "loom skill show: no such skill"]
 
 
 @pytest.mark.parametrize(
@@ -826,7 +1104,10 @@ def test_the_actions_are_listed_and_their_help_sends_nothing(
     for argv, said in (
         (["skill", "--help"], "loom skill show loom --builtin"),
         (["skill", "list", "--help"], "--kind {team,builtin,all}"),
+        (["skill", "list", "--help"], "--scope {this,all}"),
         (["skill", "show", "--help"], "no such skill"),
+        (["skill", "show", "--help"], "--path FILE"),
+        (["skill", "save", "--help"], "--source-class {derived,external,imported}"),
         (["skill", "--help"], "loom skill fork platform/deploy-notes --namespace apps"),
         (["skill", "fork", "--help"], "--expected-revision N"),
     ):

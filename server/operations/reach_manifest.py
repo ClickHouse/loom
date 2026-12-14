@@ -1466,6 +1466,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "run.progress": ("sdk_method",),
     "run.reliance": (
         "sdk_method",
         "sdk_example",

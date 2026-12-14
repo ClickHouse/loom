@@ -3,7 +3,8 @@ into a source's items (`knowledge.source.parse_links`, and the `links` of add an
 update). Pure: no request to any store, so a link is read by its form alone.
 
 A link of another host, with no id, or to something the sync does not read (a
-spreadsheet, a single issue) is `unreadable`, with the reason.
+spreadsheet, a single issue, a Slack message or direct message) is `unreadable`, with
+the reason.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import slack
 from server.knowledge.domain.sources import parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
@@ -26,6 +28,7 @@ _LINEAR_RE = re.compile(r"/[^/]+/(project|issue|document|team|view)/([^/]+)")
 _LINEAR_SLUG_RE = re.compile(r"(?:.*-)?([0-9a-f]{12})")
 _NOTION_HOSTS = {"notion.so", "www.notion.so"}
 _DOCS_UNREAD = {"spreadsheets": "a spreadsheet", "forms": "a form", "drawings": "a drawing"}
+_TEAM_ID_RE = re.compile(r"T[A-Z0-9]{6,20}")
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,8 @@ def _parse(link: str) -> ParsedLink:
         found = _notion(path, query)
     elif host == "linear.app":
         found = _linear(path)
+    elif host == "app.slack.com" or host.endswith(".slack.com"):
+        found = _slack(text)
     else:
         return ParsedLink(link, unreadable=f"{host or 'no host'}: not a store a source reads")
     if isinstance(found, str):
@@ -127,4 +132,35 @@ def _linear(path: str) -> tuple[str, dict[str, Any]] | str:
     return "linear", {"type": "project", "slug_id": slug.group(1)}
 
 
-__all__ = ["ParsedLink", "parse_links"]
+def _slack(url: str) -> tuple[str, dict[str, Any]] | str:
+    link = slack.parse_link(url)
+    if isinstance(link, str):
+        return link
+    if link.ts:
+        return (
+            "a message link; link the channel (…/archives/C…), or exclude the thread with an "
+            "exclusion rule"
+        )
+    return "slack", {"type": "channel", "id": link.channel_id}
+
+
+def slack_link_addresses(link: str, team_id: str) -> tuple[str, ...]:
+    """The addresses a message permalink may name in workspace `team_id`: its thread's,
+    then its UTC day's channel-day, since only the store knows which form holds it. A
+    reply's permalink names its thread through `thread_ts`. () for a channel link, a
+    refused link, another workspace's link and a team id that is no workspace's."""
+    parsed = slack.parse_link(link.strip())
+    if isinstance(parsed, str) or not parsed.ts or not _TEAM_ID_RE.fullmatch(team_id):
+        return ()
+    if parsed.team_id and parsed.team_id != team_id:
+        return ()
+    at = slack.parse_ts(parsed.ts)
+    if at is None:
+        return ()
+    return (
+        slack.thread_address(team_id, parsed.channel_id, parsed.thread_ts or parsed.ts),
+        slack.day_address(team_id, parsed.channel_id, at.date()),
+    )
+
+
+__all__ = ["ParsedLink", "parse_links", "slack_link_addresses"]

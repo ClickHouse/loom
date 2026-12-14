@@ -7,7 +7,8 @@ marked for the correction's author, and for everyone once two or more authors co
 it. The map of contradicted memories is read once per namespace, replica and minute (Q8 of
 `server.memory.store.user_corrections.contradicted`), one load at a time; no reader waits
 longer than its own bound for it, and a load that finishes late fills the cache for the
-next read. A token narrowed below the namespace sees no mark.
+next read. A dismiss drops the cached map and the load in flight. A token narrowed below
+the namespace sees no mark.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from server.core.hashing import hash_text
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app.provenance import session_owner
+from server.memory.domain.trust import hash_is_set
 from server.memory.store import user_corrections as store
 from server.memory.store.rows import version_time
 
@@ -56,7 +58,10 @@ async def _load(org: str, namespace: str) -> ContradictedMap:
     except Exception as e:  # noqa: BLE001 — a mark is a hint; a failed read marks nothing
         log.warning("user-contradicted map of %s/%s unread: %s", org, namespace, e)
         return {}
-    _CONTRADICTED.put((org, namespace), by_key)
+    # Cached only while still the namespace's load: a dismiss during the read dropped it
+    # (`forget_namespace`), and its map may hold the dismissed corrections.
+    if _LOADING.get((org, namespace)) is asyncio.current_task():
+        _CONTRADICTED.put((org, namespace), by_key)
     return by_key
 
 
@@ -103,8 +108,10 @@ async def read_contradicted(input: Any, timeout_s: float) -> ContradictedMap:
 
 
 def forget_namespace(org: str, namespace: str) -> None:
-    """Drop the namespace's cached map: a dismiss shows at this replica's next read."""
+    """Drop the namespace's cached map and its load in flight, which may have read before
+    the dismiss: a dismiss shows at this replica's next read."""
     _CONTRADICTED.pop((org, namespace), None)
+    _LOADING.pop((org, namespace), None)
 
 
 def contradicted_date(
@@ -115,14 +122,15 @@ def contradicted_date(
     viewer: str,
 ) -> str:
     """The day of the newest correction that marks the row at `key` holding `sha` (or, with
-    no stored hash, written at `version`) for `viewer`, as `YYYY-MM-DD`; "" for no mark.
+    no stored hash, '' or the column's '0', written at `version`) for `viewer`, as
+    `YYYY-MM-DD`; "" for no mark.
     A correction marks the revision it saw; the row is marked for an author of one, and
     for everyone once two or more authors made one."""
     written = version_time(version) if version else None
     picked = [
         (author, at)
         for author, said_sha, at in by_key.get(key, ())
-        if (said_sha == sha if sha else written is not None and written <= at)
+        if (said_sha == sha if hash_is_set(sha) else written is not None and written <= at)
     ]
     authors = {author for author, _ in picked}
     if viewer not in authors and len(authors) < 2:

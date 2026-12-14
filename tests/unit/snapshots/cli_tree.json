@@ -4534,7 +4534,9 @@
                 "include",
                 "credential_file",
                 "dry_run",
-                "no_mining"
+                "no_mining",
+                "backfill_days",
+                "members_notified"
                ]
               }
              ],
@@ -4659,7 +4661,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "gdrive, notion or linear",
+               "help": "The source kind: gdrive, linear, notion, recording or slack",
                "metavar": null
               },
               {
@@ -4719,7 +4721,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The file holding the source's read-only credential; - reads it from stdin",
+               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
                "metavar": null
               },
               {
@@ -4750,6 +4752,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -4790,7 +4822,8 @@
                 "mining",
                 "mining",
                 "paused",
-                "paused"
+                "paused",
+                "members_notified"
                ]
               }
              ],
@@ -5051,6 +5084,21 @@
                "type": null,
                "required": false,
                "help": "Resume a paused worker source. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -9834,7 +9882,8 @@
                 "server_url",
                 "token",
                 "profile",
-                "apply"
+                "apply",
+                "json"
                ]
               }
              ],
@@ -9961,6 +10010,21 @@
                "type": null,
                "required": false,
                "help": "Set the method",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
                "metavar": null
               }
              ]
@@ -27518,6 +27582,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "rename-plan": {
+     "prog": "loom rename-plan",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "suites": {
      "prog": "loom suites",
      "usage": null,
@@ -27806,6 +27894,7 @@
     "repo-group": "loom repo-group",
     "docs": "loom docs",
     "agent-use": "loom agent-use",
+    "rename-plan": "loom rename-plan",
     "suites": "loom suites",
     "definitions": "loom definitions",
     "learnings": "loom learnings",
@@ -28285,6 +28374,11 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "rename-plan",
+     "help": "Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`).",
+     "metavar": "rename-plan"
     },
     {
      "dest": "suites",

@@ -16,7 +16,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from clickhouse_connect.driver.binding import bind_query
+from clickhouse_connect.driver.binding import bind_query, format_bind_value
+
+from server.core.ch_params import FIELD_BYTES
 
 ROOT = Path(__file__).resolve().parents[2]
 CLICKHOUSE = shutil.which("clickhouse")
@@ -55,6 +57,26 @@ def run(
     `{name:Type}` parameters are bound by type, as the server binds them, so a parameter
     whose type does not fit its column fails or matches what it would in production."""
     return _output(setup, sql, params, path=path, fmt="JSONEachRow")
+
+
+def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
+    """What `sql` prints in the FORMAT it names, in the database kept under `path`."""
+    _, bound = bind_query(sql, params or {}, UTC)
+    out = subprocess.run(
+        [
+            CLICKHOUSE or "clickhouse",
+            "local",
+            "--session_timezone=UTC",
+            "--path",
+            str(path),
+            *(f"--{k}={v}" for k, v in bound.items()),
+        ],
+        input=sql.encode(),
+        capture_output=True,
+    )
+    if out.returncode != 0:
+        raise AssertionError(out.stderr.decode(errors="replace").strip()[-2000:])
+    return out.stdout
 
 
 def _output(
@@ -222,7 +244,40 @@ class KeptCH:
         rows = await self.query_all(sql, params)
         return rows[0] if rows else None
 
+    async def raw_bytes(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> bytes:
+        """What `sql` prints in the FORMAT it names, as bytes (as the server's
+        `raw_bytes` answers a RowBinary or RawBLOB read)."""
+        return _raw(sql, params, path=self.path)
+
     def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
         """The rows ClickHouse read to answer `sql`, subqueries included."""
         lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
         return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])
+
+
+class FieldBoundCH(KeptCH):
+    """KeptCH that refuses a read binding a parameter longer than one form field carries
+    (`server.core.ch_params.FIELD_BYTES`), as ClickHouse refuses one past its
+    `http_max_field_value_size`; `statements` counts the reads."""
+
+    statements = 0
+
+    def _bound(self, params: dict[str, Any] | None) -> None:
+        for name, value in (params or {}).items():
+            size = len(format_bind_value(value).encode())
+            assert size <= FIELD_BYTES, f"{name}: {size} bytes"
+        self.statements += 1
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> list[Any]:
+        self._bound(params)
+        return await super().query_all(sql, params, settings=settings)
+
+    async def raw_bytes(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> bytes:
+        self._bound(params)
+        return await super().raw_bytes(sql, params, settings=settings)

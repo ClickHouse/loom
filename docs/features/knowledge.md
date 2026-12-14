@@ -133,38 +133,38 @@ document's date: its `source_modified_at`, or its write time when it has none.
 All operations are in the [knowledge group](../reference/operations.md#knowledge) of
 the operations reference.
 
-| Operation                        | Role   | Does                                                                                                                                                                         |
-| -------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `knowledge.add`                  | writer | Store one document and its chunks.                                                                                                                                           |
-| `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                                                       |
-| `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                                                |
-| `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                                                   |
-| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines](#reading-lines).                                                                            |
-| `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).                            |
-| `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                              |
-| `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                 |
-| `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                                              |
-| `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                                                        |
-| `knowledge.update_metadata`      | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context; `confirm` [clears a stale mark](./living-documents.md#confirming-a-section-still-holds). |
-| `knowledge.delete`               | writer | Supersede a document and its chunks.                                                                                                                                         |
-| `knowledge.bulk_delete`          | writer | The same for up to 500 `source_uris`.                                                                                                                                        |
-| `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                                                    |
-| `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                                           |
-| `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                                                         |
-| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)).                           |
-| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                                               |
-| `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                                          |
-| `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                                                      |
-| `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                      |
-| `knowledge.ingest_status`        | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                                                                                    |
-| `knowledge.ingest_cancel`        | writer | Stop a job before it publishes.                                                                                                                                              |
-| `knowledge.formats`              | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                                                                            |
-| `knowledge.gaps.list`            | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                                                                              |
-| `knowledge.reports.submit`       | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).                                                               |
-| `knowledge.reports.get`          | viewer | One report, for its reporter or an admin.                                                                                                                                    |
-| `knowledge.reports.list`         | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.                                                                        |
-| `knowledge.reports.update`       | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                                                                                     |
-| `knowledge.reports.evidence`     | writer | The reporter adds evidence references to their own report.                                                                                                                   |
+| Operation                        | Role   | Does                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `knowledge.add`                  | writer | Store one document and its chunks.                                                                                                                                                                                                                                                                  |
+| `knowledge.bulk_add`             | writer | Store up to 500 documents in one call, each as `add` does; with `replace`, each replaces its document.                                                                                                                                                                                              |
+| `knowledge.upsert`               | writer | Add or replace the document at a `source_uri`; earlier chunks are superseded.                                                                                                                                                                                                                       |
+| `knowledge.search`               | viewer | Hybrid passage search (vector, BM25 and exact keys fused).                                                                                                                                                                                                                                          |
+| `knowledge.get`                  | viewer | One document's full text and metadata by `source_uri`, or [a range of its lines](#reading-lines).                                                                                                                                                                                                   |
+| `knowledge.list`                 | viewer | Documents of one or more namespaces in pages, by write time or by date, filterable by tag, date and URI prefix, or [a folder](#listing-a-folder).                                                                                                                                                   |
+| `knowledge.grep`                 | viewer | Every line of the namespaces' documents that holds a literal string or matches an RE2 regex, in path and line order ([below](#grepping-lines)).                                                                                                                                                     |
+| `knowledge.outline`              | viewer | A document's table of contents, and optionally one section's assembled text.                                                                                                                                                                                                                        |
+| `knowledge.synthesize`           | viewer | Complete a task over whole documents, or calculate over datasets, with the LLM.                                                                                                                                                                                                                     |
+| `knowledge.citations.check`      | viewer | Whether each quote is in the document revision it cites ([below](#checking-a-quote)).                                                                                                                                                                                                               |
+| `knowledge.update_metadata`      | writer | Edit `title`, `description` or `tags`; `reindex=true` rewrites the chunks' context; `confirm` [clears a stale mark](./living-documents.md#confirming-a-section-still-holds); `check: false` keeps the document out of the [content checks](./living-documents.md#near-duplicates-and-size-budgets). |
+| `knowledge.delete`               | writer | Supersede a document and its chunks.                                                                                                                                                                                                                                                                |
+| `knowledge.bulk_delete`          | writer | The same for up to 500 `source_uris`.                                                                                                                                                                                                                                                               |
+| `knowledge.restore`              | writer | Undo a delete: the document's last version and its chunks are live again.                                                                                                                                                                                                                           |
+| `knowledge.reads`                | viewer | How often agents opened each document over the last `days` (1–30).                                                                                                                                                                                                                                  |
+| `knowledge.inspect`              | viewer | A report on the namespace's documents ([below](#inspecting-a-namespaces-documents)).                                                                                                                                                                                                                |
+| `knowledge.vector_search_status` | viewer | The namespace's vector search method, the state of its index and what an index costs ([document vector search method](document-vector-search.md)).                                                                                                                                                  |
+| `knowledge.vector_search_set`    | admin  | Choose `brute_force` or `hnsw` for the namespace's vector leg.                                                                                                                                                                                                                                      |
+| `knowledge.dedup_list`           | admin  | Documents (and, optionally, chunks) of the namespace with identical content hashes.                                                                                                                                                                                                                 |
+| `knowledge.dedup_resolve`        | admin  | Supersede one side of a duplicate pair.                                                                                                                                                                                                                                                             |
+| `knowledge.ingest`               | writer | Extract an uploaded file and publish it as a document revision (a job).                                                                                                                                                                                                                             |
+| `knowledge.ingest_status`        | viewer | A job's state, stage, coverage, warnings, failure and published revision.                                                                                                                                                                                                                           |
+| `knowledge.ingest_cancel`        | writer | Stop a job before it publishes.                                                                                                                                                                                                                                                                     |
+| `knowledge.formats`              | viewer | The formats an ingest reads, the names that select each, and the upload's limits.                                                                                                                                                                                                                   |
+| `knowledge.gaps.list`            | admin  | Questions several users asked that nothing answered ([below](#knowledge-gaps)).                                                                                                                                                                                                                     |
+| `knowledge.reports.submit`       | writer | Report a memory claim or document as wrong or outdated, or knowledge as missing ([below](#knowledge-reports)).                                                                                                                                                                                      |
+| `knowledge.reports.get`          | viewer | One report, for its reporter or an admin.                                                                                                                                                                                                                                                           |
+| `knowledge.reports.list`         | viewer | The report queue without anyone's words: every report for an admin, the caller's own for anyone else.                                                                                                                                                                                               |
+| `knowledge.reports.update`       | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                                                                                                                                                                                                            |
+| `knowledge.reports.evidence`     | writer | The reporter adds evidence references to their own report.                                                                                                                                                                                                                                          |
 
 `knowledge.reads` is hidden from MCP: it is not listed, and
 `loom_op` refuses it too; it is callable over HTTP and the SDKs. An agent reaches the
@@ -191,14 +191,16 @@ on the namespace its documents live in, so whoever reads the namespace sees wher
 documents come from; only its admins and each connected source's owner change that. Any
 shared namespace can hold sources: a team's, a shared collection, or a repository's trunk
 code namespace, whose sources' documents also carry the repository's `repo:<id>` tag so
-the repository's documentation legs read them. Four kinds are served: `gdrive`, a shared
+the repository's documentation legs read them. Five kinds are served: `gdrive`, a shared
 folder of docs, slides, PDFs, `.pptx` decks and `.docx` documents, read with a service
 account the folders are shared to read-only, whose credential is the account's JSON key;
 `linear`, the documents of a project tracker's projects, read with a read-only API key of
 an account that sees the projects; `notion`, a page store's pages and databases, read with
 an integration that has read content access and that the pages and databases are shared
-with, whose credential is the integration's token; and `recording`, the transcripts of a
-meeting store's recordings ([recordings](#a-recording-source)). The
+with, whose credential is the integration's token; `recording`, the transcripts of a
+meeting store's recordings ([recordings](#a-recording-source)); and `slack`, named public
+channels of a Slack workspace, read with the bot token of an internal app
+([Slack channels](#a-slack-source)). The
 `knowledge_source_sync` worker pulls each source's files into the namespace's documents
 ([syncing](#syncing-a-source)); `list` says whether this deployment runs it (`enabled`,
 `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, off by default).
@@ -259,7 +261,9 @@ fields in place of a kind and content
 ([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)). For
 every kind but `recording`, Select content then takes pasted links or
 ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
-`recording` source takes Zoom meeting ids instead. With pasted links, Check first shows
+`recording` source takes Zoom meeting ids instead, and a `slack` source its channels'
+links or ids, one per line, with the notice to post in them
+([a Slack source](#a-slack-source)). With pasted links, Check first shows
 what each one resolves to, then checks access. Edit items adds pasted links to a source
 or removes its items. The form checks the server's rules for those ids before Check is
 offered; Check sends `knowledge.source.add` with `dry_run`, and Add stays off until the
@@ -2123,6 +2127,50 @@ request, as `sync_now(full=true)` does; run again while that request is unfinish
 goes on with it, so repeated runs work through a large folder rather than starting
 over.
 
+### A Slack source
+
+A `slack` source reads named public channels of one workspace through the bot token of
+an internal app the operator creates for its own Loom; the [Slack channels
+guide](../guides/slack-channels.md) has the app's manifest and every surface's steps.
+Adding one needs the namespace's `admin` and a shared credential: the `xoxb-` bot token,
+bare or as `{"bot_token": "xoxb-…"}`. Its items are channels, given as links
+(`https://<workspace>.slack.com/archives/C…`) or as `{type: channel, id: C…}`, 1 to 50.
+A message link is refused: link the channel. Each channel is read from the time it was
+added (`read_from`, which the server stamps), and `backfill_days` (0 to 365, 30 by
+default, fixed once the source is added) also reads the threads started that many days
+before; a thread started earlier is never read, even when people reply to it later.
+
+The token is checked on every probe and every turn. It must hold `channels:history` and
+`channels:read`, and may hold `users:read`, `users:read.email` and `reactions:read`; any
+other scope, an app installed for a whole Enterprise org, a rotating token and a user
+token are refused (`CREDENTIAL_REFUSED`, with the reason and the scope in `detail`), so
+a stored token can never read a private channel or a direct message, or write. Without
+`users:read` or `users:read.email` the answer says so (`participants: "unavailable"`,
+`missing_scope`). A check answers each channel's name and status (`channels`): `ok`,
+`archived`, `not_in_channel`, `channel_private`, `channel_external` (shared with another
+organisation) or `channel_not_found`. `add`, and an update that adds channels, refuse
+every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
+`detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
+
+Before a channel is read its members are told. `add` without `dry_run`, and an update
+that names channels to add, need `members_notified: true`: the caller's statement that
+they posted the notice Loom wrote in each channel. Without it the call checks the
+channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
+`detail.notice`, and writes nothing. A dry run, `add`, `update` and `list` answer the
+notice as `notice`. It names the namespace's title and the window, and says whether a
+language model reads the messages. The audit row records the statement and the notice's
+SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
+`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
+never confirm for a person.
+
+`add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
+until every live Loom process runs the build that knows the kind. A sync turn checks the
+token and each channel: a channel turned private, shared with another organisation or
+deleted is stopped and not asked again, and one the app left fails the turn with
+`not_in_channel: #<name>`. A `Retry-After` ends the turn `rate_limited`, and the next
+turn sends nothing before it passes.
+
 ### Syncing a project's documents
 
 A `linear` source's turn follows the rules above, with three differences. Every turn
@@ -3666,8 +3714,11 @@ verdicts their own token computes, and for a found quote the passage around it
 
 `knowledge.inspect` (viewer) reports what a namespace's documents are, which of their
 versions ClickHouse reads as live, what was extracted from them, and where their
-`knowledge.ingest` jobs stand. It reads what is stored, never parses a document, never
-calls an extractor and writes nothing. It is in the [assistant
+`knowledge.ingest` jobs stand. It reads what is stored, parses only the texts
+`check_texts` sends (a branch's Markdown files, checked against the trunk and answered in
+`check_results` alone; see [the document
+check](./living-documents.md#a-branchs-markdown-files-check_texts)), never calls an
+extractor and writes nothing. It is in the [assistant
 toolset](../reference/mcp.md#the-assistant-toolset), and the dashboard's assistant panel
 shows it as the card of its "What documents does it hold?" starter. `sample_limit` (0–100,
 default 20) bounds the listed documents and every finding's samples.
@@ -3754,8 +3805,10 @@ default 20) bounds the listed documents and every finding's samples.
   re-ingested only when no ingest of the source is open. Each finding's text says this
   in plain words, and its `refs` lists the exact names it means. After them come the
   [document check](./living-documents.md#the-document-check)'s findings on anchors,
-  links and built-from sources, each naming its documents and sections in `sections`;
-  `finding` with `sample_cursor` pages every place of one of them.
+  links, built-from sources, near-duplicate sections and size budgets, each naming its
+  documents and sections in `sections`; `finding` with `sample_cursor` pages every place
+  of one of them, and `document_budget_bytes` and `section_budget_bytes` set the budgets
+  for the call.
 - **`ingestions`**: the namespace's `knowledge.ingest` jobs (their rows are kept 30
   days) by state, `stalled` for a processing job no worker has updated within its lease,
   when the oldest open job was queued, and the sources with a job and no live document (a
@@ -3958,11 +4011,11 @@ answers 503 `BACKEND_UNAVAILABLE` and stores nothing.
 
 Every answer says what the call did:
 
-| Op                                  | `outcome`                                                                                                                                                                                                               | `revision`                                                | `written`              |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | ---------------------- |
-| `knowledge.add`, `knowledge.upsert` | `published`; with `expected_revision`, `unchanged` or `conflict`                                                                                                                                                        | the revision the call wrote, else the live revision       | `true` for `published` |
-| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete; with `expected_revision`, `conflict`                                                                                                                        | `0` after a delete, else the live revision                | `true` for `deleted`   |
-| `knowledge.update_metadata`         | `updated` when the title, description or tags changed, `reindex` rewrote the chunks or `confirm` cleared a mark, else `unchanged`; with `expected_revision`, or a `confirm` over a newer change of the code, `conflict` | the live revision after the call: only `reindex` moves it | `true` for `updated`   |
+| Op                                  | `outcome`                                                                                                                                                                                                                                        | `revision`                                                | `written`              |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- | ---------------------- |
+| `knowledge.add`, `knowledge.upsert` | `published`; with `expected_revision`, `unchanged` or `conflict`                                                                                                                                                                                 | the revision the call wrote, else the live revision       | `true` for `published` |
+| `knowledge.delete`                  | `deleted`, or `unchanged` when there was nothing to delete; with `expected_revision`, `conflict`                                                                                                                                                 | `0` after a delete, else the live revision                | `true` for `deleted`   |
+| `knowledge.update_metadata`         | `updated` when the title, description, tags, `auto_anchors` or `check` changed, `reindex` rewrote the chunks or `confirm` cleared a mark, else `unchanged`; with `expected_revision`, or a `confirm` over a newer change of the code, `conflict` | the live revision after the call: only `reindex` moves it | `true` for `updated`   |
 
 `knowledge.bulk_add` answers `outcomes`, one per entry in input order, each with the
 entry's `source_uri`, `outcome`, `revision` and `written`: `published`, `unchanged` for an

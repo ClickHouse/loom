@@ -195,6 +195,22 @@ async def test_refusals(world: Any) -> None:
     assert invalid.verdict == "invalid_identifier" and invalid.causes == ["reserved_word"]
 
 
+async def test_a_file_that_star_imports_a_barrel_of_the_target_is_read_for_shadowing(
+    world: Any,
+) -> None:
+    """app/star.py never names Foo, so the old name's search does not find it; its star
+    import of pkg, which star-imports pkg.models, would hand the class to its `len`."""
+    w = world
+    star = b"from pkg import *  # noqa: F403\n\n\ndef count(items):\n    return len(items)\n"
+    head = _commit(w.work, {"app/star.py": star})
+    await _ingest(w, w.ns, head, ["app/star.py"])
+    out = await _plan(w, name="Foo", new_name="len")
+    assert out.verdict == "shadowing", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/star.py:5:return len(items)", "shadowing")
+    ]
+
+
 async def test_a_rename_over_the_file_cap_is_capped(world: Any) -> None:
     w = world
     many = {f"gen/m{i:03}.py": b"from pkg.models import Foo\n\nx = Foo(1)\n" for i in range(201)}

@@ -212,7 +212,7 @@ class AsyncLoomMemoryTool(BetaAsyncAbstractMemoryTool):
 
     async def _text(self, path: str) -> str | None:
         doc = await self._agent.knowledge.get(self._store.uri(path))
-        if doc is None or not doc.get("found"):  # a replaced address holds no text
+        if doc is None or not doc.get("found"):  # a deleted, replaced address holds no text
             return None
         return str(doc.get("content") or "")
 
