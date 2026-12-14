@@ -12,11 +12,13 @@ from loom.cli_docs import CLI_TEXT
 
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
-# The catalogue: the keys of the commands that read, list, confirm and check documents
-# (pages built from other documents included), find the documents covering code and turn
-# repository documents on, with what they share.
+# The catalogue: the keys of the commands that read, list, search, confirm and check
+# documents (pages built from other documents included), find the documents covering code
+# and turn repository documents on, with what they share.
 KEYS = {
     "cli.refused",
+    "cli.refused_field",
+    "cli.usage",
     "cli.not_supported",
     "cli.no_terminal",
     "cli.declined",
@@ -89,6 +91,35 @@ KEYS = {
     "cli.files.grep_stopped",
     "cli.files.replaced",
     "cli.files.replaced_unreadable",
+    "cli.search.live_sources",
+    "cli.search.where_revision",
+    "cli.search.where_from",
+    "cli.search.where_recorded",
+    "cli.search.scores",
+    "cli.search.score_lexical",
+    "cli.search.score_keys",
+    "cli.search.score_folded",
+    "cli.search.score_noise",
+    "cli.search.not_scored",
+    "cli.search.ranked",
+    "cli.search.ranked_recent",
+    "cli.search.vector",
+    "cli.search.vector_scanned",
+    "cli.search.method.hnsw",
+    "cli.search.method.brute_force",
+    "cli.search.skip.building",
+    "cli.search.skip.merging",
+    "cli.search.skip.filtered",
+    "cli.search.skip.page_size",
+    "cli.search.skip.requested",
+    "cli.search.skip.unverified",
+    "cli.search.skip.failed",
+    "cli.search.lexical",
+    "cli.search.reranked",
+    "cli.search.tie",
+    "cli.search.not_searched",
+    "cli.search.not_searched_more",
+    "cli.search.more",
     "cli.hidden.counts",
     "cli.hidden.effect",
     "cli.hidden.skipped",
@@ -169,6 +200,7 @@ REFUSED = (403, {"detail": {"code": "FORBIDDEN", "message": "needs reader on tea
         (["ls", "--namespace", "team"], "knowledge_list"),
         (["cat", "a.md", "--namespace", "team"], "knowledge_get"),
         (["grep", "x", "--namespace", "team"], "knowledge_grep"),
+        (["search", "x", "--namespace", "team"], "knowledge_search"),
         (["stale", "--namespace", "team"], "knowledge_list"),
         (
             ["confirm", "knowledge:team/a.md", "--document", "--seen", "a1b2c3d", "--note", "x"],
