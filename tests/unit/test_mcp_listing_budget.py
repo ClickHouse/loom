@@ -736,7 +736,8 @@ def test_listing_budget_chars_over_four():
     # included, and the coding impact text's pointer to it 10.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
-    # dropped; run.begin's `requirements` are a caller's and stay hidden.
+    # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
+    # hidden.
     assert _tok({"tools": _listing("atomic", False)}) <= 5_152
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.

@@ -620,6 +620,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "profile_schema.clear",
             "profile_schema.set",
             "run.begin",
+            "run.progress",
             "session.brief_delete",
             "session.brief_save",
             "stewardship.assign",

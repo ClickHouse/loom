@@ -469,7 +469,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
         cfg=recovery.RecoveryConfig(),
         result=result,
     )
-    assert ran == ["raw_evidence.delete", "instance_transfers.drop"]
+    assert ran == ["raw_evidence.delete", "run_ledger.delete", "instance_transfers.drop"]
     assert result.completed == 1
 
 

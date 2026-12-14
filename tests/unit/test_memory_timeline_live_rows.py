@@ -12,6 +12,7 @@ import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app.curation import fetch_timeline
+from server.memory.app.identity import EntityIdentity
 from tests.unit import clickhouse_local
 
 
@@ -27,7 +28,9 @@ class _CH:
 
 def test_timeline_reads_only_live_served_rows() -> None:
     ch = _CH()
-    asyncio.run(fetch_timeline(org="o", namespace="n", entity="nate", ch=ch, scope=WHOLE_NAMESPACE))  # type: ignore[arg-type]
+    asyncio.run(
+        fetch_timeline(org="o", namespace="n", entities=["nate"], ch=ch, scope=WHOLE_NAMESPACE)  # type: ignore[arg-type]
+    )
     [sql] = ch.sql
     assert "tombstoned_at IS NULL" in sql
     assert "(expires_at IS NULL OR expires_at > now())" in sql
@@ -35,13 +38,10 @@ def test_timeline_reads_only_live_served_rows() -> None:
 
 
 def test_timeline_entity_matches_every_spelling_a_row_can_hold() -> None:
-    """A row an older version wrote says "toma"; one a writer kept plural says "repos"."""
-    for name, spellings in (("Tomas", ["toma", "tomas"]), ("repo", ["repo", "repos"])):
-        ch = _CH()
-        asyncio.run(
-            fetch_timeline(org="o", namespace="n", entity=name, ch=ch, scope=WHOLE_NAMESPACE)
-        )  # type: ignore[arg-type]
-        assert ch.params["entity"] == spellings
+    """A row an older version wrote says "toma"; one a writer kept plural says "repos".
+    With no join in the namespace, the timeline's names are the asked name's spellings."""
+    for name, spellings in (("Tomas", {"toma", "tomas"}), ("repo", {"repo", "repos"})):
+        assert set(EntityIdentity("o", "n").matching(name)) == spellings
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -72,7 +72,7 @@ def test_a_fact_that_ended_with_no_start_sits_at_its_end() -> None:
         fetch_timeline(  # type: ignore[arg-type]
             org="o",
             namespace="n",
-            entity="x",
+            entities=["x"],
             since=datetime(2026, 1, 1),
             until=datetime(2026, 4, 1),
             ch=ch,

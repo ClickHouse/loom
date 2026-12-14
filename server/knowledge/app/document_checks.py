@@ -1,13 +1,17 @@
 """The document check of knowledge.inspect: anchors that resolve to nothing, anchor
 declarations a write could not use, Markdown links to Loom documents that do not exist for
-the caller, built-from sources that are gone, and repositories whose marks were mostly
-confirmed rather than fixed.
+the caller, built-from sources that are gone, repositories whose marks were mostly
+confirmed rather than fixed, near-duplicate sections of different documents, and
+documents and sections over their size budgets.
 
-Every rule reads what is stored: anchor rows, parse records (their warnings and links),
-built-from edges and mark events. No statement reads a document's text and no model is
-called. A rule whose read fails is skipped by name, never reported clean; a store that is
-down fails the call. Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` or
-later: a document whose record is older or behind its text is counted as not checked.
+Every rule reads what is stored: anchor rows, parse records (their warnings, links, sizes
+and section hashes), built-from edges, mark events and the chunks' stored embeddings. No
+statement returns a document's text and no model is called. A rule whose read fails is
+skipped by name, never reported clean; a store that is down fails the call. Links are
+trusted only in a record at `LINKS_SINCE_PARSE_VERSION` or later, sizes at
+`BYTES_SINCE_PARSE_VERSION`: a document whose record is older or behind its text is
+counted as not checked. The content rules (near duplicates, budgets) leave out a document
+with `check: false` or `loom-check: false`.
 """
 
 from __future__ import annotations
@@ -33,15 +37,18 @@ from server.knowledge.api.models_inspect import (
     PrecisionBucket,
     RepoPrecision,
 )
-from server.knowledge.app import link_targets, marks_read
+from server.knowledge.app import link_targets, marks_read, near_duplicates
 from server.knowledge.app.anchoring import decode_warnings
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import check_rules as rules
-from server.knowledge.domain.check_rules import Key, Place
+from server.knowledge.domain.check_rules import Budgets, Key, Place
 from server.knowledge.domain.mark_notes import warning_text
 from server.knowledge.domain.md_links import LINKS_MAX
+from server.knowledge.domain.near_duplicates import BOILERPLATE_LISTED, Group, Node, partners
 from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
+from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_anchors, document_links, document_marks
 from server.knowledge.store import document_parses as parses
 from server.observability import degradations
@@ -168,6 +175,52 @@ CHECKS: dict[str, Check] = {
             "document_auto_anchors",
         ],
     ),
+    "near_duplicate_sections": Check(
+        RuleContract(
+            "usage_heuristic",
+            1,
+            exceptions="Documents with check: false or loom-check: false, chunks of a passage "
+            "the original hid, sections whose remaining chunks cover under 400 characters, "
+            "chunks under another embedding model and sections beyond the first 20,000 are not "
+            "compared.",
+            uncertainty="Candidates are each section's 5 nearest sections by a fixed "
+            "128-dimension random projection of its summed embeddings, then checked on the "
+            "full embeddings; an embedding also holds its chunk's title and headings, so the "
+            "same text under other titles can score lower, and is then found by its text.",
+        ),
+        "Sections of different documents whose stored embeddings are near-identical (at or "
+        "above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or "
+        "whose text is the same. A section found in 5 or more documents is shared "
+        "boilerplate: listed once and not counted.",
+        "Keep one copy and link to it from the others, or merge the documents. Keep a "
+        "document out of content checks with knowledge.update_metadata check: false or "
+        "loom-check: false frontmatter.",
+        ["knowledge.update_metadata", "check", "loom-check"],
+    ),
+    "document_over_budget": Check(
+        RuleContract(
+            "usage_heuristic",
+            1,
+            exceptions="Ingested files and synced pages are not measured.",
+        ),
+        "Documents written as text and repository documents larger than the document budget "
+        "(document_budget_bytes, 32768 by default), in UTF-8 bytes.",
+        "Split the document; or keep it out of content checks with knowledge.update_metadata "
+        "check: false or loom-check: false frontmatter.",
+        ["document_budget_bytes", "knowledge.update_metadata", "check", "loom-check"],
+    ),
+    "section_over_budget": Check(
+        RuleContract(
+            "usage_heuristic",
+            1,
+            exceptions="Ingested files and synced pages are not measured.",
+        ),
+        "Sections of documents written as text and of repository documents larger than the "
+        "section budget (section_budget_bytes, 8192 by default), in UTF-8 bytes.",
+        "Split the section under more headings; or keep the document out of content checks "
+        "with knowledge.update_metadata check: false or loom-check: false frontmatter.",
+        ["section_budget_bytes", "knowledge.update_metadata", "check", "loom-check"],
+    ),
 }
 
 _SOURCE_GONE = {
@@ -218,13 +271,15 @@ class _Result:
     repos_cut: int = 0  # the bound the read of the namespace's repositories stopped at
     # anchor_precision_low: the repositories with a low kind (the count), and those kinds
     low: list[LowPrecision] = field(default_factory=list)
+    partial: bool = False  # the rule compared part of the namespace: the count is a floor
+    notes: list[str] = field(default_factory=list)  # the rule's own `skipped` lines
 
     def count(self, places: Sequence[Place]) -> int:
-        """Distinct documents among `places`, or for a rule with no place the
-        repositories it found low."""
+        """Distinct documents among `places` (shared boilerplate is not counted), or for a
+        rule with no place the repositories it found low."""
         if self.low:
             return len({x.repo for x in self.low})
-        return len({p.source_uri for p in places})
+        return len({p.source_uri for p in places if not p.boilerplate})
 
 
 # The types of each rule's page key, which a cursor must match.
@@ -234,6 +289,9 @@ _KEY_TYPES: dict[str, tuple[type, ...]] = {
     "document_link_broken": (str, int),
     "derived_from_gone": (str, str),
     "anchor_precision_low": (),
+    "near_duplicate_sections": (int, str, str),
+    "document_over_budget": (str, int),
+    "section_over_budget": (str, int),
 }
 
 
@@ -259,16 +317,24 @@ class _Run:
         source_uri: str,
         hides: Hides,
         mark_namespaces: marks_read.MarkNamespaces,
+        budgets: Budgets = rules.DEFAULT_BUDGETS,
+        *,
+        full: bool = False,
     ) -> None:
         self.org = org
         self.namespace = namespace
         self.source_uri = source_uri
         self.hides = hides
         self.mark_namespaces = mark_namespaces
-        self.coverage = parses.ParseCoverage(live=0, unparsed=0, before_links=0, links_cut=0)
+        self.budgets = budgets
+        self.full = full  # the report of one finding: the near-duplicate rule's wider bound
+        self.coverage = parses.ParseCoverage(
+            live=0, unparsed=0, before_links=0, links_cut=0, before_bytes=0
+        )
         self.precision: dict[str, RepoPrecision] = {}
         self._repo_ids: asyncio.Future[list[str]] | None = None
         self.repos_cut = 0  # set by `repo_ids` when the namespace's scope holds more
+        self._over: asyncio.Future[list[parses.OverBudgetRow]] | None = None
 
     async def anchor_broken(self, after: Key | None) -> _Result:
         # one document's rows are read by its address, whatever their repository
@@ -414,6 +480,115 @@ class _Run:
             )
         return _Result(judged, low=low, repos_cut=self.repos_cut)
 
+    async def near_duplicate_sections(self, _after: Key | None) -> _Result:
+        found = await near_duplicates.find(
+            self.org, self.namespace, source_uri=self.source_uri, full=self.full
+        )
+        places: list[Place] = []
+        for group in found.groups:
+            places += await self._group_places(group, found.addresses)
+        return _Result(self.coverage["live"], places, partial=found.partial, notes=found.notes)
+
+    async def _group_places(self, group: Group, addresses: dict[Node, str]) -> list[Place]:
+        """The places of one group (in a report of one document, of that document's
+        sections): shared boilerplate's first BOILERPLATE_LISTED, else each with the
+        section of another document it is closest to."""
+        own = [n for n in group.nodes if not self.source_uri or n[0] == self.source_uri]
+        if group.boilerplate:
+            detail = (
+                f"shared boilerplate: this section's text is in {group.documents} documents "
+                "(listed once, not counted)"
+            )
+            return [_group_place(group, n, addresses, detail) for n in own[:BOILERPLATE_LISTED]]
+        best = partners(group)
+        return [
+            _group_place(group, n, addresses, await self._partner(best.get(n, []), addresses))
+            for n in own
+        ]
+
+    async def _partner(
+        self, found: list[tuple[Node, float | None]], addresses: dict[Node, str]
+    ) -> str:
+        """The detail of one section of a group: the first of `found`, the sections it pairs
+        with, best first, that the bound does not withhold."""
+        for other, cosine in found:
+            if await self.hides(other[0]):
+                continue
+            where = addresses.get(other, "")
+            named = f"`{other[0]}` › {where}" if where else f"`{other[0]}`"
+            if cosine is None:
+                return f"the same text as {named}"
+            return f"near-identical to {named} (cosine {cosine:.2f})"
+        return "near-identical to a section of a document not named here"
+
+    async def over_budget_rows(self, after: Key | None) -> list[parses.OverBudgetRow]:
+        """The documents over a budget, from the cursor's document on: one read, which
+        both budget rules share (a run has one cursor). A row may be one the budgets do
+        not measure (`_measured`)."""
+        if self._over is None:
+            self._over = asyncio.ensure_future(
+                parses.over_budget(
+                    self.org,
+                    self.namespace,
+                    bytes_since=rules.BYTES_SINCE_PARSE_VERSION,
+                    document_bytes=self.budgets.document_bytes,
+                    section_bytes=self.budgets.section_bytes,
+                    after_uri=str(after[0]) if after else "",
+                    limit=rules.ROWS_MAX + 1,
+                    source_uri=self.source_uri,
+                )
+            )
+        return await self._over
+
+    async def document_over_budget(self, after: Key | None) -> _Result:
+        rows = await self.over_budget_rows(after)
+        kept = rows[: rules.ROWS_MAX]
+        limit = self.budgets.document_bytes
+        places = [
+            Place(
+                r["source_uri"],
+                (r["source_uri"], 0),
+                f"{r['content_bytes']} bytes; the budget is {limit}",
+                address="",
+            )
+            for r in kept
+            if r["content_bytes"] > limit and _measured(r)
+        ]
+        last = [Place(r["source_uri"], (r["source_uri"], 0), "") for r in kept[-1:]]
+        return _Result(
+            self.coverage["live"],
+            places,
+            *_cut(len(rows), last),
+            unchecked=self.coverage["unparsed"] + self.coverage["before_bytes"],
+        )
+
+    async def section_over_budget(self, after: Key | None) -> _Result:
+        rows = await self.over_budget_rows(after)
+        kept = rows[: rules.ROWS_MAX]
+        limit = self.budgets.section_bytes
+        places = [
+            Place(
+                r["source_uri"],
+                (r["source_uri"], i + 1),
+                f"{n} bytes; the budget is {limit}",
+                section_key=key,
+                section_path=tuple(path),
+            )
+            for r in kept
+            if _measured(r)
+            for key, path, n, i in zip(
+                r["big_keys"], r["big_paths"], r["big_bytes"], r["big_index"], strict=True
+            )
+        ]
+        # a cut read goes on after the last document it kept, whole
+        last = [Place(r["source_uri"], (r["source_uri"], rules.KEY_INT_MAX), "") for r in kept[-1:]]
+        return _Result(
+            self.coverage["live"],
+            places,
+            *_cut(len(rows), last),
+            unchecked=self.coverage["unparsed"] + self.coverage["before_bytes"],
+        )
+
     async def repo_ids(self) -> list[str]:
         """The first `_REPOS_MAX` by id of the repositories the namespace's records are
         scoped to, setting `repos_cut` when there are more: one read, which anchor_broken
@@ -439,7 +614,38 @@ _RULES: dict[str, Callable[[_Run, Key | None], Awaitable[_Result]]] = {
     "document_link_broken": _Run.document_link_broken,
     "derived_from_gone": _Run.derived_from_gone,
     "anchor_precision_low": _Run.anchor_precision_low,
+    "near_duplicate_sections": _Run.near_duplicate_sections,
+    "document_over_budget": _Run.document_over_budget,
+    "section_over_budget": _Run.section_over_budget,
 }
+
+
+def _group_place(group: Group, node: Node, addresses: dict[Node, str], detail: str) -> Place:
+    uri, key = node
+    return Place(
+        uri,
+        (group.number, uri, key),
+        detail,
+        address=addresses.get(node, ""),
+        group=group.number,
+        boilerplate=group.boilerplate,
+    )
+
+
+def _measured(row: parses.OverBudgetRow) -> bool:
+    """Whether the budgets measure the document: one written as text in Loom or a
+    repository's (`check_rules.OWNERS_MEASURED`), never an ingested file or a synced page."""
+    owner = text_owner(
+        source_uri=row["source_uri"],
+        tags=row["tags"],
+        metadata=json_object(row["metadata"]),
+        actor=row["actor"],
+        fmt=row["format"],
+        ingestion_id=row["ingestion_id"],
+        source_link="",
+        repo_names={},
+    )
+    return owner.kind in rules.OWNERS_MEASURED
 
 
 def _cut(read: int, last: Sequence[Place]) -> tuple[int, Key | None]:
@@ -571,13 +777,16 @@ async def run_checks(
     mark_namespaces: marks_read.MarkNamespaces,
     source_uri: str = "",
     after: Key | None = None,
+    budgets: Budgets = rules.DEFAULT_BUDGETS,
+    full: bool = False,
 ) -> DocumentChecks:
     """Run `codes` (in `check_rules.CODES` order) over the namespace's live documents, or
     over the one at `source_uri`. `after` (from one code's `after_key`) resumes that one
     code's places. `hides` and `mark_namespaces` are the caller's, so a request reads the
-    withheld copies and each repository's mark namespaces once. Reads only; a rule whose
-    read fails is skipped by name."""
-    run = _Run(org, namespace, source_uri, hides, mark_namespaces)
+    withheld copies and each repository's mark namespaces once. `budgets` are the size
+    budgets; `full` (the report of one finding) widens the near-duplicate rule's bound.
+    Reads only; a rule whose read fails is skipped by name."""
+    run = _Run(org, namespace, source_uri, hides, mark_namespaces, budgets, full=full)
     out = DocumentChecks()
     wanted = [c for c in rules.CODES if c in codes]
     if source_uri and "anchor_precision_low" in wanted:
@@ -590,7 +799,11 @@ async def run_checks(
     else:
         if not _COVERED.isdisjoint(wanted):
             run.coverage = await parses.parse_coverage(
-                org, namespace, links_since=rules.LINKS_SINCE_PARSE_VERSION, source_uri=source_uri
+                org,
+                namespace,
+                links_since=rules.LINKS_SINCE_PARSE_VERSION,
+                bytes_since=rules.BYTES_SINCE_PARSE_VERSION,
+                source_uri=source_uri,
             )
         results = await gather_or_cancel(*(_guarded(c, _RULES[c](run, after), out) for c in wanted))
     pages: dict[str, _Page] = {}
@@ -622,10 +835,12 @@ async def _page(
     """The places of one rule a report counts and lists. A read may hold a few at or
     before the cursor (a document's warnings, the links into other namespaces): only those
     after it count. Those of a copy the bound withholds are counted and never named. A
-    report that asks for no samples serves no cursor: the next page starts where it did."""
+    page of near duplicates never splits a group. A report that asks for no samples serves
+    no cursor: the next page starts where it did."""
     ahead = [p for p in result.places if after is None or p.key > after]
     named = [p for p in ahead if not await run.hides(p.source_uri)] if sample_limit else []
-    listed, next_key = rules.page(named, limit=sample_limit)
+    whole_groups = code == "near_duplicate_sections"
+    listed, next_key = rules.page(named, limit=sample_limit, whole_groups=whole_groups)
     if sample_limit and next_key is None and len(listed) == len(named):
         next_key = result.resume
     version = CHECKS[code].contract.version
@@ -640,6 +855,11 @@ async def _guarded(code: str, read: Awaitable[_Result], out: DocumentChecks) -> 
         return await read
     except BACKEND_NOT_NOW:
         raise
+    except near_duplicates.Skipped as exc:
+        # a bound the rule names, not a failure: the reason says how to run it
+        out.rules_skipped[code] = str(exc)
+        out.skipped.append(f"{code}: {exc}")
+        return None
     except Exception as exc:  # noqa: BLE001 — a read-only report; one rule must not sink the rest
         degradations.partial("knowledge", "document_check_skipped", f"{code}: {type(exc).__name__}")
         log.warning("knowledge.inspect %s skipped: %s", code, exc)
@@ -649,9 +869,10 @@ async def _guarded(code: str, read: Awaitable[_Result], out: DocumentChecks) -> 
 
 
 def _note(code: str, page: _Page, out: DocumentChecks) -> None:
-    """The `skipped` lines of a rule that ran: documents it did not check, a read cut, a
-    page no cursor goes past."""
+    """The `skipped` lines of a rule that ran: what the rule says of its own bounds,
+    documents it did not check, a read cut, a page no cursor goes past."""
     result = page.result
+    out.skipped += [f"{code}: {n}" for n in result.notes]
     if result.unchecked:
         out.skipped.append(f"{code}: {_not_checked(result.unchecked)}")
     if result.cut:
@@ -732,12 +953,19 @@ def _finding(
             section=sections[(p.source_uri, p.key)],
             detail=p.detail,
             line=p.line,
+            group=p.group,
+            boilerplate=p.boilerplate,
         )
         for p in page.listed
     ]
     # a place withheld or past the page leaves `listed` short of `ahead`
     partial = (
-        result.cut or result.cross_cut or result.links_cut or result.repos_cut or result.unchecked
+        result.cut
+        or result.cross_cut
+        or result.links_cut
+        or result.repos_cut
+        or result.unchecked
+        or result.partial
     )
     whole = not partial and len(page.listed) == len(page.ahead)
     return DocumentFinding(
