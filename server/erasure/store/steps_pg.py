@@ -6,23 +6,27 @@ The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads 
 revisions, each cut from what the scope still holds, so a page's hold grows with the
 page, not the scope, but for one read: a user page tests the tags of every consolidated
 head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
-scope's refusal locks exclusively, and a user's erasure the organization's too
-(`refusals.lock_postgres`), which orders it against commits and their erasure and
-refusal checks. A commit that has not taken its refusal locks yet answers 503 at once
-(`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
-erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
-links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
-the erasure removes what that commit wrote in the erased scope. Between pages the open
-ledger row of the erasure refuses every commit into its scope. A page then advances the
-generations of the namespaces it removes rows from, so an admission that captured the
-old one checks the gap again. A user's scope also takes the consolidated rows the user's
-memories fed in their own namespace, in the same page as the rows that fed them, so a
-crash leaves both or neither. Only the last page marks the saga's step. Then the step
-waits out every publisher that may still be sending what any page deleted: a publisher
-stops sending when its lease is about to end, an insert it sent before then starts
-within the transit allowance of the lease's end (`pg_lease.leased`), and it runs for at
-most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that
-follow then find every copy that arrives within that bound.
+scope's refusal locks exclusively, which orders it against commits and their erasure and
+refusal checks: a namespace page its namespaces; a user page the user's `user_erasure`
+lock, then, once it has read its cut, the cut's namespaces, so a commit of another user
+in another namespace is not refused by the page's locks (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A commit that has not taken its refusal locks yet answers
+503 at once (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a
+memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its
+verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
+wait, and the erasure removes what that commit wrote in the erased scope. On a page and
+between pages, the open ledger row of the erasure refuses every commit it may reach
+(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
+page then advances the generations of the namespaces it removes rows from, so an
+admission that captured the old one checks the gap again. A user's scope also takes the
+consolidated rows the user's memories fed in their own namespace, in the same page as
+the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+saga's step. Then the step waits out every publisher that may still be sending what any
+page deleted: a publisher stops sending when its lease is about to end, an insert it
+sent before then starts within the transit allowance of the lease's end
+(`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
+`pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
+within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -227,16 +231,18 @@ async def _erase_page(
 
     refusals = current_policy()
     async with conn.transaction():
-        for value in names if user_id is None else [user_id]:
-            await refusals.lock_postgres(
-                conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
-            )
+        await refusals.lock_erasure(conn, org, user_id)
+        if user_id is None:
+            await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
         if user_id is not None and cut:
+            # A dependent is in the namespace of the row that fed it: with the cut's
+            # namespaces held, no commit adds one there before the page's commit.
+            await refusals.lock_namespaces(conn, org, [ns for ns, _ in cut])
             found = await conn.fetch(
                 _DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id
             )

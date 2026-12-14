@@ -69,6 +69,11 @@ section is marked, that a mark a branch already fixes clears at the merge. A
 `loom_search` lean result keeps the first two `stale_anchors` of a hit and counts the rest
 in `stale_anchors_more`: the note already names what changed.
 
+The [framework retrievers](./integrations/frameworks.md#langchain) put a hit's
+`code_state`, `stale_note` and `use_guidance` into the metadata of the document they
+return for it, each only when the hit carries it, so a program built on LangChain,
+LlamaIndex, DSPy or the Python Google ADK service sees the stale signal too.
+
 ## Where the text is fixed
 
 `text_owner.kind` says where a fix goes, and the note's last clause says it in words:

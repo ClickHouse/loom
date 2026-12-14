@@ -6867,7 +6867,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its organization's or namespace's refusal lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,
@@ -6939,7 +6939,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user erasure the organization's, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of the namespaces it removes rows from."
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,
