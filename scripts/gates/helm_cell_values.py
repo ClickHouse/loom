@@ -114,7 +114,7 @@ CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
 HEALTH_TEST = "Pod/loom-test-health"
 FIGURE = "loom.clickhouse.com/pg-connections"
 # The units a claim's size is written in, in GiB.
-GIB = {"Gi": 1, "Ti": 1024}
+GIB_PER_UNIT = {"Gi": 1, "Ti": 1024}
 
 
 def pod_env(pod: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
@@ -231,9 +231,9 @@ class PostgresCell:
     """What the Postgres cell's checks read from its render and its overlay."""
 
     template: dict[str, Any]  # the web Deployment's pod template
-    env: dict[str, Any]  # the web container's
-    cpu: float  # the web container's request
-    hpa: dict[str, Any]
+    env: dict[str, Any]  # the web container's environment
+    cpu: float  # the web container's CPU request
+    utilization: int  # the HPA's target CPU utilization, in percent
     pods: int  # the HPA's maxReplicas
     pod_figure: int  # a web pod's connections
     workers: dict[str, Any]  # the workers StatefulSet
@@ -241,15 +241,19 @@ class PostgresCell:
 
 
 def postgres_cell(docs: list[dict[str, Any]]) -> PostgresCell:
-    template = web_deployment(docs)["spec"]["template"]
+    """Read the render's one web Deployment and the one HPA, which scales it."""
+    web = web_deployment(docs)
+    template = web["spec"]["template"]
     (container,) = template["spec"]["containers"]
     (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
+    assert hpa["scaleTargetRef"]["name"] == web["metadata"]["name"], hpa["scaleTargetRef"]
+    (metric,) = hpa["metrics"]
     (workers,) = [d for d in docs if d["kind"] == "StatefulSet"]
     return PostgresCell(
         template=template,
         env={e["name"]: e.get("value") for e in container["env"]},
         cpu=float(container["resources"]["requests"]["cpu"]),
-        hpa=hpa,
+        utilization=metric["resource"]["target"]["averageUtilization"],
         pods=hpa["maxReplicas"],
         pod_figure=int(template["metadata"]["annotations"][FIGURE]),
         workers=workers,
@@ -260,16 +264,13 @@ def postgres_cell(docs: list[dict[str, Any]]) -> PostgresCell:
 def gib(quantity: str) -> int:
     """A size written as whole Gi or Ti, in GiB."""
     number, unit = quantity[:-2], quantity[-2:]
-    assert unit in GIB and number.isdigit(), f"{quantity!r} is not a whole Gi or Ti size"
-    return int(number) * GIB[unit]
+    assert unit in GIB_PER_UNIT and number.isdigit(), f"{quantity!r} is not a whole Gi or Ti size"
+    return int(number) * GIB_PER_UNIT[unit]
 
 
 def check_postgres_cell_routes(docs: list[dict[str, Any]]) -> None:
-    """One web Deployment and one HPA serve every op and /mcp: every Ingress path goes to
-    the web Service."""
-    web = web_deployment(docs)
-    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
-    assert hpa["scaleTargetRef"]["name"] == web["metadata"]["name"], hpa["scaleTargetRef"]
+    """The web Deployment serves every op and /mcp: every Ingress path goes to the web
+    Service."""
     (service,) = [
         d
         for d in docs
@@ -291,8 +292,7 @@ def check_postgres_cell_sizes(cell: PostgresCell) -> None:
     connections a process and a budget of 1.25 x processes x 7 + 50; a web pod's cache on
     its node; and the prices file's web and volume inputs are what the render provisions."""
     processes = int(cell.env["LOOM_WEB_WORKERS"])
-    (metric,) = cell.hpa["metrics"]
-    rho = metric["resource"]["target"]["averageUtilization"] / 100 * cell.cpu / processes
+    rho = cell.utilization / 100 * cell.cpu / processes
     assert rho <= RHO, f"each web process runs {rho:.3f} busy, past {RHO}"
     pods = cell.pods
     assert pods * processes >= PEAK_PROCESSES > (pods - 1) * processes, (pods, processes)
@@ -385,8 +385,8 @@ def main() -> None:
         check_only_web_pods_clone_no_mirror(docs, what)
         check_cell_settings(overlays)
     docs = render(*POSTGRES_CELL, *sets(bucket_set()))
-    check_postgres_cell_routes(docs)
     cell = postgres_cell(docs)
+    check_postgres_cell_routes(docs)
     check_postgres_cell_sizes(cell)
     check_postgres_cell_budget(cell)
     check_no_web_sizing(CELL, "cell")

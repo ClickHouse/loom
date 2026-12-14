@@ -259,9 +259,8 @@ Limits of the check:
   keeps its connections for its grace period while its replacement starts. A node
   autoscaler acts on its own, and a rollout empties nodes step by step, so before a cell
   with a budget rolls, pause voluntary disruption of its nodes (for example a disruption
-  budget of zero nodes on the node pool, or a do-not-disrupt annotation on its web pods)
-  and drain none by hand. Lift the pause once `kubectl rollout status` returns and no pod
-  of the release is terminating.
+  budget of zero nodes on the node pool) and drain none by hand. Lift the pause once
+  `kubectl rollout status` returns and no pod of the release is terminating.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
 
