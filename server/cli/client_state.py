@@ -50,6 +50,12 @@ _SWITCH_HEAD = re.compile(
 )
 # The first line of the loom-switch skill's body, which a host may inject as a user turn.
 SKILL_BODY_MARKER: Final = "<!-- loom-switch skill body -->"
+# The plugin's NEAR_FORMS and HELD_FORMS: the multi-word forms with their spaces removed that
+# a near miss is measured against, and those whose near miss holds the text after it.
+_NEAR_FORMS: Final = ("offrecord", "offtherecord", "onrecord", "ontherecord", "norecall")
+_HELD_FORMS: Final = ("offrecord", "offtherecord")
+_SHORT_WORD = re.compile(r"[a-z]{2,5}")
+_TRAILING_PUNCTUATION = re.compile(r"[,:;.!?—–]+$")
 
 
 @dataclass(frozen=True)
@@ -305,30 +311,92 @@ def off_at(record: SessionRecord, ms: int | None) -> bool:
     return any(s <= ms and (e is None or ms < e) for s, e in record.spans)
 
 
+def _edit_distance(a: str, b: str, most: int) -> int:
+    """The plugin's `editDistance`: Levenshtein distance, `most + 1` once a row passes it."""
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        row = [i]
+        for j, cb in enumerate(b, 1):
+            row.append(min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        if min(row) > most:
+            return most + 1
+        prev = row
+    return prev[-1]
+
+
+def _osa_distance(a: str, b: str) -> int:
+    """The plugin's `osaDistance`: an adjacent transposition is one edit."""
+    d = [[i, *([0] * len(b))] for i in range(len(a) + 1)]
+    d[0] = list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            d[i][j] = min(
+                d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] != b[j - 1])
+            )
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                d[i][j] = min(d[i][j], d[i - 2][j - 2] + 1)
+    return d[-1][-1]
+
+
+def _short_off_typo(norm: str, forms: tuple[str, ...]) -> bool:
+    return bool(_SHORT_WORD.fullmatch(norm)) and any(_osa_distance(norm, f) <= 1 for f in forms)
+
+
+def _near_miss(norm: str) -> bool:
+    """The plugin's `nearMiss`: a switch word mistyped closely enough to be refused."""
+    word = norm.replace(" ", "")
+    if len(norm.split(" ")) <= 3 and len(norm) <= 24:
+        if any(_edit_distance(word, form, 2) <= 2 for form in _NEAR_FORMS):
+            return True
+    return norm != "on" and _short_off_typo(norm, ("off", "help"))
+
+
+def _held_form(norm: str) -> bool:
+    """The plugin's `heldForm`: a mistyped off-record form, or a no-recall one edit off."""
+    word = norm.replace(" ", "")
+    return (
+        any(_edit_distance(word, form, 2) <= 2 for form in _HELD_FORMS)
+        or _edit_distance(word, "norecall", 1) <= 1
+    )
+
+
+def _fold(text: str) -> str:
+    return re.sub(r"[-\s]+", " ", text.lower()).strip()
+
+
 def switch_word(text: str) -> tuple[str, str] | None:
-    """The switch a prompt's first line types, and the rest of the prompt; None for a
-    prompt with no switch. The plugin's `parseSwitch`, except that what it refuses (a
-    near miss, or a one-word form with text after it on its line) is ordinary text here."""
+    """The switch a prompt's first line types, and the rest of the prompt, as the plugin's
+    `parseSwitch` reads them; None for a prompt with no switch. A line the plugin refuses (a
+    near miss, a one-word form with text after it on its line, or a mistyped off-record or
+    no-recall with text after it) is `refused`, its rest the lines after it."""
     start = len(text) - len(text.lstrip())
     if start == len(text) or text.startswith("<task-notification>", start):
         return None
     end = text.find("\n", start)
     line = text[start : len(text) if end < 0 else end].strip()
+    skill = False
     if m := _LOOM_LINE.match(line):
         arg = m.group(1)
     elif m := _SKILL_LINE.match(line):
         arg = m.group(1) if m.group(1) is not None else "help"
+        skill = True
     else:
         return None
     after = "" if end < 0 else text[end + 1 :].replace("\r\n", "\n").strip()
-    head = _SWITCH_HEAD.match(arg)
-    if head is None:
-        return None
-    form = re.sub(r"[-\s]+", " ", head.group(1).lower())
-    rest = head.group(2).strip()
-    if rest and " " not in form:
-        return None
-    return SWITCH_FORMS[form], "\n".join(p for p in (rest, after) if p)
+    if head := _SWITCH_HEAD.match(arg):
+        form = _fold(head.group(1))
+        rest = head.group(2).strip()
+        if rest and " " not in form:
+            return "refused", after
+        return SWITCH_FORMS[form], "\n".join(p for p in (rest, after) if p)
+    if skill or _near_miss(_fold(arg)):
+        return "refused", after
+    words = arg.split()
+    for n in range(min(3, len(words) - 1), 0, -1):
+        lead = _fold(_TRAILING_PUNCTUATION.sub("", " ".join(words[:n])))
+        if _held_form(lead) or _short_off_typo(lead, ("off",)):
+            return "refused", after
+    return None
 
 
 def rest_key(rest: str) -> str:

@@ -363,19 +363,25 @@ SWITCH_CASES = [
     ("looming: off", None),
     ("the loom: off-record switch", None),
     ("<task-notification>\nloom: off-record", None),
-    ("loom: offrecrd", None),  # a near miss the plugin refuses is text here
-    ("loom: of-record keep this", None),
-    ("loom: no-recal why does it fail", None),
+    ("loom: offrecrd", ("refused", "")),
+    ("loom: offrecrd\nfix it", ("refused", "fix it")),
+    ("loom: of-record keep this", ("refused", "")),
+    ("loom: no-recal why does it fail\nmore", ("refused", "more")),
+    ("loom: of course it fails", ("refused", "")),
+    ("loom: recall what we decided", None),
+    ("loom: for the record, we deploy on Fridays", None),
+    ("loom: helm chart fails", None),
+    ("/loom-switch nonsense", ("refused", "")),
     ("loom: off-record.", ("off-record", "")),
     ("loom: off the record, keep this between us", ("off-record", "keep this between us")),
     ("loom: off record please\nmore", ("off-record", "please\nmore")),
     ("loom: on-record! back", ("on-record", "back")),
     ("loom: no recall: find it", ("no-recall", "find it")),
-    ("loom: off, thanks", None),  # a one-word form with text after it is refused
-    ("loom: help me", None),
-    ("loom: on second thought", None),
+    ("loom: off, thanks", ("refused", "")),  # a one-word form with text after it
+    ("loom: help me", ("refused", "")),
+    ("loom: on second thought\nmore", ("refused", "more")),
     ("loom: offline", None),
-    ("loom: off-recorder", None),
+    ("loom: off-recorder", ("refused", "")),
     ("", None),
 ]
 
@@ -387,14 +393,14 @@ def test_switch_word_forms(text: str, want: tuple[str, str] | None) -> None:
 
 def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
     """Fails when the plugin's `parseSwitch` reads one of the cases above otherwise: the
-    switch it names (a refusal reads as no switch here) and the rest it keeps."""
+    switch it names or refuses, and the rest it keeps."""
     script = (
         f"import {{ parseSwitch }} from {_lib('session-switches.mjs')};"
         "import { readFileSync } from 'node:fs';"
         "const texts = JSON.parse(readFileSync(0, 'utf8'));"
         "console.log(JSON.stringify(texts.map((t) => {"
         " const s = parseSwitch(t);"
-        " return s.kind && s.kind !== 'refused' ? [s.kind, s.rest] : null; })));"
+        " return s.kind ? [s.kind, s.rest] : null; })));"
     )
     texts = [text for text, _ in SWITCH_CASES]
     plugin = [tuple(r) if r else None for r in _plugin(script, json.dumps(texts), tmp_path)]
@@ -462,6 +468,15 @@ T0 = 1_765_000_000_000  # ms; turns a minute apart from here
 _ON_KEY = cs.rest_key("fix the login")
 _BODY = f"{cs.SKILL_BODY_MARKER}\nWhat the switches do."
 KEPT_CASES: dict[str, dict[str, Any]] = {
+    # a mistyped off-record with text after it on its line is held; the lines after it run
+    "refused_line_is_held": {
+        "spans": [],
+        "turns": [
+            ["user", "loom: of-record my salary is 1234", T0],
+            ["user", "loom: of-record keep this\nfix the login", T0 + 60_000],
+            ["user", "loom: recall what we decided", T0 + 120_000],
+        ],
+    },
     # the host stamped the `on-record` prompt 1 s before the end its hook wrote, and the
     # hook stored the key of the text after the switch: that text is kept
     "closing_on_record_keeps_its_text": {

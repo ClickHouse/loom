@@ -161,11 +161,13 @@ test("near miss is refused, never blocks text", (t) => {
   assert.equal(b.view().off, false);
 });
 
-test("a near miss with text after it on its line is refused and holds the line", (t) => {
+test("a mistyped off-record or no-recall with text after it on its line is refused and holds the line", (t) => {
   for (const [line, typed] of [
     ["loom: of-record my salary is 1234", "of-record"],
     ["loom: off-recrod, keep this", "off-recrod"],
     ["loom: of the recrd keep this", "of the recrd"],
+    ["loom: offrecord my salary is 1234", "offrecord"],
+    ["loom: of-record I am here", "of-record"],
     ["loom: no-recal why does it fail?", "no-recal"],
     ["loom: no recal, why does it fail?", "no recal"],
     // a line that starts with a one-edit typo of `off` is held too
@@ -177,7 +179,16 @@ test("a near miss with text after it on its line is refused and holds the line",
     assert.equal(sw.rest, "", line);
     assert.equal(parseSwitch(`${line}\nmore`).rest, "more", line);
   }
+  // Words close to on-record, no-recall or help stay text when more follows on the line.
   for (const line of [
+    "loom: recall what we decided about retries",
+    "loom: I recall we decided to retry",
+    "loom: record that we chose Postgres",
+    "loom: for the record, we deploy on Fridays",
+    "loom: no record of it in the table",
+    "loom: helm chart fails to render",
+    "loom: held up on CI",
+    "Loom: recall and file context skipped for this prompt",
     "loom: no idea why",
     "loom: see the docs",
     "loom: ok great",
@@ -197,6 +208,17 @@ test("a near miss with text after it on its line is refused and holds the line",
   assert.equal(withText.block, false);
   assert.equal(withText.stripped.prompt, "fix the bug");
   assert.equal(b.view().off, false);
+});
+
+test("a one-word switch's refusal quotes the word, not the text after it", (t) => {
+  assert.equal(parseSwitch("loom: off recrd my salary is 1234").typed, "off …");
+  assert.equal(parseSwitch("loom: On second thought").typed, "On …");
+  const refused = box(t).apply("loom: off please keep my salary 1234 out");
+  assert.equal(refused.block, true);
+  assert.equal(
+    refused.person,
+    'Loom: "off …" is not a switch; nothing changed. Switches: off-record, on-record, no-recall, help.',
+  );
 });
 
 test("a one-edit typo of off or help is refused; ok, oh, no and if pass through", () => {

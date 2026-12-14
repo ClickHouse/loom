@@ -154,12 +154,17 @@ then removes it once the transcript it names is gone, and always after 90 days.
 `lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the
 switch words in any case and spacing, then any punctuation and the prompt's text
 (`loom: off the record, fix it`), the skill form `/…:loom-switch <word>` or
-`$loom-switch <word>`, and a near miss in the line's first one to three words
-(`loom: offrecrd`, `loom: of-record keep this`, a one-edit typo of `off` or `help`), which
-is refused rather than passed to the model as text. A one-word form (`off`, `on`, `help`)
-with text after it on its line is refused too, since the line may be ordinary text. A
-refused line is held whole, so a typo of `off-record` with text after it sends none of it;
-only the lines after it run as the prompt. A `loom:` line that names no switch passes through. Claude Code's
+`$loom-switch <word>`, and a near miss (`loom: offrecrd`, within two edits of a
+multi-word form or one edit of `off` or `help`), which is refused rather than passed to the
+model as text. A one-word form (`off`, `on`, `help`) with text after it on its line is
+refused too, since the line may be ordinary text, and its refusal quotes the word alone
+(`"off …"`). With text after it on its line, a near miss refuses the line only when running
+that text would keep or search what the person meant to hide: a mistyped off-record form in
+the first one to three words, a no-recall one edit off, or a one-edit typo of `off`
+(`loom: of-record keep this`); the refusal quotes the mistyped words. Words such as
+`recall`, `record` or `held` at the start of a line stay text. No send keeps a refused
+line, and the importer reads it the same way; a host cannot rewrite a prompt, so with more
+lines the agent still sees it. A `loom:` line that names no switch passes through. Claude Code's
 launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
 (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
 returns one line for the person and one for the agent. An `off-record` that neither the
@@ -767,11 +772,11 @@ ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of t
 type), or a ledger off mark with more spans than the record holds skips the session
 whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
 the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
-span accounts for up to the next `on-record` line (`switch_word`, the plugin's
-`parseSwitch` with its refusals read as text; a span accounts for a line it covers or
+span accounts for up to the next `on-record` line (`switch_word`, which reads a line as
+the plugin's `parseSwitch` does, refusals included; a span accounts for a line it covers or
 starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
 text typed after an `on-record` whose `closes` key matches the span it ended, and strips
-the switch lines and the switch skill's body. A 429 from `run.list` is waited out, up to
+the switch lines, the lines the plugin refuses and the switch skill's body. A 429 from `run.list` is waited out, up to
 six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
 and `keptTurns` over the cases the Python twins are tested with.
 

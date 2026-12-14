@@ -54,6 +54,8 @@ const SWITCH_HEAD = /^((?:off|on)(?:[-\s]+(?:the[-\s]+)?record)?|no[-\s]+recall|
 // A switch row stamped up to this long before the end its hook wrote is that end's own.
 const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
+// The forms whose near miss holds the text after it on its line (`heldForm`).
+const HELD_FORMS = ["offrecord", "offtherecord"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
 // The blocks a client writes before, around or in place of a typed prompt, the
@@ -275,9 +277,23 @@ function nearMiss(norm) {
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
 
-// What a refusal quotes of a switch argument: no quotes or control characters, at most 40.
+/** A mistyped off-record form, or a no-recall one edit off. */
+function heldForm(norm) {
+  const word = norm.replaceAll(" ", "");
+  return HELD_FORMS.some((form) => editDistance(word, form, 2) <= 2) || editDistance(word, "norecall", 1) <= 1;
+}
+
+/** A near miss whose text after it on its line must not run: running it would keep or
+ *  search what the person meant to hide. A mistyped on-record or help word runs as a
+ *  prompt, which hides nothing, and words such as `recall` or `held` stay text. */
+function heldNearMiss(norm) {
+  return heldForm(norm) || (/^[a-z]{2,5}$/.test(norm) && osaDistance(norm, "off") <= 1);
+}
+
+// What a refusal may quote of a switch argument: no quotes or control characters, at most 40.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
-const clean = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+const quotable = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
+const TRAILING_PUNCTUATION = /[,:;.!?—–]+$/;
 
 /**
  * The switch a prompt's first non-blank line names:
@@ -313,29 +329,33 @@ export function parseSwitch(prompt) {
           .slice(end + 1)
           .replace(/\r\n/g, "\n")
           .trim();
-  const typed = clean(arg);
+  const typed = quotable(arg);
   const head = SWITCH_HEAD.exec(arg);
   if (head) {
     const form = head[1].toLowerCase().replace(/[-\s]+/g, " ");
     const text = head[2].trim();
-    if (text && !form.includes(" ")) return { kind: "refused", typed, rest: after, skill };
+    // The refusal quotes the word alone: the text after it may be what the person meant to hide.
+    if (text && !form.includes(" ")) return { kind: "refused", typed: `${head[1]} …`, rest: after, skill };
     return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
   }
-  if (skill) return { kind: "refused", typed, rest: after, skill };
-  // A near miss in the first one to three words, the longest first, refuses the line, text
-  // after it on the line too, as a one-word form with text does: the person may have meant
-  // the switch.
+  const norm = arg
+    .toLowerCase()
+    .replace(/[-\s]+/g, " ")
+    .trim();
+  if (skill || nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
+  // A held near miss in the first one to three words, with text after it on its line,
+  // refuses the line, quoting the shortest lead that is still a mistyped form.
   const words = arg.trim().split(/\s+/);
-  for (let n = Math.min(3, words.length); n >= 1; n -= 1) {
-    const lead = words
-      .slice(0, n)
-      .join(" ")
-      .replace(/[,:;.!?—–]+$/, "");
-    const norm = lead
+  const lead = (n) => words.slice(0, n).join(" ").replace(TRAILING_PUNCTUATION, "");
+  const leadNorm = (n) =>
+    lead(n)
       .toLowerCase()
       .replace(/[-\s]+/g, " ")
       .trim();
-    if (nearMiss(norm)) return { kind: "refused", typed: n < words.length ? clean(lead) : typed, rest: after, skill };
+  for (let n = Math.min(3, words.length - 1); n >= 1; n -= 1) {
+    if (!heldNearMiss(leadNorm(n))) continue;
+    while (n > 1 && heldForm(leadNorm(n - 1))) n -= 1;
+    return { kind: "refused", typed: quotable(lead(n)), rest: after, skill };
   }
   return none;
 }
