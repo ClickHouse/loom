@@ -926,8 +926,9 @@ async def handle_memory_delete_version(
     input: MemoryDeleteVersionInput,
 ) -> MemoryDeleteVersionOutput:
     """Tombstone one version of a key under this exact identity, or nothing when the row
-    under it has moved on. Conditional writes of the key wait for the key lock. A plain
-    write takes none: one that committed after the version check is put back above the
+    under it has moved on. Conditional writes of the key wait for the key lock (under
+    Postgres, those of this process; the commit's head recheck orders another replica's). A
+    plain write takes none: one that committed after the version check is put back above the
     tombstone here, and one still in flight lands above it: on ClickHouse it lifts itself
     (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
     starts over above it (`pg_memory.write_recheck`), and the check reads the key's history

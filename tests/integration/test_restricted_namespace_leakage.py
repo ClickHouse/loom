@@ -401,6 +401,53 @@ def test_every_code_read_op_leaks_nothing_to_a_refused_principal(
     )
 
 
+@pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild", "other_org"])
+def test_a_run_report_into_the_restricted_namespace_is_refused(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """run.progress names a run inside the call's namespace: a principal the restricted
+    namespace refuses gets 403 or 404 whatever run it names, and nothing of the
+    namespace."""
+    r = _post(
+        control_plane_url,
+        tokens[who],
+        "run.progress",
+        {
+            "org": seed.org,
+            "namespace": seed.ns_code,
+            "run_id": f"run-{uuid.uuid4().hex[:12]}",
+            "doing": "probe",
+        },
+    )
+    assert r.status_code in (403, 404), r.text
+    assert not _leaked(seed.nonce, r.text), r.text[:300]
+
+
+@pytest.mark.parametrize("who", ["claim_only", "grant_only"])
+def test_a_run_naming_the_restricted_namespace_as_its_repository_learns_nothing(
+    control_plane_url, seed, tokens, who
+) -> None:
+    """A writer of another namespace of the org begins a run whose repository is the
+    restricted code namespace: its live state names no repository id and no name, as for
+    a reference the code index does not hold."""
+    body = {
+        "org": seed.org,
+        "namespace": seed.ns_mem,
+        "agent": "probe",
+        "goal": "probe",
+        "run_id": f"run-{uuid.uuid4().hex[:12]}",
+        "repo": seed.ns_code,
+    }
+    begun = _post(control_plane_url, tokens[who], "run.begin", body)
+    assert begun.status_code == 200, begun.text
+    read = {"org": seed.org, "namespace": seed.ns_mem, "run_id": begun.json()["run_id"]}
+    got = _post(control_plane_url, tokens[who], "run.get", read)
+    assert got.status_code == 200, got.text
+    state = got.json()["state"]
+    assert (state["repo_id"], state["repo"]) == ("", ""), state
+    assert not _leaked(seed.nonce, got.text)
+
+
 @pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
 def test_code_repos_hides_the_restricted_namespace(control_plane_url, seed, tokens, who) -> None:
     """`code.repos` lists configured entries; a seeded namespace is not one,

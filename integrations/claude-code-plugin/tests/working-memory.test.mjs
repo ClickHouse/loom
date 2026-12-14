@@ -21,6 +21,7 @@ import {
   setBody,
   stateFingerprint,
 } from "../lib/working-memory.mjs";
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { TAIL_BYTES } from "../lib/transcript.mjs";
 import { appendTurn } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -116,7 +117,13 @@ test("a prompt typed after an IDE's open-file block is the goal and an open turn
   const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
   const at = new Date(Date.now() - 1000).toISOString();
   const row = (content) => ({ type: "user", timestamp: at, message: { role: "user", content } });
-  for (const prompt of [row([{ type: "text", text: ide }, { type: "text", text: "fix the bug" }]), row(`${ide}\nfix the bug`)]) {
+  for (const prompt of [
+    row([
+      { type: "text", text: ide },
+      { type: "text", text: "fix the bug" },
+    ]),
+    row(`${ide}\nfix the bug`),
+  ]) {
     assert.equal(firstUserPrompt([prompt]), "fix the bug");
     assert.equal(endedInsideTurn([prompt]), true);
   }
@@ -594,4 +601,37 @@ test("an off-record line the hook kept as a span leaves no note once it is out o
     await stop(payload);
   });
   assert.deepEqual(notes, []);
+});
+
+test("an off-record line in the head ends at an on-record in the middle the hook does not read", async () => {
+  // No prompt hook recorded either line, and the hooks that read whole windows have not run.
+  const t0 = Date.now() - 3_600_000;
+  const row = (i, type, text) => ({
+    type,
+    timestamp: new Date(t0 + i * 1000).toISOString(),
+    message: { role: type, content: [{ type: "text", text }] },
+  });
+  const filler = (from, n, what) =>
+    Array.from({ length: n }, (_, k) => [
+      row(from + 2 * k, "user", `${what} ${k}`),
+      row(from + 2 * k + 1, "assistant", `${what} reply ${k} ${"x".repeat(4000)}`),
+    ]).flat();
+  const rows = [
+    row(0, "user", "loom: off-record\nOFF-SECRET typed with the switch"),
+    ...filler(1, 80, "OFF-SECRET turn"),
+    row(200, "user", "loom: on-record\nfix the parser"),
+    ...filler(201, 300, "fix the parser"),
+  ];
+  let record;
+  await notesAtStops(async (dir, stop) => {
+    const file = path.join(dir, "t.jsonl");
+    const text = rows.map((r) => JSON.stringify(r) + "\n").join("");
+    fs.writeFileSync(file, text);
+    const on = text.indexOf("loom: on-record");
+    assert.ok(on > 256 * 1024 && on < text.length - TAIL_BYTES, "the on-record is in the middle");
+    await stop({ session_id: "wm-mid", transcript_path: file });
+    record = readDurable(durablePath("sessions", "wm-mid", { env: { HOME: dir } })).value;
+  });
+  assert.deepEqual(record.spans, [[t0, t0 + 200_000]]);
+  assert.equal(record.off, false, "the session is back on the record");
 });

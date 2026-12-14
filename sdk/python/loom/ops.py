@@ -477,6 +477,7 @@ OpName = Literal[
     "run.get",
     "run.grade",
     "run.list",
+    "run.progress",
     "run.reliance",
     "run.retract_credit",
     "run.revision_runs",
@@ -984,6 +985,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.get",
     "run.grade",
     "run.list",
+    "run.progress",
     "run.reliance",
     "run.retract_credit",
     "run.revision_runs",
@@ -6198,7 +6200,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        150,
+        250,
         True,
         False,
     ),
@@ -6234,7 +6236,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        300,
+        400,
         False,
         True,
     ),
@@ -6261,6 +6263,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "run.progress": OpSpec(
+        "run.progress",
+        "RunProgressInput",
+        "RunProgressBody",
+        "RunProgressOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "run.reliance": OpSpec(
         "run.reliance",
@@ -8036,6 +8050,8 @@ class CodeCalibrateOutput(TypedDict, total=False):
     embedder_model: Required[str]
     positives: Required[int]
     distractors: Required[int]
+    probe_source: NotRequired[Optional[Literal["namespace", "fixture"]]]
+    strata: NotRequired[Optional[int]]
 
 
 class CodeCallersInput(TypedDict, total=False):
@@ -28630,6 +28646,12 @@ class RunBeginInput(TypedDict, total=False):
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
     requirements: NotRequired[list["Requirement"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    presence: NotRequired[Optional[Literal["on", "off"]]]
 
 
 class Requirement(TypedDict, total=False):
@@ -28655,6 +28677,12 @@ class RunBeginBody(TypedDict, total=False):
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
     requirements: NotRequired[list["Requirement"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    presence: NotRequired[Optional[Literal["on", "off"]]]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -28896,6 +28924,8 @@ class RunGetOutput(TypedDict, total=False):
     summary: NotRequired[Optional["RunSummary"]]
     requirements: NotRequired[list["RequirementView"]]
     decisions: NotRequired[list["DecisionRow"]]
+    state: NotRequired[Optional["RunStateView"]]
+    own: NotRequired[bool]
 
 
 class RunRow(TypedDict, total=False):
@@ -28932,6 +28962,34 @@ class RequirementView(TypedDict, total=False):
     id: Required[str]
     text: NotRequired[str]
     covered: NotRequired[bool]
+
+
+class RunStateView(TypedDict, total=False):
+    "A run's live state and the state computed from it."
+
+    state: Required[
+        Literal[
+            "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
+        ]
+    ]
+    reason: NotRequired[str]
+    state_since: NotRequired[str]
+    repo: NotRequired[str]
+    repo_id: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[str]
+    waiting_since: NotRequired[str]
+    live_signal_at: NotRequired[str]
+    last_activity_at: NotRequired[str]
+    doing: NotRequired[str]
+    last_action: NotRequired[str]
+    presence: NotRequired[Literal["on", "off"]]
+    client: NotRequired[str]
+    actor: NotRequired[str]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -29032,6 +29090,49 @@ class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
     coverage: NotRequired[Optional["Coverage"]]
+
+
+class RunProgressInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: Required[str]
+    doing: NotRequired[Optional[str]]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[Optional[Literal["", "permission", "asked_in_session"]]]
+    signal_seq: NotRequired[Optional[int]]
+    last_action: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    head_sha: NotRequired[Optional[str]]
+    base_commit: NotRequired[Optional[str]]
+    task_id: NotRequired[Optional[str]]
+
+
+class RunProgressBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    doing: NotRequired[Optional[str]]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[Optional[Literal["", "permission", "asked_in_session"]]]
+    signal_seq: NotRequired[Optional[int]]
+    last_action: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    head_sha: NotRequired[Optional[str]]
+    base_commit: NotRequired[Optional[str]]
+    task_id: NotRequired[Optional[str]]
+
+
+class RunProgressOutput(TypedDict, total=False):
+    run_id: Required[str]
+    state_recorded: NotRequired[bool]
+    live_signal_at: NotRequired[str]
+    skipped: NotRequired[list[str]]
 
 
 class RunRelianceInput(TypedDict, total=False):

@@ -26,6 +26,7 @@ FLOOR = frozenset(
         "working_memory.append",
         "run.begin",
         "run.complete",
+        "run.progress",
         "code.outcome",
         "cost.record_turns",
         "ui.vitals",

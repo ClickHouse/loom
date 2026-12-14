@@ -10,13 +10,16 @@ import math
 from datetime import datetime
 from typing import Any
 
+from server.code.domain.extract.chunker import continuation_prefixes
 from server.code.domain.idents import whole_literal_pattern
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
+from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.domain.search_scope import SearchScope
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _gather_batched, _scope_sql, skip_tests_sql
 from server.code.store.index.symbol_rank import SYMBOL_NOISE_PATH_RE
 from server.core.datetimes import naive_utc_now as _now
+from server.core.repo_base import query_all_sliced
 
 
 def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
@@ -29,6 +32,18 @@ def _nearest_first(rows: list[dict[str, Any]], *keys: str) -> list[dict[str, Any
         return (unknown, 0.0 if unknown else r["distance"], *(r[k] for k in keys))
 
     return sorted(rows, key=order)
+
+
+def _function_chunks(model: str) -> str:
+    """FROM and WHERE of the live, embedded function chunks `code.calibrate` reads."""
+    from server.core.vectors.code_tables import code_vector_table
+
+    return f"""
+        FROM {code_vector_table(model)} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND embedding_model = {{model:String}} AND embedding_dim > 0
+          AND tombstoned_at IS NULL AND kind = 'function' AND context_text != ''
+    """
 
 
 class SearchMixin(CodeRepoBase):
@@ -335,6 +350,77 @@ class SearchMixin(CodeRepoBase):
             },
         )
         return _nearest_first(rows, "path")
+
+    async def calibration_units(
+        self, org: str, ns: str, model: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        """`code.calibrate`'s documented units: the live opening chunk of up to `limit` source
+        functions that have a doc comment, each with that comment and the function's name,
+        in a hash order of their ids, so a rerun on an unchanged index reads the same
+        rows. The chunks are read in slices of ids that each fit one HTTP form field."""
+        # Test files are dropped before the limit, so they cannot use up the budget.
+        docs = await self._ch.query_all(
+            """
+            SELECT symbol_id, name, doc_comment AS doc
+            FROM loom.code_symbols FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND kind = 'function' AND doc_comment != '' AND tombstoned_at IS NULL
+              AND tier = 'treesitter' AND NOT match(path, {test_path_pattern:String})
+            ORDER BY cityHash64(symbol_id)
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "limit": limit, "test_path_pattern": TEST_PATH_PATTERN},
+        )
+        doc_of = {str(r["symbol_id"]): (str(r["doc"]), str(r["name"])) for r in docs}
+        # At the 1,000-probe ceiling the ids fill ~180 KB, over the server's 128 KiB form
+        # field: read them a slice at a time and merge on the one draw order.
+        rows = await query_all_sliced(
+            self._ch,
+            f"""
+            SELECT path, context_text, doc_lines,
+                   symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
+            {_function_chunks(model)}
+              AND symbol_ids[1] IN {{ids:Array(String)}}
+              AND NOT arrayExists(prefix -> startsWith(content, prefix),
+                                  {{continuation_prefixes:Array(String)}})
+            ORDER BY symbol_id, start_line, chunk_id
+            LIMIT 1 BY symbol_id
+            """,
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "ids": list(doc_of),
+                "continuation_prefixes": list(continuation_prefixes()),
+            },
+            "ids",
+        )
+        rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
+        return [
+            {
+                "path": r["path"],
+                "context_text": r["context_text"],
+                "doc": doc_of[str(r["symbol_id"])][0],
+                "name": doc_of[str(r["symbol_id"])][1],
+                "doc_lines": tuple(int(n) for n in (r.get("doc_lines") or ())),
+            }
+            for r in rows
+        ]
+
+    async def calibration_pool(
+        self, org: str, ns: str, model: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        """`code.calibrate`'s distractor pool: up to `limit` live function chunks,
+        documented or not, in a hash order of their ids."""
+        rows = await self._ch.query_all(
+            f"""
+            SELECT path, context_text {_function_chunks(model)}
+            ORDER BY cityHash64(chunk_id)
+            LIMIT {{limit:UInt32}}
+            """,
+            {"org": org, "ns": ns, "model": model, "limit": limit},
+        )
+        return [{"path": r["path"], "context_text": r["context_text"]} for r in rows]
 
     async def vector_search_chunks(
         self,

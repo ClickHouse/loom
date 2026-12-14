@@ -141,6 +141,11 @@ class Symbol:
     start_line: int  # 1-indexed, inclusive
     end_line: int
     doc_comment: str = ""
+    # The rows of the source the doc stands on, when the parser reports them: a Python
+    # docstring sits inside the symbol's own span, a comment run above it. (0, 0) when
+    # the lane does not say, and then a probe takes the doc off only where the chunk
+    # writes it ahead of the declaration. Not part of the id.
+    doc_span: tuple[int, int] = (0, 0)
     # False only for body-less declarations we index (pure-virtual methods).
     has_body: bool = True
     # The one named type a function returns — its annotation,
