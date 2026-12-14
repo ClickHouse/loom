@@ -16,6 +16,7 @@ from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.anchor_rows import KEY, AnchorRow
+from server.knowledge.domain.check_rules import NOT_BROKEN_REASONS
 
 TABLE = "loom.document_anchors"
 _KEY = ", ".join(KEY)
@@ -446,10 +447,7 @@ async def totals(
     )
 
 
-# The reasons a missing or unresolved row is not broken: a repository its writer cannot
-# read (a write warning says so), one not indexed yet, or no repository to resolve in
-# (a write warning says so).
-_NOT_BROKEN = ("repository_unknown", "not_indexed", "no_repository_scope")
+# `check_rules.broken` of a live row, in SQL.
 _BROKEN = (
     "state IN ('missing', 'unresolved') AND reason NOT IN {not_broken:Array(String)}"
     " AND muted_at IS NULL AND tombstoned_at IS NULL"
@@ -492,7 +490,7 @@ async def broken(
             "ns": namespace,
             "uri": source_uri,
             "cns": sorted(set(code_namespaces)),
-            "not_broken": list(_NOT_BROKEN),
+            "not_broken": list(NOT_BROKEN_REASONS),
             "limit": int(limit),
             **after_key_params(after or ()),
         },

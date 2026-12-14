@@ -540,8 +540,13 @@ def test_a_file_item_is_reached_wherever_it_lives() -> None:
 
 def test_a_probe_checks_the_twenty_items_added_last() -> None:
     items = [{"type": "file", "id": f"{FILE}{n:02d}"} for n in range(25)]
-    assert source_probes.sample(items) == items[5:]
-    assert source_probes.sample(items[:3]) == items[:3]
+    assert source_probes.sample(items, "gdrive") == items[5:]
+    assert source_probes.sample(items[:3], "gdrive") == items[:3]
+
+
+def test_a_slack_probe_checks_every_channel() -> None:
+    channels = [{"type": "channel", "id": f"C{n:08d}"} for n in range(50)]
+    assert source_probes.sample(channels, "slack") == channels
 
 
 def test_a_recursive_folder_that_is_a_shared_drive_s_root_comes_back_as_the_drive(

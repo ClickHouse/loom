@@ -47,6 +47,16 @@ def test_every_leg_the_pass_writes_maps_to_its_phase() -> None:
     assert ingest_budget.cut_phase("code-a:rechunk") == "walk"
     assert ingest_budget.cut_phase("code-a:rechunk@700/22136") == "walk"
     assert ingest_budget.cut_phase("code-a:heal@10/40") == "walk"
+    assert ingest_budget.cut_phase("code-a:retire@10/40") == "walk"
+    r = ingest_budget.CodeIngestResult()
+    r.cut("code-a:retire@10/40", cfg=_cfg("code-a"))
+    assert r.cuts == {"walk": "o/code-a:retire@10/40"}
+    assert ingest_budget.cut_points(r.resume) == {"walk": "o/code-a"}
+    entries = [_cfg("code-b"), _cfg("code-a")]
+    named = ingest_budget.rotate_to(
+        entries, ingest_budget.cut_points(r.resume)["walk"], ingest_budget.cut_key
+    )
+    assert [e.namespace for e in named] == ["code-a", "code-b"]
     assert (
         ingest_budget.cut_phase("") == ""
         and ingest_budget.cut_phase("garbage") == ""

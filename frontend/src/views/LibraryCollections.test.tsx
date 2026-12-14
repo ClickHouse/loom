@@ -148,8 +148,61 @@ describe("LibraryCollections", () => {
     render(<Picker org="acme" namespace="team" collections={read(ROWS)} current={ROWS[0]} onPick={() => undefined} />);
     await userEvent.click(screen.getByRole("button", { name: "Actions for col-plans" }));
     expect(await screen.findByRole("menuitem", { name: "Budget…" })).toHaveAttribute("aria-disabled", "true");
+    // The collection's suites are its administrator's: the item stays listed with its reason.
+    const suites = screen.getByRole("menuitem", { name: "Regression suites" });
+    expect(suites).toHaveAttribute("aria-disabled", "true");
+    expect(suites).toHaveAccessibleDescription("Needs admin on col-plans. An admin of it can grant that.");
     expect(screen.queryByRole("menuitem", { name: "Move…" })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: "Delete collection" })).not.toBeInTheDocument();
+  });
+
+  describe("the Regression suites item", () => {
+    const before = useStore.getState();
+    const pick = (namespace: string) => {
+      window.history.replaceState(null, "", "/library?collection=col-q3");
+      useStore.setState({ identity: { org: "acme", namespace, agent: "loom-ui" }, view: "knowledge" });
+      render(
+        <Picker org="acme" namespace={null} collections={read(ROWS)} current={ROWS[1]} onPick={() => undefined} />,
+      );
+    };
+    afterEach(() => {
+      useStore.setState({ identity: before.identity, view: before.view });
+      window.history.replaceState(null, "", "/");
+    });
+
+    // Fails if a shared collection's suites cannot be reached from the Library, the page
+    // opens on the picked namespace's suites, or its address carries the Library's own key.
+    // The picked namespace is a code index here: the Library shows none of its documents
+    // (`namespace` is null), and the page still opens.
+    it("a shared collection's menu opens its regression suites", async () => {
+      pick("code-main");
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Regression suites" });
+      expect(item).not.toHaveAttribute("aria-disabled");
+      const names = screen.getAllByRole("menuitem").map((i) => i.textContent);
+      expect(names.indexOf("Regression suites")).toBe(names.indexOf("Budget…") + 1);
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("admin:suites");
+      expect(window.location.pathname).toBe("/admin/suites");
+      const address = new URLSearchParams(window.location.search);
+      expect(address.get("suites_of")).toBe("col-q3");
+      expect(address.get("collection")).toBeNull();
+    });
+
+    // Fails if the item opens a page that needs a namespace when none is picked, or hides
+    // from the administrator who could open it after picking one.
+    it("with no namespace picked the item says so", async () => {
+      pick("");
+      await userEvent.click(screen.getByRole("button", { name: "Actions for col-q3" }));
+      const item = await screen.findByRole("menuitem", { name: "Regression suites" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(item).toHaveAccessibleDescription(
+        "No namespace selected. Pick one from the namespace picker in the header.",
+      );
+      await userEvent.click(item);
+      expect(useStore.getState().view).toBe("knowledge");
+      expect(window.location.pathname).toBe("/library");
+    });
   });
 
   it("offers Take it up for a collection not taken up, and not once it is", async () => {

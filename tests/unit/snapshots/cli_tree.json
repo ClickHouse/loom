@@ -4534,7 +4534,9 @@
                 "include",
                 "credential_file",
                 "dry_run",
-                "no_mining"
+                "no_mining",
+                "backfill_days",
+                "members_notified"
                ]
               }
              ],
@@ -4659,7 +4661,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "gdrive, notion or linear",
+               "help": "The source kind: gdrive, linear, notion, recording or slack",
                "metavar": null
               },
               {
@@ -4719,7 +4721,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The file holding the source's read-only credential; - reads it from stdin",
+               "help": "The file holding the source's read-only credential (slack: the app's xoxb- bot token, bare or as JSON); - reads it from stdin",
                "metavar": null
               },
               {
@@ -4750,6 +4752,36 @@
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--backfill-days"
+               ],
+               "dest": "backfill_days",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "slack: how many days before each channel is added its threads are also read, 0-365 (default 30); fixed once the source is added",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]
@@ -4790,7 +4822,8 @@
                 "mining",
                 "mining",
                 "paused",
-                "paused"
+                "paused",
+                "members_notified"
                ]
               }
              ],
@@ -5051,6 +5084,21 @@
                "type": null,
                "required": false,
                "help": "Resume a paused worker source. Given alone.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--members-notified"
+               ],
+               "dest": "members_notified",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "slack: say you posted the notice in each channel added; a dry run, or a call without it, prints the notice and writes nothing",
                "metavar": null
               }
              ]

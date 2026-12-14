@@ -2,10 +2,12 @@
 // an adapter, the entry and the OpenCode plugin read them without loading the
 // policy. lib/code-policy.mjs re-exports them. Each but LOCAL_DIFF_CAP and
 // HOOK_DEADLINE_MS, the hook's own, equals the server's
-// (server/code/domain/clients.py, server/code/domain/hook_events.py and
-// server/code/api/models_hooks.py), which drops an event whose decision,
-// reason or follow it does not hold, or whose path, pattern or tokens exceed
-// what it takes; tests/unit/test_code_hook_contract.py checks that they agree.
+// (server/code/domain/clients.py, server/code/domain/hook_events.py,
+// server/code/api/models_hooks.py and server/code/api/models_rename.py),
+// which drops an event whose decision, reason or follow it does not hold, or
+// whose path, pattern or tokens exceed what it takes, and refuses a longer
+// list of changed paths; tests/unit/test_code_hook_contract.py checks that
+// they agree.
 
 /** Every client a code call can come from. */
 export const CLIENT_IDS = Object.freeze([
@@ -101,6 +103,9 @@ export const TOKENS_MAX = 50_000_000;
 
 /** The most paths code.changed_paths lists; a longer diff answers `capped`. */
 export const CHANGED_PATHS_CAP = 5000;
+
+/** The most paths code.rename_plan takes as `changed_paths`. */
+export const RENAME_CHANGED_PATHS_MAX = 5000;
 
 /** More files than this between the base and HEAD and asOf: nothing in the
  *  checkout is answered (base_diff_capped). */
