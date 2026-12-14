@@ -2211,7 +2211,15 @@ CREATE TABLE IF NOT EXISTS loom.document_parses
     `explicit_anchors` UInt16 DEFAULT 0,
     `parsed_at` DateTime64(3) DEFAULT now64(3),
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `md_links` Array(Tuple(
+        section_key String,
+        line UInt32,
+        raw String,
+        target_namespace String,
+        target_uri String,
+        alt_uri String)) DEFAULT [],
+    `md_links_cut` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri)

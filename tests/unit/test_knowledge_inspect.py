@@ -25,7 +25,7 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.identity.api.models_findings import ReportCoverage
 from server.identity.api.models_namespace_catalog import (
     NamespaceAuditFinding,
@@ -33,9 +33,21 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditSummary,
 )
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, honours_read_scope
-from server.knowledge.api.models_inspect import AnchorTotals, KnowledgeInspectInput
+from server.knowledge.api.models_anchors import CheckStateOut
+from server.knowledge.api.models_inspect import (
+    AnchorTotals,
+    ConfirmShares,
+    DocumentFinding,
+    FindingSection,
+    KnowledgeInspectInput,
+    RepoAnchorTotals,
+    RepoPrecision,
+)
 from server.knowledge.app import inspect as ki
+from server.knowledge.app.document_checks import DocumentChecks
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+from server.knowledge.domain import check_rules
+from server.knowledge.domain.check_rules import CODES
 from server.knowledge.store import inspect as store
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import clickhouse_local
@@ -404,6 +416,17 @@ class Stubs:
         monkeypatch.setattr(ki.inspect_living, "document_living", self._living(None))
         monkeypatch.setattr(ki, "request_scope", lambda: self.scope)
         monkeypatch.setattr(ki, "_embedder_model", model)
+        # The document check reads stores of its own (test_document_checks.py); by default
+        # every code asked runs and finds nothing.
+        self.checks: Any = None
+
+        async def run_checks(org: str, ns: str, **kw: Any) -> Any:
+            self.calls.setdefault("run_checks", []).append((org, ns, kw))
+            if self.checks is not None:
+                return self._answer(self.checks)
+            return DocumentChecks(rules_run=[c for c in CODES if c in kw["codes"]])
+
+        monkeypatch.setattr(ki.document_checks, "run_checks", run_checks)
 
     @staticmethod
     def _living(value: Any) -> Any:
@@ -496,7 +519,7 @@ async def test_a_report_of_one_document_reads_no_other_section(
     assert (doc.source_uri, doc.deleted_at) == ("docs/b.md", T1.replace(tzinfo=UTC))
     assert [r.doc_version for r in doc.revisions or []] == [V_LIVE, V_FIRST]
     # its revisions, its marks and its links: the edges it declares and the pages built
-    # from it
+    # from it; and the document check over it
     assert set(stubs.calls) == {
         "one_document",
         "document_ingestions",
@@ -504,9 +527,15 @@ async def test_a_report_of_one_document_reads_no_other_section(
         "marks_for",
         "page_links",
         "serve",
+        "run_checks",
     }
     # a history names no tracking section, so none is read
     assert stubs.calls["marks_for"] == [("o", [("ns", "docs/b.md")], False, True)]
+    # The document check runs over the one document alone; the chunk checks do not run.
+    assert [(kw["source_uri"], kw["codes"]) for *_, kw in stubs.calls["run_checks"]] == [
+        ("docs/b.md", CODES)
+    ]
+    assert out.coverage.rules_run == list(CODES)
     assert out.skipped and all(line.endswith(": not read for one document") for line in out.skipped)
     assert doc.stale_history == []
     none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
@@ -570,8 +599,30 @@ async def test_a_report_of_one_withheld_copy_names_no_document(
     none = await ki.handle_knowledge_inspect(_inp(source_uri="docs/none.md"))
     stubs.calls.clear()
     out = await ki.handle_knowledge_inspect(_inp(source_uri=uri))
-    assert (out.listed, out.skipped) == ([], none.skipped) and stubs.calls == {}
+    # The document check answers a withheld copy as an empty address itself
+    # (test_document_checks.py); here it is the one call made.
+    assert (out.listed, out.skipped) == ([], none.skipped) and set(stubs.calls) == {"run_checks"}
     assert out.model_dump(exclude={"computed_at"}) == none.model_dump(exclude={"computed_at"})
+
+
+@pytest.mark.asyncio
+async def test_a_report_of_one_document_reads_the_withheld_copies_once(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document check reads the namespace's withheld copies again after the
+    report read them for the document itself."""
+    reads: list[list[str]] = []
+    withheld = ki.copy_freshness.withheld
+
+    async def counted(org: str, namespaces: list[str], **kw: Any) -> Any:
+        reads.append(namespaces)
+        return await withheld(org, namespaces, **kw)
+
+    monkeypatch.setattr(ki.copy_freshness, "withheld", counted)
+    await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
+    ((*_, kw),) = stubs.calls["run_checks"]
+    assert not await kw["hides"]("docs/b.md")
+    assert reads == [["ns"]]
 
 
 @pytest.mark.asyncio
@@ -844,6 +895,8 @@ async def test_without_the_embedder_no_chunk_is_judged(stubs: Stubs) -> None:
     assert "embedder: RuntimeError" in out.skipped
     assert out.chunks.live is None and out.findings == []
     assert out.coverage.rules_skipped == [*ki._CHECKS, ki.TEXT_RANKING]
+    # The document check reads no chunk: it runs without the model.
+    assert [c for c in out.coverage.rules_run if c in CODES] == list(CODES)
     assert out.listed and all(d.chunks is None for d in out.listed)
     assert "chunk_models" not in stubs.calls and "document_chunks" not in stubs.calls
     # The rankable chunks are those of the server's model: without it none is counted.
@@ -1902,3 +1955,182 @@ async def test_a_section_whose_postgres_read_finds_the_pool_full_is_skipped() ->
     assert run.skipped == ["documents: PgPoolBusyError"]
     with pytest.raises(BackendUnavailableError):
         await run.guarded("documents", gone, 0)
+
+
+def _document_finding(code: str, count: int = 1) -> DocumentFinding:
+    return DocumentFinding(
+        code=code,
+        kind="contract_violation",
+        rule_version=1,
+        source_op="knowledge.inspect",
+        severity="warning",
+        count=count,
+        sample_limit=20,
+        samples=["docs/b.md"],
+        share=0.5,
+        samples_complete=True,
+        sections=[FindingSection(source_uri="docs/b.md", section="Setup", detail="d", line=3)],
+        detail="d",
+        remedy="r",
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_document_checks_follow_the_chunk_checks_in_order(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document check's findings or rules come before the chunk checks', a
+    repository's precision is not served beside its totals, or the two read each
+    repository's mark namespaces apart."""
+    precision = RepoPrecision(
+        confirms=ConfirmShares(confirms=3, by_person=1, by_agent=2), open_over_window=4
+    )
+    stubs.checks = DocumentChecks(
+        findings=[_document_finding(c) for c in CODES],
+        rules_run=list(CODES),
+        precision={"a1b2c3d4e5": precision},
+    )
+    checked = CheckStateOut(repo="a1b2c3d4e5", state="checked")
+    repos = [RepoAnchorTotals(repo="a1b2c3d4e5", checked=checked)]
+    totals_read: list[Any] = []
+
+    async def repositories(*args: Any) -> list[RepoAnchorTotals]:
+        totals_read.append(args[-1])
+        return repos
+
+    monkeypatch.setattr(ki.inspect_living, "repositories", repositories)
+    out = await ki.handle_knowledge_inspect(_inp())
+    codes = [f.code for f in out.findings]
+    assert codes[-len(CODES) :] == list(CODES)
+    assert codes[: -len(CODES)] and set(codes[: -len(CODES)]) <= {*ki._CHECKS, ki.TEXT_RANKING}
+    ran = out.coverage.rules_run
+    assert ran[ran.index(CODES[0]) :][: len(CODES)] == list(CODES) and out.coverage.complete
+    assert max(ran.index(c) for c in ki._CHECKS) < ran.index(CODES[0])
+    ((*_, kw),) = stubs.calls["run_checks"]
+    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    shared = kw.pop("mark_namespaces")
+    assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
+    assert kw == {"codes": CODES, "sample_limit": 20, "source_uri": "", "after": None}
+    assert [t.precision for t in out.repositories] == [precision]
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_document_check_rule_leaves_the_report_incomplete(stubs: Stubs) -> None:
+    stubs.checks = DocumentChecks(
+        rules_run=["anchor_broken"],
+        rules_skipped={"anchor_invalid": "TypeError"},
+        skipped=["anchor_invalid: TypeError"],
+    )
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.coverage.rules_skipped == ["anchor_invalid"] and not out.coverage.complete
+    assert "anchor_invalid: TypeError" in out.skipped
+
+
+@pytest.mark.asyncio
+async def test_a_failed_document_check_skips_every_code(stubs: Stubs) -> None:
+    stubs.checks = ValueError("bad row")
+    out = await ki.handle_knowledge_inspect(_inp())
+    assert out.coverage.rules_skipped == list(CODES)
+    assert "document_checks: ValueError" in out.skipped
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_of_copies_served_per_reader_is_not_checked(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the document check reads a namespace whose documents are copies served
+    per reader, or reads as clean there."""
+
+    async def prepare(org: str, namespaces: list[str]) -> Any:
+        return SimpleNamespace(marked=True)
+
+    monkeypatch.setattr(ki.source_access, "prepare", prepare)
+    out = await ki.handle_knowledge_inspect(_inp(sample_limit=0))
+    assert "run_checks" not in stubs.calls
+    assert out.coverage.rules_skipped == list(CODES) and not out.coverage.complete
+    assert f"document_checks: {ki._COPIES}" in out.skipped
+    found = await ki.handle_knowledge_inspect(_inp(finding="anchor_broken"))
+    assert "run_checks" not in stubs.calls and found.coverage.rules_skipped == ["anchor_broken"]
+
+
+@pytest.mark.asyncio
+async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> None:
+    """Fails when a report of one finding reads another section, runs another code, or
+    resumes anywhere but after the cursor's key."""
+    stubs.checks = DocumentChecks(
+        findings=[_document_finding("document_link_broken")], rules_run=["document_link_broken"]
+    )
+    key = ("docs/b.md", 7)
+    cursor = check_rules.encode_cursor("document_link_broken", 1, key)
+    out = await ki.handle_knowledge_inspect(
+        _inp(finding="document_link_broken", sample_cursor=cursor, source_uri="docs/b.md")
+    )
+    assert set(stubs.calls) == {"run_checks"}
+    ((*_, kw),) = stubs.calls["run_checks"]
+    assert kw.pop("hides").__func__ is ki._Inspect.hides
+    assert isinstance(kw.pop("mark_namespaces"), ki.marks_read.MarkNamespaces)
+    assert kw == {
+        "codes": ["document_link_broken"],
+        "sample_limit": 20,
+        "source_uri": "docs/b.md",
+        "after": key,
+    }
+    assert [f.code for f in out.findings] == ["document_link_broken"] and out.listed == []
+    assert out.coverage.rules_run == ["document_link_broken"]
+    assert out.skipped and all(line.endswith(": not read for one finding") for line in out.skipped)
+    assert "listed: not read for one finding" in out.skipped
+    assert "findings: not read for one finding" not in out.skipped  # it holds the finding
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_report_of_one_finding_says_what_clickhouse_lacks(
+    stubs: Stubs, authority: _Authority
+) -> None:
+    """A page read right after a fix is told of the commits ClickHouse does not hold yet,
+    as the full and one-document reports are."""
+    stubs.checks = DocumentChecks(
+        findings=[_document_finding("anchor_broken")], rules_run=["anchor_broken"]
+    )
+    authority.unpublished = (1, 0)
+    out = await ki.handle_knowledge_inspect(_inp(finding="anchor_broken", source_uri="docs/b.md"))
+    assert [s for s in out.skipped if s.startswith("documents.projection: 1 document commit")]
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason", "extra"),
+    [
+        (
+            {"sample_cursor": "abc"},
+            "field_combination",
+            {"fields": ["sample_cursor", "finding"]},
+        ),
+        ({"finding": "near_miss"}, "unknown_finding", {"codes": list(CODES)}),
+        ({"finding": "anchor_broken", "sample_cursor": "not a cursor"}, "bad_cursor", {}),
+        # a cursor of another finding, and one whose key is not that finding's
+        (
+            {
+                "finding": "anchor_broken",
+                "sample_cursor": check_rules.encode_cursor("derived_from_gone", 1, ("a", "1")),
+            },
+            "bad_cursor",
+            {},
+        ),
+        (
+            {
+                "finding": "anchor_invalid",
+                "sample_cursor": check_rules.encode_cursor("anchor_invalid", 1, ("a", "1")),
+            },
+            "bad_cursor",
+            {},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_finding_or_cursor_the_check_cannot_answer_is_a_422(
+    stubs: Stubs, fields: dict[str, Any], reason: str, extra: dict[str, Any]
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await ki.handle_knowledge_inspect(_inp(**fields))
+    assert caught.value.status_code == 422
+    assert caught.value.extra == {"reason": reason, **extra}
+    assert stubs.calls == {}

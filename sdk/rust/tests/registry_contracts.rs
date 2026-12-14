@@ -3768,6 +3768,36 @@ fn memory_link() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.link:relation_defaulted"
     );
+    assert_eq!(
+        encoded["watches_upstream"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.link:watches_upstream"
+    );
+    assert_eq!(
+        encoded["notes_settled"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.link:notes_settled"
+    );
+    assert_eq!(
+        encoded["upstream_not_live"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.link:upstream_not_live"
+    );
+    assert_eq!(
+        encoded["upstream_unknown"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.link:upstream_unknown"
+    );
+    assert_eq!(
+        encoded["repointed_to"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.link:repointed_to"
+    );
+    assert_eq!(
+        encoded["kept_old_edge"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.link:kept_old_edge"
+    );
 }
 #[test]
 fn memory_assign_category() {
@@ -8203,6 +8233,31 @@ fn decision_record() {
         encoded["edges_written"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.record:edges_written"
+    );
+    assert_eq!(
+        encoded["depends_on_linked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:depends_on_linked"
+    );
+    assert_eq!(
+        encoded["depends_on_unknown"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:depends_on_unknown"
+    );
+    assert_eq!(
+        encoded["upstream_not_live"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:upstream_not_live"
+    );
+    assert_eq!(
+        encoded["watches_upstream"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.record:watches_upstream"
+    );
+    assert_eq!(
+        encoded["notes_settled"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:notes_settled"
     );
     assert_eq!(
         encoded["next"],

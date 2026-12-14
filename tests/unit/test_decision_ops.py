@@ -158,13 +158,17 @@ class _CH:
                 for k, v in self.records.items()
                 if k in (params or {}).get("keys", [])
             ]
-        if "FROM loom.operator_edges" in sql:
-            col_to = "to_key IN" in sql
-            keys = set((params or {}).get("keys", []))
+        if "FROM loom.operator_edges" in sql and "keys" in (params or {}):
+            # The chain fetch: walking upstream, a causal edge is matched on its to_key and
+            # a dependency edge on its from_key; downstream the other way round. The causal
+            # side's SELECT comes first.
+            p = params or {}
+            upward = sql.index("to_key IN") < sql.index("from_key IN")
+            keys, rests = set(p["keys"]), set(p["rests"])
             return [
                 {"from_key": a, "to_key": b, "relation": r}
                 for a, b, r in self.edges
-                if (b in keys if col_to else a in keys)
+                if (a if (r in rests) == upward else b) in keys and r in {*p["causal"], *rests}
             ]
         return []
 
@@ -297,6 +301,10 @@ def env(monkeypatch):
     monkeypatch.setattr(blacklist, "note_hit", fake_note_hit)
     monkeypatch.setattr(h, "tombstone_decision_records", fake_tombstone)
     monkeypatch.setattr(h, "get_by_key", fake_get_by_key)
+    from server.memory.store import operator_edges
+
+    # The watched edges out of the decision read before a record: none here.
+    monkeypatch.setattr(operator_edges, "_default_client", lambda: ch)
     with patch.object(h, "get_client", return_value=ch):
         yield ch, calls, h
 
@@ -427,6 +435,29 @@ def test_chain_walks_authored_edges_and_attaches_decisions(env) -> None:
         ("incident:2026-09-11", "downstream", "caused"),
     }
     assert all(n.decision is None for n in out.nodes)  # none of those are decisions
+
+
+def test_chain_walks_a_dependency_from_the_key_that_rests_on_it(env) -> None:
+    from server.memory.api.models_decision import DecisionChainInput
+
+    ch, _, h = env
+    # seed depends_on base; plan derived_from seed; seed caused incident
+    ch.edges += [
+        ("seed", "base", "depends_on"),
+        ("plan", "seed", "derived_from"),
+        ("seed", "incident", "caused"),
+    ]
+
+    def walk(direction: str) -> set[tuple[str, str]]:
+        out = asyncio.run(
+            h.handle_decision_chain(
+                DecisionChainInput(org="o", namespace="n", memory_key="seed", direction=direction)
+            )
+        )
+        return {(n.memory_key, n.relation) for n in out.nodes}
+
+    assert walk("upstream") == {("base", "depends_on")}
+    assert walk("downstream") == {("plan", "derived_from"), ("incident", "caused")}
 
 
 def test_outcome_revises_the_record_and_credits_the_run(env) -> None:

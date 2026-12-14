@@ -1616,6 +1616,8 @@ Author an explicit edge between two memories (or two entities).
 | `run_id` | `str` | `'-'` | The run that asserted the edge (run.begin); joins the edge to its ledger. |
 | `weight` | `float` | `1.0` | edge strength; higher = stronger preference at graph-mode rank time |
 | `tombstone` | `bool` | `False` | rescind a prior edge (writes a tombstone row) |
+| `reaffirm` | `bool` | `False` | Write the live depends_on or derived_from edge (from_key, to_key, relation) again with every stored field and its declaring author and a new write time, which settles its note. |
+| `successor_key` | `str \| None` | `None` | With reaffirm: the key of the row that replaced the upstream, from an `upstream_changes` entry's `successor.key`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1626,6 +1628,12 @@ Author an explicit edge between two memories (or two entities).
 | `confidence` | `float` | The relationship confidence as stored, echoed. |
 | `conflict_opened` | `bool` | relation == contradicts and both endpoints are live memories: both rows are now status='conflicted' and appear in conflicts.list. |
 | `relation_defaulted` | `bool` | The caller passed no relation; the row was stored as `related_to`. |
+| `watches_upstream` | `bool` | The edge written raises a note when the memory at to_key changes: a depends_on or derived_from edge, other than a run reflection's. |
+| `notes_settled` | `list[SettledNote]` | Each upstream change this write cleared, with every row at from_key it cleared it on; empty when nothing was flagged. |
+| `upstream_not_live` | `list[NotLive]` | Upstream keys an edge now points at that have memory history and no live row: rest on the successor_key instead, where there is one. |
+| `upstream_unknown` | `bool` | No memory has ever been written at to_key: check it for a typo. |
+| `repointed_to` | `str \| None` | The key a reaffirm with successor_key moved the edge to. |
+| `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
 
 ## `memory.list`
 
