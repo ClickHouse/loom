@@ -670,6 +670,45 @@ def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_nam
     assert select_projects_for_delta(projects, changed, extended) == projects
 
 
+@pytest.mark.parametrize(
+    ("spec", "exports", "config"),
+    [
+        ("@org/config/base", {"./base": "./tsconfig.base.json"}, "tsconfig.base.json"),
+        ("@org/config", {"types": "./index.d.ts", "default": "./settings.json"}, "settings.json"),
+        ("@org/config/strict", {"./*": "./configs/*.json"}, "configs/strict.json"),
+    ],
+    ids=["subpath", "conditions", "pattern"],
+)
+def test_a_workspace_package_an_extends_names_resolves_through_its_exports(
+    tmp_path: Path, spec: str, exports: dict[str, str], config: str
+) -> None:
+    """TypeScript resolves a package `extends` through the package's `exports` when it has
+    one, under any condition, and reads no `tsconfig` field then: a window that edits only
+    the path aliases of the exported config rebuilds every member."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": spec}))
+    manifest = {"name": "@org/config", "exports": exports, "tsconfig": "unread.json"}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _write(tmp_path, "packages/config/unread.json", "{}")
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    _write(tmp_path, f"packages/config/{config}", json.dumps(aliases))
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+    _write(tmp_path, f"packages/config/{config}", json.dumps(aliases))
+    _git(tmp_path, "commit", "-qam", "aliases")
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{config}"]
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    assert set(changed) | {"packages/config/package.json"} <= extended
+    assert "packages/config/unread.json" not in extended
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
     tmp_path: Path,
 ) -> None:

@@ -141,7 +141,8 @@ async def test_a_mirror_that_cannot_say_leaves_the_rows_to_their_age(
     cfg = None if cause == "no entry" else repo_config(org="o", namespace="n", git_dir=git_dir)
     monkeypatch.setattr("server.code.domain.index.repos.repo_for_namespace", lambda org, ns: cfg)
     build = MISSING if cause == "commit not held" else c["a"]
-    assert await scip_delta._mirror_for("o", "n", build) == ""
+    # no host can read an entry nothing mirrors; a mirrored one this host cannot read
+    assert await scip_delta._mirror_for("o", "n", build) == (None if cause == "no entry" else "")
     repo = _Marks({}, {"a.go": (c["b"], blobs[("b", "a.go")])})
     assert await scip_delta.uncovered_of(repo, "o", "n", build, ["a.go"]) == set()  # type: ignore[arg-type]
     assert repo.reads == []  # no row read that could mark nothing

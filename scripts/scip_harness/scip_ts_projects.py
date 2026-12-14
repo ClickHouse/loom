@@ -267,17 +267,71 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
 
 def _extends_candidates(config: Path, spec: str) -> list[Path]:
     """The files an `extends` entry can name, in the order TypeScript tries them: a
-    relative path, or a config under node_modules by its path, where a package's
-    `package.json` can name its config in its `tsconfig` field (`_package_config`)."""
+    relative path, or a config under node_modules: the files the package's `exports`
+    maps the entry's subpath to when it has one (`_exported`), else the path, where a
+    package's `package.json` can name its config in its `tsconfig` field
+    (`_package_config`)."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
         return [path, path.with_name(path.name + ".json")]
+    name, subpath = _package_name(spec)
     candidates = []
     for parent in (config.parent, *config.parent.parents):
+        exports = _manifest(parent / "node_modules" / name).get("exports")
+        if exports is not None:  # TypeScript resolves through it alone
+            candidates += _exported(parent / "node_modules" / name, subpath, exports)
+            continue
         base = parent / "node_modules" / spec
         candidates += [base, base.with_name(base.name + ".json")]
         candidates += [*_package_config(base), base / "tsconfig.json"]
     return candidates
+
+
+def _package_name(spec: str) -> tuple[str, str]:
+    """The package a bare `extends` entry names and the subpath in it: `@org/config/base`
+    is `@org/config` and `base`."""
+    parts = spec.split("/")
+    split = 2 if spec.startswith("@") else 1
+    return "/".join(parts[:split]), "/".join(parts[split:])
+
+
+def _manifest(package: Path) -> dict[str, Any]:
+    """The `package.json` in `package`, {} when it is missing, unreadable or not an
+    object."""
+    try:
+        data = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _exported(package: Path, subpath: str, exports: object) -> list[Path]:
+    """The files the `exports` of the package in `package` maps `subpath` to, under every
+    condition: TypeScript picks one by the conditions it resolves with, and any of them
+    can be the config the entry names. A `*` pattern stands for the rest of the subpath."""
+    key = f"./{subpath}" if subpath else "."
+    if not isinstance(exports, dict) or not any(str(k).startswith(".") for k in exports):
+        exports = {".": exports}  # a target, or the conditions of the package's root
+    entry, star = exports.get(key), ""
+    if entry is None:
+        for pattern, target in exports.items():
+            head, wild, tail = str(pattern).partition("*")
+            if wild and key.startswith(head) and key.endswith(tail):
+                if len(key) >= len(head) + len(tail):
+                    entry, star = target, key[len(head) : len(key) - len(tail)]
+                    break
+    return [Path(os.path.normpath(package / t.replace("*", star))) for t in _targets(entry)]
+
+
+def _targets(entry: object) -> list[str]:
+    """The relative paths an `exports` entry holds, through its conditions and lists."""
+    if isinstance(entry, str):
+        return [entry] if entry.startswith("./") else []
+    if isinstance(entry, list):
+        return [t for e in entry for t in _targets(e)]
+    if isinstance(entry, dict):
+        return [t for e in entry.values() for t in _targets(e)]
+    return []
 
 
 def _package_config(package: Path) -> list[Path]:
@@ -285,11 +339,7 @@ def _package_config(package: Path) -> list[Path]:
     TypeScript tries them before the package's own tsconfig.json: the path, with `.json`
     added, and a tsconfig.json in it. None when the manifest holds no such field or cannot
     be read."""
-    try:
-        data = json.loads((package / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    field = data.get("tsconfig") if isinstance(data, dict) else None
+    field = _manifest(package).get("tsconfig")
     if not isinstance(field, str) or not field:
         return []
     path = Path(os.path.normpath(package / field))
@@ -579,15 +629,18 @@ def extended_configs(checkout: Path) -> set[str]:
 
 
 def _manifests_read(config: Path, spec: str) -> list[Path]:
-    """The `package.json` files TypeScript reads to resolve a package `extends` entry
-    (`_package_config`): one that gains, changes or drops its `tsconfig` field moves the
-    config the entry names."""
+    """The `package.json` files TypeScript reads to resolve a package `extends` entry, the
+    package's own and one in the directory the entry names (`_exported`,
+    `_package_config`): one that gains, changes or drops its `exports` or `tsconfig`
+    field moves the config the entry names."""
     if spec.startswith(".") or os.path.isabs(spec):
         return []
+    name, _ = _package_name(spec)
     found = []
     for parent in (config.parent, *config.parent.parents):
-        if (manifest := parent / "node_modules" / spec / "package.json").is_file():
-            found.append(manifest)
+        for directory in dict.fromkeys([name, spec]):
+            if (manifest := parent / "node_modules" / directory / "package.json").is_file():
+                found.append(manifest)
     return found
 
 

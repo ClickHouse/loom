@@ -42,9 +42,10 @@ NAME_TABLE_KEY = "name_table"
 # in its whole-namespace state reads.
 # A build also marks a file it applied, and one whose row its watermark's move reads
 # current, when the file's fast-tier row was indexed at a commit the build's commit does
-# not contain and holds other bytes: the mark holds `REVISION_MARK` and the build's
-# commit (`scip_delta.uncovered_of`), and a later move empties it once the row holds
-# the bytes of that commit (`end_tied_marks`).
+# not contain and holds other bytes, or, for an uploaded batch on a host that cannot read
+# its commit in the entry's mirror, at any other commit: the mark holds `REVISION_MARK`
+# and the build's commit (`scip_delta.uncovered_of`), and a later move empties it once
+# the row holds the bytes of that commit (`end_tied_marks`).
 # `scip_stale_paths` reads these rows by key; the whole-namespace reads leave them out.
 SCIP_STALE_PREFIX = "scip_stale:"
 REVISION_MARK = "revision:"

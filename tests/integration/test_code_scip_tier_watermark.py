@@ -762,7 +762,7 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("build", ["this", "previous"], ids=["this-build", "previous-build"])
-@pytest.mark.parametrize("tier", ["go", "typescript"])
+@pytest.mark.parametrize("tier", ["go", "typescript", "python"])
 async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_watermark(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, build: str
 ) -> None:
@@ -770,12 +770,15 @@ async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_water
     uploaded batch of `3` publishes, through this build's `code_scip_apply` or the
     previous build's. The pass's move lands one version past the watermark it read, so
     the batch's watermark stands, its batch id with it: the next Go pass runs every module
-    from it, and the next TypeScript pass builds from `3`."""
+    from it, and the next TypeScript or Python pass builds from `3`."""
     from server.code.app.index import gitrepo
+    from server.code.workers import scip_py_delta as py_worker
     from server.code.workers import scip_ts_delta as ts_worker
 
-    worker = go_worker if tier == "go" else ts_worker
-    path, other = (GO_A, GO_B) if tier == "go" else (TS, "web/other.ts")
+    worker = {"go": go_worker, "typescript": ts_worker, "python": py_worker}[tier]
+    path, other = {"go": (GO_A, GO_B), "typescript": (TS, "web/other.ts")}.get(
+        tier, (PY, "lib/other.py")
+    )
     org, ns = unique_org(f"scip-{tier}-build-publish"), f"code-{tier}-build-publish"
     repo = await _repo()
     _fast_tier_writes(ch_client, org, ns, [path, other], _ago(180), C1)
@@ -806,15 +809,17 @@ async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_water
         monkeypatch.setattr(worker, "_changed_paths", AsyncMock(return_value=[path]))
     else:
 
-        async def ts_harness(co: Path, base: str, head: str, out: Path, *a: Any, **kw: Any):
+        async def harness(co: Path, base: str, head: str, out: Path, *a: Any, **kw: Any):
             await build_meets_a_batch(out)
 
-        monkeypatch.setattr(worker, "_run_harness", ts_harness)
+        monkeypatch.setattr(worker, "_run_harness", harness)
+    if tier == "typescript":
         monkeypatch.setattr(worker, "prepare_dependencies", AsyncMock())
         monkeypatch.setattr(worker, "_lockfile_changed", AsyncMock(return_value=False))
     cfg = repo_config(org=org, namespace=ns, scip_producer=tier, git_branch="main")
     with monkeypatch.context() as clock:
-        clock.setattr(worker, "target_stamp", lambda: _ago(10))
+        if tier != "python":  # the Python worker stamps its move as it writes it
+            clock.setattr(worker, "target_stamp", lambda: _ago(10))
         await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
     got = await repo.get_state_entry(org, ns, worker.WATERMARK)
     assert got is not None
@@ -870,29 +875,48 @@ async def test_a_go_pass_that_clears_its_watermark_for_a_module_failure_moves_it
 async def test_a_file_a_batch_lists_stays_stale_when_no_mirror_here_ties_its_later_row(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, written: int
 ) -> None:
-    """The host that applies the batches holds no mirror of the entry. The fast tier wrote
-    `path` at `3`, from a host whose mirror is ahead, before or after a batch of `1` last
-    moved the watermark, and `same` at `2`; then a batch of `2` lists both. With no mirror
-    to read `3` against, `path` keeps reading stale, marked at `2` as a row the build did
-    not compile, whether the batch's apply checks its row (one older than the watermark)
-    or its move does; `same`, indexed at the batch's commit, reads current."""
-    path, same = (GO_A, GO_B) if tier == "go" else (TS, "web/other.ts")
+    """The entry is mirrored, but not on the host that applies the batches. The fast tier
+    wrote `path` at `3`, from a host whose mirror is ahead, before or after a batch of `1`
+    moved the watermark, and `same` at `2` after it; `old` still holds its row of `1`. A
+    batch of `2` lists all three. Nothing here can read `3` against `2`, so `path` keeps
+    reading stale: the move that first read its row marked it, and the later apply keeps
+    the mark. `same`, indexed at the batch's commit, reads current, and so does `old`,
+    which the move of `1` tied to its commit."""
+    path, same, old = (GO_A, GO_B, "c/z.go") if tier == "go" else (TS, "web/b.ts", "web/c.ts")
     org, ns = unique_org(f"scip-{tier}-no-mirror"), f"code-{tier}-no-mirror"
     _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
     repo = await _repo()
-    _fast_tier_writes(ch_client, org, ns, [path, same], _ago(180), C1)
+    _fast_tier_writes(ch_client, org, ns, [path, same, old], _ago(180), C1)
     if written == 150:
         _fast_tier_writes(ch_client, org, ns, [path], _ago(written), C3)
-    await _upload(repo, org, ns, C1, path, same, producer=tier)
+    await _upload(repo, org, ns, C1, path, same, old, producer=tier)
     await _apply_uploads(org, monkeypatch, _ago(120))
     if written == 60:
         _fast_tier_writes(ch_client, org, ns, [path], _ago(written), C3)
     _fast_tier_writes(ch_client, org, ns, [same], _ago(60), C2)
-    await _upload(repo, org, ns, C2, path, same, producer=tier)
+    await _upload(repo, org, ns, C2, path, same, old, producer=tier)
     await _apply_uploads(org, monkeypatch, _ago(30))
     assert await repo.get_state(org, ns, scip_apply.watermark_key_for(tier)) == C2
-    assert await repo.scip_stale_paths(org, ns, [path, same]) == {path}
-    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{C2}") == {path}
+    assert await repo.scip_stale_paths(org, ns, [path, same, old]) == {path}
+    first = C1 if written == 150 else C2  # the commit of the move that read the row
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{first}") == {path}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_batch_on_an_entry_no_host_mirrors_reads_its_rows_by_their_age(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tier: str
+) -> None:
+    """No entry holds the namespace (it is indexed from outside), so no host can tie a
+    row to a commit: the rows read by their age, and the batch marks none of them."""
+    path = GO_A if tier == "go" else TS
+    org, ns = unique_org(f"scip-{tier}-unmirrored"), f"code-{tier}-unmirrored"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(180), C1)
+    await _upload(repo, org, ns, C2, path, producer=tier)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.scip_stale_paths(org, ns, [path]) == set()
+    assert await repo.scip_stale_marks(org, ns, tier) == set()
 
 
 @pytest.mark.asyncio

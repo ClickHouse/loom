@@ -130,7 +130,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
             tier = tier_for(producer)
-            # it can run on a host with no mirror of the entry (`uncovered_of`)
+            # it can run on a host without the batch's commit (`_tie`)
             stats = await apply_delta(repo, org, ns, delta, tier=tier, unproven=True)
             if not await _publish(repo, batch, delta, tier=tier):
                 held.add(watermark)
@@ -186,7 +186,6 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
-    holds_to = None
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:

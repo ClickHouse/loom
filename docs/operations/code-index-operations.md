@@ -1746,11 +1746,14 @@ reverted). A row indexed at the build's commit or an ancestor reads by its age, 
 before: the fast tier may be behind the build. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
 build's commit (`no mirror here holds` in the log at info, or a warning with git's error
-when the mirror cannot be read), an uploaded batch marks every row it checks, at its apply
-and its move, that was indexed at another commit, as it cannot tie it to its own: such a
-file reads stale until a later apply or move on a host whose mirror holds the commits
-finds its row covered. A native pass builds from the entry's mirror, so its checks find
-it; where a read of it fails, they leave the rows to read by their age alone.
+when the mirror cannot be read), an uploaded batch's move marks each row it checks that was
+indexed at another commit, as nothing there ties it to the batch's: the rows the fast tier
+wrote since the watermark last moved, or every row while it is unset. Its apply keeps the
+mark of such a row and adds none, as a move checked the row before. Such a file reads
+stale until a later apply or move on a host whose mirror holds the commit finds its row
+covered. A native pass builds from the entry's mirror, so its checks find it. On an entry
+no mirror holds, one indexed from outside, nothing can tie a row and the rows read by their
+age alone.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the

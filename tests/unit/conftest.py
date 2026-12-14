@@ -212,16 +212,19 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
 @pytest.fixture(autouse=True)
 def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
     """A compiler-tier apply ties the fast tier's rows of the files it applied to its
-    commit (`scip_delta.uncovered_of`), and so does each watermark move for the rows it
+    commit (`scip_delta._tie`), and so does each watermark move for the rows it
     reads current (`mark_uncovered`), after ending the marks a row no longer earns
     (`end_tied_marks`). The unit fakes hold no fast-tier revisions and no mirror, so none
     of them runs unless a test is marked `revision_marks` and answers them. No
     `monkeypatch`: requesting it would set it up ahead of the settings guard."""
     from server.code.app.index import scip_delta
 
-    names = ("uncovered_of", "mark_uncovered", "end_tied_marks")
+    names = ("_tie", "uncovered_of", "mark_uncovered", "end_tied_marks")
     before = {name: getattr(scip_delta, name) for name in names}
     if not request.node.get_closest_marker("revision_marks"):
+
+        async def _neither(*_: Any, **__: Any) -> tuple[set[str], set[str]]:
+            return set(), set()
 
         async def _none(*_: Any, **__: Any) -> set[str]:
             return set()
@@ -229,8 +232,9 @@ def _no_revision_marks(request: pytest.FixtureRequest) -> Iterator[None]:
         async def _skip(*_: Any, **__: Any) -> None:
             return None
 
+        scip_delta._tie = _neither  # type: ignore[assignment]
         scip_delta.uncovered_of = _none  # type: ignore[assignment]
-        for name in names[1:]:
+        for name in names[2:]:
             setattr(scip_delta, name, _skip)
     yield
     for name, value in before.items():
