@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { ApiError } from "../lib/errors";
+import { versionLabel, versionPhrase } from "../lib/pastTimeWords";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
@@ -755,67 +756,102 @@ describe("MemoryInspector lifecycle actions", () => {
     expect(screen.getByText("mentions from")).toBeInTheDocument();
   });
 
-  it("redacts a past version by its exact version and the reason, for an admin", async () => {
-    const v = (version_text: string, value: string) => ({
-      memory_id: "m1",
-      version: Number(version_text),
-      version_text,
-      value,
-      created_at: "2026-09-18T09:00:00Z",
-      written_at: "2026-09-18T09:00:00Z",
-      confidence: 0.8,
-      pinned: false,
-    });
-    vi.mocked(api.memoryHistory).mockResolvedValue({
-      rows: [v("1790000000000000002", "oat milk"), v("1790000000000000001", "card 4111 1111")],
-    } as never);
+  /** Two versions of one memory: the current one and an older one that holds a card number. */
+  const version = (version_text: string, value: string, written_at: string) => ({
+    memory_id: "m1",
+    version: Number(version_text),
+    version_text,
+    value,
+    created_at: "2026-09-18T09:00:00Z",
+    written_at,
+    confidence: 0.8,
+    pinned: false,
+  });
+  const CARD_WRITTEN = "2026-09-18T09:00:00Z";
+  const CARD_VERSIONS = [
+    version("1790000000000000002", "oat milk", "2026-09-19T09:00:00Z"),
+    version("1790000000000000001", "card 4111 1111", CARD_WRITTEN),
+  ];
+  /** The older version as a sentence names it: its recorded time, in the runner's zone. */
+  const CARD_PHRASE = versionPhrase(versionLabel({ written_at: CARD_WRITTEN }, false));
+  const REDACT = "Redact this version";
+
+  /** The redact confirmation of the older version, opened by an admin. */
+  async function openRedact(): Promise<HTMLElement> {
+    vi.mocked(api.memoryHistory).mockResolvedValue({ rows: CARD_VERSIONS } as never);
     await open("admin");
     await userEvent.click(screen.getByRole("button", { name: /History/ }));
     await userEvent.click(await screen.findByText(/card 4111/));
-    await userEvent.click(await screen.findByRole("button", { name: "Redact v1" }));
-    const dialog = await screen.findByRole("dialog", { name: "Redact v1" });
+    await userEvent.click(await screen.findByRole("button", { name: REDACT }));
+    return screen.findByRole("dialog", { name: REDACT });
+  }
+  async function confirmRedact(dialog: HTMLElement) {
     await userEvent.type(within(dialog).getByLabelText("Reason"), "card number");
     await userEvent.click(within(dialog).getByRole("button", { name: "Redact" }));
+  }
+
+  it("redacts a past version by its exact version and the reason, for an admin", async () => {
+    const dialog = await openRedact();
+    await confirmRedact(dialog);
     await waitFor(() =>
       expect(lc.redactMemoryVersion).toHaveBeenCalledWith("dev", "m1", "1790000000000000001", "card number"),
     );
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Redact v1" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: REDACT })).toBeNull());
+  });
+
+  it("the confirmation says what is removed with the version", async () => {
+    const dialog = await openRedact();
+    expect(dialog).toHaveTextContent(
+      `The value of ${CARD_PHRASE} of coffee_pref is scrubbed for good; the version and its audit row stay. ` +
+        "Decision records and cached answers made from this version are removed with it.",
+    );
+    expect(await axeViolations(dialog)).toEqual([]);
+    expect(lc.redactMemoryVersion).not.toHaveBeenCalled();
+  });
+
+  it("the redact toast names what went with the version", async () => {
+    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({
+      redacted: true,
+      refused_head: false,
+      records_deleted: 2,
+      cache_rows_deleted: 0,
+      precedent_rows_deleted: 1,
+    });
+    await confirmRedact(await openRedact());
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        `Redacted ${CARD_PHRASE}. Also removed: 2 decision records, 1 precedent.`,
+        "ok",
+      ),
+    );
+  });
+
+  it("the redact toast is one sentence when nothing else was removed", async () => {
+    // An answer with no counts, as a server that counts none gives.
+    await confirmRedact(await openRedact());
+    await waitFor(() => expect(toast).toHaveBeenCalledWith(`Redacted ${CARD_PHRASE}.`, "ok"));
   });
 
   it("keeps the redact dialog open with the reason when the version is live", async () => {
     vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({ redacted: false, refused_head: true });
-    vi.mocked(api.memoryHistory).mockResolvedValue({
-      rows: [
-        {
-          memory_id: "m1",
-          version: 2,
-          version_text: "2",
-          value: "oat milk",
-          created_at: "2026-09-18T09:00:00Z",
-          written_at: "2026-09-18T09:00:00Z",
-          confidence: 0.8,
-          pinned: false,
-        },
-        {
-          memory_id: "m1",
-          version: 1,
-          version_text: "1",
-          value: "card 4111 1111",
-          created_at: "2026-09-18T09:00:00Z",
-          written_at: "2026-09-18T09:00:00Z",
-          confidence: 0.8,
-          pinned: false,
-        },
-      ],
-    } as never);
-    await open("admin");
-    await userEvent.click(screen.getByRole("button", { name: /History/ }));
-    await userEvent.click(await screen.findByText(/card 4111/));
-    await userEvent.click(await screen.findByRole("button", { name: "Redact v1" }));
-    const dialog = await screen.findByRole("dialog", { name: "Redact v1" });
-    await userEvent.type(within(dialog).getByLabelText("Reason"), "card number");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Redact" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("live version");
+    const dialog = await openRedact();
+    await confirmRedact(dialog);
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("live version");
+    expect(alert).toHaveTextContent(/Nothing was redacted\.$/);
+  });
+
+  it("a version that is no longer recorded keeps the dialog open", async () => {
+    // The same answer for a version that is gone and for a caller without admin on its
+    // namespace: the sentence confirms neither.
+    vi.mocked(lc.redactMemoryVersion).mockResolvedValueOnce({ redacted: false, refused_head: false });
+    const dialog = await openRedact();
+    await confirmRedact(dialog);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This version is no longer recorded. Nothing was redacted.",
+    );
+    expect(within(dialog).getByLabelText("Reason")).toHaveValue("card number");
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("records a writer's verdict on the memory", async () => {

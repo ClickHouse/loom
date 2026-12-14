@@ -21,7 +21,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
     KnowledgeListOutput,
 )
-from server.knowledge.app import copy_freshness, document_reads
+from server.knowledge.app import copy_freshness, document_reads, list_living
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.domain import list_filters, list_order
 from server.knowledge.domain.date_range import date_range
@@ -65,8 +65,10 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
         # In path order; a document deleted between the two reads is dropped.
         listed = [by_address[a] for a in addresses if a in by_address]
         parsed = await document_reads.list_parses(input.org, listed)
+    living = await list_living.read_living(input.org, listed, list_living.Selection())
     return KnowledgeListOutput(
-        rows=document_reads.list_entries(listed, input, parsed),
+        rows=document_reads.list_entries(listed, input, parsed, living),
+        checked=living.checked(addresses),
         prefixes=[
             DirectoryPrefix(namespace=e.namespace, prefix=e.entry, documents=e.documents)
             for e in page
@@ -106,12 +108,12 @@ def _cursor(last: DirectoryEntry, org: str, prefix: str, namespaces: Sequence[st
 
 def _position(cursor: str, org: str, prefix: str, namespaces: list[str]) -> PathBound:
     """The bound a folder cursor carries, read back only for this folder and these
-    namespaces. A cursor of a list by time answers CURSOR_ORDER_CHANGED; any other one
-    not issued here, 422."""
+    namespaces. A cursor of a list of these namespaces in another order answers
+    CURSOR_ORDER_CHANGED; any other one not issued here, 422."""
     try:
         key = decode_bound_key(cursor, _scope(org, prefix, namespaces))
     except ValidationError:
-        if document_reads.time_cursor_reads(cursor, org, namespaces):
+        if document_reads.list_cursor_reads(cursor, org, namespaces):
             raise CursorOrderChangedError(
                 "Start again without a cursor to list a folder."
             ) from None

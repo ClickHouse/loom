@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 241 tables + 6 views + 25 materialized views.
+-- Counts: 242 tables + 6 views + 25 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (241)
+-- Tables (242)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `budget_seconds` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `used_versions` Array(UInt64) DEFAULT [],
+    `summary` String DEFAULT '' CODEC(ZSTD(3)),
+    `requirements` String DEFAULT '[]' CODEC(ZSTD(3)),
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
@@ -2161,6 +2163,28 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
 
+-- loom.document_rules
+CREATE TABLE IF NOT EXISTS loom.document_rules
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `document_repo` String DEFAULT '',
+    `document_repo_ref` String DEFAULT '',
+    `document_auto_anchors` UInt8 DEFAULT 1,
+    `auto_anchors_set_by` String DEFAULT '',
+    `auto_anchors_set_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `auto_anchors_channel` LowCardinality(String) DEFAULT '',
+    `updated_by` String DEFAULT '',
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.documents
 CREATE TABLE IF NOT EXISTS loom.documents
 (
@@ -2201,6 +2225,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `auto_anchors_off` UInt8 DEFAULT 0,
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

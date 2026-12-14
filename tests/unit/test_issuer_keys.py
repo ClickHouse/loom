@@ -221,9 +221,9 @@ def test_an_end_user_token_waits_for_its_issuers_keys_then_verifies(
     with pytest.raises(AuthUnavailable):
         verify_token(_token())  # nothing fetched: retry, never admitted
     fetched = _serving(monkeypatch, {"keys": [_STRONG]})
-    asyncio.run(_fetch_end_user_key(_token()))
+    asyncio.run(_fetch_end_user_key(end_user_issuer.ISSUER, end_user_issuer.KID))
     assert verify_token(_token()).subject == "user:u-1"
-    asyncio.run(_fetch_end_user_key(_token()))
+    asyncio.run(_fetch_end_user_key(end_user_issuer.ISSUER, end_user_issuer.KID))
     assert fetched == [URL]  # held: no fetch per token
 
 
@@ -235,7 +235,7 @@ def test_an_end_user_token_never_verifies_with_a_federated_key(
     monkeypatch.setattr(settings, "jwt_public_keys_json", json.dumps({"gw": other_public}))
     federated = _jwk(load_pem_public_key(other_public.encode()), "leaked")
     _serving(monkeypatch, {"keys": [_STRONG, federated]})
-    asyncio.run(_fetch_end_user_key(_token()))
+    asyncio.run(_fetch_end_user_key(end_user_issuer.ISSUER, end_user_issuer.KID))
     assert issuer_keys.held_key(URL, "leaked").federated  # type: ignore[union-attr]
     leaked = end_user_issuer.mint("acme", "u-1", private_pem=other_private)
     leaked = pyjwt.encode(

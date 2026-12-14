@@ -170,6 +170,12 @@ class _CollectionEntry(BaseModel):
         description="Live documents directly in this collection, excluding children; "
         "null unless requested.",
     )
+    in_sessions: bool | None = Field(
+        default=None,
+        description="Whether you took the collection up, so the coding plugins' file hook "
+        "offers its documents; null when the state could not be read, or where the "
+        "knowledge fan-out does not read collections of its kind.",
+    )
 
 
 class CollectionListOutput(BaseModel):

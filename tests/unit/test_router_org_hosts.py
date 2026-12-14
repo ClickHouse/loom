@@ -1,7 +1,8 @@
-"""Org hosts at the router (server/router/routing.py, server/router/org_hosts.py;
-docs/architecture/cells.md, "Org hosts"): `<org>.<suffix>` goes to the cell the org is
-placed on, from a placement set held in memory, once that cell's fingerprint carries the
-router's suffix."""
+"""Org hosts and end-user tokens at the router (server/router/routing.py,
+server/router/org_hosts.py; docs/architecture/cells.md, "Org hosts" and rule 3):
+`<org>.<suffix>` goes to the cell the org is placed on, from a placement set held in
+memory, once that cell's fingerprint carries the router's suffix, and so does an end-user
+token naming the org, whatever the suffix."""
 
 from __future__ import annotations
 
@@ -134,6 +135,16 @@ def test_an_exact_host_wins_over_an_org_host() -> None:
     )
 
 
+def test_an_org_with_no_directory_row_has_no_org_host_but_its_tokens_route() -> None:
+    orgs = {"early": "eu-2"}
+    table = _table()
+    assert _to(table, "early.orgs.example", orgs, hostless={"early"}) == 421
+    auth = f"Bearer {_end_user_token('chat-app', 'early')}"
+    assert _to(table, SHARED, orgs, hostless={"early"}, authorization=auth) == (
+        "http://eu-2.internal:7777"
+    )
+
+
 def test_a_bearer_on_the_shared_host_still_goes_by_its_issuer() -> None:
     def part(obj: dict[str, Any]) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
@@ -193,7 +204,7 @@ def _load(placements: org_hosts.Placements, now: float = 0.0) -> None:
     asyncio.run(placements.refresh(now))
 
 
-def test_a_load_from_seq_0_holds_every_routable_org(feed: _Feed) -> None:
+def test_a_load_from_seq_0_holds_every_placed_org(feed: _Feed) -> None:
     feed.put("acme", "eu-2")
     feed.put("beta", "eu-1")
     feed.put("Old_Org", "eu-1", legacy=True)
@@ -201,7 +212,14 @@ def test_a_load_from_seq_0_holds_every_routable_org(feed: _Feed) -> None:
     feed.put("early", "eu-1", state=None)  # placed before the directory, not backfilled
     placements = org_hosts.Placements()
     _load(placements)
-    assert placements.cells == {"acme": "eu-2", "beta": "eu-1"}
+    assert placements.cells == {
+        "acme": "eu-2",
+        "beta": "eu-1",
+        "Old_Org": "eu-1",
+        "gone": "eu-1",
+        "early": "eu-1",
+    }
+    assert placements.hostless == {"Old_Org", "gone", "early"}  # no org host; tokens route
     assert placements.cursor == feed.seq and placements.loaded_at == 0.0
 
 
@@ -225,10 +243,13 @@ def test_each_feed_entry_changes_the_set_within_one_refresh(feed: _Feed) -> None
     feed.put("later", "eu-2", state=None)
     feed.put("later", "eu-2")  # its backfill row
     _load(placements, 5.0)
-    assert placements.cells == {"new": "eu-1", "later": "eu-2"}
+    assert placements.cells == {"acme": "eu-2", "new": "eu-1", "later": "eu-2", "early": "eu-1"}
+    assert placements.hostless == {"acme", "early"}
     feed.put("new", "eu-2")  # a placement that moved
+    feed.put("early", "eu-1", state="deleted")
     _load(placements, 10.0)
-    assert placements.cells == {"new": "eu-2", "later": "eu-2"}
+    assert placements.cells == {"acme": "eu-2", "new": "eu-2", "later": "eu-2", "early": "eu-1"}
+    assert placements.hostless == {"acme", "early"}
 
 
 def test_a_feed_below_the_cursor_is_read_again_from_seq_0(feed: _Feed) -> None:
@@ -364,25 +385,181 @@ def test_a_stale_set_sends_a_deleted_org_to_its_cell_until_a_refresh_lands(
     assert _get(client, "acme.orgs.example") == 421
 
 
-def test_with_no_suffix_the_router_reads_no_feed(
+def test_with_no_suffix_the_set_still_routes_end_user_tokens(
     monkeypatch: pytest.MonkeyPatch, feed: _Feed
 ) -> None:
     async def _routing() -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
-        return _cells(), []
+        return _cells(""), []
 
     async def _ping() -> None:
         return None
 
     monkeypatch.setattr(directory, "routing", _routing)
     monkeypatch.setattr(directory, "ping", _ping)
+    monkeypatch.setattr(settings, "router_shared_host", SHARED)
     monkeypatch.setattr(settings, "org_host_suffix", "")
     feed.put("acme", "eu-2")
+    upstream = _Upstream()
     router = router_app.Router()
-    router._http = router_app.proxy_client(_Upstream())
+    router._http = router_app.proxy_client(upstream)
     with TestClient(router_app.build_app(router)) as client:
-        assert _get(client, "acme.orgs.example") == 421
-        assert client.get("/readyz").json() == {"status": "ok"}
-    assert feed.reads == 0
+        assert client.get("/readyz").json() == {"status": "ok", "placement_set": {"age_s": 0.0}}
+        assert _get(client, "acme.orgs.example") == 421  # no org hosts
+        token = _end_user_token("chat-app", "acme")
+        r = client.get("/v1/health", headers={"host": SHARED, "authorization": f"Bearer {token}"})
+        assert r.status_code == 200 and upstream.seen == ["eu-2.internal"]
+    assert feed.reads >= 1
+
+
+def _end_user_token(iss: str, org: str | None) -> str:
+    def part(obj: dict[str, Any]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    claims = {"iss": iss, "sub": "user:u-1"} | ({"org": org} if org is not None else {})
+    return f"{part({'alg': 'RS256'})}.{part(claims)}.sig"
+
+
+def test_end_user_tokens_go_to_their_orgs_cells_reading_no_directory(routed, feed: _Feed) -> None:
+    """One platform issuer for orgs on two cells: each token reaches its org's cell, a
+    legacy or deleted org's included (the cell answers the deletion), an org placed nowhere
+    yet goes to the first cell, and a token naming no org is refused. No request reads the
+    directory."""
+    client, upstream, state = routed
+    feed.put("acme", "eu-2")
+    feed.put("beta", "eu-1")
+    feed.put("Old_Org", "eu-2", legacy=True)
+    feed.put("gone", "eu-2", state="deleted")
+    assert _get(client, "acme.orgs.example") == 200  # the set is loaded
+    reads, feed_reads = state["reads"], feed.reads
+    upstream.seen.clear()
+
+    def send(org: str | None) -> int:
+        auth = f"Bearer {_end_user_token('chat-app', org)}"
+        return client.get("/v1/health", headers={"host": SHARED, "authorization": auth}).status_code
+
+    orgs = ("acme", "beta", "Old_Org", "gone", "unplaced")
+    assert [send(org) for org in orgs] == [200] * 5
+    assert upstream.seen == [f"{c}.internal" for c in ("eu-2", "eu-1", "eu-2", "eu-2", "eu-1")]
+    assert send(None) == 401
+    assert _get(client, "old_org.orgs.example") == 421  # a legacy name has no org host
+    assert _get(client, "gone.orgs.example") == 421  # nor has a deleted org
+    assert (state["reads"], feed.reads) == (reads, feed_reads)
+
+
+class _Json(httpx.AsyncByteStream):
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = json.dumps(body).encode()
+
+    async def __aiter__(self):  # type: ignore[override]
+        yield self.body
+
+
+def _answer(status: int, **body: Any) -> httpx.Response:
+    """A cell's answer, streamed as a real connection's is."""
+    return httpx.Response(status, headers={"content-type": "application/json"}, stream=_Json(body))
+
+
+class _Cells(httpx.AsyncBaseTransport):
+    """Two cells behind the router, each running its own token check and tenancy check
+    (`authenticate_token`, `tenancy.ensure_held`) over stores that place acme on eu-1 and
+    beta on eu-2."""
+
+    PLACED = {"acme": "eu-1", "beta": "eu-2"}
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.monkeypatch = monkeypatch
+
+    def _become(self, name: str) -> None:
+        """This process is now cell `name`, its rows read and none of its orgs held yet."""
+        import time
+
+        from server.auth import tenancy
+        from server.core import cell
+
+        m = self.monkeypatch
+        m.setattr(settings, "cell", name)
+        view = cell._View(
+            read_at=time.monotonic(),
+            first=(name == "eu-1", name),
+            mode="enforced",
+            current=cell.as_value(cell.mine()),
+        )
+        m.setattr(cell, "_view", view)
+        m.setattr(tenancy, "_held", set())
+        tenancy._elsewhere.clear()
+        tenancy._not_held.clear()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        from server.auth import tenancy
+        from server.auth.jwt import TokenError, authenticate_token
+        from server.core.errors import LoomServerError
+
+        name = request.url.host.split(".")[0]
+        self._become(name)
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        try:
+            auth = await authenticate_token(token)
+            await tenancy.ensure_held(auth.org, auth)
+        except TokenError:
+            return _answer(401, cell=name)
+        except LoomServerError as e:
+            return _answer(e.status_code, cell=name, code=e.code)
+        return _answer(200, cell=name, org=auth.org)
+
+
+def test_two_cells_serve_their_own_orgs_end_user_tokens(
+    routed, feed: _Feed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two cells behind one router, neither listing the platform end-user issuer: a token
+    for beta on the shared host is verified and served by eu-2, one for acme by eu-1, and
+    acme's token at eu-2's own host is verified there and answered 409 WRONG_CELL. A
+    forged org claim reaches the claimed org's cell and fails its signature check there."""
+    from server.auth import tenancy
+    from server.core import cell, org_registry, pg
+    from tests import end_user_issuer
+
+    client, _, state = routed
+    private, public = end_user_issuer.new_key()
+    monkeypatch.setattr(
+        settings,
+        "jwt_end_user_issuers_json",
+        end_user_issuer.issuers_setting(public, orgs=["acme", "beta"]),
+    )
+    monkeypatch.setattr(settings, "storage_authority", "postgres")  # a cell needs it
+    monkeypatch.setattr(pg, "enabled", lambda: False)  # no org issuer rows here
+
+    async def holds(sql: str, org: str) -> Any:
+        assert sql == tenancy._HOLDS
+        return 1 if _Cells.PLACED.get(org) == settings.cell else None
+
+    async def placed(org: str) -> tuple[str, str]:  # the router's placement answer
+        return _Cells.PLACED[org], cell.deployment_id()
+
+    async def active(org: str) -> org_registry.RegistryAnswer:
+        return org_registry.RegistryAnswer("active", required=False)
+
+    monkeypatch.setattr(pg, "fetchval", holds)
+    monkeypatch.setattr(tenancy, "_place_once", placed)
+    monkeypatch.setattr(org_registry, "lookup", active)
+    for org, c in _Cells.PLACED.items():
+        feed.put(org, c)
+    state["router"]._http = router_app.proxy_client(_Cells(monkeypatch))
+
+    def send(host: str, org: str) -> tuple[int, dict[str, Any]]:
+        token = end_user_issuer.mint(org, "u-1", private_pem=private)
+        r = client.get("/v1/health", headers={"host": host, "authorization": f"Bearer {token}"})
+        return r.status_code, r.json()
+
+    assert send(SHARED, "beta") == (200, {"cell": "eu-2", "org": "beta"})
+    assert send(SHARED, "acme") == (200, {"cell": "eu-1", "org": "acme"})
+    assert send("eu-2.example", "acme") == (409, {"cell": "eu-2", "code": "WRONG_CELL"})
+    acme = end_user_issuer.mint("acme", "u-1", private_pem=private)
+    head, payload, signature = acme.split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    forged_payload = base64.urlsafe_b64encode(json.dumps(claims | {"org": "beta"}).encode())
+    forged = f"{head}.{forged_payload.decode().rstrip('=')}.{signature}"
+    r = client.get("/v1/health", headers={"host": SHARED, "authorization": f"Bearer {forged}"})
+    assert (r.status_code, r.json()) == (401, {"cell": "eu-2"})
 
 
 # Boot and registration refuse a cell host under the suffix.

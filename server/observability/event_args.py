@@ -323,6 +323,9 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         # conversion is one query.
         "count_only",
         "offer_shown_at",
+        # memory.for_file: the document tokens the calling plugin printed in the session
+        # so far, the hook budget metric.
+        "session_document_tokens",
     }
 )
 
@@ -603,6 +606,10 @@ def _retrieval_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
+def _json_list(entries: list[Any]) -> str:
+    return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
+
+
 def request_work_columns(work: Any) -> dict[str, str]:
     """The request's own work bag (`core.request_work`) flattened onto the row:
     `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from
@@ -614,10 +621,13 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
-    and, when the handler marked stages of its own and the result carries no
-    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the bag's
-    partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
-    nothing."""
+    `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
+    their section, a JSON array of `namespace|source_uri#section_key`;
+    `out_document_sections`, the covering sections a memory.for_file answer printed, a
+    JSON array of the same form; and, when the handler marked stages of its own and the
+    result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage
+    columns from the bag's partition. Pure; anything odd yields nothing; a bag that
+    recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -656,6 +666,15 @@ def request_work_columns(work: Any) -> dict[str, str]:
         skipped = getattr(work, "schema_skipped", None)
         if isinstance(skipped, list) and skipped:
             out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
+        marked = getattr(work, "marked_sections", None)
+        if isinstance(marked, list) and marked:
+            # JSON, as a source URI may hold a comma; bounded where it is noted (ten
+            # entries, each URI cut at 160 characters)
+            out[RESULT_PREFIX + "marked_sections"] = _json_list(marked)
+        sections = getattr(work, "document_sections", None)
+        if isinstance(sections, list) and sections:
+            # bounded where it is noted: three entries, each URI cut at 160 characters
+            out[RESULT_PREFIX + "document_sections"] = _json_list(sections)
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out
@@ -754,6 +773,20 @@ def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "hits": "0" if result.get("abstain") is True else str(hits)}
 
 
+def _documents_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a memory.for_file answer's documents part printed: `out_documents_shown`
+    (covering rows), `out_document_tokens` and `out_document_marks`; nothing for an answer
+    with no documents part."""
+    rows, marks = result.get("documents"), result.get("document_marks")
+    if not isinstance(rows, list) and not isinstance(marks, list):
+        return {}
+    return {
+        RESULT_PREFIX + "documents_shown": str(len(rows) if isinstance(rows, list) else 0),
+        RESULT_PREFIX + "document_tokens": str(int(result.get("documents_tokens_estimate") or 0)),
+        RESULT_PREFIX + "document_marks": str(len(marks) if isinstance(marks, list) else 0),
+    }
+
+
 def _at(result: dict[str, Any], path: str) -> Any:
     """The value at a dotted `path` of `result` (`own.newest`), None past a missing step."""
     value: Any = result
@@ -796,6 +829,8 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
+        if op_name == "memory.for_file":
+            out.update(_documents_columns(result))
         # Before the identifier loop, so the map's entry cap never drops the pack's keys.
         if op_name == "context.pack":
             out.update(_pack_size_columns(result))

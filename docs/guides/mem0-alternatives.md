@@ -13,6 +13,27 @@ A coding agent can use another memory tool when Mem0's library, server or platfo
 
 For a team whose coding agents work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index. For one developer on one machine, claude-mem fits. For memory inside an application you ship to end users, Mem0 still fits: its README describes a library, a self-hosted server, or a managed platform for user, session and agent memory. Supermemory fits when you want the memory API its README describes. This page is ClickHouse Loom's own documentation. Every other entry is sourced from that project's own docs.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom for one developer who does not want a server, which is the worker claude-mem's README describes, or for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace `AGENTS.md` or `CLAUDE.md`.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom for one developer who does not want a server, which is the worker claude-mem's README describes, or for memory inside an application you ship, which is the job Mem0's and Supermemory's READMEs describe. Do not pick it to replace AGENTS.md or CLAUDE.md."
+      }
+    }
+  ]
+}
+</script>
+
 ## Measured results
 
 On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).

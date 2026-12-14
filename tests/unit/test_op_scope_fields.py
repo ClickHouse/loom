@@ -75,6 +75,7 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.search", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (

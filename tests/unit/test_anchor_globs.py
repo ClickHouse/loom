@@ -112,6 +112,17 @@ def test_buckets_hold_every_dot_suffix_of_the_base_name():
     assert points.count(("", "#all:")) == 1
 
 
+def test_a_root_file_looks_only_at_the_root():
+    """Fails when a file at the repository root looks under a directory, or a base name
+    with no dot is given an extension bucket."""
+    assert buckets("Makefile") == [
+        ("", "#subtree:"),
+        ("", "#basename:Makefile"),
+        ("", "#regex:"),
+        ("", "#all:"),
+    ]
+
+
 GLOBS = [
     "**",
     "**/*",

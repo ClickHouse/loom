@@ -299,7 +299,15 @@ def render_list(answer: Mapping[str, Any]) -> str:
     return "\n".join(out)
 
 
-def run(args: argparse.Namespace, base_url: str | None) -> str:
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom copy-rule <action>`: prints its text when there is some; a request that
+    fails raises, as every command's does."""
+    if out := _printed(args, base_url):
+        print(out)
+    return 0
+
+
+def _printed(args: argparse.Namespace, base_url: str | None) -> str:
     """What `loom copy-rule <action>` prints; "" prints nothing."""
     if args.action == "schedule":
         return _schedule(args, base_url)

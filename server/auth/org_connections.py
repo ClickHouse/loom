@@ -9,31 +9,22 @@ in, `sso_only`) only where `serve_refusal` is empty: under the Postgres authorit
 hosts on, since its IdP calls back on the org's own host, and not on a cell that requires
 SCIM provisioning for every person, whose SCIM provisions only the cell IdP's people.
 
-Each process keeps an org's rows for `org_identity_cache_s` (an org with none too), at
-most `org_identity_cache_orgs` orgs, and the set of orgs with an enabled connection (the
-org identity index), read again every half `org_identity_cache_s` with one statement, so
-which sign-in a page offers and `sso_only` read no row per request. Neither is used past
-`org_identity_cache_s`: a read that fails then answers 503. A change made by any process
-is a row write at version + 1, seen everywhere within that bound.
+Each process keeps the rows and the set of orgs with an enabled connection as `org_rows`
+says, so which sign-in a page offers and `sso_only` read no row per request.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import logging
 import uuid
 from collections.abc import Mapping
 from typing import Any, TypeGuard
 
-from server.auth import oidc, org_host, scim_people
+from server.auth import oidc, org_host, org_rows, scim_people
 from server.core import pg
-from server.core.errors import BackendUnavailableError
-from server.core.polled_copy import PolledCopy
 from server.core.secrets_at_rest import seal, unseal
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
-
-log = logging.getLogger(__name__)
 
 SECRET_PURPOSE = "org_oidc_connections.client_secret"
 # The roles a sign-in through a connection may carry without its admin group: the grant
@@ -170,21 +161,28 @@ def serve_refusal() -> str:
     return ""
 
 
+def _count_orgs(n: int) -> None:
+    from server.observability import metrics
+
+    metrics.record_org_sso_orgs(n)
+
+
 _ROWS_CACHE: TtlCache[str, tuple[Connection, ...]] = TtlCache(
     lambda: settings.org_identity_cache_s,
     name="auth.org_connections",
     maxsize=lambda: settings.org_identity_cache_orgs,
 )
-
-
-async def rows(org: str) -> tuple[Connection, ...]:
-    """Every connection of `org`, enabled or not, at most `org_identity_cache_s` old."""
-    cached = _ROWS_CACHE.get(org)
-    if cached is not None:
-        return cached
-    found = tuple(_connection(r) for r in await pg.fetch(_ROWS, org))
-    _ROWS_CACHE.put(org, found)
-    return found
+_STORE = org_rows.OrgRows(
+    "sign-in connections",
+    rows_sql=_ROWS,
+    enabled_orgs_sql=_ENABLED_ORGS,
+    make=_connection,
+    cache=_ROWS_CACHE,
+    gauge=_count_orgs,
+)
+rows = _STORE.rows
+_enabled_orgs = _STORE.enabled_orgs
+note_change = _STORE.note_change
 
 
 async def connection(org: str, connection_id: str) -> Connection | None:
@@ -193,29 +191,6 @@ async def connection(org: str, connection_id: str) -> Connection | None:
         if c.connection_id == connection_id:
             return c
     return None
-
-
-async def _read_enabled_orgs() -> frozenset[str]:
-    orgs = frozenset(str(r["org"]) for r in await pg.fetch(_ENABLED_ORGS))
-    from server.observability import metrics
-
-    metrics.record_org_sso_orgs(len(orgs))
-    return orgs
-
-
-_INDEX: PolledCopy[frozenset[str]] = PolledCopy("org identity index", _read_enabled_orgs, log)
-
-
-async def _enabled_orgs() -> frozenset[str]:
-    """The orgs with an enabled connection. Raises 503 when the set is older than
-    `org_identity_cache_s`: a stale set never reopens a closed way in."""
-    ttl = settings.org_identity_cache_s
-    orgs = await _INDEX.get(refresh_s=ttl / 2, max_stale_s=ttl)
-    if orgs is None:
-        raise BackendUnavailableError(
-            "the orgs' sign-in connections could not be read; retry shortly", retry_after_s=5
-        )
-    return orgs
 
 
 async def serving(org: str) -> Connection | None:
@@ -241,12 +216,6 @@ async def closed_orgs() -> frozenset[str]:
     if serve_refusal():
         return frozenset()
     return await _enabled_orgs()
-
-
-def note_change(org: str) -> None:
-    """A change of `org`'s rows made here: this process reads them again at once."""
-    _ROWS_CACHE.pop(org)
-    _INDEX.note_change()
 
 
 _INSERT = (

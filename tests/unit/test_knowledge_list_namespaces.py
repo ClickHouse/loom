@@ -111,6 +111,12 @@ async def test_each_row_names_its_namespace_whatever_fields_are_asked(
     out = await document_reads.handle_knowledge_list(
         KnowledgeListInput(org="acme", namespace="a", namespaces=["b"], fields=["title"])
     )
-    assert out.model_dump(mode="json")["rows"] == [
-        {"namespace": "b", "source_uri": "doc://a", "title": "A"}
-    ]
+    [row] = out.model_dump(mode="json")["rows"]
+    # Where the text is changed rides whatever `fields` names.
+    assert row == {
+        "namespace": "b",
+        "source_uri": "doc://a",
+        "title": "A",
+        "text_owner": row["text_owner"],
+    }
+    assert row["text_owner"]["kind"] == "loom"

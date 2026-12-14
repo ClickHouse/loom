@@ -6,11 +6,12 @@
  * A maintainer sets the switch, the path globs and the link template, and saves; turning it
  * off asks first, because the pass then retires the documents it wrote. Everyone else who
  * reads the card sees the same state with the switch off-limits. A refusal is shown under
- * the form, which keeps what was typed. A server that does not serve the op sends no
- * `documents` on its repository rows (the card then renders no section) or answers the
- * save as an absent op, which removes the section.
+ * the form, which keeps what was typed. A stored save leaves the focus on the switch: Save
+ * is disabled on the clean form and cannot hold it. A server that does not serve the op
+ * sends no `documents` on its repository rows (the card then renders no section) or answers
+ * the save as an absent op, which removes the section.
  */
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -96,6 +97,18 @@ export function RepoMarkdownDocuments({
   const [error, setError] = useState("");
   const [absent, setAbsent] = useState(false);
   const id = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
+  // The op stored the option: read after the commit that clears `saving`, which is the one
+  // that enables the switch again.
+  const justStored = useRef(false);
+  useEffect(() => {
+    if (saving || !justStored.current) return;
+    justStored.current = false;
+    // Lost: on nothing, on the body, or still on the disabled Save. A focus the person
+    // moved to an enabled control while the save ran stays there.
+    const active = document.activeElement;
+    if (!active || active === document.body || active.matches(":disabled")) toggle.current?.focus();
+  }, [saving]);
   if (absent) return null;
 
   // The fields show only while the switch is on; off, the stored paths and template stand.
@@ -137,6 +150,7 @@ export function RepoMarkdownDocuments({
         paths,
         link_template: link,
       });
+      justStored.current = true;
       const next = optionOf(out);
       setSaved(next);
       setDraft(next);
@@ -162,6 +176,7 @@ export function RepoMarkdownDocuments({
       className="mt-3 space-y-2 border-t border-border pt-3"
     >
       <Switch
+        ref={toggle}
         checked={draft.enabled}
         onCheckedChange={(on) => setDraft((d) => ({ ...d, enabled: on === true }))}
         disabled={!editable || off}

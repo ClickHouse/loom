@@ -55,7 +55,7 @@ def _doc(**over: Any) -> DocumentRow:
 
 def test_builder_keys_are_the_schema_columns_a_writer_carries() -> None:
     row = documents_repo.build_document_row(
-        org="o", namespace="n", source_uri="u", content="c", version=1
+        prior=None, org="o", namespace="n", source_uri="u", content="c", version=1
     )
     # `ch.insert` sets the retention stamps on every row (`server/core/retention_stamps.py`).
     carried = [c for c in column_names("documents", materialized=False) if c not in STAMP_COLUMNS]
@@ -204,7 +204,8 @@ def test_a_metadata_edit_awaiting_publication_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None):
+    async def _upsert(inp, *, read_version=None, review_route=""):
+        assert review_route == "internal:reindex"
         reindexed.append((inp.title, read_version))
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 
@@ -241,7 +242,7 @@ def test_a_reindex_refused_after_the_edit_says_the_metadata_was_committed(
     async def _pending(row, **kw):
         raise PublicationPending()
 
-    async def _moved(inp, *, read_version=None):
+    async def _moved(inp, *, read_version=None, review_route=""):
         raise HeadMoved(inp.source_uri)
 
     monkeypatch.setattr(documents_repo, "get_one", _get_one)
@@ -274,7 +275,8 @@ def test_a_metadata_edit_with_nothing_changed_still_reindexes(monkeypatch) -> No
 
     reindexed: list[Any] = []
 
-    async def _upsert(inp, *, read_version=None):
+    async def _upsert(inp, *, read_version=None, review_route=""):
+        assert review_route == "internal:reindex"
         reindexed.append(read_version)
         return type("Out", (), {"chunks_superseded": 2, "revision": 1})()
 

@@ -270,6 +270,7 @@ def test_every_document_writer_passes_an_admission() -> None:
         "server/knowledge/app/ingest_run.py",
         "server/knowledge/app/move.py",
         "server/knowledge/app/restore.py",
+        "server/knowledge/app/source_retag.py",
         "server/knowledge/app/source_sync_mirror.py",
         "server/knowledge/app/source_worker_turns.py",
         "server/knowledge/app/writes.py",

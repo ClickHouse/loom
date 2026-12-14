@@ -22,7 +22,7 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from server.core import request_tail
+from server.core import request_tail, request_work, scan_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import (
@@ -35,6 +35,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
+from server.knowledge.domain import mark_notes
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
@@ -524,7 +525,8 @@ async def search_sections(
         else await _prepare_knowledge(know_input, repo_namespace)
     )
 
-    with private_work() if plan.marked else nullcontext():
+    # Under the Postgres authority all the legs' reads count on one scan slot claim.
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(org):
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.
@@ -604,6 +606,7 @@ async def search_sections(
         # `kinds_first` does not reorder a later page
         _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
+        _note_marks_of_served(payload["knowledge"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
@@ -662,6 +665,18 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_marks_of_served(knowledge: dict[str, Any]) -> None:
+    """Set the knowledge section's `code_note` from the hits left after trimming, and
+    name on the request's row those an open mark ranked lower: the search's own note is
+    of every hit it served. A failed or skipped leg's section has neither."""
+    if "code_note" in knowledge:
+        hits = knowledge["results"]
+        knowledge["code_note"] = mark_notes.once_per_reply(hits)
+        request_work.note_served_hits(
+            (h["namespace"], h["source_uri"], h["chunk_idx"]) for h in hits
+        )
 
 
 def _leg_error(leg: str, e: Exception) -> str:

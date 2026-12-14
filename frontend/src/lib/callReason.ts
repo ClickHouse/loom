@@ -214,6 +214,15 @@ export const PAGE_OP_MIN_ROLE = {
   "memory.copy_rule.set": "writer",
   "memory.copy_rule.delete": "writer",
   "memory.copy_rule.run": "writer",
+  // A source's details and a document's row in the Library exclude a document of a source
+  // and let one back in. The server also asks for the source's manager: the subject that
+  // assigned an assigned source or a platform admin, a namespace administrator for a
+  // source added with a shared credential.
+  "knowledge.source.exclude": "writer",
+  // Add a source's worker-subject choice and a row's Edit assignment review an assignment
+  // and save it. The server also refuses the caller's own subject as the worker subject.
+  "knowledge.source.worker_assign": "admin",
+  "knowledge.source.worker_assign_preview": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

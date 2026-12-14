@@ -55,6 +55,13 @@ type Config struct {
 	Retry *RetryPolicy
 	// DisablePacing disables proactive waits and automatic 429 waiting.
 	DisablePacing bool
+	// SessionProtection is the conversation's store. With one, the client checks every
+	// answer for the mirrored mark before returning it and refuses a call marked
+	// WithAutomaticCapture once the store reads anything but clean. Nil observes nothing.
+	SessionProtection SessionProtectionStore
+	// DeclareSessionProtection sends X-Loom-Session-Protection: v1 on every request.
+	// It needs SessionProtection: without a store every call fails before a request is sent.
+	DeclareSessionProtection bool
 }
 
 type clientTransport struct {
@@ -73,6 +80,10 @@ type clientTransport struct {
 	now    func() time.Time
 	// runID is sent as X-Loom-Run-Id on every attempt; empty sends no header.
 	runID string
+	// A pointer, so a client bound to a run shares its parent's latch; nil without a store.
+	protection        *sessionProtection
+	declareProtection bool
+	protectionErr     error
 }
 
 type identity struct {
@@ -137,6 +148,13 @@ func New(cfg Config) *Client {
 	if cfg.Retry != nil {
 		retry = cfg.Retry.clone()
 	}
+	var protection *sessionProtection
+	var protectionErr error
+	if cfg.SessionProtection != nil {
+		protection = &sessionProtection{store: cfg.SessionProtection}
+	} else if cfg.DeclareSessionProtection {
+		protectionErr = errDeclareNeedsStore
+	}
 	c := &Client{
 		clientTransport: &clientTransport{
 			baseURL:       strings.TrimRight(baseURL, "/"),
@@ -151,6 +169,10 @@ func New(cfg Config) *Client {
 			rateMu:        &sync.Mutex{},
 			rates:         make(map[string]rateObservation),
 			now:           time.Now,
+			protection:    protection,
+			// Declared only with a store: the header promises what the store keeps.
+			declareProtection: cfg.DeclareSessionProtection && protection != nil,
+			protectionErr:     protectionErr,
 		},
 	}
 	c.initServices()
@@ -160,8 +182,8 @@ func New(cfg Config) *Client {
 // WithRun returns a client that labels every call it makes with a run: each request,
 // every attempt of a retried call included, carries X-Loom-Run-Id, and the server
 // lists the call under that run. The label adds nothing to a request body, so a read
-// is not filtered by it. The returned client shares c's HTTP client, settings and
-// pacing state; c stays unlabelled.
+// is not filtered by it. The returned client shares c's HTTP client, settings,
+// pacing state and session protection; c stays unlabelled.
 //
 // runID is trimmed with strings.TrimSpace. An id that is then empty, or that holds a
 // character outside printable ASCII, cannot be a header value: the returned client
@@ -384,6 +406,9 @@ func (c *clientTransport) postOnce(
 	defer resp.Body.Close()
 	rate := c.recordRate(op, resp.Header)
 	raw, err := io.ReadAll(resp.Body)
+	if refused := c.observe(op, raw, err, resp.StatusCode); refused != nil {
+		return refused
+	}
 	if err != nil {
 		// The HTTP status still decides retries when its error body is cut off.
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -429,6 +454,9 @@ func (c *clientTransport) setRequestHeaders(
 	}
 	if c.runID != "" {
 		req.Header.Set("X-Loom-Run-Id", c.runID)
+	}
+	if c.declareProtection {
+		req.Header.Set("X-Loom-Session-Protection", "v1")
 	}
 }
 

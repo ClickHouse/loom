@@ -314,7 +314,9 @@ async def _write(cfg: Any, rid: str, options: docs.Options, head: str, path: str
     try:
         with _as_pipeline(), contextlib.suppress(PublicationPending):
             # No caller reads the answer, so the write runs no duplicate read.
-            await writes.handle_knowledge_upsert(request, duplicate_hints=False)
+            await writes.handle_knowledge_upsert(
+                request, duplicate_hints=False, review_route="internal:repo-documents"
+            )
     except ValidationError as e:
         logger.warning("code_ingest: %s of %s is not stored as a document: %s", path, cfg.label, e)
         return 0

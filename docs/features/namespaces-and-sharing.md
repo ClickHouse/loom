@@ -85,6 +85,19 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     )
 ```
 
+### The documents' repository
+
+Two settings decide how the namespace's documents anchor code. `document_repo` names the
+repository its documents describe when they name none themselves (no `repo:` tag, no
+`loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
+administrator reads; one they cannot read is refused as an unknown one is, and `''`
+clears it. `document_auto_anchors: false` turns off the
+[automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
+it removes close their open marks in the administrator's name. Each is kept when left
+out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
+serves too: the repository's name only to a caller who reads it, and the reference as
+the administrator wrote it to every member.
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
@@ -639,18 +652,26 @@ member's own namespace starts with the team's standing rules without asking for 
   it still lets the member read the namespace by naming it.
 - **Whether one is in your sessions.** Each row of `namespace.list_mine` carries
   `in_sessions`: `true` when the caller took the namespace up, `false` when the caller
-  reaches it and did not, and `null` where nothing is stated: the row is not a memory
-  namespace (a collection, a repository, a tracker), its grant is a request that is not
+  reaches it and did not, and `null` where nothing is stated: nothing reads the row's
+  take-up (a repository, a tracker, or a collection of a kind the knowledge search does
+  not span, `LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`), its grant is a request that is not
   approved yet, or the state could not be read, and `degraded` then names
-  `in_sessions_unread`. `true` means the namespace is among those a session may be
-  given, since the pack serves the first three that have a guide or a pinned row. The
-  dashboard's namespace picker badges a `false` row **Not in your sessions**, the Flow
-  page says it on the namespace's row, and `loom namespace list` prints it as a column.
-  To take a namespace up, pick it in the picker, choose **Take it up** on its Flow row,
-  or call `namespace.mark_seen` (`loom call namespace.mark_seen namespace=<name>`; over
-  MCP, `loom_op` with that operation's name). A namespace a client token reads through
-  its creator is taken up by the creator, so its row offers no action. A session that
-  runs in the namespace itself reads all of it, taken up or not.
+  `in_sessions_unread`. A memory namespace taken up gives a session its guide and pinned
+  memories; a collection taken up gives the coding plugins' file hook its documents that
+  [cover the file](living-documents.md#where-a-document-must-live-to-reach-the-hook).
+  `collection.list` answers `in_sessions` for each collection the same way. `true` means
+  the namespace is among those a session may be given, since the pack serves the first
+  three that have a guide or a pinned row. The dashboard's namespace picker badges a
+  `false` row **Not in your sessions**, the Flow page says it on the namespace's row,
+  and `loom namespace list` prints it as a column. To take a namespace up, pick it in
+  the picker, choose **Take it up** on its Flow row, or call `namespace.mark_seen`
+  (`loom call namespace.mark_seen namespace=<name>`; over MCP, `loom_op` with that
+  operation's name). A namespace a client token reads through its creator is taken up by
+  the creator, so its row offers no action. A session that runs in the namespace itself
+  reads all of it, taken up or not. A visit also takes up a collection the caller
+  reaches with no grant of their own (through an ancestor collection's grant, a group's
+  or the org's): **Take it up** on the collection in the Library records one. A grant
+  someone sent counts only once the caller visited after it.
 - **How many.** The first three, in the search's order (a scoped token's namespace
   order, otherwise by name), that have a guide or a pinned row. One the pack read and
   found with neither takes none of the three places and is not named. The pack reads
@@ -898,7 +919,9 @@ The `review` kind is the items under
 ([below](#reviews-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
 `user_contradicted` kind the memories people said are wrong
-([below](#memories-contradicted-by-users-in-the-worklist)), the `report`
+([below](#memories-contradicted-by-users-in-the-worklist)), the `stale_section` kind the
+document sections that may be stale ([below](#stale-document-sections-in-the-worklist)),
+the `report`
 kind the open [problem reports](../architecture/knowledge-reports.md)
 ([below](#reports-in-the-worklist)), the `curator_draft` kind the answers the curator
 drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
@@ -907,8 +930,8 @@ drafted that wait for an admin ([below](#drafted-answers-in-the-worklist)), the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
-changed evidence, reports, stale
-verifications, reviews, proposals, drafted answers, skill drafts, then corrections, so
+changed evidence, stale document sections, reports, stale verifications, reviews,
+proposals, drafted answers, skill drafts, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict and proposal totals are the two counts of the Review queue badge. A kind carries
 its whole count (`total`), `truncated` when it holds more than `limit` lists (10 per kind
@@ -1118,6 +1141,23 @@ A fact leaves the kind when a writer reads the document and saves the fact's tex
 (`settle_op: memory.update_by_id`, `settle_role: writer`), changed or not: the save
 stands behind the text as it is. A deleted fact is not listed.
 
+#### Stale document sections in the worklist
+
+The `stale_section` kind lists the namespace's document sections with an open mark that
+alarms: code the section is anchored to changed, moved or went, or a document it was
+built from changed ([living documents](./living-documents.md#the-stale-list)). A mark
+whose open parts are all back to the text the section was written against is not listed.
+Every viewer is answered the same, the oldest mark first. Each one is an entry: its
+`target_key` is the document's address, `ref` the mark's id, `state` the mark's worst
+state (`changed`, `moved`, `unresolved` or `missing`), `label` the section as
+`knowledge.get`'s `stale_sections` names it (at most 120 characters), or
+`(whole document)`, and `waiting_since` when the mark first alarmed. An entry
+names no commit, author, path or name of the code; `knowledge.get` serves those to a
+caller who reads the repository. A copy of a source that is withheld is neither listed
+nor counted. The count stops at 1,000 and is then `capped`. A writer settles a section
+by fixing the text where it is owned, or by confirming the mark with
+`knowledge.update_metadata` after reading the change.
+
 #### Reports in the worklist
 
 The `report` kind lists the namespace's
@@ -1263,6 +1303,7 @@ loom call namespace.worklist namespace=<ns> kinds:='[]'    # the same totals, as
 loom call namespace.worklist namespace=<ns> kinds:='["review"]'  # the reviews that wait, as entries
 loom call namespace.worklist namespace=<ns> kinds:='["definition_dispute"]'  # the disputed names
 loom worklist --namespace <ns> --kind evidence_changed     # the facts whose cited document changed or is gone
+loom worklist --namespace <ns> --kind stale_section        # the document sections that may be stale
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
@@ -1304,7 +1345,8 @@ loom call namespace.findings_history namespace=<ns> days:=30
 | `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `correction` below admin. Their counts are in no other field, and a day that skipped only such kinds is `complete`.       |
 | `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
 
-The dashboard's audit card shows the same 30 days as a table, **Over time**
+The dashboard's audit card shows the stored days of the last 30 days as a table,
+**Over time**, or of the last 90 when its **Over time** select says so
 ([Ask AI](dashboard.md#ask-ai)).
 
 A day with no stored row is absent from `days`: a gap, never a zero. Each count was

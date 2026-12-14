@@ -153,8 +153,9 @@ def _parser(p: argparse.ArgumentParser) -> dict[str, Any]:
 
 
 # `-o OUTPUT, --output OUTPUT` (before 3.13) and `-o, --output OUTPUT` (3.13+)
-# name the same option; the snapshot keeps the newer spelling.
-_REPEATED_METAVAR = re.compile(r"(?<!\S)(-[^\s,-][^\s,]*) (\S+), (--[^\s,]+) \2(?=[\s,]|$)")
+# name the same option, as do two long spellings (`--server-url URL, --server URL`);
+# the snapshot keeps the newer spelling.
+_REPEATED_METAVAR = re.compile(r"(?<!\S)(--?[^\s,-][^\s,]*) (\S+), (--[^\s,]+) \2(?=[\s,]|$)")
 
 
 def _help_sections(text: str) -> list[str]:

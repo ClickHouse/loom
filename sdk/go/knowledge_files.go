@@ -359,6 +359,13 @@ func (c *clientTransport) fileOnce(
 		readLimit = fileResponseMaxBytes
 	}
 	raw, readErr := readFileResponse(resp, readLimit)
+	// A download answered with its success status is document bytes; every refusal and
+	// the upload's receipt are answers.
+	if resp.StatusCode != success || method == http.MethodPost {
+		if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
+			return nil, nil, refused
+		}
+	}
 	// Download 2xx bodies are document bytes, including rejected or incomplete responses.
 	if op == "knowledge.download" && resp.StatusCode >= 200 && resp.StatusCode < 300 &&
 		(readErr != nil || resp.StatusCode != success) {

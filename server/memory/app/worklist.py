@@ -44,7 +44,7 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import corrections_waiting, open_reports
+from server.knowledge.app.worklist import corrections_waiting, open_reports, stale_sections
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
@@ -57,6 +57,7 @@ from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     KINDS,
     RUNS_EXAMINED,
+    STALE_SECTION,
     Caller,
     Counted,
     Entry,
@@ -238,6 +239,7 @@ LISTERS: dict[str, Lister] = {
     "review": _reviews,
     "skill_draft": waiting_drafts,
     "user_contradicted": contradicted_by_users,
+    STALE_SECTION: stale_sections,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
@@ -251,6 +253,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "review",
         "skill_draft",
         "user_contradicted",
+        STALE_SECTION,
     }
 )
 

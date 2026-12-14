@@ -123,7 +123,9 @@ async def _py_lane_context(
     }
 
 
-_PY_BASES_DEPTH = 3  # base, grandparent, great-grandparent rows
+# not a setting: the `inherits` rows a file's hierarchy read climbs (base, grandparent,
+# great-grandparent); the backfill's second resolution walks as many levels down
+PY_BASES_DEPTH = 3
 
 
 async def _py_class_bases(
@@ -146,7 +148,7 @@ async def _py_class_bases(
         ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
-    for _ in range(_PY_BASES_DEPTH):
+    for _ in range(PY_BASES_DEPTH):
         wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
         if not wanted:
             break

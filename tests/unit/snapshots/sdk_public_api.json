@@ -170,7 +170,8 @@
           "actor",
           "since",
           "limit",
-          "cursor"
+          "cursor",
+          "fields"
         ]
       }
     },
@@ -1030,6 +1031,10 @@
               "options"
             ],
             "corrections_open": [
+              "body",
+              "options"
+            ],
+            "covering": [
               "body",
               "options"
             ],
@@ -1965,6 +1970,18 @@
               "body",
               "options"
             ],
+            "issuers_delete": [
+              "body",
+              "options"
+            ],
+            "issuers_get": [
+              "body",
+              "options"
+            ],
+            "issuers_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -2757,7 +2774,9 @@
           "decision",
           "peer_id",
           "reason",
-          "resolved_by"
+          "resolved_by",
+          "approved_sha256",
+          "peer_approved_sha256"
         ]
       }
     },
@@ -2940,7 +2959,9 @@
         "discard_models": [
           "config_id"
         ],
-        "health": [],
+        "health": [
+          "include"
+        ],
         "models": [],
         "release_claim": [
           "org",
@@ -3289,7 +3310,9 @@
         "get": [
           "source_uri",
           "include_superseded",
-          "lines"
+          "lines",
+          "known_as_of",
+          "revision"
         ],
         "grep": [
           "pattern",
@@ -3310,7 +3333,10 @@
           "metadata",
           "expected_revision",
           "allow_partial",
-          "options"
+          "options",
+          "source_link",
+          "source_modified_at",
+          "source_class"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3337,7 +3363,11 @@
           "since",
           "until",
           "order",
-          "delimiter"
+          "delimiter",
+          "tags_none",
+          "stale",
+          "repo",
+          "mine"
         ],
         "outline": [
           "source_uri",
@@ -3688,7 +3718,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "promote": [
           "memory_key",
@@ -3830,7 +3862,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "set_from_messages": [
           "messages",
@@ -4016,7 +4050,13 @@
           "classify_prompt_template",
           "default_conflict_policy",
           "tag_registry",
-          "retrieval_defaults"
+          "retrieval_defaults",
+          "review_policy",
+          "curator_mode",
+          "reminder_inbox",
+          "proposal_policy",
+          "user_corrections",
+          "coverage_sweep"
         ],
         "register_category": [
           "name",
@@ -4212,7 +4252,8 @@
           "role",
           "metadata",
           "budget_usd",
-          "budget_seconds"
+          "budget_seconds",
+          "requirements"
         ],
         "compare_revisions": [
           "key",
@@ -4238,7 +4279,8 @@
           "metadata",
           "reflection",
           "retain",
-          "used_versions"
+          "used_versions",
+          "summary"
         ],
         "get": [
           "run_id"
@@ -4630,6 +4672,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "Locked",
     "LoomError",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",

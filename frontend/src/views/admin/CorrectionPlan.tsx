@@ -12,10 +12,11 @@ import {
 } from "../../api/corrections";
 import { NameBadge } from "../../components/AgentBadge";
 import { DiffView } from "../../components/DiffView";
+import { PageLink, referencePage } from "../../components/PageLink";
 import { Alert, MetaList, MetaRow, Panel, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { citationReason, FOUND_NOTE } from "../../lib/citationReasons";
-import { worded } from "../../lib/corrections";
+import { publishedWords, worded } from "../../lib/corrections";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, formatValue } from "../../lib/format";
@@ -73,13 +74,14 @@ export const PLAN_CHANGED = "The plan changed since you opened it. Read it again
 /** A revision's name: the head of its content hash. */
 const short = (sha256: string) => sha256.slice(0, 12);
 
-/** What an accept did with one item. A published row is named by its content hash: its
- *  version is above 2^53, which a parsed JSON number rounds. */
+/** What an accept did with one item: a promoted definition, the procedure revision that
+ *  serves, else the published row, named by its content hash: its version is above 2^53,
+ *  which a parsed JSON number rounds. */
 function outcomeWords(outcome: CorrectionOutcome): string {
-  if (outcome.state === "applied") {
-    if (outcome.under_test) return "Published, under test";
-    return outcome.content_sha256 ? `Published ${short(outcome.content_sha256)}` : "Published";
-  }
+  if (outcome.state === "applied")
+    return (
+      publishedWords(outcome) ?? (outcome.content_sha256 ? `Published ${short(outcome.content_sha256)}` : "Published")
+    );
   if (outcome.state === "refused") return `Refused: ${outcome.code ?? ""}`;
   if (outcome.state === "stale") {
     const reason = outcome.reason ?? "";
@@ -88,16 +90,25 @@ function outcomeWords(outcome: CorrectionOutcome): string {
   return outcome.state;
 }
 
-/** What an accept did with one report the plan resolves. */
+/** What an accept did with one report the plan resolves: the words that follow the
+ *  report's id. */
 function reportWords(line: CorrectionReportLine): string {
-  if (line.state === "resolved")
-    return `Report ${line.report_id} resolved on revision ${line.resolution_revision ?? ""}`;
-  if (line.state === "dismissed") return `Report ${line.report_id} was dismissed`;
+  if (line.state === "resolved") return `resolved on revision ${line.resolution_revision ?? ""}`;
+  if (line.state === "dismissed") return "was dismissed";
   const why =
     line.reason === "item_refused"
       ? `item ${line.item ?? ""} was not published`
       : worded(REPORT_OPEN, line.reason ?? "");
-  return `Report ${line.report_id} stays open: ${why}`;
+  return `stays open: ${why}`;
+}
+
+/** A report's id as the link to it on the Review queue's Reports tab. */
+function ReportLink({ reportId, namespace }: { reportId: string; namespace: string }) {
+  return (
+    <PageLink view="admin:review_queue" query={{ tab: "reports", report: reportId }} namespace={namespace}>
+      {reportId}
+    </PageLink>
+  );
 }
 
 /** Whether an accept would store the plan stale for `item`: its target moved, or a source
@@ -127,7 +138,8 @@ export interface CorrectionPlanProps {
  * and not published. The server decides who may accept: the button works only where its
  * `actions` names the call, and stays in view with the reason where they do not. A plan
  * whose target or source changed can still be sent: the server stores it stale and
- * publishes nothing. Every value, passage and reference is drawn as text.
+ * publishes nothing. Every value, passage and reference is drawn as text; a report's id
+ * and a run's reference are the link to that record's page.
  */
 export function CorrectionPlan({ org, namespace, correction, state, onChanged }: CorrectionPlanProps) {
   const [busy, setBusy] = useState(false);
@@ -215,7 +227,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
             ))}
             {reports.map((report) => (
               <li key={`report:${report.report_id}`} className="min-w-0 break-words">
-                {reportWords(report)}
+                Report <ReportLink reportId={report.report_id} namespace={namespace} /> {reportWords(report)}
               </li>
             ))}
           </ul>
@@ -223,7 +235,7 @@ export function CorrectionPlan({ org, namespace, correction, state, onChanged }:
       )}
       <ol className="m-0 list-none space-y-3 p-0">
         {items.map((item) => (
-          <Item key={item.item} item={item} published={published.has(item.item)} />
+          <Item key={item.item} item={item} published={published.has(item.item)} namespace={namespace} />
         ))}
       </ol>
       {changed && planState !== "stale" && <Alert role="alert" state="warning" text={PLAN_CHANGED} />}
@@ -321,27 +333,43 @@ function Citation({ citation }: { citation: CorrectionPlanCitation }) {
   );
 }
 
-function References({ label, references }: { label: string; references: CorrectionPlanReference[] }) {
+function References({
+  label,
+  references,
+  namespace,
+}: {
+  label: string;
+  references: CorrectionPlanReference[];
+  namespace: string;
+}) {
   if (references.length === 0) return null;
   return (
     <div>
       <p className="section-label m-0">{label}</p>
       <ul className="m-0 list-none space-y-1 p-0">
-        {references.map((reference, i) => (
-          <li key={`${i}:${reference.ref}`}>
-            {reference.ref ? (
-              <span className="min-w-0 break-all font-mono">{reference.ref}</span>
-            ) : (
-              <span className="text-text-muted">{`A ${reference.kind} that is not shown to you`}</span>
-            )}
-          </li>
-        ))}
+        {references.map((reference, i) => {
+          // A report or a run opens on its page; any other record stays text.
+          const page = reference.ref ? referencePage(reference.ref) : null;
+          return (
+            <li key={`${i}:${reference.ref}`} className="min-w-0 break-all">
+              {page ? (
+                <PageLink view={page.view} query={page.query} namespace={namespace}>
+                  {reference.ref}
+                </PageLink>
+              ) : reference.ref ? (
+                <span className="font-mono">{reference.ref}</span>
+              ) : (
+                <span className="text-text-muted">{`A ${reference.kind} that is not shown to you`}</span>
+              )}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
 }
 
-function Item({ item, published }: { item: CorrectionPlanItem; published: boolean }) {
+function Item({ item, published, namespace }: { item: CorrectionPlanItem; published: boolean; namespace: string }) {
   const citations = item.citations ?? [];
   // A citation arrives unnamed when the server names no document to this reader: one the
   // reader cannot read, one that is gone, one the check did not reach. It is counted,
@@ -386,15 +414,15 @@ function Item({ item, published }: { item: CorrectionPlanItem; published: boolea
             <p className="m-0 text-xs text-text-muted">{FOUND_NOTE}</p>
           </div>
         )}
-        <References label="Conflicts with" references={item.conflicting ?? []} />
-        <References label="Supported by" references={item.supports ?? []} />
+        <References label="Conflicts with" references={item.conflicting ?? []} namespace={namespace} />
+        <References label="Supported by" references={item.supports ?? []} namespace={namespace} />
         {(item.resolves ?? []).length > 0 && (
           <div>
             <p className="section-label m-0">Resolves</p>
             <ul className="m-0 list-none space-y-1 p-0">
               {(item.resolves ?? []).map((report) => (
-                <li key={report} className="min-w-0 break-all font-mono">
-                  {report}
+                <li key={report} className="min-w-0 break-all">
+                  <ReportLink reportId={report} namespace={namespace} />
                 </li>
               ))}
             </ul>

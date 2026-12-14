@@ -540,7 +540,7 @@ def test_an_end_user_gets_no_directory_self_service() -> None:
 def test_an_erasure_rewrite_outranks_a_row_versioned_by_a_faster_clock() -> None:
     from server.erasure.store import steps_principals
 
-    assert steps_principals._NEW_VERSION.startswith("greatest(version + 1,")
+    assert steps_principals.NEW_VERSION.startswith("greatest(version + 1,")
 
 
 # ── principals, erasure and the transports ───────────────────────────────

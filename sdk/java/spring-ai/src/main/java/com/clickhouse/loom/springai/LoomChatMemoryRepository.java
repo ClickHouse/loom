@@ -85,8 +85,9 @@ public final class LoomChatMemoryRepository implements ChatMemoryRepository {
    * Store {@code messages} as the conversation's window.
    *
    * @throws LoomException when the server refuses a call, or answers an append with {@code stored:
-   *     false} (recording is off: an admin turns it on with {@code conversation.set_logging}),
-   *     unless the repository was built with {@code onNotStored(NotStored.IGNORE)}
+   *     false} (recording is off: an admin of the namespace, or a writer in a namespace of
+   *     their own, turns it on with {@code conversation.set_logging}), unless the repository was
+   *     built with {@code onNotStored(NotStored.IGNORE)}
    */
   @Override
   public void saveAll(String conversationId, List<Message> messages) {

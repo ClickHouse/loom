@@ -335,13 +335,11 @@ async def test_a_verdict_on_a_value_the_same_bulk_replaced_settles_nothing(
 ) -> None:
     # One bulk writes alice twice; only the first value is judged against Paris. The
     # row ends holding Rome, so neither it nor Paris may be flagged or retired.
-    from types import SimpleNamespace
-
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import after_write, bulk_set
     from server.memory.app.write import handle_memory_set
-    from server.memory.domain.conflicts import ConflictPeer
+    from server.memory.domain.conflicts import ConflictPeer, ConflictResult
 
     ids = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
     paris = await handle_memory_set(
@@ -359,7 +357,7 @@ async def test_a_verdict_on_a_value_the_same_bulk_replaced_settles_nothing(
         session_id="s1",
         value="Bob likes Paris",
     )
-    judged = SimpleNamespace(verdict=verdict, peers=[peer], refined_peers=[peer])
+    judged = ConflictResult(verdict=verdict, peers=[peer], refined_peers=[peer])
 
     async def first_entry_judged(*a: Any, **k: Any) -> dict[int, Any]:
         return {0: judged}
@@ -387,8 +385,6 @@ async def test_a_refine_of_a_row_a_stale_merge_rewrote_retires_nothing(
     # into A, whose Berlin the first entry replaced, so it lands) and elaborates Jupiter
     # under C. C's refine was judged against B's old Jupiter: B now says Berlin, and
     # retiring it would lose the fact.
-    from types import SimpleNamespace
-
     from server.memory.api.models_bulk import MemoryBulkSetInput
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import after_write, bulk_set
@@ -411,7 +407,7 @@ async def test_a_refine_of_a_row_a_stale_merge_rewrote_retires_nothing(
         value="Jupiter",
     )
     judged = {
-        1: SimpleNamespace(verdict="merge", existing_memory_id=a.memory_id, peers=[]),
+        1: ConflictResult(verdict="merge", peers=[], existing_memory_id=a.memory_id),
         2: ConflictResult(verdict="refines", peers=[jupiter], refined_peers=[jupiter]),
     }
 

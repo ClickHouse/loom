@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.code.domain.index.remote import parse_remote, repo_key
+from server.code.domain.index.remote import parse_remote, repo_key, written_ref
 
 
 @pytest.mark.parametrize(
@@ -136,3 +136,21 @@ def test_keys_tell_repositories_and_hosts_apart() -> None:
     assert repo_key("", "https://www.gitlab.com/g/t") == "gitlab.com/g/t"
     assert repo_key("", "https://www.bitbucket.org/a/w.git") == "bitbucket.org/a/w"
     assert repo_key("", "https://bitbucket.org:8443/a/w") == "bitbucket.org/a/w"
+
+
+@pytest.mark.parametrize(
+    ("ref", "shown"),
+    [
+        ("acme/billing", "acme/billing"),
+        (" repo:0123456789 ", "repo:0123456789"),
+        ("https://user:token@github.com/acme/billing.git", "github.com/acme/billing"),
+        ("git@github.com:acme/billing.git", "github.com/acme/billing"),
+        ("https://user:token@git.example.com:8443/acme", "git.example.com/acme"),
+        ("user:token@git.example.com/acme", "git.example.com/acme"),
+        ("https://user:token@git.example.com", "git.example.com"),
+    ],
+)
+def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> None:
+    """Shown back in an answer, a reference keeps no credentials, also when it names no
+    owner/name."""
+    assert written_ref(ref) == shown

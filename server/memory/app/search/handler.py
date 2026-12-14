@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 
 from server.auth.context import current_auth
-from server.core import tenant_slots
+from server.core import scan_slots, tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
@@ -202,6 +202,13 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
+    # Under the Postgres authority every ClickHouse read below, its side legs' and nested
+    # passes' included, counts on one of the org's scan slots.
+    with scan_slots.counting(input.org):
+        return await _memory_search(input)
+
+
+async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.
@@ -454,9 +461,10 @@ async def _admit(
     """The Postgres barrier (`pg_validation.admit`), then the term leg's launch. A
     re-entrant pass (a fallback, a re-read) waits no longer than its parent's time left, a
     first pass the barrier's own bound. The rest of the pass reads sequentially when the
-    barrier's statement found a delivery owed or a write stamp within the window."""
+    barrier's statement found a delivery owed or a write stamp within the window; a parked
+    delivery it found is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
-    if await pg_validation.admit(input.org, run.namespaces, cap_s):
+    if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
         run.sequential_scope.enter_context(sequential_reads())
     # Launched here, so its reads are sequential when the barrier says so.
     run.term_task = term_leg.launch(input, query_vec, model)

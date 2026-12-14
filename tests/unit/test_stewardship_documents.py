@@ -52,6 +52,7 @@ class _Library:
         """Store the document's next version and answer the hash its row holds."""
         version = self.rows[uri]["version"] + 1 if uri in self.rows else 1
         row = documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=NS,
             source_uri=uri,
@@ -531,7 +532,13 @@ async def test_the_heads_statement_reads_the_live_row_of_each_source(
 
     def stored(uri: str, version: int, **fields: Any) -> dict[str, Any]:
         row = documents_repo.build_document_row(
-            org=ORG, namespace=NS, source_uri=uri, title=TITLE, content=TEXT, version=version
+            prior=None,
+            org=ORG,
+            namespace=NS,
+            source_uri=uri,
+            title=TITLE,
+            content=TEXT,
+            version=version,
         )
         return {**row, **fields}
 

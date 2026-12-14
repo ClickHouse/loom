@@ -15,6 +15,7 @@ from server.auth.service_accounts import SACreator
 from server.identity.api.models import NamespaceGetInput, NamespaceRegisterInput
 from server.identity.app import namespace as ns_handler
 from server.identity.store import namespaces as namespaces_repo
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.api.models_conversations import ConversationSetLoggingInput
 from server.observability.audit import input_subject
 from server.settings import settings
@@ -75,6 +76,11 @@ async def _get(
 
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", none)
     monkeypatch.setattr(ns_handler.namespace_guides, "summaries", none)
+
+    async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
+        return DocumentRulesOut(namespace=namespace)
+
+    monkeypatch.setattr(ns_handler.document_rules, "served_of", _no_rules)
     audits: list[str] = []
 
     async def logging_ever_set(org: str, namespace: str, **_: Any) -> bool:

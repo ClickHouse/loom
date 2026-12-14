@@ -91,13 +91,13 @@ the names it renders set a second time in `env`, `extraEnv`, `secrets.extra` or
 The pods open at most what the chart counts, and with `postgres.connectionBudget` set it
 refuses values that would not fit through a rollout
 ([connection budget](postgres.md#connection-budget)). The overlay sets `webWorkers` to 2,
-what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 8
+what the image picks for the chart's 2-CPU limit: three web pods of 2 processes at 11
 connections each and the EKS overlay's two workers pods ([on EKS](kubernetes.md#on-eks)) at
-13 open 74. A rollout adds the old web pods' 48 and no workers pod, since the workers
+13 open 92. A rollout adds the old web pods' 66 and no workers pod, since the workers
 StatefulSet stops each pod before it starts the replacement; with a hook Job and the
-operator reserve that is 146. The upgrade that replaces a workers Deployment with the
-StatefulSet also counts the Deployment's 13 and needs 159 (in a render without the cluster,
-set `postgres.previousConnections: 61` for it). Set `postgres.connectionBudget` to what the
+operator reserve that is 183. The upgrade that replaces a workers Deployment with the
+StatefulSet also counts the Deployment's 13 and needs 196 (in a render without the cluster,
+set `postgres.previousConnections: 79` for it). Set `postgres.connectionBudget` to what the
 service's `max_connections` leaves for Loom. Raising `webWorkers` needs
 `resources.limits.cpu` and memory (1 GiB per process) to match.
 
@@ -138,16 +138,20 @@ takes the overlay over the EKS one alone and names its bucket the same way; the 
 limit, the Postgres parameter, payload clearing and the extractor's and the embedding
 worker's sizes below do not apply to it.
 
-ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
-partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
-partition an org. `chunk_vectors` partitions by namespace too, so
-`knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one partition an org;
-`memory_vectors` holds no partition while `memory_vector_index_max_namespaces_per_org`
-keeps its default, 0 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
-`shared` and `working_memory` partition by `(org, namespace)`, and no value here bounds
-them: each namespace that holds a row is a partition, so 500 orgs with three namespaces
-that share memory give `shared` 1,500. Watch their partition counts in `system.parts`:
-they pass the advice first where orgs keep many namespaces.
+ClickHouse advises keeping a table under about 1,000 partitions. A cell runs under the
+Postgres authority, and there the runner creates the memory tables and the tables
+`schemas/schema.sql` partitions by tenant (`namespaces`, `user_state`, `shared`,
+`working_memory` and the rest) with no partition key
+([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
+their tenant partitions: `knowledge_vector_index_max_namespaces_per_org: 1` keeps
+`chunk_vectors` at one partition an org, and `memory_vectors` holds no partition while
+`memory_vector_index_max_namespaces_per_org` keeps its default, 0.
+
+A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
+their partitions: one an org in the tables that partition by org, and one for each namespace
+that holds a row in `shared` and `working_memory`. No value here bounds the last two: 500
+orgs with three namespaces that share memory give `shared` 1,500. Watch their partition
+counts in `system.parts`: they pass the advice first where orgs keep many namespaces.
 
 Before the cell takes its first org, load it with document indexes of the size it will hold,
 search them, and run the document half of the [vector index
@@ -159,11 +163,11 @@ S3 rights on `document_s3_prefix`, and the bucket versioning with a
 `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
-count is what keeps the tables that partition by org within the advice, on a cell through
-the placement limit below ([storage layout](../architecture/storage-layout.md#cells)).
-`cache.cloneMirrors: false` leaves the git mirrors to the workers pods' claims, so a rollout
-of the web pods loses no clone
-([cache and git mirrors](kubernetes.md#cache-and-git-mirrors)).
+count is what keeps `chunk_vectors` and any table that still partitions by org within the
+advice, on a cell through the placement limit below ([storage
+layout](../architecture/storage-layout.md#cells)). `cache.cloneMirrors: false` leaves the
+git mirrors to the workers pods' claims, so a rollout of the web pods loses no clone ([cache
+and git mirrors](kubernetes.md#cache-and-git-mirrors)).
 
 The overlay keeps `agent_events` and `agent_events_private`, one row per op, for 90 days
 (`retention_agent_events_days`), in both modes. The 90 days are the tables' default, not

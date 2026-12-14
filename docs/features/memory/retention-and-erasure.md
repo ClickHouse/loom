@@ -411,6 +411,13 @@ Session search's word statistics (`loom.session_term_freq`) carry no user either
 namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
 counting once `loom lexical-stats-rebuild` rebuilds the namespace.
 
+A run's row (`loom.agent_runs`) leaves with a `user_id` erasure of the user id it is
+filed under. A run filed under no user, as a coding plugin's are, stays with its goal,
+change summary and requirements, and a `session` erasure deletes no run row; a
+`namespace` erasure removes it. A summary filled from a session brief filed under the
+user can therefore stay after the erasure deletes the brief
+([change summary and requirements](../runs.md#change-summary-and-requirements)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -803,6 +810,11 @@ After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held by
 another erasure's step is not counted; one that found it held by a credit retraction is.
+An attempt whose `memory.refusals` drain met a write fence left to expire is not counted
+either: that fence expires within one lease TTL, about 142 s at the defaults, and the next
+run takes it over. The server log's
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not counted)`
+line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed

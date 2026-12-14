@@ -603,7 +603,8 @@ async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuer
     from server.knowledge.app.search_legs import collect
 
     legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
-    return legs.ranked()
+    hits, _ = await legs.read(await legs.ranked())
+    return hits
 
 
 async def _left_out(

@@ -161,3 +161,16 @@ def test_the_section_an_offset_falls_in_and_changed_keys() -> None:
     hashes = {s.key: s.body_sha256 for s in sections}
     edited = _keys(text.replace("body b", "body bb"), sections)
     assert changed_keys(hashes, edited) == {sections[2].key}
+
+
+def test_the_subsections_an_empty_bodied_heading_holds() -> None:
+    """Fails when an empty-bodied heading's subsections stop at a deeper heading, run past
+    the next heading at its depth or above, or when a section with a body of its own, the
+    document level or an unknown key holds any."""
+    sections = _keys("pre\n# A\n## B\nb\n### C\nc\n## D\nd\n# G\ng\n# E\n## F\nf\n")
+    pre, a, b, c, d, g, e, f = sections
+    where = SectionLookup(sections)
+    assert where.subsections(a.key) == (b, c, d)
+    assert where.subsections(e.key) == (f,)  # runs to the end of the document
+    for key in (pre.key, b.key, g.key, DOCUMENT_KEY, "no-such-key"):
+        assert where.subsections(key) == ()

@@ -11,6 +11,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tomllib
 import types
 from collections import Counter
 from typing import NamedTuple
@@ -926,6 +927,28 @@ def test_a_missing_region_or_package_stops_with_what_to_do(
     monkeypatch.setitem(sys.modules, "anthropic", None)
     with pytest.raises(SystemExit, match="scripts/i18n/requirements.txt"):
         t.bedrock_client()
+
+
+def _pins(lines: list[str]) -> dict[str, str]:
+    """{package: version} of the `name==version` lines, names normalized as PEP 503 does."""
+    found = (re.match(r"([\w.-]+)==(\S+)", x.strip()) for x in lines)
+    return {re.sub(r"[-_.]+", "-", m[1]).lower(): m[2] for m in found if m}
+
+
+@pytest.mark.parametrize("runtime", ["scripts/i18n", "scripts/docs_site"])
+def test_the_translation_runtime_pins_the_parsers_these_tests_run(runtime: str) -> None:
+    """Dependabot bumps the dev extra these tests run under, not the runtimes the i18n
+    workflow's jobs install; a package both pin has one version."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    dev = _pins(project["optional-dependencies"]["dev"])
+    installed = _pins((ROOT / runtime / "requirements.txt").read_text().splitlines())
+    shared = {name: (version, dev[name]) for name, version in installed.items() if name in dev}
+    assert "markdown-it-py" in shared
+    assert {n: v for n, v in shared.items() if v[0] != v[1]} == {}, (
+        f"set {runtime}/requirements.in to the dev extra's versions, then recompile "
+        "requirements.txt with the command at its top, any --exclude-newer moved past the "
+        "new release"
+    )
 
 
 def test_a_lost_connection_is_retried_up_to_four_attempts(monkeypatch: pytest.MonkeyPatch) -> None:

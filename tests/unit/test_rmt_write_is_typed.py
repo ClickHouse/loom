@@ -245,6 +245,10 @@ _EMBEDDING_ALLOW: dict[tuple[str, str], str] = {
         "stubs, _replacement_rows, _stubs_still_served); _insert only sends them, a "
         "namespace at a time when an erasure holds a scope"
     ),
+    ("server/memory/workers/embedding.py", "_insert_sessions"): (
+        "_insert hands it one namespace's rows of those, which it sends a session at a "
+        "time when an unfinished erasure holds part of the namespace"
+    ),
 }
 
 

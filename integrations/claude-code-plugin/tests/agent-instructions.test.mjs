@@ -25,7 +25,8 @@ import {
 } from "../lib/agent-instructions.mjs";
 import { agentTokenPath, proofHash, realPath } from "../lib/loom-client.mjs";
 import { installMode, saveInstall } from "../lib/plugin-options.mjs";
-import { cachePathFor, writeCache } from "../lib/repo-scope.mjs";
+import { readCache } from "../lib/repo-due.mjs";
+import { cachePathFor, resolveIndexedRepo, writeCache } from "../lib/repo-scope.mjs";
 import { hostEnv, withEnv } from "./host-env.mjs";
 
 process.env.LOOM_HOOK_NO_MAIN = "1";
@@ -1467,6 +1468,43 @@ test("where prompts get pointers, one run of setup leaves no block in a file Cla
   fs.writeFileSync(agents, `${BLOCK}\n`);
   assert.equal(setup(held.root, ["--remove"], {}, held.tmp).stdout, `loom: ${deleted(claude)}`);
   assert.equal(fs.readFileSync(agents, "utf8"), `${BLOCK}\n`);
+});
+
+/** The repository-documents notice `code.repos` serves while a repository's own Markdown is off. */
+const DOCUMENTS_NOTICE =
+  "Loom can mark docs in widgets when the code they describe changes. Turning it on also puts " +
+  "widgets' Markdown in loom_search and the file hook for everyone who reads widgets, and makes " +
+  "Loom's copies read-only (you edit the file and commit). Run loom docs enable --repo widgets in your terminal.";
+
+test("the lookup keeps the repository-documents notice code.repos serves, and none from a server without it", async () => {
+  const tmp = scratch();
+  const root = path.join(tmp, "checkout");
+  fs.mkdirSync(root);
+  const row = { org: "acme", namespace: "widgets", repo: "acme/widgets", branch: "main", primary_namespace: "widgets" };
+  const lookup = (documents) =>
+    resolveIndexedRepo(root, {
+      env: { LOOM_CODE_REPO: "acme/widgets" },
+      tmp,
+      post: async (op) => (op === "code.repos" ? { repos: [{ ...row, documents }] } : { git_head: "abc" }),
+      token: "t",
+    });
+  assert.equal((await lookup({ enabled: false, notice: DOCUMENTS_NOTICE })).documentsNotice, DOCUMENTS_NOTICE);
+  assert.equal(readCache(root, Date.now(), tmp, { token: "t" }).documentsNotice, DOCUMENTS_NOTICE);
+  fs.rmSync(cachePathFor(root, tmp, { token: "t" }));
+  assert.equal((await lookup(undefined)).documentsNotice, "");
+});
+
+test("loom-setup relays the repository-documents notice of the hooks' last lookup after its own line", () => {
+  const { root, tmp } = lookedUp(false);
+  writeCache(root, { ts: Date.now(), indexed: true, own: false, documentsNotice: DOCUMENTS_NOTICE }, tmp, ASKED);
+  const run = setup(root, [], {}, tmp);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(
+    run.stdout,
+    `loom: wrote the Loom block to ${path.join(realPath(root), "CLAUDE.md")}\nloom: ${DOCUMENTS_NOTICE}\n`,
+  );
+  // Taking the block out is not setting Loom up: the notice is not repeated.
+  assert.doesNotMatch(setup(root, ["--remove"], {}, tmp).stdout, /mark docs/);
 });
 
 test("loom-setup reads the prompt's pointers as the last session saved them, else as the environment says", () => {

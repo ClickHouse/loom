@@ -82,10 +82,17 @@ See the [generated client](client.gen.go) for method signatures and the
 [generated models](wire/models.gen.go) for request and response fields.
 The `loom` package exports both.
 
-The client carries `knowledge.source.live` and the `knowledge.source.worker_*`
-methods and sends no session protection declaration. A deployment with mirrored
-sources on answers those methods `denied` and refuses a session-content
-operation such as `memory.set` with 409 `SESSION_PROTECTION_REQUIRED`.
+`loom.Config` has two session protection fields. `SessionProtection` is a store
+the application owns; with a store alone the client checks each answer for the
+`mirrored` mark and sends no declaration. With `DeclareSessionProtection` set as
+well, every request carries `X-Loom-Session-Protection: v1`, so a deployment
+with mirrored sources on answers a session-content operation such as
+`memory.set`, `knowledge.source.live` and the `knowledge.source.worker_*`
+methods. Without the declaration that deployment refuses the session-content
+operation with 409 `SESSION_PROTECTION_REQUIRED` and answers those methods
+`denied`. `DeclareSessionProtection` without a store fails every call before a
+request is sent. See
+[Declare session protection](https://loom.clickhouse.com/docs/reference/go-sdk#declare-session-protection).
 
 | What the operation needs     | Example                                                                            |
 | ---------------------------- | ---------------------------------------------------------------------------------- |
@@ -152,4 +159,6 @@ unlabelled, and none fails because of the label.
 cd sdk/go && go test ./...
 ```
 
-The tests do not need a running Loom server.
+The tests do not need a running Loom server. The session protection vector test
+reads `sdk/testdata/` of this repository and is skipped where the module is used
+without it.

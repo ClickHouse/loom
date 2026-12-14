@@ -239,7 +239,7 @@ export interface RecordedCalls {
   list: Record<string, unknown>[];
   /** Every `knowledge.list` body — the Library page asks for the fields its rows read. */
   knowledge: Record<string, unknown>[];
-  /** Every `audit.list` body — the Audit log page asks for the four fields its rows read. */
+  /** Every `audit.list` body — the Audit log page asks for the six fields its rows read. */
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
@@ -431,6 +431,10 @@ function isJoinRole(v: unknown): v is (typeof JOIN_ROLES)[number] {
 }
 
 export const CODE_REPO = "ClickHouse/ClickHouse";
+
+// The keys `code.repos` sends on every row whatever `fields` names: the server's
+// `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
+const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents"];
 
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
@@ -1485,7 +1489,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/task.history":
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
-        return json({ repos: projectRows(codeRepos, body, "namespace") });
+        return json({ repos: projectRows(codeRepos, body, CODE_REPOS_ALWAYS) });
       case "/v1/code.repo_group.list":
         return json({ groups: options.repoGroups ?? [] });
       case "/v1/code.agent_use":
@@ -1511,6 +1515,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/skill.usage":
         // The built-in skills are no namespace's: the report names none.
         return json({ window_days: 30, statement: "", skills: [] });
+      case "/v1/knowledge.corrections.list":
+        // What an opened report's Corrections section and the Corrections tab read: none.
+        return json({ items: [], next_cursor: "" });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
@@ -1790,17 +1797,18 @@ function inventoryFor(org: string, namespace: string) {
 }
 
 /** A fixture answers what a projecting server would send. When the request carries
- *  `fields`, every row keeps only those keys (plus the operation's always-field) — so a
- *  page that reads a field its list forgot to ask for fails here, not in production (a
- *  missing field crashes the row; a key the server lacks is a 422). */
+ *  `fields`, every row keeps only those keys plus the operation's always-fields (one name,
+ *  or a list of which a row keeps the ones it holds) — so a page that reads a field its
+ *  list forgot to ask for fails here, not in production (a missing field crashes the row;
+ *  a key the server lacks is a 422). */
 function projectRows<T extends object>(
   rows: T[],
   body: Record<string, unknown>,
-  always: keyof T & string,
+  always: (keyof T & string) | string[],
 ): Partial<T>[] {
   const fields = body.fields;
   if (!Array.isArray(fields) || fields.length === 0) return rows;
-  const keep = new Set<unknown>([...fields, always]);
+  const keep = new Set<unknown>(fields.concat(always));
   return rows.map((r) => {
     const kept: Partial<T> = {};
     for (const k of keep) if (isKeyOf(r, k)) kept[k] = r[k];
@@ -2163,6 +2171,7 @@ function auditRowsFixture(n: number): Record<string, unknown>[] {
     ts: `2026-09-19T${String(23 - (i % 24)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
     event_type: ["memory.set", "memory.delete", "memory.pin"][i % 3],
     actor: i % 2 ? "alice@example.com" : "alert-bot",
+    namespace: "team-alerts",
     subject: JSON.stringify({
       namespace: "team-alerts",
       memory_key: `alerts/2026-09-19/${String(i).padStart(4, "0")}`,

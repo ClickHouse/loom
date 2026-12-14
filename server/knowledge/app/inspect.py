@@ -7,10 +7,11 @@ Every number comes from what is stored: the document rows (one per document, its
 current version, with the coverage its extraction reported), the live chunks and the
 retired ingestions, the postings' chunk rows and the state rows the postings worker and
 a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
-document section, and namespace.audit's findings on memory rows shaped like documents,
-called in process and cited by code and count. Nothing parses a document, nothing calls
-an extractor, and nothing is written but what `knowledge.get`'s read repairs under the
-Postgres authority (below).
+document section, namespace.audit's findings on memory rows shaped like documents,
+called in process and cited by code and count, and the anchors and open marks of living
+documents (`inspect_living`). Nothing parses a document, nothing calls an extractor, and
+nothing is written but what `knowledge.get`'s read repairs under the Postgres authority
+(below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -33,9 +34,11 @@ does). Either makes `listed_complete` false. The job rows can trail Postgres's j
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
+from datetime import date
 from typing import Any, cast
 
 from server.core import pg
@@ -49,6 +52,7 @@ from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.report_rules import RuleContract, RuleLog
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_inspect import (
+    AnchorTotals,
     ChunkModelCount,
     ChunkTotals,
     DecisionStage,
@@ -70,23 +74,28 @@ from server.knowledge.api.models_inspect import (
     KnowledgeInspectOutput,
     MemoryFindingRef,
     PostingsState,
+    RepoAnchorTotals,
     SourceJobs,
 )
 from server.knowledge.app import (
     copy_freshness,
     ingest_jobs,
+    inspect_living,
+    marks_read,
     source_access,
     source_publication,
     source_titles,
 )
+from server.knowledge.app.document_rules import text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
 from server.knowledge.domain import chunk_terms as terms
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import chunk_terms as chunk_terms_store
+from server.knowledge.store import document_parses, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
-from server.knowledge.store import pg_documents
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
 from server.observability import degradations
@@ -1005,6 +1014,46 @@ class _Inspect:
         await self.revisions(out)
         return out
 
+    async def living(
+        self, listed: list[InspectDocument], today: date
+    ) -> tuple[AnchorTotals, list[RepoAnchorTotals]]:
+        """The namespace's anchors and open marks, the repositories its documents describe
+        that the caller reads, and the listed documents' anchors and marks, read
+        concurrently. The repositories the namespace's records are scoped to are read once
+        for the first two, so a failed read lands in each one's `skipped`."""
+        i = self.inp
+        scope = asyncio.create_task(document_parses.repos_of_namespaces(i.org, [i.namespace]))
+
+        async def anchors() -> AnchorTotals:
+            return await inspect_living.anchor_totals(i.org, i.namespace, await scope)
+
+        async def repositories() -> list[RepoAnchorTotals]:
+            return await inspect_living.repositories(i.org, await scope, today)
+
+        try:
+            totals, repos, _ = await asyncio.gather(
+                self.guarded("anchors", anchors, AnchorTotals()),
+                self.guarded("repositories", repositories, list[RepoAnchorTotals]()),
+                self.document_living(listed),
+            )
+        finally:
+            scope.cancel()  # a no-op once read; else no read outlives the report
+        return totals, repos
+
+    async def document_living(self, listed: list[InspectDocument]) -> None:
+        """Set the listed documents' anchors and marks; a failed read leaves them null.
+        Filters `listed` through the cached withhold bound before the read, as every
+        reader of the document store does (`one` and `listed` already left those copies
+        out)."""
+        i = self.inp
+        shown = set(await self.named([d.source_uri for d in listed]))
+        docs = [d for d in listed if d.source_uri in shown]
+        await self.guarded(
+            "listed.anchors_and_marks",
+            lambda: inspect_living.document_living(i.org, i.namespace, docs),
+            None,
+        )
+
     async def revisions(self, listed: list[InspectDocument]) -> None:
         """Set each listed document's `revisions`: its ingestions, newest first, at most
         `REVISIONS_LISTED`, each with when it was retired. A failed read leaves them
@@ -1044,8 +1093,9 @@ class _Inspect:
             )
 
     async def one(self) -> list[InspectDocument]:
-        """The one document the request names, live or deleted, with its revisions;
-        none for a withheld copy, which is not read."""
+        """The one document the request names, live or deleted, with its revisions, its
+        mark history and its anchors and marks; none for a withheld copy, which is not
+        read."""
         i = self.inp
         if await self.hides(i.source_uri):
             return []
@@ -1067,8 +1117,31 @@ class _Inspect:
             extraction=_extraction(r),
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
-        await self.revisions([doc])
+        await asyncio.gather(
+            self.revisions([doc]),
+            self.guarded("stale_history", lambda: self.history(doc), None),
+            self.document_living([doc]),
+        )
         return [doc]
+
+    async def history(self, doc: InspectDocument) -> None:
+        """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
+        first, at most `HISTORY_MAX`, as the caller may read them."""
+        i = self.inp
+        key = (i.namespace, i.source_uri)
+        page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
+        served = marks_read.served(page)[key]
+        row = None
+        if any(m.closed is None for m in served.marks):
+            # only an open episode's note names where its text is fixed
+            row = await documents_repo.get_one(
+                i.org, i.namespace, i.source_uri, include_superseded=True
+            )
+        owner = text_owner_of(row, uri=i.source_uri)
+        outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+        outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
+        doc.stale_history = outs[: marks_read.HISTORY_MAX]
+        doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
 
     async def served(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
@@ -1217,6 +1290,8 @@ _NAMESPACE_SECTIONS = (
     "extraction",
     "ingest_findings",
     "memory_findings",
+    "anchors",
+    "repositories",
 )
 
 
@@ -1326,6 +1401,7 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     async with published:
         decisions = await run.decisions(listed)
         memory_findings = await run.memory_findings()
+    anchors, repositories = await run.living(listed, computed_at.date())
     return KnowledgeInspectOutput(
         org=input.org,
         namespace=input.namespace,
@@ -1344,6 +1420,8 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         ingest_findings=ingest_findings,
         coverage=run.rules.coverage,
         memory_findings=memory_findings,
+        anchors=anchors,
+        repositories=repositories,
         skipped=run.skipped,
     )
 

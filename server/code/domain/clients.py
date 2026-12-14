@@ -3,7 +3,7 @@ hook. Pure."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
@@ -14,6 +14,11 @@ ID_RE = r"^[a-zA-Z0-9_.:-]{1,128}$"
 # The Claude Code and Codex code hooks ship with the Loom plugin; the others are installed
 # by `loom install --client <id>`.
 PLUGIN_HOOK_CLIENTS: frozenset[str] = frozenset({"claude-code", "codex"})
+# Why `loom install` writes no code hook for a client with `allow_verified` False.
+ALLOW_UNVERIFIED = (
+    "the code hook is not installed until a recorded session confirms the output the hook "
+    "prints for a call it lets run"
+)
 
 
 @dataclass(frozen=True)
@@ -34,13 +39,19 @@ class HookClient:
     # calls of the tool an answer named are measured: by the server (MCP calls carry the
     # session) or by the hook's follow-up row with a fixture
     tool_follow_verified: bool
+    # a recorded session showed that the allow output lib/allow-output.mjs holds for the
+    # client lets a call run; until then `loom install` writes no code hook entry for it
+    allow_verified: bool
 
     @property
     def install_hint(self) -> str:
         """How this client gets its code hook: the Claude Code and Codex hooks ship with the
-        plugin, so `loom install` (MCP only for them) is the wrong advice."""
+        plugin, so `loom install` (MCP only for them) is the wrong advice, and `loom install`
+        writes none for a client whose allow output is not verified."""
         if self.id in PLUGIN_HOOK_CLIENTS:
             return "install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events"
+        if not self.allow_verified:
+            return ALLOW_UNVERIFIED
         return f"loom install --client {self.id}"
 
 
@@ -84,6 +95,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="session",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
             HookClient(
                 id="codex",
@@ -95,6 +107,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="client",
                 refusal_verified=True,
                 tool_follow_verified=False,
+                allow_verified=True,
             ),
             HookClient(
                 id="cursor",
@@ -106,6 +119,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
+                allow_verified=False,
             ),
             HookClient(
                 id="copilot",
@@ -117,6 +131,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=False,
                 tool_follow_verified=False,
+                allow_verified=True,
             ),
             HookClient(
                 id="gemini",
@@ -133,6 +148,7 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
             HookClient(
                 id="opencode",
@@ -144,9 +160,14 @@ HOOK_CLIENTS: Mapping[str, HookClient] = MappingProxyType(
                 mcp_attributed="header",
                 refusal_verified=True,
                 tool_follow_verified=True,
+                allow_verified=True,
             ),
         )
     }
+)
+# The clients whose code hook `loom install --client <id>` installs.
+HOOK_INSTALL_CLIENTS: tuple[str, ...] = tuple(
+    c for c in HOOK_CLIENTS if c not in PLUGIN_HOOK_CLIENTS
 )
 # Clients whose calls the adoption report counts: every agent client; people's dashboard
 # calls are not.
@@ -168,7 +189,12 @@ _TABLE_HEAD = (
 )
 
 
-def _listed(values: tuple[str, ...], *, code: bool) -> str:
+def listed(words: Sequence[str]) -> str:
+    """`words` joined as prose: "A", "A and B", "A, B and C"."""
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _cell(values: tuple[str, ...], *, code: bool) -> str:
     return ", ".join(f"`{v}`" if code else v for v in values) or "—"
 
 
@@ -181,10 +207,10 @@ def render_client_table(shipped: Collection[str]) -> str:
         (
             c.label,
             "experimental" if c.experimental else "yes",
-            _listed(c.judged_tools, code=True),
-            _listed(c.observed_tools, code=True),
+            _cell(c.judged_tools, code=True),
+            _cell(c.observed_tools, code=True),
             _MCP_WORDS[c.mcp_attributed],
-            _listed(c.checked_versions, code=False),
+            _cell(c.checked_versions, code=False),
         )
         for c in HOOK_CLIENTS.values()
         if c.id in shipped

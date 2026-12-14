@@ -63,7 +63,8 @@ def test_rechunk_reupserts_every_live_document_from_stored_content(
 
     upserts: list[Any] = []
 
-    async def _upsert(inp: Any, *, read_version: int | None = None) -> Any:
+    async def _upsert(inp: Any, *, read_version: int | None = None, review_route: str = "") -> Any:
+        assert review_route == "internal:rechunk"  # a rewrite of the stored text: never refused
         upserts.append(inp)
         assert read_version == 7  # a write since the read is refused, never undone
         return NS(chunks_created=5, chunks_superseded=3)

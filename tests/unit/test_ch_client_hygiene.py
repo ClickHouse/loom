@@ -21,6 +21,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 import server.core.ch as ch_mod
 from server.core import ch_errors, ch_writes
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
+from server.core.tenant_pool import TenantPool
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -812,13 +813,13 @@ async def test_a_share_holder_tries_its_pool_wait_once_more(
     waits: list[tuple[float, float]] = []  # when each of `c`'s pool waits started, how long
     real_acquire = ch_mod._Waiting.acquire
 
-    async def _counted(waiting: Any, sem: asyncio.Semaphore, timeout_s: float) -> bool:
-        if sem is c._slots:  # not another client's, such as the schema guard's ledger read
+    async def _counted(waiting: Any, pool: Any, key: str, timeout_s: float) -> bool:
+        if pool is c._slots:  # not another client's, such as the schema guard's ledger read
             waits.append((loop.time(), timeout_s))
             if len(waits) == 2 and not first.is_set():
                 first.set()  # the first holders end before the second wait starts
                 await asyncio.gather(*holders)
-        return await real_acquire(waiting, sem, timeout_s)
+        return await real_acquire(waiting, pool, key, timeout_s)
 
     refused = ch_mod.pool_reading()["overloaded_total"]
     bag = request_work.RequestWork()
@@ -879,7 +880,7 @@ async def test_a_reconnect_inside_a_full_share_completes(monkeypatch: pytest.Mon
     c = _client(monkeypatch, _DropsBoth(), ch_pool_maxsize=4, ch_pool_wait_ms=500)
 
     async def _probe(client: Any) -> None:
-        assert c._share_slots.locked()  # both share slots are held by the probe's callers
+        assert c._share_slots.full()  # both share slots are held by the probe's callers
         await client.query_all("SELECT probe")
 
     _reconnects_with(monkeypatch, c, _probe)
@@ -993,7 +994,8 @@ async def test_a_heartbeat_inside_a_share_takes_no_share_slot(
 ) -> None:
     fake = _FakeAsync()
     c = _client(monkeypatch, fake, ch_pool_maxsize=4, ch_pool_wait_ms=60, ch_timeout_read_s=30.0)
-    c._share_slots = asyncio.Semaphore(0)  # a share that never frees
+    c._share_slots = TenantPool(lambda: 1)
+    assert c._share_slots.take()  # a share that never frees
     with ch_mod.bulk_share(), ch_mod.heartbeat_slot():
         await asyncio.wait_for(c.query_all("SELECT beat"), timeout=1.0)
 

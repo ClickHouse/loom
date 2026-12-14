@@ -219,6 +219,18 @@ last changed; each part is left out when the document has none, and the structur
 the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
 reaches every toolset and schema profile.
 
+A hit on a section whose code changed ends its line with its `stale_note`, before the use hint, and ranks below the
+next fresh hits ([living documents](./living-documents.md#what-a-search-hit-says)):
+
+```text
+  - [docs/billing.md] Billing To bill a card, call it with the amount in cents. (code_state=changed) (the code this section describes changed: `src.billing::charge` (body), anchored at 3f2a47067122, changed in 08764caab60c; check the code before relying on it; fix it with knowledge.upsert)
+```
+
+The section then says once what its hits' code states compare (`code_note`): the repository as indexed, not your
+checkout, left out when the memory section said it already; and, when a repository document's section is marked, that
+a mark your branch already fixes clears at the merge. The knowledge section's structured result carries `code_note`,
+and keeps the first two `stale_anchors` of a hit with the count of the others in `stale_anchors_more`.
+
 Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
 names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the
 `conversation.search` call that reads more:

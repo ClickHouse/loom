@@ -298,6 +298,10 @@ full stop covers it.
     and its relay names no kept memory as now recorded as the user's decision.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
+    A `demote` row of a `memory.apply` answer from an N-1 replica carries no `confidence`
+    or `confidence_after`: a client reads the row as not stating them, and
+    `loom memory apply` prints no confidence on it. Nothing is stored, so a rollback
+    leaves nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do
@@ -332,12 +336,7 @@ full stop covers it.
     bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
-    tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
-    also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
-    `loom.suite_drafts` (rule 252): for a namespace saga the command deletes, under each
-    namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
-    and refuses once a build that writes Postgres alone has booted
-    (`loom.suites_backfill.pg_only_since`).
+    tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -2403,8 +2402,9 @@ full stop covers it.
      current value until the worker's next sweep: a sweep is cut into passes of at
      most 900 seconds a minute apart, and the next sweep starts
      `graph_relink_interval_s` after one ends (3600 by default). A sweep after the
-     first reads, for the links that take a row's text, the rows whose head was
-     written since the sweep before it began. The gauge
+     first reads the key links seen since the sweep before it began, and, for the
+     links that take a row's text, the rows whose head was written since then, and
+     every key link and row of an org whose registry row changed since then. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
      found unlinked plus the row links it keyed, and reads 0 once a pass finds
      neither. The worker's place is its
@@ -2774,14 +2774,15 @@ full stop covers it.
      rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
      head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
      ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
-     serve the head with its counter row, one fold pass behind the totals. On N-1 the four
-     serve the totals' sums where those are not zero, one evidence fewer than N for a memory
-     with evidence events. A row N-1's fold raised keeps those counts as the floor N serves:
-     a retraction on N lowers the totals but not the row, so `memory.get` and
-     `memory.outcome` on N serve no less than the row's count, and under the Postgres
-     authority each revision built from a head carries the head's folded counts into its
-     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
-     only raise counts N already serves, and both builds read the same cursor in
+     serve the head with its counter row instead, and `memory.list` by score the head's
+     counters, one fold pass behind the totals; the newest-first `memory.list` takes the
+     greater. On N-1 the four serve the totals' sums where those are not zero, one evidence
+     fewer than N for a memory with evidence events. A row N-1's fold raised keeps those
+     counts as the floor N serves: a retraction on N lowers the totals but not the row, so
+     `memory.get` and `memory.outcome` on N serve no less than the row's count, and under
+     the Postgres authority each revision built from a head carries the head's folded counts
+     into its `loom.memory` row, which sets that floor again. While an N-1 replica leads,
+     its writes only raise counts N already serves, and both builds read the same cursor in
      `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
      their totals and raise them again. N's fold also copies the totals it folds into the
      memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
@@ -4810,26 +4811,23 @@ full stop covers it.
      does not check this rule ([user corrections](../features/memory/user-corrections.md)).
 246. **The entity graph's marks in Postgres** (`loom.graph_inflight` and
      `loom.graph_writes`, Postgres migration `034_graph_marks.sql`): under the Postgres
-     authority, N records each graph projection in flight and each graph write in both
-     `loom.graph_projections`, the KeeperMap N-1 reads and writes alone, and the two
-     Postgres tables, and a walk reads both before it serves or keeps a remembered walk.
-     So each build waits on the other's projections and a write on either retires the
-     other's remembered walks. Each stamp is compared only with its own store's clock: a
-     KeeperMap write with the ClickHouse server's clock at the walk's first read, a
-     Postgres write with the Postgres clock, and a remembered walk is served only while
-     the Postgres write generation is the one it was read at. What must count as a write
-     at the walk (a write of this process not recorded yet, a projection still in flight
-     after the wait, or one waited out before) is a flag, never a stamp. A failure in
-     either store is non-fatal, as before: a begin that recorded nothing in one store
-     counts as a write in both before the `memory.set` answers. Under the ClickHouse
-     authority N writes and reads the KeeperMap alone, as N-1 does. Under the Postgres
-     authority N+1 reads and writes the two Postgres tables alone; `loom.graph_projections`
-     stays, because the ClickHouse authority reads and writes it. A rollback needs no
-     step: the KeeperMap stays written throughout N.
-     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
-     store alone and a projection in flight in each store alone, and
-     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
-     one Postgres; the mixed-version gate does not check this rule.
+     authority, N records each graph projection in flight and each graph write in the two
+     Postgres tables alone, and a walk reads them alone before it serves or keeps a
+     remembered walk. N-1 records them in `loom.graph_projections`, the KeeperMap, so
+     neither build would wait on the other's projections or retire the other's
+     remembered walks: N is the first release after 1.4, whose upgrade is a full stop, so
+     no N-1 process serves beside it. Each stamp is the Postgres clock's, and a
+     remembered walk is served only while the namespace's write generation is the one it
+     was read at. What must count as a write at the walk (a write of this process not
+     recorded yet, a projection still in flight after the wait, or one waited out before)
+     is a flag, never a stamp. A failure is non-fatal, as before: a begin that recorded
+     nothing, or whose outcome is unknown, counts as a write before the `memory.set`
+     answers. Under the ClickHouse authority N writes and reads the KeeperMap alone, as
+     N-1 does, and `loom.graph_projections` stays for it. A rollback is the full stop's
+     restore: the marks hold no content, and a process starts with none in flight.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks each authority's marks,
+     and `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts
+     on one Postgres; the mixed-version gate does not check this rule.
 247. **Document writes record their sections and anchors** (`loom.document_parses` and
      `loom.document_anchors`, migrations `219_document_parses.sql` and
      `220_document_anchors.sql`): nothing is gated. N writes a parse record and anchor
@@ -4913,29 +4911,27 @@ full stop covers it.
      this rule.
 
 252. **The regression suites in Postgres** (`loom.suite_revisions`,
-     `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
-     `loom.suite_sends`, Postgres migration `037_suites.sql`; the `id` column of the three
-     ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under the Postgres
-     authority, N commits every revision, result set and draft to both stores in one
-     Postgres transaction that holds the namespace's suite lock, with an `id` in both;
-     N-1 writes ClickHouse alone, with `id` `''`, and a publish on either build holds the
-     KeeperMap claim. N reads Postgres and N-1's ClickHouse rows stamped at or after the
-     backfill's boundary, which the `suites_backfill` worker moves as it copies N-1's
-     rows, so each build serves the other's writes. N never reads a ClickHouse row it
-     wrote itself, so a row whose Postgres commit was lost is served by N-1 alone, as a
-     lost reply's row is today, and N numbers a revision above every ClickHouse
-     revision so no number repeats where N-1 reads. N commits a send row before each
-     ClickHouse insert and deletes it in its commit; N's erasure waits out a live send
-     row before it deletes, so a write that ended without its commit cannot land a row
-     in an erased namespace. An erasure N-1 runs leaves N's Postgres rows (rule 14).
-     Under the ClickHouse authority N writes and reads ClickHouse alone, as N-1 does.
-     Under the Postgres authority the release after N reads and writes Postgres alone.
-     The three ClickHouse tables stay: the ClickHouse authority reads and writes them
-     alone. A rollback needs no step: ClickHouse stays written throughout N.
-     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure, and
-     `tests/integration/test_suites_postgres.py` checks a write on N read by a
-     ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
-     not check this rule.
+     `loom.suite_result_sets`, `loom.suite_drafts` and `loom.suites_backfill`, Postgres
+     migration `037_suites.sql`, whose `loom.suite_sends` no build writes; the `id` column
+     of the three ClickHouse suite tables, migration `221_knowledge_suite_ids.sql`): under
+     the Postgres authority, N reads and writes the suites in Postgres alone, each write
+     one Postgres transaction that holds the namespace's suite lock, and a publish takes
+     no KeeperMap claim. Before a process of N serves under the Postgres authority, its
+     boot copies once the rows a ClickHouse-only deployment left in the three ClickHouse
+     tables (`id` `''`): those of 1.4 under the Postgres authority, which kept the suites
+     in ClickHouse, or of a deployment moved from the ClickHouse authority
+     (`server/knowledge/app/suites_boot.py`). N-1 writes and reads ClickHouse alone, so
+     neither build would serve the other's writes: N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process serves beside it, and the copy ends
+     before the first process of N serves. N's erasure takes the namespace's lock
+     exclusive and deletes the ClickHouse rows and the Postgres rows, so neither a write
+     nor the copy brings back a row it erased. Under the ClickHouse authority N writes
+     and reads ClickHouse alone, as N-1 does, and the three ClickHouse tables stay for
+     it. A rollback is the full stop's restore: the suites written under N are in
+     Postgres alone. `tests/unit/test_suite_stores.py` and
+     `tests/unit/test_suites_boot.py` check the reads, writes, copy and erasure, and
+     `tests/integration/test_suites_postgres.py` checks them on a live ClickHouse and
+     Postgres; the mixed-version gate does not check this rule.
 
 253. **Document marks and the anchor worker** (`loom.document_open_marks`,
      `loom.document_marks` and `loom.document_mark_events`, migration
@@ -4956,6 +4952,198 @@ full stop covers it.
      `loom erasure-re-verify --completed-since <rollout start> --resume` deletes them with
      the parse records and anchors (rule 247). A rollback leaves the tables, which N-1
      ignores; their open marks stay open until N runs again.
+
+254. **A cell's fingerprint that changes for an unchanged configuration** (no migration): a
+     process of a cell serves only while its fingerprint matches its cell's `current` or
+     `next` value ([cells](cells.md#the-cells-own-row)), so a release that computes another
+     fingerprint for the same configuration is staged first. Before any N process of a cell
+     starts, N's `loom cell update --cell <cell> --config <file>`, given a settings file
+     that sets nothing (`version: 1` alone), stores N's value of the unchanged configuration
+     as `next`: N-1's processes keep matching `current`, N's match `next`, and the router
+     routes the issuers of both values. Once no N-1 process runs, the same command's
+     `--finish` makes N's value current. An N process that matches neither value names the
+     staging command in its gate reason. In this release a cell's bearer issuers leave out
+     its end-user issuers and the fingerprint has no `end_user_orgs`, so only a cell with
+     `LOOM_JWT_END_USER_ISSUERS_JSON` set computes another value; N's router ignores an N-1
+     value's `end_user_orgs`, as any field it does not know. The router runs N first, which
+     sends an end-user token by its `org` claim ([the router](cells.md#the-router), rule 3),
+     so no end-user token loses its cell when a cell's value drops its issuer, and two cells
+     may share an end-user issuer once both have finished. A token for an org placed nowhere
+     goes to the first cell, which places the org on itself, where N-1 sent it to the later
+     cell that alone listed its issuer: every platform end-user issuer is set on the first
+     cell too, and an org placed at its first sign-in lands there. N's
+     `loom.org_token_issuers` (Postgres migration `040_org_token_issuers.sql`) gates
+     nothing: N-1 neither reads nor writes it, and an org's own issuer verifies on N alone.
+     Under [the full stop](../operations/upgrades.md#the-full-stop-from-14) the staging runs
+     after the router starts and before the cells' processes, and a rollback restores the
+     directory and the cells' stores from that stop's backups, which hold N-1's values.
+     `tests/unit/test_cell.py` checks the gate reason and
+     `tests/unit/test_cell_fingerprint_reservations.py` the fields; the mixed-version gate
+     does not check this rule.
+
+255. **Automatic anchors and the switches that turn them off** (`loom.document_rules`,
+     migration `224_document_rules.sql`; `loom.documents.auto_anchors_off`, migration
+     `225_documents_auto_anchors_off.sql`): nothing is gated. N-1 neither reads nor
+     writes parse records, anchors or marks (rules 247 and 253). N's `namespace.register`
+     `document_repo` and `document_auto_anchors`, `update_metadata.auto_anchors`, the
+     `code.repo.set_documents` switches and a source's `repo` are fields N-1 does not
+     know: it names them in `ignored_args` and stores nothing. Under the ClickHouse
+     authority a document write N-1 serves keeps `auto_anchors_off`, which
+     `loom.documents` carries through `rmt_carry` (rule 2). Under the Postgres authority
+     N-1 commits the head's `row` without the column, which N reads as 0: the document's
+     switch is lost and its automatic anchors come back at its next parse, so an
+     operator sets it again (`knowledge.update_metadata` `auto_anchors`) once every
+     process runs N. The rest N-1 rewrites without them: N-1's
+     `code.repo.set_documents` stores the anchor switches at their defaults, which N's
+     reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
+     so N's sync retags its documents without one. A sync turn N-1 serves writes the
+     documents it adds or changes with the trunk's tag alone and keeps the `repo_applied`
+     an N turn recorded, so N leaves them without the source's `repo:<id>` until their
+     text changes again: an operator sets a source's `repo` only once every process runs
+     N, and clears one set before then (`repo: ""`) once they do, then sets it again
+     after the source's next sync turn. An erasure N-1 runs leaves the
+     `loom.document_rules` rows in its scope, which hold no document text, and a user's
+     name where a repository's documents options record them as a setter, until N's
+     `living_documents.delete` step runs for that scope again. A rollback leaves the
+     table and the column, which N-1 ignores.
+
+256. **Memory deletions gate their scope; writes take one stripe of each scope** (no
+     migration, no setting). A memory deletion (a forget, an erasure's drain) takes a gate
+     key for each scope it covers whole, then every one of the scope's 32 refusal stripes
+     in one sorted order, holding what it has while it waits; N-1's deletions take the
+     same stripes all at once. A write takes one free stripe of each of its scopes (N), or
+     the stripes its rows hash to (N-1). Every deletion of either build takes every
+     stripe, and every write of either build holds at least one stripe of each of its
+     scopes, on the same names, so a deletion and a write of one scope never run together
+     in any pairing. N-1 writes do not read gates: a deletion waits for them as for any
+     held stripe. A promotion holds its source key's `memory_insert/` fence on the
+     ClickHouse authority, so a value write of that key cannot land between its head
+     check and its shared send; an N-1 promotion without it relies on both hashing to the
+     same stripes. So the write half ships in a release after the one that carries the
+     promotion's fence and the ordered deletions. Against an N-1 promotion that holds
+     hashed stripes only, an N value write of its key would share no fence 91% of the
+     time; against N-1 deletions that take every stripe at once, a busy organization's
+     deletions would starve. `_STRIPES` stays 32 in both builds: a deletion of a build
+     with fewer stripes would miss a write on a stripe beyond them. A rollback leaves gate
+     keys that expire with their lease and that N-1 never reads.
+     `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
+
+257. **Knowledge reads serve marks, and repository documents refuse new text**: nothing
+     is gated and nothing stored changes. N's `knowledge.search` hits carry `code_state`,
+     `code_changed_since`, `code_rev`, `code_moved`, `stale_anchors`, `text_owner` and
+     `stale_note`, its answer `code_note`, its `knowledge.get` `text_owner`, `write_note`
+     and `stale_sections`, its `knowledge.synthesize` `cited_chunks` a `code_state`, and
+     each `anchor_warnings` item of its writes a `text`; N-1 serves none of them, and a
+     client reads an absent field as not served. N's `knowledge.add` and
+     `knowledge.upsert` that store text with warnings answer a `note` counting them,
+     where N-1's `note` is empty. N moves a knowledge hit on a marked section down by
+     `memory_search_code_changed_places` and N-1 does not, so the order of the same
+     search differs by replica while both serve. N answers 423 `mirrored_from_repository`
+     to new text for a repository's document; N-1 stores it as the writer's own document,
+     which the mirror leaves alone, and once N serves only a delete gives the address
+     back to the mirror, whose next pass writes the file again. An ingest job N-1 queued
+     for such a document fails `mirrored_from_repository` when N runs it, and one N
+     queued that N-1 runs publishes. N's `loom.agent_events` rows for `knowledge.search`
+     and `loom_search` may name `out_marked_sections`, which N-1's never do. A rollback
+     leaves nothing behind.
+
+258. **Coverage lookups and collection take-up** (no migration): nothing is gated and
+     nothing stored changes. N serves `knowledge.covering`; N-1 answers 404 for it, and
+     no agent depends on it. N's `namespace.list_mine` and `collection.list` answer
+     `in_sessions` for a collection the knowledge fan-out spans; N-1 answers null or no
+     field, which the dashboard reads as stating nothing. N counts a visit
+     (`namespace.mark_seen`, which both builds write the same way) as taking up a
+     namespace the caller holds no live grant on; N-1 does not, and reads no visit for
+     it. Memory reads are unchanged on both. N's `instruction_lines.loaded_path` also
+     takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
+     not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
+
+259. **Documents in the file hook** (no migration): nothing is gated and nothing stored
+     changes. N's `memory.for_file` takes `include_documents`, `document_token_budget`
+     and `session_document_tokens` and answers the documents fields; N-1 ignores the
+     three, names them in `ignored_args` and answers none of the fields, which a plugin
+     reads as no documents (the SDKs raise `NotAppliedError` for `include_documents`).
+     A hook's two reads can land on different builds, so one file read may show
+     documents and the next none until the rollout ends. N's `loom.agent_events` rows
+     for `memory.for_file` may carry `out_documents_shown`, `out_document_tokens`,
+     `out_document_marks`, `out_document_sections` and the argument
+     `session_document_tokens`; N-1's never do. A rollback leaves nothing behind.
+
+260. **Confirm and the marks a write closes**: nothing is gated and nothing stored
+     changes. N's `knowledge.update_metadata` takes `confirm`, `note` and
+     `client_channel`; N-1 names them in `ignored_args`, closes no mark and answers no
+     `confirm_results`, which `APPLIED_FIELDS` names as the proof, so the SDKs raise
+     `NotAppliedError`. N's write answers carry `marks_cleared` and `marks_open`, its
+     `knowledge.outline` `mark` and `document_marks`, its single-document
+     `knowledge.inspect` `stale_history`; N-1 serves none of them, and a client reads an
+     absent field as not served. N records the client channel of a close (`mcp`, `http`,
+     `worker`, or the one an HTTP client states) where N-1 records `worker` or nothing;
+     a history reads both. N stores a person's close through `cli_unattended` in a
+     `part_closed` event's `closer` as `agent`; N-1 knows no such channel and stores
+     every person's close as `person`. A confirm's anchor versions (anchored again, or
+     muted with `muted_at`) are rows of `loom.document_anchors` (rule 247). A rollback
+     leaves nothing behind.
+
+261. **File hook plugins ahead of the server** (no migration): nothing is gated and
+     nothing stored changes. The Claude Code and Codex plugins send `include_documents`,
+     `document_token_budget` and `session_document_tokens` on every `memory.for_file`; a
+     server without the documents leg names them in `ignored_args` and answers no
+     documents fields, and the plugin then prints the memory block it printed before,
+     with no section, no edit line and no documents-off notice. While N-1 and N serve
+     side by side, one read may show sections and the next none. What a session was
+     shown lives in the plugin's own session state (`doc-context`), so a rollback of
+     either side leaves nothing behind.
+
+262. **A run row N-1 writes again stores no summary or requirements** (migration
+     `226_agent_runs_summary.sql`): nothing is gated. N-1 serves a `run.begin` that
+     carries `requirements` and a `run.complete` that carries `summary`: it stores
+     neither and names the field in `ignored_args`. A `session.brief_save` that carries
+     `run_id` it accepts silently, since its input declares `run_id` as an identity
+     field: it stores the brief, names nothing and fills no summary. N-1's MCP transport
+     also stamps the session's run into a brief save that names none, which N-1 ignores
+     and N does not do. The run ledger is rewritten whole on a grade, a `run.begin` sent
+     again, a close and the idle close, and N-1 writes the row without the two columns,
+     so after any N-1 write they read `''` and `[]` (rule 217). The next brief save under
+     the run on N starts the summary again from that save's additions, and a `run.begin`
+     sent again to N with the requirements stores them; otherwise the requirements of a
+     run N-1 rewrote stay lost. N reads a stored value that does not parse as none.
+     N-1's idle close writes one version above the row it read, as N's brief fill does,
+     so a fill from the same row ties with it and a fill after that one lands above it:
+     the run may read `active` again until the next sweep closes it, or the fill's
+     additions are lost.
+     Erasure is unchanged: `agent_runs.delete` removes the row with both columns. A
+     rollback leaves the columns, which N-1 neither reads nor writes.
+     `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
+     them; the mixed-version gate does not check this rule.
+
+263. **The stale list and check state**: nothing is gated and nothing stored changes.
+     N-1 does not know `knowledge.list`'s `stale`, `repo` and `mine`: it names them in
+     `ignored_args` and lists every document, so a client reads a stale list only from
+     an answer whose `ignored_args` names none of them. N-1 refuses
+     `order: "stale_since"` with 422 `VALIDATION_FAILED`, and N refuses a `stale_since`
+     cursor sent with another order as `CURSOR_ORDER_CHANGED`; a cursor of either order
+     N-1 made reads on N, and N-1 refuses a `repo` list's cursor, which N binds to the
+     repository. N's list rows carry `text_owner`, `marks`, `tracks_code_in`,
+     `steward` and `responsible`, and its answer `checked` and `mine_note`, whatever
+     `fields` names, so a reader never names them in `fields`, which N-1 refuses. N's
+     `knowledge.inspect` answers `anchors`, `repositories` and each listed document's
+     `anchors` and `marks`, and the stewardship item of each `stewardship.list`,
+     `stewardship.get`, `stewardship.assign` and `stewardship.review` answer carries
+     `open_marks`; N-1 serves none of them, and a client reads an absent field as not
+     served. N-1's `namespace.worklist` names `stale_section` in `unknown_kinds`. A
+     reminder N-1 posts has no `stale_sections` and `stale_sections_oldest_days` keys
+     and is not posted for an old mark alone; the week's create key is the same, so the
+     fleet posts one reminder a week either way. A rollback leaves nothing behind.
+
+264. **Repository-document notices and the terminal commands that confirm**: nothing is
+     gated and nothing stored changes. N's `code.repos` `documents` carries `repo_id`,
+     `can_enable`, `notice` and `enable_effects`; N-1 serves none of them. Against an
+     N-1 answer `loom docs enable` says the server does not support it and exits 2
+     before it asks or writes, `/loom-setup` prints no notice, a `loom docs` command
+     whose target is a path with `--repo` exits 2 in place of addressing
+     `repo-doc:<repo_id>:<path>`, and a file of the checkout is read as a source_uri.
+     `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
+     on an answer that did not apply them. A rollback leaves nothing behind.
 
 ## What checks them
 

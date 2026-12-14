@@ -102,8 +102,8 @@ def _health_provider_fields(
     from server.knowledge.app import anchor_lag
     from server.llm.client import llm_is_fake
     from server.memory.app import code_link_lag, event_coverage_gaps
+    from server.observability import audit, provider_health
     from server.observability import instance as _instance
-    from server.observability import provider_health
     from server.observability.problems import HealthState, collect_problems, derive_status
     from server.workers import leader as _leader
 
@@ -155,6 +155,7 @@ def _health_provider_fields(
             code_repos_untriggered=ingest_trigger.untriggered(),
             memory_links_behind=code_link_lag.behind(),
             document_anchors_behind=anchor_lag.behind(),
+            audit_dropped=audit.stats()["by_event_type"],
             out_of_date_gaps=event_coverage_gaps.gaps(),
         ),
     )

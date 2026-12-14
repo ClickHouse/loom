@@ -12,6 +12,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 ## Connect and grant access
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
+- [Add ClickHouse Loom to AGENTS.md and CLAUDE.md](../features/integrations/agent-instructions.md).
+  Paste the block a repository's instruction file should carry.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
 - [Index an org's repositories for its members](code-index-for-an-org.md), so each
   member's coding agent reads them with the token it already holds.
@@ -32,6 +34,10 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
+- [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
+  Install the code hook with `loom install --client <client>`, and remove it.
+- [The agent got a wrong answer from the index](code-hook-wrong-answer.md).
+  Check what the code hook knows about the checkout, turn it off, and report the answer.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
   Ask the index once for the code an issue is about and put the pointers in the task prompt.
 - [Find who calls this across our repositories](find-callers-across-repositories.md).
@@ -45,6 +51,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retry a committed item and check that its result is stored once.
 - [Grade runs from CI](grade-runs-from-ci.md). Write a check's verdict on the runs of a
   session the pipeline started, and read it beside the facts the session was served.
+- [Post task results to GitHub or Linear](post-task-results.md). Comment a finished task's
+  result on the issue its `origin` names, from a receiver that holds your team's token.
 - [Run a document worker beside an account host](document-worker-beside-a-host.md).
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
@@ -64,6 +72,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   An extension or an MCP entry. Gemini CLI has no capture hooks.
 - [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
   The shared memory and the code index for a software factory. The proposed pilot reports no result.
+- [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
+  CodeGraphContext, Claude Context and codebase-memory-mcp, from each project's README.
 
 ## Evaluate a workflow
 

@@ -764,12 +764,19 @@ def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
     formula = tenant_slots.inflight_cap("acme")
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "org": "acme", "per_process": 4, "previous": None}
+    assert r.json() == {
+        "ok": True,
+        "org": "acme",
+        "per_process": 4,
+        "previous": None,
+        "applied": 4,
+    }
     assert persisted == [("tenant.inflight", ("acme",), {"per_process": 4})]
     assert write_tags == ["admin.tenant_inflight_set"]
     assert tenant_slots.inflight_cap("acme") == 4
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
     assert r.status_code == 200 and r.json()["previous"] == 4
+    assert r.json()["applied"] == formula
     assert persisted[-1] == ("tenant.inflight", ("acme",), None)
     assert tenant_slots.inflight_cap("acme") == formula
     # Another process set it: its own view never saw the cap, the stored row did.

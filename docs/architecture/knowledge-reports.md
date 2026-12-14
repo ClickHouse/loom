@@ -816,15 +816,16 @@ The Reports tab of the Review queue lists reports with `knowledge.reports.list` 
 one with `knowledge.reports.get`. An admin sees the namespace's reports and
 anyone else the reports they filed: the server decides which, and the tab draws the rows
 it answers, in its order. The filters by state, by kind, to the caller's own assignments
-(`assigned_to_me`, offered to an admin) and to one item all run in the server's statement.
+(`assigned_to_me`, offered to an admin), to the reports the caller filed (`filed_by_me`,
+offered to an admin) and to one item all run in the server's statement.
 The tab asks for 200 reports, and when the answer says more match (`truncated`) it says
 that the 200 changed most recently are shown. The caller's role chooses only words and
-whether the assignment filter is offered: a caller the dashboard knows is below admin
+whether the two person filters are offered: a caller the dashboard knows is below admin
 reads the heading **Reports you filed**, and a caller whose role only the server knows
 reads no heading. A read the server refuses with 403 replaces the tab with the server's
-words. A refused read that carried the assignment filter is the exception, since the
-server resolves the caller's person only for that filter: the tab turns the filter off,
-shows the server's words beside the filters and reads the queue without it.
+words. A refused read that carried either person filter is the exception, since the
+server resolves the caller's person only for those two filters: the tab turns both off,
+shows the server's words beside the filters and reads the queue without them.
 
 `/admin/review_queue?tab=reports&report=<id>` opens one report, and
 `/admin/review_queue?tab=reports&key=<target key>`, the key percent-encoded, lists the
@@ -839,7 +840,7 @@ last report. The tab asks for 200 revisions and says when more match. A row's it
 the list filtered to that revision, with the row's `target_kind`, `target_key` and
 `target_version_text` sent as `target_version`, under a chip that names the item and the
 revision and removes the filter. A row with no address shows its counts and opens
-nothing. A fold refused with 403 while the assignment filter is on turns that filter
+nothing. A fold refused with 403 while a person filter is on turns both person filters
 off, as the list does, and any other failed read shows a failure with Retry in the rows'
 place. The view is offered to every caller the list is, since the server folds a
 caller's own reports, and it loads with the Reports tab, outside the dashboard's entry
@@ -863,6 +864,14 @@ the maintainer's reason, the dialog says why: the item cannot be read, or the do
 changed since the report was filed. A memory opens in the memory drawer under the
 identity tuple the read answered, and a document the caller reads opens in the Library.
 
+Under the related reports the dialog lists the corrections opened on the report, read
+with `knowledge.corrections.list` (`report_id`, 20 rows) under the caller's token, so an
+admin reads the namespace's and anyone else their own. An id opens the correction on the
+Corrections tab, and past 20 a link opens that tab filtered to the report (`for_report`).
+A failed read says so with Retry and never reads as none, and below `writer` the section
+names the role and reads nothing. The resolve dialog and the dismiss form say when a
+listed correction is open. The run and a `run:` evidence reference link to the Runs page.
+
 A report that names a [search](#the-search-a-report-names) shows it under the reporter's
 words, headed **What the search answered, as the caller reported it**: the operation,
 the request id with a button that copies it, the verdict codes and `degraded` entries
@@ -872,23 +881,23 @@ list says why a hit can be unmarked and that hits the reader may not know are le
 and a report with no hit to show reads **No hits to show.**, which does not say that the
 caller named none. No control of the dashboard files a search with a report.
 
-In front of a replica one release behind, the tab turns the assignment filter off and
-says it is not available until the upgrade finishes, shows no line about a cut list, and
-shows a memory's key without a link.
+In front of a replica one release behind, the tab turns off a person filter the answer
+names in `ignored_args` and says it is not available until the upgrade finishes, shows no
+line about a cut list, and shows a memory's key without a link.
 
 Under the report's facts the dialog holds the acts on it, a row of buttons and at most
 one open form:
 
-| Control               | Offered when the report is                                   | Sends                                                             |
-| --------------------- | ------------------------------------------------------------ | ----------------------------------------------------------------- |
-| Take                  | `open` or `needs_evidence`                                   | `knowledge.reports.update` with `action: "take"`                  |
-| Release               | `taken`                                                      | `action: "release"`                                               |
-| Ask for evidence      | `open`, `taken` or `needs_evidence`                          | `action: "request_evidence"` and the `reason` typed               |
-| Resolve               | `open`, `taken` or `needs_evidence`                          | `action: "resolve"` with the revision read, or a reference        |
-| Dismiss               | `open`, `taken` or `needs_evidence`                          | `action: "dismiss"` and the `reason` typed                        |
-| Reopen                | `resolved` or `dismissed`                                    | `action: "reopen"` and the `reason` typed                         |
-| Link a related report | any state                                                    | `related` with the one id typed and no `action`                   |
-| Add evidence          | `needs_evidence`, and the read answered `filed_by_me` `true` | `knowledge.reports.evidence` with one reference, `run:<id>` typed |
+| Control               | Offered when the report is                                                      | Sends                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Take                  | `open` or `needs_evidence`                                                      | `knowledge.reports.update` with `action: "take"`                                                        |
+| Release               | `taken`                                                                         | `action: "release"`                                                                                     |
+| Ask for evidence      | `open`, `taken` or `needs_evidence`                                             | `action: "request_evidence"` and the `reason` typed                                                     |
+| Resolve               | `open`, `taken` or `needs_evidence`                                             | `action: "resolve"` with the revision read, or a reference, and the `reason` typed when a note is given |
+| Dismiss               | `open`, `taken` or `needs_evidence`                                             | `action: "dismiss"` and the `reason` typed                                                              |
+| Reopen                | `resolved` or `dismissed`                                                       | `action: "reopen"` and the `reason` typed                                                               |
+| Link a related report | any state                                                                       | `related` with the one id typed and no `action`                                                         |
+| Add evidence          | `open`, `taken` or `needs_evidence`, and the read answered `filed_by_me` `true` | `knowledge.reports.evidence` with one reference, `run:<id>` typed                                       |
 
 The server holds every rule: the dialog leaves out a button the state would refuse and
 decides nothing else. Take is not offered on a taken report, where it would write a
@@ -897,8 +906,9 @@ Release, then Take. The seven maintainer controls take the role of
 `knowledge.reports.update`; for a caller below admin they stay in view, unavailable, with
 the role they need. Add evidence shows only for a report the server says the caller filed,
 and compares no name: in front of a replica one release behind, which does not answer
-`filed_by_me`, it is not offered. An admin who filed the report also chooses between a run and a
-knowledge gap, which sends `gap:<id>`. A pasted reference of the chosen kind loses its
+`filed_by_me`, it is not offered. An admin who filed the report also chooses between a run,
+a knowledge gap, which sends `gap:<id>`, and a reflection, which sends `reflection:<id>`.
+A pasted reference of the chosen kind loses its
 prefix once, which a hint under the field says, and an id that is not 1 to 128 letters,
 digits, `.`, `_`, `:` or `-` is said under the field and not sent. A reason is sent
 trimmed, and its form sends nothing while the field holds only white space. The dismiss
@@ -909,8 +919,8 @@ Every `knowledge.reports.update` the dialog sends names `expected_version`, the 
 of the report on screen. One write runs at a time: the button pressed is busy, and a
 second press sends nothing. Until the write ends every other button of the row, and the
 open form's Cancel and send buttons, stay in reach of the keyboard, unavailable, with the
-reason as their description; the form's field is read-only and the choice between a run
-and a knowledge gap is disabled. After a write the form that was sent closes, a toast says
+reason as their description; the form's field is read-only and the choice of the
+reference's kind is disabled. After a write the form that was sent closes, a toast says
 what was done, and the dialog reads the report again and the tab its list: nothing is
 drawn ahead of the server's answer. A form that was open beside Take or Release stays,
 with its text, while the report still offers its action.
@@ -930,9 +940,9 @@ The dialog stays open on every refusal but a 404:
   with the form kept and the report on screen as it was read.
 - 422 `VALIDATION_FAILED` from `knowledge.reports.evidence`: the server's words, and the
   dialog reads the report again and the tab its list. The call names no version, so only
-  a read shows whether the report still waits for evidence: one that was dismissed or
-  resolved meanwhile is shown as it is, without Add evidence, and one that still waits
-  keeps the form and the id typed.
+  a read shows whether the report is still open: one that was dismissed or resolved
+  meanwhile is shown as it is, without Add evidence, and one that is still open keeps the
+  form and the id typed.
 - 404 `RESOURCE_NOT_FOUND`: the dialog reads the report again and the tab its list. The
   notice for a report that is not there takes the dialog's place, and the form goes with
   it.
@@ -962,6 +972,9 @@ its key and its agent, or a document, by its address. A memory with no agent is 
 document as `document`. The key is sent trimmed, an empty one is said under its field and
 not sent, and no `resolution_revision` is sent. The dialog reads nothing first, so it
 confirms no key: the server reads the item.
+
+Both forms take an optional note, sent trimmed as `reason` when it is not empty and kept
+through a refusal.
 
 Resolve is unavailable, with the reason as its description, on a report whose item the
 caller cannot read (`target_readable` is `false`, one answer for a deleted item and for

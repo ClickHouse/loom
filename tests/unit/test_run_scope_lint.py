@@ -135,4 +135,4 @@ def test_every_merge_verdict_consults_the_run() -> None:
         for n, seg in functions
         if n.name != "merge_or_run_duplicate" and "merge_or_run_duplicate(" in seg
     ]
-    assert {"check_on_commit"} <= set(callers), callers
+    assert {"_verdict_on"} <= set(callers), callers

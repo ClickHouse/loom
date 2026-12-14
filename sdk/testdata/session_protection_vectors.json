@@ -1,0 +1,221 @@
+{
+  "description": "Session protection walk vectors: the walk of every client over a decoded answer gives each vector's expect outcome, and an array built by fill holds separate copies of its value.",
+  "vectors": [
+    { "name": "top-level-true", "envelope": { "mirrored": true }, "expect": "mirrored" },
+    {
+      "name": "top-level-true-with-fields",
+      "envelope": { "mirrored": true, "found": true, "value": "v" },
+      "expect": "mirrored"
+    },
+    {
+      "name": "error-envelope-true",
+      "envelope": { "mirrored": true, "detail": { "code": "RESOURCE_NOT_FOUND", "message": "not found" } },
+      "expect": "mirrored"
+    },
+    { "name": "top-level-false", "envelope": { "mirrored": false, "found": true }, "expect": "clean" },
+    { "name": "no-mark", "envelope": { "found": false }, "expect": "clean" },
+    { "name": "empty-object", "envelope": {}, "expect": "clean" },
+    {
+      "name": "false-then-nested-true",
+      "envelope": { "mirrored": false, "result": { "mirrored": true } },
+      "expect": "mirrored"
+    },
+    {
+      "name": "result-structured-content",
+      "envelope": { "result": { "structuredContent": { "mirrored": true } } },
+      "expect": "mirrored"
+    },
+    {
+      "name": "error-data-true",
+      "envelope": { "error": { "code": -32000, "data": { "mirrored": true } } },
+      "expect": "mirrored"
+    },
+    {
+      "name": "error-data-false-child-true",
+      "envelope": { "error": { "data": { "mirrored": false, "structuredContent": { "mirrored": true } } } },
+      "expect": "mirrored"
+    },
+    { "name": "error-mirrored-directly", "envelope": { "error": { "mirrored": true } }, "expect": "clean" },
+    { "name": "error-not-object", "envelope": { "error": [{ "data": { "mirrored": true } }] }, "expect": "clean" },
+    { "name": "error-data-not-object", "envelope": { "error": { "data": [{ "mirrored": true }] } }, "expect": "clean" },
+    { "name": "error-data-string", "envelope": { "error": { "data": "{\"mirrored\":true}" } }, "expect": "clean" },
+    { "name": "error-data-null", "envelope": { "error": { "data": null } }, "expect": "clean" },
+    { "name": "items-row", "envelope": { "items": [{ "found": true, "mirrored": true }] }, "expect": "mirrored" },
+    {
+      "name": "items-skip-non-objects",
+      "envelope": { "items": [1, "a", null, [{ "mirrored": true }]] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text",
+      "envelope": { "content": [{ "type": "text", "text": "{\"mirrored\":true}" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-ascii-space",
+      "envelope": { "content": [{ "type": "text", "text": " \n\t{\"mirrored\":true}\r\n" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-nested",
+      "envelope": { "content": [{ "type": "text", "text": "{\"result\":{\"mirrored\":true}}" }] },
+      "expect": "mirrored"
+    },
+    {
+      "name": "content-text-plain",
+      "envelope": { "content": [{ "type": "text", "text": "mirrored: true" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-non-text-block",
+      "envelope": { "content": [{ "type": "image", "text": "{\"mirrored\":true}" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-not-a-string",
+      "envelope": { "content": [{ "type": "text", "text": { "mirrored": true } }] },
+      "expect": "clean"
+    },
+    {
+      "name": "arguments-not-walked",
+      "envelope": { "arguments": { "mirrored": true, "session_id": "other" } },
+      "expect": "clean"
+    },
+    { "name": "mirrored-string", "envelope": { "mirrored": "true" }, "expect": "refused" },
+    { "name": "mirrored-null", "envelope": { "mirrored": null }, "expect": "refused" },
+    { "name": "mirrored-number", "envelope": { "mirrored": 1 }, "expect": "refused" },
+    { "name": "nested-mirrored-not-boolean", "envelope": { "result": { "mirrored": "yes" } }, "expect": "refused" },
+    {
+      "name": "error-data-mirrored-not-boolean",
+      "envelope": { "error": { "data": { "mirrored": "true" } } },
+      "expect": "refused"
+    },
+    {
+      "name": "error-data-mirrored-null",
+      "envelope": { "error": { "data": { "mirrored": null } } },
+      "expect": "refused"
+    },
+    {
+      "name": "error-data-mirrored-number",
+      "envelope": { "error": { "data": { "mirrored": 1 } } },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-truncated-json",
+      "envelope": { "content": [{ "type": "text", "text": "{\"mirrored\":true" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "items-9999",
+      "envelope": { "items": [] },
+      "fill": [{ "key": "items", "count": 9999, "value": {} }],
+      "expect": "clean"
+    },
+    {
+      "name": "items-10000",
+      "envelope": { "items": [] },
+      "fill": [{ "key": "items", "count": 10000, "value": {} }],
+      "expect": "refused"
+    },
+    {
+      "name": "error-data-true-items-9998",
+      "envelope": { "error": { "data": { "mirrored": true } }, "items": [] },
+      "fill": [{ "key": "items", "count": 9998, "value": {} }],
+      "expect": "mirrored"
+    },
+    {
+      "name": "error-data-true-items-9999",
+      "envelope": { "error": { "data": { "mirrored": true } }, "items": [] },
+      "fill": [{ "key": "items", "count": 9999, "value": {} }],
+      "expect": "refused"
+    },
+    {
+      "name": "content-9999-blocks",
+      "envelope": { "content": [] },
+      "fill": [{ "key": "content", "count": 9999, "value": { "type": "image" } }],
+      "expect": "clean"
+    },
+    {
+      "name": "content-10000-blocks",
+      "envelope": { "content": [] },
+      "fill": [{ "key": "content", "count": 10000, "value": { "type": "image" } }],
+      "expect": "refused"
+    },
+    {
+      "name": "items-4999-content-5000",
+      "envelope": { "items": [], "content": [] },
+      "fill": [
+        { "key": "items", "count": 4999, "value": {} },
+        { "key": "content", "count": 5000, "value": { "type": "image" } }
+      ],
+      "expect": "clean"
+    },
+    {
+      "name": "items-5000-content-5000",
+      "envelope": { "items": [], "content": [] },
+      "fill": [
+        { "key": "items", "count": 5000, "value": {} },
+        { "key": "content", "count": 5000, "value": { "type": "image" } }
+      ],
+      "expect": "refused"
+    },
+    {
+      "name": "text-4194304-bytes",
+      "envelope": { "content": [] },
+      "fill": [
+        { "key": "content", "count": 1, "value": { "type": "text" }, "text_repeat": { "unit": "x", "count": 4194304 } }
+      ],
+      "expect": "clean"
+    },
+    {
+      "name": "text-4194305-bytes",
+      "envelope": { "content": [] },
+      "fill": [
+        { "key": "content", "count": 1, "value": { "type": "text" }, "text_repeat": { "unit": "x", "count": 4194305 } }
+      ],
+      "expect": "refused"
+    },
+    {
+      "name": "text-32-blocks-of-131072",
+      "envelope": { "content": [] },
+      "fill": [
+        { "key": "content", "count": 32, "value": { "type": "text" }, "text_repeat": { "unit": "x", "count": 131072 } }
+      ],
+      "expect": "clean"
+    },
+    {
+      "name": "text-32-blocks-of-131073",
+      "envelope": { "content": [] },
+      "fill": [
+        { "key": "content", "count": 32, "value": { "type": "text" }, "text_repeat": { "unit": "x", "count": 131073 } }
+      ],
+      "expect": "refused"
+    },
+    {
+      "name": "text-multibyte-under",
+      "envelope": { "content": [] },
+      "fill": [
+        {
+          "key": "content",
+          "count": 1,
+          "value": { "type": "text" },
+          "text_repeat": { "unit": "\u20ac", "count": 1398101 }
+        }
+      ],
+      "expect": "clean"
+    },
+    {
+      "name": "text-multibyte-over",
+      "envelope": { "content": [] },
+      "fill": [
+        {
+          "key": "content",
+          "count": 1,
+          "value": { "type": "text" },
+          "text_repeat": { "unit": "\u20ac", "count": 1398102 }
+        }
+      ],
+      "expect": "refused"
+    }
+  ]
+}

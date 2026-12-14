@@ -219,17 +219,21 @@ async def test_search_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> 
     embedder = _Embedder(fails=False)
     sent = _one_key_held(monkeypatch, embedder)
     asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="when does it ship")
-    waited: list[tuple[str, list[str], int]] = []
+    waited: list[tuple[str, list[str], int, str]] = []
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
-        waited.append((org, namespaces, owed))
+    async def _behind(
+        org: str, namespaces: list[str], *, owed: int, stamps: bool, parked: str
+    ) -> bool:
+        waited.append((org, namespaces, owed, parked))
         raise ProjectionBehindError("the namespace's rows are not in ClickHouse yet")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)
     with pytest.raises(ProjectionBehindError) as refused:
         await past_time.search_at(asked, INSTANTS)
     assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
-    assert waited == [("o", ["ns"], pg_memory.MEMORY_ROW)]
+    # The same statement looks for a parked revision of any version, which the answer
+    # would name: the history holds every version.
+    assert waited == [("o", ["ns"], pg_memory.MEMORY_ROW, "history")]
     assert embedder.calls == 0 and sent == []
 
 

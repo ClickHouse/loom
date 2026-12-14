@@ -356,7 +356,8 @@ lists the checks that prove a call reached the intended provider.
 
     Then drop the org triggers and the `loom.tenancy` guard, in the same session and as the
     same role, after the state transaction (so a migrating boot's `ensure` does not create
-    them again); on a lock failure, `ROLLBACK` if psql is still open, then rerun the step:
+    them again); a partition's copy goes with its parent's trigger. On a lock failure,
+    `ROLLBACK` if psql is still open, then rerun the step:
 
     ```sql
     \set ON_ERROR_STOP on
@@ -367,7 +368,8 @@ lists the checks that prove a call reached the intended provider.
     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'loom'
-      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record') \gexec
+      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record')
+      AND t.tgparentid = 0 \gexec
     COMMIT;
     ```
 
@@ -509,7 +511,8 @@ lists the checks that prove a call reached the intended provider.
 
 - **Symptom:** `loom.worker.consecutive_failures` stays at 3 or more; the workers log
   repeats `<name>: pass failed` or `pass exceeded its deadline`, then `DEGRADED`.
-- **Check:** `GET /v1/admin/workers.status` for the worker's last error, and
+- **Check:** `loom workers status --worker <name>` (or `GET /v1/admin/workers.status`)
+  for the worker's state, its failure streak and its last error, and
   `docker logs loom-workers 2>&1 | grep -E '<name>: (pass|DEGRADED)'` for the traceback.
 - **Fix:** follow the exception. A provider error usually means a missing key or quota. For
   an LLM worker on the fake provider, disable the worker or configure a real one. To stop
