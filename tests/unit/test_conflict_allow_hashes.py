@@ -23,6 +23,7 @@ import pytest
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import ch as core_ch
+from server.core import pg
 from server.core.hashing import sha256_value_json
 from server.memory.api.models_conflicts import ConflictsAllowlistListInput, ConflictsResolveInput
 from server.memory.app import conflicts as cf
@@ -37,7 +38,7 @@ from server.memory.domain.definition_disputes import (
     holds,
 )
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
-from server.memory.store import MemoryRow
+from server.memory.store import MemoryRow, pg_memory
 from server.memory.store import conflicts as repo
 from server.memory.store.rows import stored_value_text
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
@@ -66,6 +67,8 @@ class _World:
     # The texts the write check hashed.
     hashed: list[str] = field(default_factory=list)
     probe_fails: bool = False
+    # The rows loom.memory serves when they trail the heads; None while they match.
+    projected: dict[str, MemoryRow] | None = None
     # Whether each probe of a recorded pair's texts ran as a sequential read.
     probes_sequential: list[bool] = field(default_factory=list)
     insert_fails: bool = False
@@ -153,12 +156,20 @@ class _World:
         self.probes_sequential.append(core_ch.sequential_reads_active())
         if self.probe_fails:
             raise ConnectionError("the probe did not answer")
+        rows = self.heads if self.projected is None else self.projected
+        texts = (params["a"], params["sha_a"], params["b"], params["sha_b"])
+        return {"1": 1} if self.holds(rows, *texts) else None
+
+    def holds(
+        self, rows: dict[str, MemoryRow], key_a: str, sha_a: str, key_b: str, sha_b: str
+    ) -> bool:
+        """Whether one writer's rows hold both texts, as the probe asks."""
         held: dict[tuple[str, str, str], set[str]] = {}
-        for head in self.heads.values():
-            for side in ("a", "b"):
-                if (head.memory_key, head.content_sha256) == (params[side], params[f"sha_{side}"]):
+        for head in rows.values():
+            for side, key, sha in (("a", key_a, sha_a), ("b", key_b, sha_b)):
+                if (head.memory_key, head.content_sha256) == (key, sha):
                     held.setdefault((head.agent, head.user_id, head.session_id), set()).add(side)
-        return {"1": 1} if any(len(sides) == 2 for sides in held.values()) else None
+        return any(len(sides) == 2 for sides in held.values())
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
         assert table == "loom.conflict_allowlist"
@@ -383,6 +394,31 @@ async def test_the_probe_of_a_recorded_pair_reads_sequentially(world: _World) ->
     world.flag(2, 1)
     await _allow(target)
     assert world.probes_sequential == [True]
+
+
+async def test_under_postgres_the_probe_reads_the_heads_not_loom_memory(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the probe reads loom.memory under Postgres: a projection that has not
+    applied the edit still holds the recorded text, and the pair becomes an exception by
+    key though no head holds that text any more."""
+    target = _conflicting_pair(world)
+    await _allow(target)
+    world.projected = dict(world.heads)
+    world.edit(1, "The deploy day is Tuesday.")
+    world.flag(2, 1)
+    asked: list[tuple[str, ...]] = []
+
+    async def from_heads(*args: str) -> bool:
+        asked.append(args)
+        return world.holds(world.heads, *args[2:])
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_memory, "pair_still_held", from_heads)
+    await _allow(target)
+    assert world.hashes() == (_sha("The deploy day is Tuesday."), _sha(FRIDAY))
+    assert asked == [("o", "n", A, _sha(MONDAY), B, _sha(FRIDAY))]
+    assert not any("loom.memory FINAL" in sql for sql in world.statements)
 
 
 async def test_an_allow_of_the_same_two_texts_keeps_the_pair_bound(world: _World) -> None:

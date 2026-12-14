@@ -3,7 +3,9 @@ ids a scoped read may name, a 'high' row's entities and a copied key's sensitivi
 read from the heads with each filter applied before the newest head of an id is picked,
 as the ClickHouse statements filter before `LIMIT 1 BY`. So an id held under two keys (a
 namespace restored into itself under another agent keeps its ids) answers as it does
-under ClickHouse: the newest copy that matches answers, not the newest copy."""
+under ClickHouse: the newest copy that matches answers, not the newest copy. The check of
+an allowed pair's two texts reads the two keys' heads, and answers the fixtures of the
+ClickHouse probe's test (tests/unit/test_conflict_allow_hashes.py) as it does."""
 
 from __future__ import annotations
 
@@ -192,3 +194,30 @@ async def test_a_copied_key_reads_its_live_head_sensitivity(conn: Any, durable: 
     got = await embeddings.head_sensitivities(keys)
     assert got == {keys[0]: "high", keys[1]: ""}
     assert durable == [True]
+
+
+async def test_the_pair_check_finds_one_writer_holding_both_texts(
+    conn: Any, durable: list[bool]
+) -> None:
+    one, two = "1" * 64, "2" * 64
+
+    async def held(
+        *heads: tuple[str, str, str, dict[str, Any]], texts: tuple[str, str] = (one, two)
+    ) -> bool:
+        """Whether one writer holds `texts` under A and B once only `heads` are stored."""
+        await conn.execute("DELETE FROM loom.memory_current")
+        for key, sha, user, over in heads:
+            await _head(conn, key, 1, memory_id=uuid.uuid4(), user=user, content_sha256=sha, **over)
+        return await pg_memory.pair_still_held("o", "n", "A", texts[0], "B", texts[1])
+
+    assert not await held(("A", one, "u1", {}), ("B", two, "u2", {}))
+    both = (("A", one, "u1", {}), ("B", two, "u1", {}), ("B", one, "u2", {}))
+    assert await held(*both)
+    assert not await held(*both, texts=(two, one))
+    assert not await held(("A", "", "u1", {}), ("B", "", "u1", {}))
+    assert not await held(("A", one, "u1", {}), ("B", two, "u1", {"status": "superseded"}))
+    assert not await held(("A", one, "u1", {}), ("B", two, "u1", {"tombstoned_at": UPDATED}))
+    assert not await held(("A", one, "u1", {}), ("B", two, "u1", {"ns": "m"}))
+    flagged = {"status": "conflicted"}
+    assert await held(("A", one, "u1", flagged), ("B", two, "u1", flagged))
+    assert durable == [True] * 8

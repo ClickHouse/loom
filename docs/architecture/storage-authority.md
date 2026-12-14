@@ -1282,11 +1282,13 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
-- Two checks before a ClickHouse write read the heads this way: whether a row a write left
+- Three checks before a ClickHouse write read the heads this way: whether a row a write left
   `high` still is, before its links to entities it no longer declares are deleted (after the
-  response), and whether a copied vector's key is `high` or deleted, before the copy is
-  tombstoned. The vector check also runs inside requests, `memory.touch` and a proposal
-  decision among them, which then hold a pooled connection through one standby round trip.
+  response), whether a copied vector's key is `high` or deleted, before the copy is
+  tombstoned, and whether one writer still holds the two texts an allowed pair records,
+  before `conflicts.resolve` writes the pair again. The vector check also runs inside
+  requests, `memory.touch` and a proposal decision among them, and the pair check inside the
+  resolve; each then holds a pooled connection through one standby round trip.
 - A knowledge job version ClickHouse lacks is projected again by the ingest run only when
   `pg_jobs.get(..., durable=True)` returns the same version: one only the primary holds
   would come back through `pg_jobs.adopt` after a failover lost it.
