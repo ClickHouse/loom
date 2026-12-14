@@ -1194,7 +1194,8 @@ describe("The skill editor", () => {
   });
 
   // Fails if a save can be sent while an id sits in the field: the draft would be saved
-  // without an entry the person believes they cited.
+  // without an entry the person believes they cited. Fails too if the row reopens on the id
+  // or the kind it was closed on.
   it("keeps Send for review off while an id is typed and not added", async () => {
     await openEditor();
     await live();
@@ -1205,11 +1206,14 @@ describe("The skill editor", () => {
     expect(saveButton()).toHaveAccessibleDescription("Add the id you typed, or clear it.");
     await user.click(saveButton());
     expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
-    // Closing the row empties the field.
+    await user.click(screen.getByRole("radio", { name: "Memory" }));
+    expect(idField("Memory id").value).toBe("run-9");
+    // Closing the row empties the field, and the row opens on a run again.
     await user.click(citeButton());
-    expect(screen.queryByRole("textbox", { name: "Run id" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Memory id" })).toBeNull();
     await live();
     await user.click(citeButton());
+    expect(screen.getByRole("radio", { name: "Run" })).toBeChecked();
     expect(idField().value).toBe("");
   });
 

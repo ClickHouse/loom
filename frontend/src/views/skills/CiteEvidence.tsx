@@ -82,6 +82,7 @@ export function CiteEvidence({
         aria-controls={row}
         onClick={() => {
           setOpen(!open);
+          setKind(KINDS[0]);
           onTyped("");
           setAlready(false);
           setSaid("");
