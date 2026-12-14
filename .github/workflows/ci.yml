@@ -575,7 +575,7 @@ jobs:
             args=(--set secrets.jwtSecret="$secret")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             # A publish runs every web pod twice over, which the Postgres cell's connection
-            # budget holds at 131 pods, not its 211.
+            # budget holds at 131 pods with the analytics export on, not its 211.
             publish=()
             if [[ $overlays == *values-cell-postgres.yaml ]]; then publish=(--set autoscaling.maxReplicas=131); fi
             helm lint --strict "$chart" "${args[@]}"

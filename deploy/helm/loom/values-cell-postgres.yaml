@@ -27,11 +27,18 @@ strategy:
     maxSurge: 12%
     maxUnavailable: 0
 
+# A web pod clones no git mirror in a cell (values-cell.yaml), so its cache holds lock
+# files: an emptyDir on the node, rather than a gp3 volume made and attached for each of up
+# to 211 pods.
+cache:
+  volume: emptyDir
+  sizeLimit: 2Gi
+
 postgres:
   # 7 connections a web process: a pool of 2, the 2 the tenant reserve adds, one short and
-  # one long session and the retirement proof. With one short session a process runs one
-  # document source write or regression suite write at a time; another waits
-  # LOOM_PG_ACQUIRE_WAIT_MS for it, then answers 503 OVERLOADED.
+  # one long session and the retirement proof. A call that needs the process's one short
+  # session while another call holds it waits LOOM_PG_ACQUIRE_WAIT_MS, then answers 503
+  # OVERLOADED.
   poolMaxSize: 2
   dedicatedMax: 1
   dedicatedLongMax: 1

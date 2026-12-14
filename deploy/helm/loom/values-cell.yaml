@@ -6,8 +6,8 @@
 #     -f deploy/helm/loom/values-cell.yaml -f deploy/helm/loom/values-cell-postgres.yaml \
 #     --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
 #     --set postgres.host=... --set settingsFile.document_s3_bucket=...
-# values-cell-postgres.yaml sizes the web pods and Postgres connections for a cell's peak.
-# A ClickHouse-only deployment with no router (docs/architecture/cells.md#with-no-router)
+# values-cell-postgres.yaml sizes the web pods and Postgres connections for a cell's peak. A
+# ClickHouse-only deployment with no router (docs/architecture/cells.md#with-no-router)
 # takes this overlay over the EKS one alone, without the Cloud and Postgres cell overlays
 # and postgres.host.
 # LOOM_CELL and the router URL are set per cell (docs/operations/cell-attach.md), not here.

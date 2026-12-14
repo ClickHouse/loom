@@ -10,9 +10,10 @@ daily cost cap under the Postgres authority only, below a value settingsFile nam
 restore runbook's env override of the clearing switch reaches every Loom pod; without the
 value no pod renders the mirror switches; and the chart refuses the value without workers
 pods, and the switches set anywhere beside it. With the Postgres cell's overlay
-(`values-cell-postgres.yaml`) one autoscaled web Deployment serves every path at the
-sizing its comments derive, and the chart refuses a rollout past its connection budget;
-without it a cell keeps the chart's web count and rollout.
+(`values-cell-postgres.yaml`) one autoscaled web Deployment serves every path at the sizing
+its comments derive, the bill's web and volume inputs price that render, and the chart
+refuses a rollout past its connection budget; without it a cell keeps the chart's web count
+and rollout.
 
     python -m scripts.gates.helm_cell_values
 
@@ -53,10 +54,21 @@ POSTGRES_CELL = (*CELL, "-f", str(POSTGRES_CELL_FILE))
 PEAK_PROCESSES = 421
 RHO = 0.15
 # A web process's Postgres connections: a pool of 2, the tenant reserve's 2, a short and a
-# long session and the retirement proof.
+# long session and the retirement proof. A hook Job's process opens all but the reserve's 2.
 PROCESS_CONNECTIONS = 7
-# A publish replaces every web pod at once, which the cell's budget holds at this many.
+TENANT_RESERVE = 2
+# The connections the budget keeps for operator commands (postgres.operatorReserve).
+OPERATOR_RESERVE = 16
+# The pods the cell administration page lowers maxReplicas to for a publish, which replaces
+# every web pod at once: the most the budget holds with the analytics export on.
 PUBLISH_PODS = 131
+EXPORT = (
+    "analyticsExport.enabled=true",
+    "analyticsExport.bucket=ci",
+    "analyticsExport.nameKeySecret.name=ci",
+)
+# The prices file whose web and volume inputs price this cell (bench/cost_per_million.py).
+COST_PRICES = ROOT / "bench" / "results" / "cost_prices.json"
 BUCKET = "ci"
 WEB = "Deployment/loom"
 MIRRORS = ("LOOM_CODE_MIRROR_WARMUP", "LOOM_CODE_HISTORY_CLONE_ON_READ")
@@ -201,17 +213,25 @@ def check_bucket_left_to_the_install() -> None:
     assert settings["document_s3_bucket"] == "", settings["document_s3_bucket"]
 
 
-def check_postgres_cell_sizing() -> None:
-    """One web Deployment and one HPA serve every op and /mcp, each web process at most RHO
-    busy, with enough pods for the peak and no more; 7 connections a process, and a budget
-    of 1.25 x processes x 7 + 50 that the chart's count of a rollout fits."""
-    docs = render(*POSTGRES_CELL, *sets(bucket_set()))
+def web_deployment(docs: list[dict[str, Any]]) -> dict[str, Any]:
     (web,) = [
         d
         for d in docs
         if d["kind"] == "Deployment"
         and d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/component"] == "web"
     ]
+    return web
+
+
+def web_env(web: dict[str, Any]) -> dict[str, Any]:
+    (container,) = web["spec"]["template"]["spec"]["containers"]
+    return {e["name"]: e.get("value") for e in container["env"]}
+
+
+def check_postgres_cell_routes(docs: list[dict[str, Any]]) -> None:
+    """One web Deployment and one HPA serve every op and /mcp: every Ingress path goes to
+    the web Service."""
+    web = web_deployment(docs)
     (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
     assert hpa["scaleTargetRef"]["name"] == web["metadata"]["name"], hpa["scaleTargetRef"]
     (service,) = [
@@ -228,9 +248,17 @@ def check_postgres_cell_sizing() -> None:
         for p in rule["http"]["paths"]
     }
     assert backends == {service["metadata"]["name"]}, backends
-    (container,) = web["spec"]["template"]["spec"]["containers"]
-    env = {e["name"]: e.get("value") for e in container["env"]}
+
+
+def check_postgres_cell_sizes(docs: list[dict[str, Any]]) -> None:
+    """Each web process at most RHO busy, with enough pods for the peak and no more; 7
+    connections a process and a budget of 1.25 x processes x 7 + 50; a web pod's cache on
+    its node; and the prices file's web and volume inputs are what the render provisions."""
+    web = web_deployment(docs)
+    env = web_env(web)
+    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
     processes = int(env["LOOM_WEB_WORKERS"])
+    (container,) = web["spec"]["template"]["spec"]["containers"]
     cpu = float(container["resources"]["requests"]["cpu"])
     (metric,) = hpa["metrics"]
     rho = metric["resource"]["target"]["averageUtilization"] / 100 * cpu / processes
@@ -248,23 +276,35 @@ def check_postgres_cell_sizing() -> None:
         )
     ]
     assert sizes == [2, 1, 1], sizes
+    budget = yaml.safe_load(POSTGRES_CELL_FILE.read_text())["postgres"]["connectionBudget"]
+    assert budget == math.ceil(1.25 * pods * processes * PROCESS_CONNECTIONS + 50), budget
+    volumes = {v["name"]: v for v in web["spec"]["template"]["spec"]["volumes"]}
+    assert "emptyDir" in volumes["cache"], volumes["cache"]
+    cell = json.loads(COST_PRICES.read_text())["cell"]
+    assert cell["web_processes"][1] == PEAK_PROCESSES, cell["web_processes"]
+    assert cell["web_vcpu_a_process"] == cpu / processes, cell["web_vcpu_a_process"]
+    (workers,) = [d["spec"] for d in docs if d["kind"] == "StatefulSet"]
+    (claim,) = workers["volumeClaimTemplates"]
+    claim_gib = int(claim["spec"]["resources"]["requests"]["storage"].removesuffix("Ti")) * 1024
+    assert cell["volume_gib"] == workers["replicas"] * claim_gib, cell["volume_gib"]
+
+
+def check_postgres_cell_budget(docs: list[dict[str, Any]]) -> None:
+    """The budget holds a rollout as the gate counts it (the pods, the surge beside them and
+    as many old pods still exiting), and the chart refuses one connection less, a surge of
+    25%, and a publish one pod past the most the budget holds."""
+    web = web_deployment(docs)
+    (hpa,) = [d["spec"] for d in docs if d["kind"] == "HorizontalPodAutoscaler"]
+    pods = hpa["maxReplicas"]
+    pod_figure = int(web["spec"]["template"]["metadata"]["annotations"][FIGURE])
+    (workers_set,) = [d for d in docs if d["kind"] == "StatefulSet"]
+    workers = int(workers_set["metadata"]["annotations"][FIGURE])
+    job = PROCESS_CONNECTIONS - TENANT_RESERVE
     overlay = yaml.safe_load(POSTGRES_CELL_FILE.read_text())
     budget = overlay["postgres"]["connectionBudget"]
-    assert budget == math.ceil(1.25 * pods * processes * PROCESS_CONNECTIONS + 50), budget
-    # A rollout holds the pods, the surge beside them and as many old pods still exiting;
-    # beside them the workers pods, a hook Job (a web process less the reserve's 2) and the
-    # operator reserve. The budget holds that, and the chart refuses one connection less.
-    surge = math.ceil(
-        int(overlay["strategy"]["rollingUpdate"]["maxSurge"].rstrip("%")) * pods / 100
-    )
-    (workers,) = [d for d in docs if d["kind"] == "StatefulSet"]
-    need = (
-        (pods + 2 * surge) * pod_figure
-        + int(workers["metadata"]["annotations"][FIGURE])
-        + PROCESS_CONNECTIONS
-        - 2
-        + 16
-    )
+    share = int(overlay["strategy"]["rollingUpdate"]["maxSurge"].rstrip("%"))
+    surge = math.ceil(share * pods / 100)
+    need = (pods + 2 * surge) * pod_figure + workers + job + OPERATOR_RESERVE
     assert need <= budget, (need, budget)
     render(*POSTGRES_CELL, *sets(bucket_set(), f"postgres.connectionBudget={need}"))
     refused(
@@ -272,16 +312,25 @@ def check_postgres_cell_sizing() -> None:
         *sets(f"postgres.connectionBudget={need - 1}"),
         overlays=POSTGRES_CELL,
     )
-    # A surge of 25% would hold half the pods again, and a publish replaces every pod at
-    # once: the budget holds a publish only at fewer pods.
     refused(
         f"postgres.connectionBudget {budget} is below",
         *sets("strategy.rollingUpdate.maxSurge=25%"),
         overlays=POSTGRES_CELL,
     )
-    refused("through a rollout", *sets("mustMatchChange.publish=ci"), overlays=POSTGRES_CELL)
-    publish = ("mustMatchChange.publish=ci", f"autoscaling.maxReplicas={PUBLISH_PODS}")
-    render(*POSTGRES_CELL, *sets(bucket_set(), *publish))
+    # A publish runs every pod twice over, with one hook Job, or two with the export.
+    most: dict[tuple[str, ...], int] = {}
+    for export, jobs in (((), job), (EXPORT, 2 * job)):
+        most[export] = (budget - workers - jobs - OPERATOR_RESERVE) // (2 * pod_figure)
+        publish = ("mustMatchChange.publish=ci", *export)
+        render(
+            *POSTGRES_CELL, *sets(bucket_set(), *publish, f"autoscaling.maxReplicas={most[export]}")
+        )
+        refused(
+            "through a rollout",
+            *sets(*publish, f"autoscaling.maxReplicas={most[export] + 1}"),
+            overlays=POSTGRES_CELL,
+        )
+    assert most == {(): PUBLISH_PODS + 1, EXPORT: PUBLISH_PODS}, most
 
 
 def check_no_web_sizing(overlays: tuple[str, ...], what: str) -> None:
@@ -310,7 +359,10 @@ def main() -> None:
         docs = render(*overlays, *sets(bucket_set(), *EVERYTHING, *extra))
         check_only_web_pods_clone_no_mirror(docs, what)
         check_cell_settings(overlays)
-    check_postgres_cell_sizing()
+    cell = render(*POSTGRES_CELL, *sets(bucket_set()))
+    check_postgres_cell_routes(cell)
+    check_postgres_cell_sizes(cell)
+    check_postgres_cell_budget(cell)
     check_no_web_sizing(CELL, "cell")
     check_no_web_sizing(CLICKHOUSE_ONLY_CELL, "clickhouse-only cell")
     check_bucket_left_to_the_install()

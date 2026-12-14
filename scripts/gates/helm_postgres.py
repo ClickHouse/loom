@@ -193,16 +193,19 @@ def check_budget() -> None:
     refused("web 176 through a rollout + workers 26", *budgeted(161, "autoscaling.enabled=true"))
     # The surge and the pods a rollout may take down first count twice and once, as
     # Kubernetes rounds them, up to every pod twice; a publish replaces every pod at once.
+    # An unset value is Kubernetes' 25%: 2 of 8 pods surge, and 2 may stop first.
     for strategy, web in (
-        ("strategy.rollingUpdate.maxSurge=25%", 110),
-        ("strategy.rollingUpdate.maxSurge=34%", 132),
-        ("strategy.rollingUpdate.maxUnavailable=1", 132),
-        ("strategy.rollingUpdate.maxSurge=3", 132),
-        ("mustMatchChange.publish=ci", 132),
+        (("strategy.rollingUpdate.maxSurge=25%",), 110),
+        (("strategy.rollingUpdate.maxSurge=34%",), 132),
+        (("strategy.rollingUpdate.maxUnavailable=1",), 132),
+        (("strategy.rollingUpdate.maxSurge=3",), 132),
+        (("mustMatchChange.publish=ci",), 132),
+        (("replicaCount=8", "strategy.rollingUpdate.maxSurge=null"), 12 * 22),
+        (("replicaCount=8", "strategy.rollingUpdate=null"), 14 * 22),
     ):
         steady = web + 26 + 9 + 16
-        render(*budgeted(steady, strategy))
-        refused(f"is below {steady}: web {web} through a rollout", *budgeted(steady - 1, strategy))
+        render(*budgeted(steady, *strategy))
+        refused(f"is below {steady}: web {web} through a rollout", *budgeted(steady - 1, *strategy))
     # With a budget a new pod is available only after the grace period an old one may take
     # to exit, so the old pods still exiting are at most what the surge took down.
     budgeted_web = deployments(*budgeted(161))["loom"]["spec"]
@@ -215,7 +218,7 @@ def check_budget() -> None:
     # A render without the cluster counts the old pods at postgres.previousConnections, each
     # beside a new one; unset, the running pods are these values.
     refused(
-        "during this rollout: the running pods' 120 + (web 66 + workers 26) + jobs 9",
+        "during this rollout: the running pods' 120 + the new web pods' 66 + workers 26 + jobs 9",
         *budgeted(183, "postgres.previousConnections=120"),
     )
     refused("is below 183 during this rollout", *budgeted(182, "postgres.previousConnections=66"))

@@ -48,9 +48,7 @@ spec:
   {{- $minReady := 0 }}
   {{- if (.Values.postgres | default dict).connectionBudget }}
   {{- $minReady = include "loom.terminationGrace" . | int }}
-  # The budget counts the old pods a rollout stops while they exit: a new pod becomes
-  # available, and lets the next old one stop, only once those stopped before it could exit
-  # (loom.pgRolloutPods).
+  # The old pods a step stops can exit before the next step stops more (loom.pgRolloutPods).
   minReadySeconds: {{ $minReady }}
   {{- end }}
   # Past the startup probe's budget and minReadySeconds: a pod may wait on the migration

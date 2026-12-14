@@ -187,12 +187,12 @@ rollout pods = pods + min(pods, 2 x maxSurge + maxUnavailable)
 ```
 
 each as Kubernetes rounds it (a percentage of `pods`, up for the surge and down for the
-rest), and a publish, which surges every pod, twice the pods. With the budget set, every
-render refuses values that do not fit, and names each term:
+rest, and an unset one at Kubernetes' 25%), and a publish, which surges every pod, twice the
+pods. With the budget set, every render refuses values that do not fit, and names each term:
 
 ```text
 web through a rollout + workers + jobs + operator reserve <= budget
-running pods + (web + workers peak) + jobs + operator reserve <= budget
+running pods + new web pods + workers peak + jobs + operator reserve <= budget
 ```
 
 The first covers the next rollout from these values: the rollout pods at the web figure a
@@ -204,14 +204,17 @@ scale-down's), at its own figure, plus the StatefulSet's pods at or past both it
 the new one (an earlier, larger size's, still terminating). The web term there is what the
 new pods add to the old: the whole new `web`, unless the live web Deployment records its
 pods and its pods exit within the new `minReadySeconds`. Then old and new pods together are
-at most the rollout pods of the larger count, each at the larger pod figure, beside both
-leaders' workers children. The workers peak is per ordinal while the StatefulSet is live:
-the larger of its size and the new one, times the larger of the pod figure its template or
-any of its live pods records and the new one. Before it is live (an install, the upgrade
-that replaces a workers Deployment, a render without the cluster) it is the new `workers`
-figure. A pod that has ended (evicted, completed) holds no connection and is not counted.
-The chart reads them with `lookup`, which needs the right to list the namespace's
-Deployments, ReplicaSets, StatefulSets and Pods.
+the rollout pods of the larger count at the larger pod figure, or each pod at its own
+figure, whichever is less, beside both leaders' workers children. The old and the new pods
+count the live Deployment's replicas where they are more: an HPA takes a lowered
+`maxReplicas` only at its next sync, and the new Deployment keeps the live count until then.
+The workers peak is per ordinal while the StatefulSet is live: the larger of its size and
+the new one, times the larger of the pod figure its template or any of its live pods records
+and the new one. Before it is live (an install, the upgrade that replaces a workers
+Deployment, a render without the cluster) it is the new `workers` figure. A pod that has
+ended (evicted, completed) holds no connection and is not counted. The chart reads them with
+`lookup`, which needs the right to list the namespace's Deployments, ReplicaSets,
+StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, `maxSurge: 1`, the workers child, one
 hook Job and the reserve) the release opens 3 x 8 x 11 + 13 = 277, a rollout's web pods 2 x
@@ -239,13 +242,21 @@ Limits of the check:
   `loom.clickhouse.com/pg-connections` before an upgrade that lowers a size, or the check
   counts the old pods at the new values: the web Deployment's, plus a workers Deployment's
   in the upgrade that replaces it with the StatefulSet. With it set, the check counts every
-  new web pod beside the old ones. Before an upgrade that lowers `workers.replicaCount` or a
-  workers size, add the running StatefulSet's figure too, an upper bound on its per-ordinal
-  peak.
+  new web pod beside the old ones, since it cannot see the old pods' count, figure or grace
+  period. A budget sized to a rollout's count, as `values-cell-postgres.yaml`'s is, then
+  refuses the upgrade: check it against the cluster with `helm template --dry-run=server`,
+  and render the upgrade that applies it without `previousConnections`. Before an upgrade
+  that lowers `workers.replicaCount` or a workers size, add the running StatefulSet's figure
+  too, an upper bound on its per-ordinal peak.
 - `helm rollback` and `kubectl rollout restart` apply manifests without rendering them,
   and a render without the cluster cannot see an earlier rollout's pods. For those, run
   one rollout at a time: the next upgrade, rollback or publish only after
   `kubectl rollout status` returns and no pod of the release is terminating.
+- Evictions. The web PodDisruptionBudget counts ready pods against the Deployment's
+  replicas, so while a rollout's surge pods are ready a node drain or a consolidation can
+  evict as many web pods at once, and a pod not yet ready at any time. Each evicted pod
+  keeps its connections for its grace period while its replacement starts. Drain or
+  consolidate no node while a cell with a budget rolls.
 - A cell whose workers alone exceed the budget needs a larger Postgres or another cell
   ([attaching a cell](cell-attach.md)).
 
