@@ -20,8 +20,8 @@ cannot be undone.
 | `--apply` (freeze, fence, delta, switch) and `--abort`                    | no                                      |
 | `loom ch-setup` refusing on a `migrating` record                          | no                                      |
 
-A build refuses to boot, and a CLI command that writes an org's rows refuses to run, on
-a ClickHouse record of an authority other than the configured one. On a `migrating`
+A build refuses to boot, and a CLI command that names the org it writes refuses to run,
+on a ClickHouse record of an authority other than the configured one. On a `migrating`
 record, every refusal says to finish with `--apply` or undo with `--abort`. Otherwise a
 boot configured for the Postgres authority, with `LOOM_BOOT_MIGRATE` on, names this
 command on a `clickhouse` record, and every other mismatch says to set
@@ -295,7 +295,8 @@ Each pass shrinks the set of changed scopes to those written since the last pass
 
 1. **Freeze.** Write ClickHouse's record as `migrating` at the next epoch. Both builds of a
    rolling upgrade already refuse to boot on an authority other than the configured one,
-   and so does a CLI command that writes an org's rows, so no new writer starts.
+   and a CLI command that names the org it writes refuses to run, so no new memory writer
+   starts.
 2. **Fence.** Revoke `INSERT` and `ALTER` on every copied ClickHouse table from Loom's
    user. The mover's own user keeps them. Then check the effective privilege with Loom's
    own credentials: `CHECK GRANT INSERT ON loom.memory` must return 0, and a probe insert
