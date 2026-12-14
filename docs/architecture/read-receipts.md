@@ -620,9 +620,9 @@ When writing a statement over the table:
 - **Over MCP, a receipted read has the session's run, with exceptions.** The
   session's run labels an op whose input has a `run_id` field (`run.*` and `code.*`
   apart) and, by name, each receipted op whose input has none: `search.query`,
-  `knowledge.get`, `memory.get_by_id`, `memory.for_file`, `procedure.match` and
-  `skill.get` (`_LABELLED_READS` in `server/transport/mcp_runs.py`, which also lists
-  `knowledge.search`, an op only the assistant toolset serves). The op ledger row of
+  `knowledge.search`, `knowledge.get`, `memory.get_by_id`, `memory.for_file`,
+  `procedure.match` and `skill.get` (`_LABELLED_READS` in
+  `server/transport/mcp_runs.py`). The op ledger row of
   a call names the run its receipts name, and no run where they name `-`: both read
   the run from the op's input, so a `run_id` named on an op whose input has no such
   field, as on the reads listed by name, names no run on either. Three kinds of call

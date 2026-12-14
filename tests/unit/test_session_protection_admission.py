@@ -680,6 +680,36 @@ async def test_mcp_protection_precedes_identity_validation_replay_and_implicit_r
     assert identity.await_count == int(declared)
 
 
+@pytest.mark.parametrize("declared", [False, True])
+async def test_a_document_search_by_name_over_mcp_needs_session_protection(monkeypatch, declared):
+    """Fails when the document search, callable by name on every MCP listing, runs for a
+    connection that does not declare session protection, or reads its arguments first."""
+    from server.transport import mcp_call
+
+    class ReachedIdentity(Exception):
+        pass
+
+    identity = AsyncMock(side_effect=ReachedIdentity())
+    monkeypatch.setattr(mcp_call, "_another_cells_org", identity)
+    monkeypatch.setattr(mirror_latch, "enabled", AsyncMock(return_value=True))
+    headers = [(b"x-loom-session-protection", b"v1")] if declared else []
+    params = {"name": "loom_knowledge_search", "arguments": {"malformed": "private-canary"}}
+    with request_declaration({"headers": headers}):
+        if declared:
+            with pytest.raises(ReachedIdentity):
+                await mcp_call._call_tool(7, params)
+        else:
+            result = await mcp_call._call_tool(7, params)
+            assert result["id"] == 7 and result["result"]["isError"]
+            assert result["result"]["structuredContent"] == {
+                "code": "SESSION_PROTECTION_REQUIRED",
+                "message": "This operation requires a client that protects session content",
+                "status": 409,
+            }
+            assert "private-canary" not in str(result)
+    assert identity.await_count == int(declared)
+
+
 async def test_mcp_answers_an_unreadable_proof_as_a_retryable_json_rpc_error(
     monkeypatch, mirror_latch_world
 ):

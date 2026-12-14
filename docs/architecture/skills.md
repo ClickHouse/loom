@@ -164,7 +164,7 @@ A skill's text tells an agent which operations to call. `operations` lists the n
 | `toolsets`      | The toolsets whose listing carries it, as [`ops.capabilities`](../reference/operations/ops.md#opscapabilities) answers them                                                                                                                                      |
 | `path`, `line`  | The first mention: `SKILL.md` first, then the other files by path                                                                                                                                                                                                |
 
-An unknown name has `known=false` and the other fields empty. `mcp` is a fact of the build, not of a session: which tools a connection lists also depends on its toolset. `memory.search` and `knowledge.search` are `tool` with `toolsets: ["assistant"]`: only that toolset lists them, and the other listings carry `loom_search` in their place.
+An unknown name has `known=false` and the other fields empty. `mcp` is a fact of the build, not of a session: which tools a connection lists also depends on its toolset. `memory.search` is `tool` with `toolsets: ["assistant"]`: only that toolset lists it, and the other listings carry `loom_search` in its place. `knowledge.search` is `tool` with `toolsets: ["all", "assistant"]`.
 
 `operations` is empty for a package over its byte or file limit.
 

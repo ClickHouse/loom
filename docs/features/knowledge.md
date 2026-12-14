@@ -166,10 +166,12 @@ the operations reference.
 | `knowledge.reports.update`       | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                                                                                     |
 | `knowledge.reports.evidence`     | writer | The reporter adds evidence references to their own report.                                                                                                                   |
 
-`knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
-`loom_op` refuses them too. An agent reaches the knowledge plane through
-[`loom_search`](./unified-search.md), whose knowledge section is a `knowledge.search`;
-both ops are callable over HTTP and the SDKs. `knowledge.grep` is on no curated listing:
+`knowledge.reads` is hidden from MCP: it is not listed, and
+`loom_op` refuses it too; it is callable over HTTP and the SDKs. An agent reaches the
+knowledge plane through
+[`loom_search`](./unified-search.md), whose knowledge section is a `knowledge.search`.
+`knowledge.search` is on no curated listing: an agent calls it through `loom_op`, and the
+`all`, `readonly` and `assistant` toolsets list it. `knowledge.grep` is on no curated listing:
 an agent calls it through `loom_op`, and the `assistant` toolset lists it. A document's
 original file is served by `GET /v1/knowledge.download`
 (`org`, `namespace`, `source_uri`, optional `inline`), a plain URL rather than a JSON
