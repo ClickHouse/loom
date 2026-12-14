@@ -455,7 +455,8 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
     async def listed(fields: list[str]) -> list[dict[str, Any]]:
         input = KnowledgeListInput(org="acme", namespace="docs", fields=fields)
         parsed = await document_reads.list_parses(input.org, page)
-        return [r.model_dump() for r in document_reads.list_entries(page, input, parsed)]
+        facts = document_reads.ListFacts(parsed)
+        return [r.model_dump() for r in document_reads.list_entries(page, input, facts)]
 
     bare = {"namespace": "docs", "title": "T"}
     assert await listed(["title"]) == [

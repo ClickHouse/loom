@@ -816,6 +816,7 @@ def test_every_read_output_carries_trace_run_id() -> None:
     from server.code.api.models_grep import CodeGrepOutput
     from server.code.api.models_history import CodeHistoryOutput
     from server.code.api.models_navigation import CodeExamplesOutput, CodeTraceOutput
+    from server.code.api.models_rename import CodeRenamePlanOutput
     from server.code.api.models_search import CodeAskOutput, CodeSearchOutput
     from server.code.api.models_symbol import CodeCallersOutput, CodeImpactOutput, CodeSymbolOutput
     from server.code.api.models_verify import CodeVerifyOutput
@@ -834,6 +835,7 @@ def test_every_read_output_carries_trace_run_id() -> None:
         CodeExamplesOutput,
         CodeHistoryOutput,
         CodeDiagramOutput,
+        CodeRenamePlanOutput,
     ):
         f = model.model_fields["trace_run_id"]
         assert f.annotation is str and f.default == "", model.__name__

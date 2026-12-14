@@ -166,10 +166,12 @@ the operations reference.
 | `knowledge.reports.update`       | admin  | Take, release, ask for evidence on, resolve, dismiss or reopen a report.                                                                                                     |
 | `knowledge.reports.evidence`     | writer | The reporter adds evidence references to their own report.                                                                                                                   |
 
-`knowledge.search` and `knowledge.reads` are hidden from MCP: neither is listed, and
-`loom_op` refuses them too. An agent reaches the knowledge plane through
-[`loom_search`](./unified-search.md), whose knowledge section is a `knowledge.search`;
-both ops are callable over HTTP and the SDKs. `knowledge.grep` is on no curated listing:
+`knowledge.reads` is hidden from MCP: it is not listed, and
+`loom_op` refuses it too; it is callable over HTTP and the SDKs. An agent reaches the
+knowledge plane through
+[`loom_search`](./unified-search.md), whose knowledge section is a `knowledge.search`.
+`knowledge.search` is on no curated listing: an agent calls it through `loom_op`, and the
+`all`, `readonly` and `assistant` toolsets list it. `knowledge.grep` is on no curated listing:
 an agent calls it through `loom_op`, and the `assistant` toolset lists it. A document's
 original file is served by `GET /v1/knowledge.download`
 (`org`, `namespace`, `source_uri`, optional `inline`), a plain URL rather than a JSON
@@ -3838,18 +3840,19 @@ that scope, and `memory_findings` is skipped, since the audit reads every user's
 
 ## Replacing, editing and deleting
 
-| You want to                                                 | Use                                                     | What happens                                                                                                              |
-| ----------------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                  | New chunks are written; the previous version's chunks are marked superseded and kept for history.                         |
-| Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`             | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)). |
-| Record the documents a page was built from                  | `knowledge.upsert` with `derived_from`                  | The page is marked when one of them changes or is deleted ([built from](./living-documents.md#built-from)).               |
-| Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                     |
-| Change the title, tags or blurb                             | `knowledge.update_metadata`                             | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                     |
-| Rename a document                                           | `knowledge.delete`, then `knowledge.add` at the new URI | `source_uri` is the identity agents cite, so it is not editable.                                                          |
-| Remove a document                                           | `knowledge.delete`                                      | Chunks and the document row are superseded; searches stop returning them at once.                                         |
-| Bring a deleted document back                               | `knowledge.restore`                                     | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).                               |
-| Move documents to another collection                        | `knowledge.move`                                        | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                             |
-| Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)  | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                        |
+| You want to                                                 | Use                                                                                       | What happens                                                                                                                                                         |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Replace a changed document                                  | `knowledge.upsert` (same `source_uri`)                                                    | New chunks are written; the previous version's chunks are marked superseded and kept for history.                                                                    |
+| Replace a document only if its revision is the one you read | `knowledge.upsert` with `expected_revision`                                               | Stored only over the revision you read; otherwise `outcome: conflict` and nothing is stored ([below](#concurrent-edits)).                                            |
+| Record the documents a page was built from                  | `knowledge.upsert` with `derived_from`                                                    | The page is marked when one of them changes or is deleted ([built from](./living-documents.md#built-from)).                                                          |
+| Supersede other documents                                   | `knowledge.upsert` with `replaces`                                                        | Their marks close, and reads name this one in `replaced_by` ([replaces](./living-documents.md#replaces-and-renames)).                                                |
+| Load a corpus again                                         | `knowledge.bulk_add` with `replace=true`                                                  | Each changed entry replaces its document; an unchanged one is skipped ([below](#reloading-a-corpus)).                                                                |
+| Change the title, tags or blurb                             | `knowledge.update_metadata`                                                               | The document row changes; chunks keep the old context in both legs unless `reindex=true` rewrites it.                                                                |
+| Rename a document                                           | `knowledge.upsert` at the new URI with `replaces`, then `knowledge.delete` of the old one | `source_uri` is the identity agents cite, so it is not editable; a get of the old address names the new one ([renames](./living-documents.md#replaces-and-renames)). |
+| Remove a document                                           | `knowledge.delete`                                                                        | Chunks and the document row are superseded; searches stop returning them at once.                                                                                    |
+| Bring a deleted document back                               | `knowledge.restore`                                                                       | The deleted version and its chunks are live again ([below](#restoring-a-deleted-document)).                                                                          |
+| Move documents to another collection                        | `knowledge.move`                                                                          | Each is written in the new place whole and deleted where it was ([below](#moving-documents)).                                                                        |
+| Erase a person's or a namespace's data                      | [`erasure.request`](./memory/retention-and-erasure.md)                                    | The erasure saga deletes documents, chunks and stored originals, and cascades to external systems.                                                                   |
 
 `knowledge.add` at a `source_uri` that holds a document replaces it for search under
 both storage authorities, as `knowledge.upsert` and each `knowledge.bulk_add` entry do:
@@ -4053,7 +4056,9 @@ write, rather than send it again. A write that sent no `expected_revision` raise
 A read-modify-write loop redoes its edit on whatever landed first, and stops when that was
 a delete. An upsert replaces the title, description, tags and metadata whole, so the loop
 sends the title, description, tags and metadata `knowledge.get` answered. A document at
-revision 0 has no number yet, so the loop writes it once without `expected_revision`:
+revision 0 has no number yet, so the loop writes it once without `expected_revision`. A
+renamed address answers `found: false` with `replaced_by` naming the new one, so the loop
+stops there rather than write the old address back:
 
 ```python
 from loom import Agent
@@ -4063,7 +4068,7 @@ async def append_line(bot: Agent, source_uri: str, line: str) -> int:
     """Append a line to a live document; return the revision that holds it."""
     while True:
         doc = await bot.knowledge.get(source_uri)
-        if doc is None:
+        if doc is None or not doc["found"]:
             raise LookupError(source_uri)
         answer = await bot.knowledge.upsert(
             f"{doc['content']}{line}\n",
@@ -4888,7 +4893,8 @@ still reads their own words, and a maintainer's reason is shown to nobody while 
 cannot be read.
 
 A person reports a problem from the dashboard with **Report a problem…**: in a memory's
-**More** menu, on each hit of the Library's **Find a passage**, on each memory and
+**More** menu, in a document's preview in the Library, on each hit of the Library's
+**Find a passage**, on each memory and
 document row of a run's [read list](runs.md#what-a-run-read), and on each definition of a
 name that differs on the Review queue's Definitions tab. The dialog asks whether the
 item is incorrect or out of date, what is wrong and, optionally, what it should say. It

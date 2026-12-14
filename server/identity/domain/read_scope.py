@@ -388,6 +388,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.recent_commits": _CODE_INDEX,
     "code.refresh": _CODE_INDEX,
     "code.reindex": _CODE_INDEX,
+    "code.rename_plan": _CODE_INDEX,
     "code.repo.add": _CODE_INDEX,
     "code.repo.add_branch": _CODE_INDEX,
     "code.repo.remote_branches": _CODE_INDEX,

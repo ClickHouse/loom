@@ -225,8 +225,9 @@ class _Harness:
             self.set_inputs.append(inp)
             return self.set_out
 
-        async def _delete(inp: Any) -> Any:
+        async def _delete(inp: Any, dest_id: str) -> Any:
             self.delete_inputs.append(inp)
+            self.deleted_for = dest_id
             return object()
 
         self.by_key = by_key
@@ -359,6 +360,7 @@ def test_keep_redirect_false_takes_the_delete_path_and_writes_no_redirect(
     assert len(h.delete_inputs) == 1
     d = h.delete_inputs[0]
     assert (d.memory_key, d.agent, d.user_id, d.session_id) == (_FROM, "sre", "-", "-")
+    assert h.deleted_for == _DEST_ID
     assert out.redirected is False and out.memory_id == _DEST_ID
     assert h.ch.inserts == []  # Internal retirement (stubbed) owns the source's rows.
 
@@ -496,7 +498,7 @@ def test_without_a_redirect_the_new_row_is_written_before_the_source_is_tombston
     events: list[str] = []
     _checked_destination_write(monkeypatch, h, source, events)
 
-    async def _tombstone(row: MemoryRow) -> None:
+    async def _tombstone(row: MemoryRow, dest_id: str) -> None:
         events.append(f"tombstoned {row.memory_key}")
 
     monkeypatch.setattr(mv, "_tombstone_source", _tombstone)
@@ -839,6 +841,279 @@ def test_memory_history_reads_the_append_only_mirror_the_redirect_lands_in(
     assert "status" in body and "duplicate_of" in body
 
 
+# ------------------------------------------------------- the watched edges
+
+_UP = "assumption/pg"
+_WRITTEN = _NOW - timedelta(days=2)
+
+
+def _edge(from_key: str = _FROM, **over: Any) -> dict[str, Any]:
+    """A stored `operator_edges` row as `watched_edge_rows` answers it."""
+    row: dict[str, Any] = {
+        "from_key": from_key,
+        "to_key": _UP,
+        "relation": "depends_on",
+        "label": "",
+        "explanation": "the alert reads replica lag",
+        "evidence": [],
+        "confidence": 1.0,
+        "weight": 1.0,
+        "author": "human:eli",
+        "run_id": "-",
+        "created_at": _WRITTEN,
+        "tombstoned_at": None,
+    }
+    row.update(over)
+    return row
+
+
+def _version(key: str, agent: str, **over: Any) -> Any:
+    from server.memory.domain.upstream import Version
+
+    row: dict[str, Any] = {
+        "memory_key": key,
+        "memory_id": f"id-{agent}-{key}",
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "version": 1,
+        "stamped_at": _NOW.replace(tzinfo=mv.UTC) - timedelta(days=1),
+    }
+    return Version(**(row | over))
+
+
+class _Edges:
+    """The edge reads and writes of a move: the stored edges of each key, the edges
+    into the old key, the rows of both keys (`read_keys`, and the old key's history
+    `ladder_versions`), and every `link_edge` call in order."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        h: _Harness,
+        *,
+        out: list[dict[str, Any]] | None = None,
+        at_new: list[dict[str, Any]] | None = None,
+        into: list[Any] | None = None,
+        versions: list[Any] | None = None,
+    ) -> None:
+        from server.memory.app.upstream import KeysRead
+
+        self.links: list[list[dict[str, Any]]] = []
+        self.into_reads = 0
+        stored = {_FROM: out or [], _TO: at_new or []}
+        by_key: dict[str, list[Any]] = {}
+        for v in versions or []:
+            by_key.setdefault(v.memory_key, []).append(v)
+
+        async def _rows(_org: str, _ns: str, key: str, **_: Any) -> list[dict[str, Any]]:
+            return [dict(r) for r in stored.get(key, [])]
+
+        async def _into(*_: Any, **__: Any) -> list[Any]:
+            self.into_reads += 1
+            return list(into or [])
+
+        async def _read(*_: Any, **__: Any) -> Any:
+            return KeysRead(by_key, set(), {})
+
+        async def _ladder(_org: str, _ns: str, keys: list[str], **_: Any) -> Any:
+            return {k: by_key.get(k, []) for k in keys}, set()
+
+        async def _link(*rows: dict[str, Any]) -> None:
+            # the redirect row written so far tells a copy from a removal by its order
+            after = bool(h.ch.rows_for("loom.memory"))
+            self.links.append([{**r, "_after_redirect": after} for r in rows])
+
+        monkeypatch.setattr(mv.operator_edges, "watched_edge_rows", _rows)
+        monkeypatch.setattr(mv.operator_edges, "edges_into", _into)
+        monkeypatch.setattr(mv.upstream, "read_keys", _read)
+        monkeypatch.setattr(mv.upstream_reads, "ladder_versions", _ladder)
+        monkeypatch.setattr(mv._ops, "link_edge", _link)
+
+
+def _marker(h: _Harness) -> str:
+    return getattr(h.set_inputs[0], "_trace", "") or ""
+
+
+def test_a_move_copies_the_old_keys_edges_and_removes_them_with_its_last_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_move import CarriedEdge
+
+    h = _Harness(monkeypatch, source=_source())
+    reflection = _edge(from_key="reflection:run-9", run_id="run-9")
+    e = _Edges(monkeypatch, h, out=[_edge(), reflection, _edge(to_key="gone", tombstoned_at=_NOW)])
+    out = _move(_inp())
+
+    assert _marker(h) == f'observed://alertmanager\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}'
+    copies, removals = e.links
+    # the copy keeps the edge's write time and author, and lands before the source retires
+    assert [(r["from_key"], r["to_key"], r["created_at"], r["author"]) for r in copies] == [
+        (_TO, _UP, _WRITTEN, "human:eli")
+    ]
+    assert copies[0]["tombstoned_at"] is None and not copies[0]["_after_redirect"]
+    assert copies[0]["org"] == "test" and copies[0]["namespace"] == "ops-alerts"
+    # with no other row at the old key its edge goes, after the redirect
+    assert [(r["from_key"], r["to_key"]) for r in removals] == [(_FROM, _UP)]
+    assert removals[0]["tombstoned_at"] is not None and removals[0]["_after_redirect"]
+    assert out.edges_carried == [CarriedEdge(from_key=_TO, to_key=_UP, relation="depends_on")]
+    assert out.edges_refreshed == [] and out.old_edges_kept is False
+    assert out.rows_sharing_edges == 0
+    # with edges out of the old key the destination is marked whatever rests on it
+    assert e.into_reads == 0
+
+
+def test_another_live_row_at_the_old_key_keeps_its_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = _Harness(monkeypatch, source=_source())
+    rows = [_version(_FROM, "sre"), _version(_FROM, "bob"), _version(_TO, "carol")]
+    e = _Edges(monkeypatch, h, out=[_edge()], versions=rows)
+    out = _move(_inp())
+    assert len(e.links) == 1 and e.links[0][0]["from_key"] == _TO
+    assert out.old_edges_kept is True and out.rows_sharing_edges == 1
+
+
+def test_rows_sharing_the_edges_counts_only_rows_the_caller_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The old key keeps its edges for a row the caller cannot read; the count of rows
+    at the new key names none of them."""
+    h = _Harness(monkeypatch, source=_source(user_id="ann"))
+    rows = [
+        _version(_FROM, "sre", user_id="ann"),
+        _version(_FROM, "bob", user_id="bea"),
+        _version(_TO, "carol", user_id="ann"),
+        _version(_TO, "dave", user_id="bea"),
+    ]
+    _Edges(monkeypatch, h, out=[_edge()], versions=rows)
+    own_user = ReadFilters(scope="own_user", user_id="ann", session_id=None)
+    monkeypatch.setattr(mv, "request_scope", lambda: own_user)
+    out = _move(_inp(user_id="ann"))
+    assert out.old_edges_kept is True and out.rows_sharing_edges == 1
+
+
+def test_a_row_whose_postgres_head_the_history_lacks_keeps_the_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = _Harness(monkeypatch, source=_source())
+    e = _Edges(monkeypatch, h, out=[_edge()])
+
+    async def _read(*_: Any, **__: Any) -> Any:
+        from server.memory.app.upstream import KeysRead
+
+        return KeysRead({}, set(), {("bob", "-", "-", _FROM): ("id-bob", 3)})
+
+    monkeypatch.setattr(mv.upstream, "read_keys", _read)
+    assert _move(_inp()).old_edges_kept is True
+    assert len(e.links) == 1
+
+
+def test_an_edge_the_new_key_holds_is_left_and_one_it_removed_is_written_after_the_removal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = _Harness(monkeypatch, source=_source())
+    removed_at = _NOW - timedelta(hours=1)
+    e = _Edges(
+        monkeypatch,
+        h,
+        out=[_edge(), _edge(to_key="assumption/disk")],
+        at_new=[
+            _edge(from_key=_TO, created_at=_NOW - timedelta(days=9)),
+            _edge(
+                from_key=_TO,
+                to_key="assumption/disk",
+                created_at=removed_at,
+                tombstoned_at=removed_at,
+            ),
+        ],
+    )
+    out = _move(_inp())
+    copies = e.links[0]
+    assert [(r["to_key"], r["created_at"]) for r in copies] == [
+        ("assumption/disk", removed_at + timedelta(seconds=1))
+    ]
+    assert [(c.to_key, c.already_present) for c in out.edges_carried] == [
+        (_UP, True),
+        ("assumption/disk", False),
+    ]
+    assert [c.to_key for c in out.edges_refreshed] == ["assumption/disk"]
+
+
+def test_edges_into_the_old_key_mark_the_destination_and_write_no_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.domain.upstream import Edge
+
+    h = _Harness(monkeypatch, source=_source())
+    into = Edge("decisions/failover", _FROM, "depends_on", _NOW.replace(tzinfo=mv.UTC))
+    e = _Edges(monkeypatch, h, into=[into])
+    out = _move(_inp())
+    assert _marker(h).endswith(f'\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}')
+    assert e.links == [] and out.edges_carried == []
+
+
+def test_a_marked_row_moved_again_keeps_the_chain_without_edges_at_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = '{"id":"44444444-4444-4444-4444-444444444444","key":"alert_old"}'
+    h = _Harness(monkeypatch, source=_source(source_trace=f"observed://x\nmoved:{first}"))
+    e = _Edges(monkeypatch, h)
+    _move(_inp())
+    assert _marker(h) == f'observed://x\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}'
+    assert h.set_inputs[0].source_trace == "observed://x" and e.links == []
+
+
+def test_a_row_a_marked_move_wrote_keeps_the_chain_after_a_later_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A verify or a pin since the first move dropped the marker from the head: the
+    source's history still names the row it came from, so the move marks again. A
+    marker on another row's history at the key does not count."""
+    first = ("44444444-4444-4444-4444-444444444444", "alert_old")
+    h = _Harness(monkeypatch, source=_source())
+    moved = _version(_FROM, "sre", memory_id=_SRC_ID, moved_from=first)
+    _Edges(monkeypatch, h, versions=[moved, _version(_FROM, "sre", memory_id=_SRC_ID)])
+    _move(_inp())
+    assert _marker(h).endswith(f'\nmoved:{{"id":"{_SRC_ID}","key":"{_FROM}"}}')
+
+    h = _Harness(monkeypatch, source=_source())
+    _Edges(monkeypatch, h, versions=[_version(_FROM, "bob", moved_from=first)])
+    _move(_inp())
+    assert _marker(h) == ""
+
+
+def test_a_write_merged_into_a_row_the_store_held_carries_no_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is written at the new key: no copy lands there, and the answer carries
+    no edge and says the old key keeps its edges."""
+    h = _Harness(monkeypatch, source=_source())
+    third = _source(memory_id=_THIRD_ID, memory_key="replica_lag_runbook", value=_NEW_VALUE)
+    _merging_into(monkeypatch, h, third)
+    e = _Edges(monkeypatch, h, out=[_edge()])
+    out = _move(_inp(value=_NEW_VALUE))
+    assert _redirect_row(h.ch)["duplicate_of"] == _THIRD_ID
+    assert e.links == [] and out.edges_carried == [] and out.old_edges_kept is True
+
+
+def test_a_row_without_counted_edges_moves_without_the_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.domain.upstream import Edge
+
+    h = _Harness(monkeypatch, source=_source())
+    # a run's reflection rests on the row without raising notes, and a removed edge is none
+    at = _NOW.replace(tzinfo=mv.UTC)
+    into = [
+        Edge("reflection:run-9", _FROM, "depends_on", at, run_id="run-9"),
+        Edge("decisions/failover", _FROM, "depends_on", at, tombstoned=True),
+    ]
+    e = _Edges(monkeypatch, h, out=[_edge(tombstoned_at=_NOW)], into=into)
+    _move(_inp())
+    assert _marker(h) == "" and e.links == []
+
+
 # -------------------------------------------------------------- the registry
 
 
@@ -868,10 +1143,12 @@ async def test_internal_move_retirement_announces_its_landed_tombstone(monkeypat
     monkeypatch.setattr(mv.webhooks, "announce", announce)
     if cascade_fails:
         with pytest.raises(RuntimeError, match="cascade unavailable"):
-            await mv._tombstone_source(source)
+            await mv._tombstone_source(source, _DEST_ID)
     else:
-        await mv._tombstone_source(source)
+        await mv._tombstone_source(source, _DEST_ID)
     assert write.await_args.kwargs["exact"] is True
+    # The tombstone names the destination, as the redirect does.
+    assert write.await_args.kwargs["moved_to"] == _DEST_ID
     assert not write.await_args.kwargs.get("refuse_value", False)
     assert announce.await_args.args[0][0][0] == "memory.tombstoned"
 

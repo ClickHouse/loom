@@ -1777,6 +1777,71 @@ def test_a_replica_that_ignores_the_last_windows_field_holds_nothing_and_exits_4
     assert "call(s) q: " in closing and f"tag import-batch:{batch}" in closing
 
 
+def test_a_stop_after_a_replica_ignored_the_field_names_the_call_and_exits_4(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run whose window an older replica queued (it stores that call's
+    memories `extracted`) exits 0 because recording was found off at the window's first
+    turn, or stops without the closing line that names the call's queue id and the
+    batch's tag. A stop on an error, and Ctrl-C, keep their own exit code and name the
+    call too."""
+    srv.takes_source_class, srv.mixed_fleet = False, True
+    srv.logging_on = False  # turned off after the import read the policy
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *EXTRACT) == 4
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert _ingest_sessions.mixed_call_line("q", "s1", batch) in out
+    assert out[-3:] == [
+        "Record conversations is off for n, so nothing is stored. Turn it on: loom call "
+        "conversation.set_logging org=o namespace=n enabled=true",
+        "stopped after 0 turn(s)",
+        _ingest_sessions.queued_line(1, batch),
+    ]
+    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+    assert srv.rows == {}
+
+    srv.logging_on, srv.conflict = True, True
+    assert _run("--discover", *EXTRACT) == 6
+    batch = srv.posted("conversation.import")[-1]["metadata"]["import_batch"]
+    assert _ingest_sessions.mixed_line(["q"], batch) in capsys.readouterr().err
+
+    _interrupt(monkeypatch, srv, "conversation.import", 1)
+    assert _run("--discover", *EXTRACT) == 130
+    captured = capsys.readouterr()
+    [queued] = [line for line in captured.out.splitlines() if line.startswith("queued ")]
+    batch = queued.rsplit("import-batch:", 1)[1]
+    assert captured.err.strip() == _ingest_sessions.mixed_line(["q"], batch)
+
+
+def test_a_namespace_that_stops_recording_mid_run_has_no_window_queued_or_written(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the run writes a window's turns after the server refused its
+    extraction because the namespace stopped recording (a turn the switch, back on,
+    then stores is never extracted: a later run reads it as done), or goes on past the
+    refusal. The run stops with the recording-off line, no `queued` line and exit 0;
+    once recording is on, the rerun queues the window once and writes its turns."""
+    srv.logging_on = False  # turned off after the import read the policy
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *EXTRACT) == 0
+    out = _out(capsys)
+    assert out[-1] == "stopped after 0 turn(s)"
+    assert out[-2].startswith("Record conversations is off for n, so nothing is stored.")
+    assert not any(line.startswith("queued ") for line in out)
+    assert len(_queued(srv)) == 1  # posted once, and refused
+    assert srv.posted("conversation.import") == []
+
+    srv.logging_on = True
+    assert _run("--discover", *EXTRACT) == 0
+    out = _out(capsys)
+    assert (
+        "[1/1] claude-code s1: 4 new, 0 already stored, 0 skipped, 1 queued for extraction" in out
+    )
+    assert len(_queued(srv)) == 2 and len(srv.rows) == 4
+
+
 def test_the_dry_run_names_the_sessions_a_server_without_the_field_holds_back(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -101,6 +101,7 @@ class AnchorPassResult:
     links_changed: int = 0  # links leg: pages whose edges or source mark it wrote
     source_parts_raised: int = 0  # links leg: source parts raised or advanced
     links_busy: int = 0  # links leg: pages another holder kept, queued for the reconcile
+    replaced_closed: int = 0  # mark parts closed `replaced`
     links_cycles: int = 0  # links leg: full cycles over every org's edges finished
     errors: list[str] = field(default_factory=list)
     # repositories left alone because this host has no mirror of them, each with why

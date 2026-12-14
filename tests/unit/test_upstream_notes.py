@@ -161,6 +161,31 @@ async def test_a_lagging_history_answers_unknown(store: Store, degraded: list) -
     ]
 
 
+async def test_a_failed_read_and_a_lagging_namespace_write_one_note(
+    store: Store, degraded: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the handler of a failed read and the code after it each write a note, or
+    when the note drops the failure or a namespace's own reason: a read that ends in the
+    handler names both in one `upstream_unavailable` note and raises nothing."""
+    store.heads = {("a", "-", "-", "assumption/pg"): ("up", 1)}
+    other = upstream.RowRef("other", "a", "-", "-", "decisions/db")
+    read = upstream._namespace_notes
+    lagged = asyncio.Event()
+
+    async def namespace_notes(org: str, namespace: str, *rest: Any) -> Any:
+        if namespace == "other":
+            await lagged.wait()
+            raise RuntimeError("the statement failed")
+        found = await read(org, namespace, *rest)
+        lagged.set()
+        return found
+
+    monkeypatch.setattr(upstream, "_namespace_notes", namespace_notes)
+    found = await upstream.notes_for_rows("o", [DEP, other], scope=WHOLE_NAMESPACE, slice_s=5.0)
+    assert found[DEP].state == "unknown" and found[other].state == "unknown"
+    assert degraded == [("memory.search", "upstream_unavailable", "RuntimeError, projection_lag")]
+
+
 def _edge_row(to_key: str) -> dict[str, Any]:
     """A `memory.link` row from the decision, as the handler builds it."""
     return {

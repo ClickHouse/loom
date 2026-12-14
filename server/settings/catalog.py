@@ -2406,8 +2406,10 @@ class ErasureSettings(BaseModel):
     # Bytes of conversation text after which `erasure.export` stops its `conversations`
     # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
     erasure_export_conversation_max_bytes: Annotated[int, LIVE] = Field(default=67108864, ge=1)
-    # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest
-    # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
+    # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority:
+    # the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
+    # ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as
+    # ClickHouse's ledger keeps it: the erasure fences hold on it.
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
 
     # ---- org deletion ----
@@ -7205,6 +7207,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # by its own timeout, not this budget.
     "code.refresh": 1000,
     "code.reindex": 500,
+    # a mirror grep, the candidates' blobs and a 2.5 s parse window; the grep and the
+    # parses stop by 4 s (rename/limits.py BUILD_DEADLINE_S), while the follow and text
+    # reads and the pure pass have no build deadline. A cached plan's page is one blob read
+    "code.rename_plan": 5000,
     "code.repo.add": 30000,
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,

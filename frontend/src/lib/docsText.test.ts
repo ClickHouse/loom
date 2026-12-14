@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, shortCommit } from "./docsText";
+import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, linkedName, shortCommit } from "./docsText";
 
 // The rows whose wording the living-documents views and Take it up in the namespace and
 // collection views must keep exactly, each with its template. A key a view needs beyond
@@ -62,10 +62,63 @@ const CATALOGUE: Record<string, string> = {
   "ui.covering.not_supported": "This server does not support Docs covering.",
 };
 
+// The `ui.links.*` group §B.10 indexes: Built from and Built into, Properties, Replaced by,
+// the Replaces dialog and the Library's property filters, each with its wording.
+const LINKS: Record<string, string> = {
+  "ui.links.built_from": "Built from",
+  "ui.links.built_into": "Built into",
+  "ui.links.row": "{name} · revision {revision}",
+  "ui.links.state.live": "Current",
+  "ui.links.state.revised": "Revised to {n}",
+  "ui.links.state.deleted": "Deleted",
+  "ui.links.state.gone": "No longer available",
+  "ui.links.state.returned": "Back to the text used",
+  "ui.links.state.unreadable": "A source you can't read",
+  "ui.links.into_revised": "Built from an older revision",
+  "ui.links.from_empty": "Not built from other documents.",
+  "ui.links.into_empty": "Nothing here was built from this document.",
+  "ui.links.into_unread": "What was built from this document could not be read.",
+  "ui.links.into_more": "and more",
+  "ui.links.view_source": "View source",
+  "ui.links.properties": "Properties",
+  "ui.links.property": "Property",
+  "ui.links.value": "Value",
+  "ui.links.properties_empty": "No frontmatter properties.",
+  "ui.links.properties_skipped": "Stored; not served as properties: {skipped}.",
+  "ui.links.replaced_by": "Replaced by {title}",
+  "ui.links.replaced_by_unreadable": "Replaced by a document you can't read",
+  "ui.links.replaces": "Replaces…",
+  "ui.links.replaces_title": "Documents this one replaces",
+  "ui.links.replaces_text": "Readers of a document this one replaces are sent here, and its stale marks close.",
+  "ui.links.replaces_frontmatter": "set in this document's frontmatter",
+  "ui.links.replaces_deleted": "deleted",
+  "ui.links.replaces_unreadable": "A document you can't read",
+  "ui.links.replaces_locked":
+    "This document replaces one you can't read: only someone who can read it can change the list.",
+  "ui.links.replaces_address": "Document address",
+  "ui.links.replaces_hint": "An address in this namespace, or knowledge:<namespace>/<address>.",
+  "ui.links.replaces_add": "Add",
+  "ui.links.replaces_remove": "Remove {name}",
+  "ui.links.replaces_max": "At most {n} documents.",
+  "ui.links.replaces_unknown": "No document you can write is at this address.",
+  "ui.links.replaces_saved": "Saved the documents this one replaces.",
+  "ui.links.save": "Save",
+  "ui.links.filter_add": "Filter by property",
+  "ui.links.filter_chip": "{key}: {value}",
+  "ui.links.filter_max": "At most {n} property filters.",
+  "ui.links.hide_replaced": "Hide replaced",
+  "ui.links.none": "No document here matches these filters.",
+};
+
 describe("DOCS_TEXT", () => {
   it("holds every catalogue row of this dashboard with its template", () => {
     const served = Object.fromEntries(Object.keys(CATALOGUE).map((k) => [k, DOCS_TEXT[k as DocsTextKey]]));
     expect(served).toEqual(CATALOGUE);
+  });
+
+  it("holds the ui.links group, each key with its wording and no key past it", () => {
+    const served = Object.fromEntries(Object.entries(DOCS_TEXT).filter(([k]) => k.startsWith("ui.links.")));
+    expect(served).toEqual(LINKS);
   });
 
   it("holds no row of a later change", () => {
@@ -92,5 +145,13 @@ describe("docsText", () => {
   it("prints a commit at the length every surface prints", () => {
     expect(COMMIT_CHARS).toBe(12);
     expect(shortCommit("0123456789abcdef0123")).toBe("0123456789ab");
+  });
+});
+
+describe("linkedName", () => {
+  it("is the title, else the address, with its namespace when that is another", () => {
+    expect(linkedName({ namespace: "team", source_uri: "a.md", title: "A" }, "team")).toBe("A");
+    expect(linkedName({ namespace: "team", source_uri: "a.md" }, "team")).toBe("a.md");
+    expect(linkedName({ namespace: "legal", source_uri: "a.md" }, "team")).toBe("legal/a.md");
   });
 });

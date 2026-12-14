@@ -230,6 +230,10 @@ A hit on a page built from other documents whose source changed ends its line wi
 source as you may know of it, and carries the changed sources in `derived_from_changes`
 ([built from](./living-documents.md#built-from)).
 
+A hit on a document another live document replaces carries that document in `replaced_by`, as you may know of it,
+ranks below the next fresh hits, and its `stale_note` starts with the replaced line, `(replaced by [docs/billing.md]
+Billing: read that one instead)` ([replaces and renames](./living-documents.md#replaces-and-renames)).
+
 The section then says once what its hits' code states compare (`code_note`): the repository as indexed, not your
 checkout, left out when the memory section said it already; and, when a repository document's section is marked, that
 a mark your branch already fixes clears at the merge. The knowledge section's structured result carries `code_note`,
@@ -339,8 +343,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
-over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+`memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
+over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.
+MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
 calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
 documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 

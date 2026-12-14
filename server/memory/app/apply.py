@@ -76,6 +76,7 @@ from server.memory.api.models_lock import MemoryLockInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain import lock as _lock
 from server.memory.domain import trust
+from server.memory.domain.delete_marks import TRACE_BODY_SQL, trace_body
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.resolved_head import (
     NO_LIVE_HEAD_DETAIL,
@@ -168,7 +169,7 @@ def _matches(f: ApplyFilter, row: Any) -> bool:
         and (
             f.confidence_lte is None or float32(row.confidence or 0.0) <= float32(f.confidence_lte)
         )
-        and (not f.source_trace or row.source_trace == f.source_trace)
+        and (not f.source_trace or trace_body(row.source_trace) == f.source_trace)
         and (f.pinned is None or marks["pinned"] is f.pinned)
         and (f.verified is None or marks["verified"] is f.verified)
         and (f.has_files is None or marks["has_files"] is f.has_files)
@@ -251,7 +252,7 @@ async def resolve(input: Any) -> tuple[list[Any], bool]:
             where.append("confidence <= {cl:Float32}")
             params["cl"] = float(f.confidence_lte)
         if f.source_trace:
-            where.append("source_trace = {st:String}")
+            where.append(f"{TRACE_BODY_SQL} = {{st:String}}")
             params["st"] = f.source_trace
         where += _mark_clauses(f)
         from server.core.ch import get_client

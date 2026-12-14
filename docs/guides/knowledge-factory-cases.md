@@ -432,26 +432,26 @@ watermark, and each erasure drops the org's replay cache and its cached query ve
 
 On each surface:
 
-| Operation                                                                                        | MCP                                                        | SDK                                   | CLI                           | Dashboard                       |
-| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- | ------------------------------------- | ----------------------------- | ------------------------------- |
-| `collection.create` with `namespace`, `description`                                              | `loom_op`                                                  | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)            |
-| `collection.list` with `cursor`                                                                  | `loom_op`                                                  | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)            |
-| `collection.delete`                                                                              | `loom_op`                                                  | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)            |
-| `grants.create` with `subject`, `role`                                                           | `loom_op`                                                  | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)            |
-| `grants.revoke` with `subject`                                                                   | `loom_op`                                                  | `agent.client.grants.revoke(...)`     | `loom call grants.revoke`     | Library (`/library`)            |
-| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`                                                  | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)            |
-| `knowledge.get` with `source_uri`                                                                | `loom_op`                                                  | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)            |
-| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | none: `loom_search` reads the collections the server picks | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)            |
-| `run.begin` with `goal`, `session_id`                                                            | `loom_op`                                                  | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step       |
-| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`                                                  | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step       |
-| `run.get` with `run_id`                                                                          | `loom_op`                                                  | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)                  |
-| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`                                                  | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)                  |
-| `search.query` with `query`, `recipe`, `bodies`                                                  | `loom_search`                                              | `agent.client.search.query(...)`      | `loom call search.query`      | none: no page sends this search |
+| Operation                                                                                        | MCP           | SDK                                   | CLI                           | Dashboard                       |
+| ------------------------------------------------------------------------------------------------ | ------------- | ------------------------------------- | ----------------------------- | ------------------------------- |
+| `collection.create` with `namespace`, `description`                                              | `loom_op`     | `agent.client.collection.create(...)` | `loom call collection.create` | Library (`/library`)            |
+| `collection.list` with `cursor`                                                                  | `loom_op`     | `agent.client.collection.list(...)`   | `loom call collection.list`   | Library (`/library`)            |
+| `collection.delete`                                                                              | `loom_op`     | `agent.client.collection.delete(...)` | `loom call collection.delete` | Library (`/library`)            |
+| `grants.create` with `subject`, `role`                                                           | `loom_op`     | `agent.client.grants.create(...)`     | `loom call grants.create`     | Library (`/library`)            |
+| `grants.revoke` with `subject`                                                                   | `loom_op`     | `agent.client.grants.revoke(...)`     | `loom call grants.revoke`     | Library (`/library`)            |
+| `knowledge.upsert` with `source_uri`, `title`, `content`                                         | `loom_op`     | `agent.client.knowledge.upsert(...)`  | `loom call knowledge.upsert`  | Library (`/library`)            |
+| `knowledge.get` with `source_uri`                                                                | `loom_op`     | `agent.client.knowledge.get(...)`     | `loom call knowledge.get`     | Library (`/library`)            |
+| `knowledge.search` with `namespace`, `namespaces`, `namespace_scope`, `query`, `top_k`, `rerank` | `loom_op`     | `agent.client.knowledge.search(...)`  | `loom call knowledge.search`  | Library (`/library`)            |
+| `run.begin` with `goal`, `session_id`                                                            | `loom_op`     | `agent.client.run.begin(...)`         | `loom call run.begin`         | none: an agent's own step       |
+| `run.complete` with `run_id`, `status`, `outcome`, `final_response`                              | `loom_op`     | `agent.client.run.complete(...)`      | `loom call run.complete`      | none: an agent's own step       |
+| `run.get` with `run_id`                                                                          | `loom_op`     | `agent.client.run.get(...)`           | `loom call run.get`           | Runs (`/runs`)                  |
+| `run.reliance` with `run_id`, `namespaces`                                                       | `loom_op`     | `agent.client.run.reliance(...)`      | `loom call run.reliance`      | Runs (`/runs`)                  |
+| `search.query` with `query`, `recipe`, `bodies`                                                  | `loom_search` | `agent.client.search.query(...)`      | `loom call search.query`      | none: no page sends this search |
 
 The example makes these calls over HTTP with the Python SDK: `call_with_meta`, and for
 the labelled search the transport's `post_with_meta` with the `X-Loom-Run-Id` header.
-Over MCP each is reached by name through `loom_op`, except the two searches:
-`search.query` is the `loom_search` tool, and `knowledge.search` is not served. In the
+Over MCP each is reached by name through `loom_op`, except `search.query`, which is
+the `loom_search` tool. In the
 dashboard the Library shows the collections and their documents and searches them, a
 collection's **Share** dialog shows the reader's grant and removes it, and a run's
 detail on the Runs page lists what it was served, with the namespace of an item that is
