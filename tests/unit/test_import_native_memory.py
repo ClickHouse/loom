@@ -574,7 +574,8 @@ def test_status_line_on_a_terminal(env: Env, monkeypatch: pytest.MonkeyPatch, tt
     monkeypatch.setattr("sys.stdout", out)
     clock = [100.0]
     monkeypatch.setattr(inm, "StatusLine", lambda: StatusLine(err, clock=lambda: clock[0]))
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: os.terminal_size((200, 50)))
+    # The test runner asks for the size too, with `fallback=`, while this stands in.
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **k: os.terminal_size((200, 50)))
 
     def tick() -> None:
         clock[0] += 1.0
