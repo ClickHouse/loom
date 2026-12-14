@@ -1016,6 +1016,9 @@ def test_a_plugin_connection_in_one_mode_lists_that_plane_alone():
         for mode, count in counts.items():
             row = re.search(rf"^\| `{mode}`[^\n]*\| (\d+) tools:", text, re.MULTILINE)
             assert row and int(row.group(1)) == count, f"{page}: {mode}"
+    readme = (REPO_ROOT / "integrations/claude-code-plugin/README.md").read_text()
+    stated = re.search(r"entry lists (\d+) of its (\d+) tools", readme)
+    assert stated and stated.groups() == (str(len(both)), str(len(_listing("coding", False))))
     # each is strictly smaller than the listing of both planes
     assert _tok(list(listed["memory"].values())) < _tok(list(both.values()))
     assert _tok(list(listed["code"].values())) < _tok(list(both.values()))

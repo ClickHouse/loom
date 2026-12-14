@@ -45,11 +45,11 @@ tools. Operations outside the listing are still callable through
 `loom_op {op, arguments}`. See [MCP
 clients](https://loom.clickhouse.com/docs/features/integrations/mcp-clients/).
 
-`coding` is the coding-agent toolset, and the plugin's entry lists 19 of its 23 tools
+`coding` is the coding-agent toolset, and the plugin's entry lists 20 of its 24 tools
 (save / revise / read / delete, the eight code tools, the ranged read and the pre-edit
-context, bisect candidates, PR check and blast radius, `loom_search`, `loom_op`), about
-5k tokens per `tools/list` in the plugin's compact shapes, of which a session loads none
-up front; every other op runs through `loom_op {op, arguments}`. The entry leaves out
+context, bisect candidates, PR check, blast radius and rename plan, `loom_search`,
+`loom_op`), about 6k tokens per `tools/list` in the plugin's compact shapes, of which a
+session loads none up front; every other op runs through `loom_op {op, arguments}`. The entry leaves out
 three tools whose op a hook runs for the session: `loom_context_pack` (SessionStart and
 the prompt hook load the pack), `loom_working_memory_set` (a hook writes the session's
 note) and `loom_tracker_duplicate_check` (the issue-search redirect asks the tracker
