@@ -20,7 +20,7 @@ from server.knowledge.store import documents, pg_documents
 from server.knowledge.store.documents import SectionSlice
 from server.knowledge.store.pg_documents import Head
 from server.operations.base import Role
-from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, indexed, page_document
+from tests.unit._covering_world import ORG, RID, SESSION, TRUNK, World, indexed, page_document
 from tests.unit._hook_world import (
     AUTH,
     AUTH_LINE,
@@ -389,7 +389,7 @@ def _hidden_world(
     hidden: str,
     path: tuple[str, ...],
     reason: str = "low_contrast",
-) -> None:
+) -> World:
     """`docs/specs/auth.md` stored as `text`, with `hidden` a passage its original hid
     for `reason`, parsed from `text` as stored, and its anchor on the section at `path`."""
     at = text.index(hidden)
@@ -400,6 +400,7 @@ def _hidden_world(
     world.indexes[(TRUNK, AUTH)] = index
     world.texts[(TRUNK, AUTH)] = text
     world.hidden_json[(TRUNK, AUTH)] = spans_json([span], checked=True)
+    return world
 
 
 @pytest.mark.asyncio
@@ -419,6 +420,26 @@ async def test_hidden_passages_leave_after_the_hash_check(monkeypatch: pytest.Mo
         "    A token is refused after an hour."
     )
     assert hidden not in got.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_passage_a_person_shows_is_printed_led_by_its_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a passage a person shows to agents (`hidden_visible`) leaves the hook's
+    text, or prints without its label: the hook serves it as every default read does."""
+    shown = "Rotate the signing key every quarter."
+    text = (
+        f"## Token validation\n\nTokens are checked by validateToken before any call.\n\n{shown}\n"
+    )
+    world = _hidden_world(monkeypatch, text, shown, ("Token validation",))
+    world.hidden_visible[(TRUNK, AUTH)] = (passage_sha256(shown),)
+    got = await _hook()
+    assert got.rows[0].text == (
+        "    Tokens are checked by validateToken before any call.\n\n"
+        "    [hidden in the original: white text]\n"
+        f"    {shown}"
+    )
 
 
 @pytest.mark.asyncio

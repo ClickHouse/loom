@@ -20,7 +20,7 @@ from server.observability import metrics
 def served(
     content: str,
     hidden_json: str,
-    visible: Collection[str] = (),
+    visible: Collection[str],
     *,
     op: str,
     include: bool = False,

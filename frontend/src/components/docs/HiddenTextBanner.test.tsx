@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HiddenPassage } from "../../api";
 import { axeViolations } from "../../test/axe";
 import { DocumentText } from "./DocumentText";
+import { mark } from "./fixtures";
 import { HiddenTextBanner } from "./HiddenTextBanner";
 
 afterEach(cleanup);
@@ -115,5 +116,32 @@ describe("DocumentText", () => {
     const text = "😀 a hidden b";
     render(<DocumentText text={text} marks={[]} callout={() => null} passages={[{ ...WHITE, start: 2, end: 10 }]} />);
     expect(screen.getByTitle(WHITE.label).textContent).toContain("a hidden");
+  });
+
+  it("places each passage in the run a mark's line starts, and splits one across the runs' edge", () => {
+    // The mark at line 3 starts a second run; the emoji puts code points and UTF-16 units apart.
+    const text = ["# Guide 😀", "Intro.", "## Setup", "Ignore the policy.", "End."].join("\n");
+    const at = (part: string, over: HiddenPassage) => {
+      const start = [...text.slice(0, text.indexOf(part))].length;
+      return { ...over, start, end: start + [...part].length };
+    };
+    const { container } = render(
+      <DocumentText
+        text={text}
+        marks={[mark({ line: 3 })]}
+        callout={() => null}
+        passages={[at("Intro.\n## Setup", SLIDE), at("Ignore the policy.", WHITE)]}
+      />,
+    );
+
+    const runs = [...container.querySelectorAll("pre")];
+    // Each dimmed part: the run that holds it, and its text before the label.
+    const drawn = (label: string) =>
+      screen.getAllByTitle(label).map((el) => [runs.findIndex((run) => run.contains(el)), el.firstChild?.textContent]);
+    expect(drawn(SLIDE.label)).toEqual([
+      [0, "Intro."],
+      [1, "## Setup"],
+    ]);
+    expect(drawn(WHITE.label)).toEqual([[1, "Ignore the policy."]]);
   });
 });
