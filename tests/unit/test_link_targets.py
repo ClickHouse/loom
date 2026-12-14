@@ -1,12 +1,17 @@
 """What a write's `derived_from` may name: a source the caller reads, at its live revision
 or an older one; a deleted source only where the page already links it at that revision.
+What its `replaces` and its frontmatter may name: a document the caller can write, live,
+deleted in the same namespace for no one user, or deleted and already replaced by the page.
 
 A defect these fail on: a refusal whose text says whether the source exists (a caller
 learns of a document it cannot read); a deleted source newly linked; a rebuild refused
 for keeping a deleted source the page already names; an unverified permission read as a
 refusal instead of a retry; a reindexed source named at its old revision read with no
 first revision of its text; a namespace's addresses bound in one list past what a form
-field carries."""
+field carries; a document replaced in a namespace the writer only reads, also where a
+source or another document names the same address; a link to a document deleted since
+that the replacer's next save ends; a frontmatter entry that refuses its write; a worker's
+parse that links another namespace's document with no caller to check."""
 
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ from server.core import ch_params
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.app import link_targets
+from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.document_links import TargetHead
 from server.knowledge.store.documents import DocumentHead
 
@@ -36,15 +42,17 @@ class _World:
             (HIDDEN, "kb/a.md"): DocumentHead(43, "h1", "-", 1),
         }
         self.reach: dict[str, bool | None] = {NS: True, HIDDEN: False}
+        self.writes: dict[str, bool | None] = {NS: True, HIDDEN: False}
         self.edges: list[dict[str, Any]] = []
         self.parses: dict[tuple[str, str], dict[str, Any]] = {}
         self.reads: list[list[str]] = []  # the addresses of each heads read
         self.parse_reads: list[list[tuple[str, str]]] = []  # those of each parse-record read
+        self.transport = "http"
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def row_reach(org: str, ns: str, role: Role) -> bool | None:
-            assert role is Role.VIEWER
-            return self.reach.get(ns, False)
+            held = self.writes if role is Role.WRITER else self.reach
+            return held.get(ns, False)
 
         async def served(org: str, ns: str, uris: list[str]) -> list[str]:
             return list(uris)
@@ -67,14 +75,24 @@ class _World:
                     {"namespace": ns, "source_uri": u, **world.parses[(ns, u)]} for ns, u in found
                 ]
 
-        async def of_documents(org: str, docs: list[tuple[str, str]]) -> list[dict[str, Any]]:
-            return [e for e in self.edges if (e["namespace"], e["source_uri"]) in docs]
+        async def of_documents(
+            org: str, docs: list[tuple[str, str]], *, kinds: Any
+        ) -> list[dict[str, Any]]:
+            return [
+                e
+                for e in self.edges
+                if (e["namespace"], e["source_uri"]) in docs and e["kind"] in kinds
+            ]
+
+        def call_transport() -> str:
+            return self.transport
 
         monkeypatch.setattr(link_targets, "row_reach", row_reach)
         monkeypatch.setattr(link_targets.copy_freshness, "served", served)
         monkeypatch.setattr(link_targets.documents, "document_heads", document_heads)
         monkeypatch.setattr(link_targets.document_parses, "_default_client", ParsesCH)
         monkeypatch.setattr(link_targets.document_links, "of_documents", of_documents)
+        monkeypatch.setattr(link_targets, "call_transport", call_transport)
 
 
 @pytest.fixture
@@ -86,6 +104,18 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
 def _src(uri: str, revision: int, namespace: str | None = None) -> DerivedFromIn:
     return DerivedFromIn(namespace=namespace, source_uri=uri, revision=revision)
+
+
+def _link(kind: str, namespace: str, uri: str, revision: int = 0) -> dict[str, Any]:
+    """A live edge of the page, as the edges read returns it."""
+    return {
+        "namespace": NS,
+        "source_uri": PAGE,
+        "kind": kind,
+        "target_namespace": namespace,
+        "target_uri": uri,
+        "target_revision": revision,
+    }
 
 
 async def _refusal(*sent: DerivedFromIn) -> ValidationError:
@@ -153,15 +183,7 @@ async def test_a_second_entry_for_one_source_is_refused_at_its_index(world: _Wor
 async def test_a_deleted_source_resolves_only_where_the_page_links_it_at_that_revision(
     world: _World,
 ) -> None:
-    world.edges = [
-        {
-            "namespace": NS,
-            "source_uri": PAGE,
-            "target_namespace": NS,
-            "target_uri": "kb/gone.md",
-            "target_revision": 4,
-        }
-    ]
+    world.edges = [_link("derived_from", NS, "kb/gone.md", 4)]
     plan = await link_targets.resolve(ORG, NS, PAGE, derived_from=[_src("kb/gone.md", 4)])
     assert plan is not None and plan.derived_from[0].head.deleted
     await _refusal(_src("kb/gone.md", 5))
@@ -178,7 +200,12 @@ async def test_an_unverified_permission_is_a_retry(world: _World) -> None:
 async def test_a_bulk_refusal_names_its_entry(world: _World) -> None:
     with pytest.raises(ValidationError) as caught:
         await link_targets.resolve_many(
-            ORG, NS, [("kb/one.md", None), ("kb/two.md", [_src("kb/missing.md", 1)])]
+            ORG,
+            NS,
+            [
+                link_targets.LinkEntry("kb/one.md"),
+                link_targets.LinkEntry("kb/two.md", [_src("kb/missing.md", 1)]),
+            ],
         )
     assert caught.value.extra == {"reason": "derived_from_unknown", "index": 0, "entry": 1}
     assert "entries[1].derived_from[0]" in caught.value.message
@@ -194,9 +221,28 @@ async def test_a_bulk_address_fault_is_named_before_an_earlier_entrys_unusable_s
         await link_targets.resolve_many(
             ORG,
             NS,
-            [("kb/one.md", [_src("kb/missing.md", 1)]), ("kb/two.md", [_src("kb/two.md", 1)])],
+            [
+                link_targets.LinkEntry("kb/one.md", [_src("kb/missing.md", 1)]),
+                link_targets.LinkEntry("kb/two.md", [_src("kb/two.md", 1)]),
+            ],
         )
     assert caught.value.extra == {"reason": "derived_from_unknown", "index": 0, "entry": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_refusal_names_the_first_malformed_entry_whichever_field_it_is(
+    world: _World,
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        await link_targets.resolve_many(
+            ORG,
+            NS,
+            [
+                link_targets.LinkEntry("kb/one.md", replaces=["knowledge:Not A Namespace/x.md"]),
+                link_targets.LinkEntry("kb/two.md", [_src("kb/two.md", 1)]),
+            ],
+        )
+    assert caught.value.extra == {"reason": "replaces_unknown", "index": 0, "entry": 0}
 
 
 @pytest.mark.asyncio
@@ -223,3 +269,213 @@ async def test_readable_leaves_out_what_the_caller_cannot_read(world: _World) ->
     assert got == {(NS, "kb/a.md")}
     with pytest.raises(BackendUnavailableError):
         await link_targets.readable(ORG, [("unverified", "kb/x.md")], verified=True)
+
+
+async def _replaces_refusal(*sent: str) -> ValidationError:
+    with pytest.raises(ValidationError) as caught:
+        await link_targets.resolve(ORG, NS, PAGE, derived_from=None, replaces=list(sent))
+    return caught.value
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_document_resolves_in_its_namespace_or_one_the_writer_can_write(
+    world: _World,
+) -> None:
+    world.writes["team"] = True
+    world.heads[("team", "kb/old.md")] = DocumentHead(45, "h2", "-", 2)
+    plan = await link_targets.resolve(
+        ORG, NS, PAGE, derived_from=None, replaces=["kb/a.md", "knowledge:team/kb/old.md"]
+    )
+    assert plan is not None and plan.derived_from is None
+    assert [(r.index, r.namespace, r.source_uri, r.declared) for r in plan.replaces] == [
+        (0, NS, "kb/a.md", "kb/a.md"),
+        (1, "team", "kb/old.md", "knowledge:team/kb/old.md"),
+    ]
+    empty = await link_targets.resolve(ORG, NS, PAGE, derived_from=None, replaces=[])
+    assert empty == link_targets.LinkPlan(None, ())
+
+
+@pytest.mark.asyncio
+async def test_every_unusable_replaced_document_is_refused_with_one_text(world: _World) -> None:
+    world.reach["readonly"] = True
+    world.writes["readonly"] = False
+    world.heads[("readonly", "kb/a.md")] = DocumentHead(46, "h1", "-", 1)
+    world.heads[("team", "kb/gone.md")] = DocumentHead(47, "h1", "-", 1, deleted=True)
+    world.writes["team"] = True
+    world.heads[(NS, "kb/mine.md")] = DocumentHead(48, "h1", "ada", 1, deleted=True)
+    refusals = [
+        await _replaces_refusal("kb/missing.md"),
+        await _replaces_refusal("knowledge:readonly/kb/a.md"),
+        await _replaces_refusal(f"knowledge:{HIDDEN}/kb/a.md"),
+        await _replaces_refusal("knowledge:team/kb/gone.md"),
+        await _replaces_refusal("kb/mine.md"),
+        await _replaces_refusal("knowledge:Not A Namespace/kb/a.md"),
+        await _replaces_refusal(PAGE),
+    ]
+    details = {tuple(sorted(r.to_detail().items())) for r in refusals}
+    assert len(details) == 1, details
+    detail = refusals[0].to_detail()
+    assert (detail["reason"], detail["index"]) == ("replaces_unknown", 0)
+    assert "replaces[0]" in detail["message"] and "kb/" not in detail["message"]
+    second = await _replaces_refusal("kb/a.md", "kb/a.md")
+    assert second.extra["index"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_document_deleted_first_in_a_rename_can_be_replaced(world: _World) -> None:
+    plan = await link_targets.resolve(ORG, NS, PAGE, derived_from=None, replaces=["kb/gone.md"])
+    assert plan is not None and plan.replaces is not None
+    assert plan.replaces[0].head.deleted
+
+
+@pytest.mark.asyncio
+async def test_an_unverified_write_grant_is_a_retry(world: _World) -> None:
+    world.writes["team"] = None
+    with pytest.raises(BackendUnavailableError):
+        await link_targets.resolve(
+            ORG, NS, PAGE, derived_from=None, replaces=["knowledge:team/kb/a.md"]
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_source_lends_no_write_grant_to_the_document_a_write_replaces(
+    world: _World,
+) -> None:
+    world.reach["readonly"] = True
+    world.writes["readonly"] = False
+    world.heads[("readonly", "kb/a.md")] = DocumentHead(46, "h1", "-", 1)
+    source, target = _src("kb/a.md", 1, "readonly"), "knowledge:readonly/kb/a.md"
+    with pytest.raises(ValidationError) as one:
+        await link_targets.resolve(ORG, NS, PAGE, derived_from=[source], replaces=[target])
+    assert one.value.extra == {"reason": "replaces_unknown", "index": 0}
+    with pytest.raises(ValidationError) as bulk:
+        await link_targets.resolve_many(
+            ORG,
+            NS,
+            [
+                link_targets.LinkEntry("kb/one.md", derived_from=[source]),
+                link_targets.LinkEntry("kb/two.md", replaces=[target]),
+            ],
+        )
+    assert bulk.value.extra == {"reason": "replaces_unknown", "index": 0, "entry": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_document_the_page_already_replaces_stays_replaced(
+    world: _World,
+) -> None:
+    world.writes["team"] = True
+    world.heads[("team", "kb/gone.md")] = DocumentHead(47, "h1", "-", 1, deleted=True)
+    world.heads[(NS, "kb/mine.md")] = DocumentHead(48, "h1", "ada", 1, deleted=True)
+    world.edges = [_link("replaces", "team", "kb/gone.md"), _link("replaces", NS, "kb/mine.md")]
+    plan = await link_targets.resolve(
+        ORG, NS, PAGE, derived_from=None, replaces=["knowledge:team/kb/gone.md", "kb/mine.md"]
+    )
+    assert plan is not None and plan.replaces is not None
+    assert [(r.namespace, r.source_uri, r.head.deleted) for r in plan.replaces] == [
+        ("team", "kb/gone.md", True),
+        (NS, "kb/mine.md", True),
+    ]
+    world.writes["team"] = False  # the grant is still needed
+    await _replaces_refusal("knowledge:team/kb/gone.md")
+
+
+def _declared(*links: tuple[str, str], key: tuple[str, str] = (NS, PAGE)) -> link_targets.Declared:
+    return link_targets.Declared(key, (), links)
+
+
+def _stored(namespace: str, uri: str) -> rules.EdgeFacts:
+    """A live frontmatter replaces edge of the page."""
+    return rules.EdgeFacts(
+        edge_id=f"e-{uri}",
+        kind="replaces",
+        declared_by="frontmatter",
+        target_namespace=namespace,
+        target_uri=uri,
+        target_key=rules.target_key(ORG, namespace, uri),
+        target_user_id="-",
+        target_revision=0,
+        target_sha256="",
+        state="live",
+        target_revision_now=0,
+        row_version=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_frontmatter_entries_never_refuse_and_warn_for_each_not_linked(
+    world: _World,
+) -> None:
+    world.writes["team"] = True
+    world.heads[("team", "kb/old.md")] = DocumentHead(45, "h2", "-", 2)
+    doc = _declared(
+        ("replaces", "kb/a.md"),
+        ("supersedes", "knowledge:team/kb/old.md"),
+        ("replaces", "kb/missing.md"),
+        ("supersedes", "knowledge:Bad Name/x.md"),
+        ("replaces", "kb/a.md"),
+    )
+    got = await link_targets.frontmatter_targets(ORG, [doc], {})
+    assert [(r.target_namespace, r.target_uri) for r in got.resolved[doc.key]] == [
+        (NS, "kb/a.md"),
+        ("team", "kb/old.md"),
+    ]
+    assert [(w.code, w.key, w.declared, w.detail) for w in got.warnings[doc.key]] == [
+        ("bad_syntax", "supersedes", "knowledge:Bad Name/x.md", "not a namespace"),
+        ("replaces_unknown", "replaces", "kb/missing.md", ""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_frontmatter_past_the_bound_warns_once(world: _World) -> None:
+    doc = _declared(*[("replaces", f"kb/{i}.md") for i in range(11)], ("supersedes", "kb/x.md"))
+    got = await link_targets.frontmatter_targets(ORG, [doc], {})
+    (limit,) = [w for w in got.warnings[doc.key] if w.code == "limit_exceeded"]
+    assert (limit.key, limit.detail) == ("replaces", "12")
+
+
+@pytest.mark.asyncio
+async def test_a_worker_parse_keeps_another_namespace_link_and_never_checks_its_grant(
+    world: _World,
+) -> None:
+    world.transport = ""
+    world.writes["team"] = True
+    world.heads[("team", "kb/old.md")] = DocumentHead(45, "h2", "-", 2)
+    world.heads[("team", "kb/new.md")] = DocumentHead(49, "h1", "-", 1)
+    doc = _declared(
+        ("replaces", "knowledge:team/kb/old.md"), ("replaces", "knowledge:team/kb/new.md")
+    )
+    got = await link_targets.frontmatter_targets(
+        ORG, [doc], {doc.key: [_stored("team", "kb/old.md")]}
+    )
+    assert [r.target_uri for r in got.resolved[doc.key]] == ["kb/old.md"]
+    ((code, detail),) = [(w.code, w.detail) for w in got.warnings[doc.key]]
+    assert (code, detail) == ("replaces_unknown", rules.UNVERIFIED)
+
+
+@pytest.mark.asyncio
+async def test_frontmatter_keeps_a_deleted_document_it_already_replaces(world: _World) -> None:
+    world.writes["team"] = True
+    world.heads[("team", "kb/gone.md")] = DocumentHead(47, "h1", "-", 1, deleted=True)
+    doc = _declared(("supersedes", "knowledge:team/kb/gone.md"))
+    got = await link_targets.frontmatter_targets(
+        ORG, [doc], {doc.key: [_stored("team", "kb/gone.md")]}
+    )
+    assert [r.target_uri for r in got.resolved[doc.key]] == ["kb/gone.md"]
+    assert got.warnings[doc.key] == []
+    fresh = await link_targets.frontmatter_targets(ORG, [doc], {})
+    assert [w.code for w in fresh.warnings[doc.key]] == ["replaces_unknown"]
+
+
+@pytest.mark.asyncio
+async def test_frontmatter_needs_the_write_grant_where_another_document_names_its_own(
+    world: _World,
+) -> None:
+    world.heads[("readonly", "kb/a.md")] = DocumentHead(46, "h1", "-", 1)
+    neighbour = _declared(("replaces", "kb/a.md"), key=("readonly", "kb/b.md"))
+    doc = _declared(("replaces", "knowledge:readonly/kb/a.md"))
+    world.writes["readonly"] = False
+    got = await link_targets.frontmatter_targets(ORG, [neighbour, doc], {})
+    assert [r.target_uri for r in got.resolved[neighbour.key]] == ["kb/a.md"]
+    assert got.resolved[doc.key] == []
+    assert [(w.code, w.detail) for w in got.warnings[doc.key]] == [("replaces_unknown", "")]

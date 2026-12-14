@@ -1025,6 +1025,19 @@ def path_after_sql(params: dict[str, Any], after: PathBound | None) -> str:
     )
 
 
+def not_replaced_sql(
+    params: dict[str, Any], org: str, namespaces: Sequence[str], exclude_replaced: bool
+) -> str:
+    """' AND …' leaving out the documents a live replaces edge names when
+    `exclude_replaced` (S5, `document_links.replaced_targets_sql`), else ''."""
+    if not exclude_replaced:
+        return ""
+    # Imported here: the links store imports this module.
+    from server.knowledge.store.document_links import replaced_targets_sql
+
+    return replaced_targets_sql(params, org, namespaces)
+
+
 def excluded_sql(params: dict[str, Any], exclude: Callable[[dict[str, Any]], str] | None) -> str:
     """' AND <term>' for the term `exclude` returns over `namespace` and `source_uri`,
     which sets its values in `params`; '' for no `exclude` or an empty term."""
@@ -1074,13 +1087,14 @@ def documents_term(
     tags_none: Sequence[str],
     dated: DateRange | None,
     property_equals: Mapping[str, str] | None,
+    exclude_replaced: bool,
     exclude: Callable[[dict[str, Any]], str] | None,
     hidden: Collection[HiddenFilter] = (),
 ) -> Callable[[dict[str, Any]], str]:
     """A term over `namespace` and `source_uri` that keeps the documents of `namespaces`
     a list with these filters keeps (`list_filters_sql`, `property_equals_sql`,
-    `hidden_sql`, `exclude`): the stale list's document filter, so a filter means one
-    thing in every list."""
+    `not_replaced_sql`, `hidden_sql`, `exclude`): the stale list's document filter, so a
+    filter means one thing in every list."""
 
     def term(params: dict[str, Any]) -> str:
         params["dt_org"], params["dt_ns"] = org, list(namespaces)
@@ -1092,6 +1106,7 @@ def documents_term(
             dated=dated,
         )
         where += property_equals_sql(params, org, namespaces, property_equals)
+        where += not_replaced_sql(params, org, namespaces, exclude_replaced)
         where += hidden_sql(params, hidden) + excluded_sql(params, exclude)
         return (
             "(namespace, source_uri) IN (SELECT namespace, source_uri FROM loom.documents FINAL"
@@ -1113,6 +1128,7 @@ async def list_with_chunk_counts(
     order: str = "ingested",
     cursor: Position | None = None,
     limit: int = 50,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     property_equals: Mapping[str, str] | None = None,
     hidden: Collection[HiddenFilter] = (),
@@ -1122,7 +1138,8 @@ async def list_with_chunk_counts(
     with per-doc live-chunk counts. `tags_none` leaves out a document carrying any one
     of its tags, as written. `dated` keeps the documents whose `dated_at` (the
     source's date, or the write time of a document without one) is inside the range.
-    `hidden` keeps the hidden-text documents it names (`hidden_sql`).
+    `exclude_replaced` leaves out the documents a live replaces edge names. `hidden` keeps
+    the hidden-text documents it names (`hidden_sql`).
     `exclude` sets its values in the statement's parameters and returns a term over
     `namespace` and `source_uri` that the documents read must also hold; '' adds none.
     `property_equals` keeps the documents whose current parse record holds every pair,
@@ -1162,6 +1179,7 @@ async def list_with_chunk_counts(
         params["cur_ns"] = cur_ns
         params["cur_uri"] = cur_uri
     extra_where += property_equals_sql(params, org, namespaces, property_equals)
+    extra_where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     extra_where += excluded_sql(params, exclude)
     page = await ch.query_all(
         f"""
@@ -1199,6 +1217,7 @@ async def directory_entries(
     tag_filter: TagFilter | None = None,
     tags_none: Sequence[str] = (),
     dated: DateRange | None = None,
+    exclude_replaced: bool = False,
     exclude: Callable[[dict[str, Any]], str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[DirectoryEntry]:
@@ -1226,6 +1245,7 @@ async def directory_entries(
         tags_none=tags_none,
         dated=dated,
     )
+    where += not_replaced_sql(params, org, namespaces, exclude_replaced)
     where += excluded_sql(params, exclude)
     # The group key is computed, so every document after `after` is aggregated before
     # the LIMIT: key columns only, about 90 bytes a document.

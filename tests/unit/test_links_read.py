@@ -18,7 +18,7 @@ import pytest
 
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, link_targets, links_read, marks_read
-from server.knowledge.app.links_read import ServedLinks
+from server.knowledge.app.links_read import PageLinks, ServedLinks
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks, ServedDocumentMarks
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain import marks
@@ -150,7 +150,7 @@ async def test_an_unreadable_source_is_named_by_its_state_alone_on_every_read() 
     head = TargetHead(4, "h4", "-", False)
     revised = {"state": "revised", "target_revision_now": 4}
     seen, hidden = _edge("e1", OPEN_SRC, **revised), _edge("e2", HIDDEN_SRC, **revised)
-    links = await links_read.serve(ORG, {PAGE: [seen, hidden]})
+    links = await links_read.serve(ORG, PageLinks({PAGE: [seen, hidden]}))
     raised = _source_mark((_edge("e1", OPEN_SRC), head), (_edge("e2", HIDDEN_SRC), head))
     doc = _served(links, raised)
 
@@ -196,14 +196,14 @@ async def test_a_source_back_to_the_text_used_reads_returned_while_its_part_is_o
     was_revised = _edge("e1", OPEN_SRC, state="revised", target_revision_now=4)
     returned = _source_mark((was_revised, TargetHead(5, "h3", "-", False)), over=revised)
     back = _edge("e1", OPEN_SRC, state="live", target_revision_now=5)
-    links = await links_read.serve(ORG, {PAGE: [back]})
+    links = await links_read.serve(ORG, PageLinks({PAGE: [back]}))
     doc = _served(links, returned)
     (src,) = links_read.derived_from_out(doc.sources)
     assert (src.state, src.revision, src.revision_now) == ("returned", 3, 5)
     (plain,) = links_read.derived_from_out(links.sources(PAGE))
     assert (plain.state, plain.revision_now) == ("live", 0)
 
-    async def of_documents(org: str, docs: Any, *, include_ended: bool) -> list[LinkRow]:
+    async def of_documents(org: str, docs: Any, **_: Any) -> list[LinkRow]:
         return [back]
 
     async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Mark]]:

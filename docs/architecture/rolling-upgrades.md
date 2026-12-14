@@ -5385,7 +5385,41 @@ full stop covers it.
      as not served. A rollback leaves nothing behind; the mixed-version gate does not
      check this rule.
 
-276. **A move carries its row's watched edges and keeps its notes** (the lineage marker
+276. **Replaces links** (no migration, `PARSE_VERSION` 5): nothing is gated. N's
+     `knowledge.add`, `knowledge.upsert`, `knowledge.update_metadata` and
+     `knowledge.bulk_add` entries take `replaces`, and `knowledge.list` takes
+     `exclude_replaced`; N-1 names them in `ignored_args` (an entry's field is dropped
+     unnamed), links nothing and answers no `replaces_linked`, which `APPLIED_FIELDS`
+     names as the bulk proof, so the SDKs raise `NotAppliedError`. N-1 parses at
+     version 4 and makes no frontmatter edge; N's reconcile leg re-parses those records
+     (`parse_version < 5`, never `!=`, so N-1 never re-parses N's down) and makes them.
+     An N-1 edit that drops a frontmatter key leaves its edge: a parse over a record of
+     an older version (the reconcile's, or N's next write's) reads the document's edges
+     whatever the text names, so that edge ends there.
+     N-1 runs no replaces effects: a mark N-1 opens on a replaced document stays open
+     until N's links leg closes it `replaced`, and a replacer N-1 deletes keeps its
+     edges until the links leg ends them, while N's reads skip a replacer that is not
+     live. N-1 reads a `replaced` close as A2 wrote it. N serves `replaced_by` on hits,
+     `knowledge.get`, list rows and a `replaced` close of a mark's history, `replaces` on
+     `knowledge.get`, `link_warnings` on write answers and the `document_replaced`
+     guidance reason; N-1 serves none of them. A client built from a closed enum of
+     reasons reads `document_replaced` once regenerated, and an older Rust client fails
+     to parse a hit that carries it. A rollback leaves the edges, which N-1 reads as
+     inert rows.
+
+277. **The Library shows built-from pages, replacements and properties** (no migration):
+     N's dashboard sends `property_equals` and `exclude_replaced` on `knowledge.list`
+     when a property filter or Hide replaced is on, and `replaces` on
+     `knowledge.update_metadata` from Replaces…. An N-1 replica names them in
+     `ignored_args`, and the dashboard shows that the server does not support the field
+     in place of the rows (on a later page too: N-1 takes N's list cursor) or the saved
+     list. N-1 serves no `derived_from`, `replaces`, `properties` or `replaced_by` on
+     `knowledge.get`, no `derived_into` on `knowledge.inspect` and no source marks, so
+     the document view shows no Built from, Built into or Properties panel, no Replaces…
+     action and no built-from callout for its answers. A rollback serves N-1's
+     dashboard, which sends none of them.
+
+278. **A move carries its row's watched edges and keeps its notes** (the lineage marker
      `\nmoved:{...}` at the end of the destination's `source_trace`, `duplicate_of` on the
      tombstone of a `keep_redirect: false` move, and the move's new answer fields):
      nothing is gated and no migration runs. N-1 moves a row without the edges out of its
@@ -5402,9 +5436,9 @@ full stop covers it.
      does), and its answers serve the trace with the marker, which N refuses when a
      client sends it back. N-1's `memory.restore` of the tombstone of a
      `keep_redirect: false` move keeps its `duplicate_of`: the restored row is live and
-     `memory.get` answers `duplicate_of` naming the moved row and `conflict_verdict:
-"duplicate"` until a `memory.set` writes the row again, or a delete and a restore
-     on N. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
+     `memory.get` answers `duplicate_of` naming the moved row and
+     `conflict_verdict: "duplicate"` until a `memory.set` writes the row again, or a
+     delete and a restore on N. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
      `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
      leaves the copied edges, which N-1 reads as plain edges, the markers, and the
      tombstones' `duplicate_of`; the mixed-version gate does not check this rule.

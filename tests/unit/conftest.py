@@ -1047,12 +1047,19 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
-    `document_parses.page_parses`). Unit fakes of the document store hold none of them, so
-    writes record nothing and reads find none unless a test is marked `document_anchors`."""
+    `document_parses.page_parses`), and a list row or a get of a deleted address its
+    replacer (`links_read.replacers`). Unit fakes of the document store hold none of them,
+    so writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
-    from server.knowledge.app import anchor_views, anchoring, document_effects, document_reads
+    from server.knowledge.app import (
+        anchor_views,
+        anchoring,
+        document_effects,
+        document_reads,
+        links_read,
+    )
     from server.knowledge.app.anchoring import AnchorOutcome
     from server.knowledge.store import document_parses
 
@@ -1071,6 +1078,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unmarked(*_a: object, **_k: object) -> list[object]:
         return []
 
+    async def _unreplaced(*_a: object, **_k: object) -> dict[tuple[str, str], object]:
+        return {}
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
@@ -1078,6 +1088,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1085,6 +1096,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
+    links_read.replacers = _unreplaced  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1093,6 +1105,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     ) = original  # type: ignore[assignment]
 
 

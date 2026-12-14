@@ -390,12 +390,17 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("knowledge.app.restore._restore", "document_link_targets", "document_links"),
         _CH_ROWS,
     ),
-    # A restored page's parse record and own edges, and the episodes its delete closed.
+    # A deleted or restored document's own edges: a delete ends its replaces edges.
+    *_kept(
+        ("knowledge.delete", "knowledge.restore"),
+        _seq("knowledge.app.link_effects.plan_links", "document_links"),
+        _CH_ROWS,
+    ),
+    # A restored page's parse record, and the episodes its delete closed.
     *_kept(
         ("knowledge.restore",),
         [
             *_seq("knowledge.app.anchoring._held_record", "document_parses"),
-            *_seq("knowledge.app.link_effects.plan_links", "document_links"),
             *_seq("knowledge.app.anchoring.revive", "document_marks"),
         ],
         _CH_ROWS,
