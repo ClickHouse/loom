@@ -269,6 +269,11 @@ class _Plan:
     # under an `if`): a read through any receiver may find that one
     rebound: bool
 
+    def can_name(self, path: str) -> bool:
+        """Whether the file at `path` can name the target: a nested one is named in its
+        definition files alone."""
+        return self.place.scope != "nested" or path in self.def_paths
+
 
 @dataclass(slots=True)
 class _File:
@@ -302,6 +307,8 @@ def bind(
     modules: ModuleSet,
     resolve: Resolver,
     new: str,
+    *,
+    unread: Iterable[Unresolved] = (),
 ) -> Sites:
     """Every occurrence of the old name in the `candidates` of `facts` as an edit, an
     unresolved site or a mention. The rest of `facts` are files the module set followed,
@@ -309,7 +316,9 @@ def bind(
     rename. `states` names the files that are `changed` locally or `index_stale`; any
     other file is current. `modules` is the module set of the old name for a module
     target and of the owner for a member target, and `resolve` the resolver it was
-    built with."""
+    built with. `unread` holds a whole-file site of each file the build could not parse;
+    like the site of a candidate whose parse failed, it is kept where the file can name
+    the target (`_Plan.can_name`)."""
     classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
     mixed = foreign_bases(ix, facts, resolve, modules)
     incomplete = ix.family is not None and not ix.family.complete
@@ -338,7 +347,7 @@ def bind(
         ),
     )
     # Only a module target is imported; a nested one is named in its own file alone.
-    module, nested = place.scope == "module", place.scope == "nested"
+    module = place.scope == "module"
     targets = _by_path(place.variables | modules.import_vars if module else place.variables)
     owners = _by_path(
         _owner_vars(place, facts, modules) | modules.import_vars | modules.aliases
@@ -346,14 +355,14 @@ def bind(
         else ()
     )
     unbound = _by_path(modules.unbound_vars)
+    whole = list(unread)  # a site per file whose occurrences are not classified
     sites = Sites()
     for path, ff in sorted(facts.items()):
         if path not in candidates:
             continue
         if ff.status != "ok":
-            if not nested or path in plan.def_paths:
-                cause = "file_too_large" if ff.status == "too_large" else ff.status
-                sites.unresolved.append(Unresolved(path, 0, cause))
+            cause = "file_too_large" if ff.status == "too_large" else ff.status
+            whole.append(Unresolved(path, 0, cause))
             continue
         mine, by_scope = targets.get(path, frozenset()), variables_by_scope(ff)
         f = _File(
@@ -369,7 +378,8 @@ def bind(
             binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
         )
         _bind_file(f, states.get(path, ""), sites)
-    sites.unresolved += [*_family_sites(ix, mixed), *overrides]
+    whole = [u for u in whole if plan.can_name(u.path)]
+    sites.unresolved += [*whole, *_family_sites(ix, mixed), *overrides]
     sites.unresolved = sorted(set(sites.unresolved))
     sites.mentions = sorted(set(sites.mentions))
     mixins = {b for bases in mixed.values() for b in bases}
@@ -587,9 +597,7 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     since `exec` and `eval` run one as code; only its definition file names a nested
     target."""
     p, ff = f.plan, f.ff
-    dynamic = any(s.dynamic for s in ff.scopes) and (
-        p.place.scope != "nested" or f.path in p.def_paths
-    )
+    dynamic = any(s.dynamic for s in ff.scopes) and p.can_name(f.path)
     edits: list[Edit] = []
     unresolved: list[Unresolved] = []
     renamed: set[int] = set()  # the variables of the edits
@@ -606,7 +614,7 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     # error's recovery may swallow the binding a name reads. Only its definition file
     # names a nested target, and that file resolves without include edges.
     doubt = file_cause if file_cause in ("index_stale_file", "parse_failed") else None
-    if p.place.scope == "nested" and (doubt == "index_stale_file" or f.path not in p.def_paths):
+    if not p.can_name(f.path) or (p.place.scope == "nested" and doubt == "index_stale_file"):
         doubt = None
     for i, o in enumerate(ff.occs):
         if o.name != p.place.old:
@@ -1330,7 +1338,7 @@ def _nested(f: _File, i: int, o: Occ) -> Verdict:
     annotation never stands at module scope (`certain`)."""
     if o.var in f.targets:
         return EDIT, f.plan.new
-    rule = _NESTED_ROLES.get(o.role) if f.path in f.plan.def_paths else None
+    rule = _NESTED_ROLES.get(o.role) if f.plan.can_name(f.path) else None
     if rule is not None:
         return rule(f, i, o)
     return _MENTION if o.role in _TEXT_ROLES else _OTHER

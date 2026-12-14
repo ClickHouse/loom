@@ -21,7 +21,7 @@ from server.knowledge.app import anchor_views, anchoring, code_readers, document
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
-from server.knowledge.domain import anchor_grammar, hidden_text
+from server.knowledge.domain import anchor_grammar, check_rules, hidden_text
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     AnchorRules,
@@ -33,6 +33,7 @@ from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import PartState
+from server.knowledge.domain.md_links import TextLinks
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.store import document_parses
 from server.knowledge.store.documents import DocumentListRow, DocumentRow
@@ -88,6 +89,7 @@ def _recorded(text: str = TEXT, hidden_json: str = "") -> DocumentAnchors:
         at=T0,
         rec=None,
         auto_anchors=anchoring.automatic_allowed(parsed),
+        text=anchoring.TextFacts(TextLinks([]), *check_rules.sizes(doc.content, parsed.sections)),
     )
     rows = [_row(d.anchor_key, d.section_key, d.kind, d.declared) for d in parsed.explicit]
     return DocumentAnchors(rec, rows)
@@ -453,7 +455,8 @@ async def test_a_list_row_carries_a_warning_count_whatever_fields_names(
     async def listed(fields: list[str]) -> list[dict[str, Any]]:
         input = KnowledgeListInput(org="acme", namespace="docs", fields=fields)
         parsed = await document_reads.list_parses(input.org, page)
-        return [r.model_dump() for r in document_reads.list_entries(page, input, parsed)]
+        facts = document_reads.ListFacts(parsed)
+        return [r.model_dump() for r in document_reads.list_entries(page, input, facts)]
 
     bare = {"namespace": "docs", "title": "T"}
     assert await listed(["title"]) == [

@@ -36,7 +36,7 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                                        |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_decisions`, `entity_communities`, `operator_edges`            | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
 | Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
@@ -434,8 +434,8 @@ sort key. Every reader of `loom.chunks` takes the test from
 
   ```sql
   doc_superseded_at IS NULL
-  AND (org, namespace, embedding_model, source_uri, doc_version) NOT IN (
-    SELECT org, namespace, embedding_model, source_uri, doc_version
+  AND (namespace, source_uri, doc_version) NOT IN (
+    SELECT namespace, source_uri, doc_version
     FROM loom.chunk_supersessions
     WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND embedding_model = {model:String})
@@ -452,11 +452,32 @@ sort key. Every reader of `loom.chunks` takes the test from
   `server/wiring.py`) reads the chunks of the candidate namespaces of one slice of an
   org's memory keys a step.
 
-- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Two
-  statements use it, each of which reads many namespaces at once: the erasure census
-  (`server/erasure/store/census.py`) and the orphan-graph statement of the erasure health
-  check (`server/erasure/store/health.py`). `tests/unit/test_live_chunk_scope.py` fails
-  when another module of the server uses it.
+  The tuple compares the columns of the ingestion key that the scope leaves free.
+  ClickHouse hashes the tuple for every chunk the statement reads, and a column that
+  the statement's own `WHERE` and the subquery's hold to the same bound value is equal
+  on both sides, so it is left out:
+
+  | Scope of the statement          | Tuple                                                   | Readers                                                                   |
+  | ------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a document's chunks      |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report              |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, the integrity census                                    |
+
+  A statement names several namespaces when it binds them as a list or computes them,
+  whatever the list holds. A read at a past time (`live_chunk_at_sql`) follows the same
+  rule; one that names its documents narrows the subquery by address and still compares
+  the address. `tests/unit/test_live_chunk_scope.py` examines the statements of the
+  request paths it drives and those of the index build, the postings report and the
+  integrity census, and fails when one of them leaves out a column that its chunk read
+  and its subquery do not hold to one value. It examines no other statement: a new
+  reader of live chunks is added to it.
+
+- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the tuple is the whole key and the subquery reads
+  every retired ingestion. One statement uses it, which reads every namespace at once:
+  the orphan-graph statement of the erasure health check
+  (`server/erasure/store/health.py`). `tests/unit/test_live_chunk_scope.py` fails when
+  another module of the server uses it.
 
 ## Partitioning and TTL
 
@@ -2469,8 +2490,9 @@ bundle and older versions.
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own
-  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and
-  the next sweep retries.
+  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
+  next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
+  past their expiry ([leases](storage-layout.md#leases)).
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:

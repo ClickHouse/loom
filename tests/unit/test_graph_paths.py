@@ -205,6 +205,8 @@ def test_graph_via_path_only_in_graph_mode() -> None:
     ctx = SimpleNamespace(
         input=SimpleNamespace(search_mode="graph"),
         effective_entity_filter=["alice"],
+        entity_filter_by_ns={},
+        identity_by_ns={},
         graph_paths_by_ns={"n": {"carol": ["alice", "acme", "carol"]}},
     )
     assert _graph_via_path(ctx, "n", hit) == ["alice", "acme", "carol"]

@@ -2098,6 +2098,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     from server.core.tag_sql import TagFilter
     from server.erasure.domain.ledger_sql import UNFINISHED_SINCE
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.delete_marks import TRACE_BODY_SQL
     from server.memory.store.past_time import (
         _UNFENCED,
         HeadFilters,
@@ -2137,7 +2138,10 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     )
     assert (params["since"], params["margin"]) == (1_700_000_000, 60)
     outer = sql.replace(_UNFENCED, "")
-    assert "'" not in outer.replace("'UTC'", "")
+    # The trace filter tests the trace as its writer stored it, cut at the move marker:
+    # the statement's one text beside the time zone.
+    assert f"argMaxIf({TRACE_BODY_SQL}, " in outer
+    assert "'" not in outer.replace("'UTC'", "").replace(TRACE_BODY_SQL, "")
     assert "agent = {agent:String}" not in sql and "user_id = {uid:String}" in sql
     where, having = outer.split("GROUP BY")[0].split("WHERE")[1], sql.split("HAVING")[1]
     for name in ("mt", "st", "tags", "served"):

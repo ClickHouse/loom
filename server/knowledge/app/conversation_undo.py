@@ -27,11 +27,11 @@ UNDO_TURNS_PER_CALL: Final = 1000
 async def handle_conversation_undo_import(
     input: ConversationUndoImportInput,
 ) -> ConversationUndoImportOutput:
-    """Count the batch's live turns (`dry_run`), or tombstone its next page: at most
-    UNDO_THREADS_PER_CALL threads and the keys one bound parameter carries. The call that
-    reads the last page also blanks the titles an earlier call that stopped after its
-    mutation left on threads it emptied. `more` asks the caller to send the same input
-    again."""
+    """Count the batch's live turns and the threads an apply changes (`dry_run`), or
+    tombstone its next page: at most UNDO_THREADS_PER_CALL threads and the keys one bound
+    parameter carries. The call that reads the last page also blanks the titles an earlier
+    call that stopped after its mutation left on threads it emptied. `more` asks the
+    caller to send the same input again."""
     writers = list(await my_writer_list(input.org, session_owner()))
     out = ConversationUndoImportOutput(batch_id=input.batch_id)
     if not writers:
@@ -40,7 +40,11 @@ async def handle_conversation_undo_import(
     if input.dry_run:
         with sequential_reads():
             size = await batches.batch_size(input.org, input.namespace, writers, input.batch_id)
-        return out.model_copy(update={"turns_removed": size["turns"], "threads": size["threads"]})
+            left = await batches.left_titled_threads(
+                input.org, input.namespace, writers, input.batch_id, threads=UNDO_THREADS_PER_CALL
+            )
+        threads = size["threads"] + len(left)
+        return out.model_copy(update={"turns_removed": size["turns"], "threads": threads})
     with sequential_reads():
         rows = await batches.batch_page(
             input.org, input.namespace, writers, input.batch_id, turns=UNDO_TURNS_PER_CALL

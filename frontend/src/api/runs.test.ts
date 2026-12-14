@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { compareRevisions, getRevisionRuns, getRunReliance, listRunsPage, RUN_LIST_MAX_Q } from "./runs";
+import {
+  compareRevisions,
+  getRequestServed,
+  getRevisionRuns,
+  getRunReliance,
+  listRunsPage,
+  REQUEST_ID_MAX,
+  RUN_LIST_MAX_Q,
+} from "./runs";
 
 // run.list takes a search of at most RUN_LIST_MAX_Q characters: a longer one (a pasted
 // goal) is cut to it, so the page shows results rather than a 422.
@@ -43,6 +51,28 @@ describe("listRunsPage", () => {
     answer({ runs: [], total: 0 });
     expect(await listRunsPage(id, {})).toMatchObject({ total: 0, paged: true });
   });
+
+  // Fails when a document's or a skill's key leaves without its kind (the server then reads
+  // it as a memory key), or a memory key's request gains a field it did not carry.
+  it("sends served_kind with a document or a skill key, and none with a memory key", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ runs: [], total: 0 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const id = { org: "dev", namespace: "team" };
+    const body = (n: number) => JSON.parse(String(fetchMock.mock.calls[n][1]?.body)) as Record<string, unknown>;
+    await listRunsPage(id, { servedKey: "docs://runbook", servedKind: "document" });
+    expect(body(0)).toMatchObject({ served_key: "docs://runbook", served_kind: "document" });
+    await listRunsPage(id, { servedKey: "deploy-notes", servedKind: "skill" });
+    expect(body(1)).toMatchObject({ served_key: "deploy-notes", served_kind: "skill" });
+    await listRunsPage(id, { servedKey: "deploy/window", servedKind: "memory" });
+    expect(body(2)).toMatchObject({ served_key: "deploy/window" });
+    expect(body(2)).not.toHaveProperty("served_kind");
+    await listRunsPage(id, { servedKey: "deploy/window" });
+    expect(body(3)).not.toHaveProperty("served_kind");
+    // A kind with no key filters nothing and is not sent.
+    await listRunsPage(id, { servedKind: "document" });
+    expect(body(4)).not.toHaveProperty("served_kind");
+    expect(body(4)).not.toHaveProperty("served_key");
+  });
 });
 
 describe("getRunReliance", () => {
@@ -72,6 +102,39 @@ describe("getRunReliance", () => {
   });
 });
 
+describe("getRequestServed", () => {
+  // Fails when the read names a run or other namespaces beside the request (the server
+  // refuses both), or sends an id over the op's bound, which is a 422.
+  it("sends the request id, cut to the op's bound, with no run id and no namespaces", async () => {
+    const answer = { found: false, items: [], truncated: false };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(answer));
+    vi.stubGlobal("fetch", fetchMock);
+    const body = (n: number) => JSON.parse(String(fetchMock.mock.calls[n][1]?.body)) as Record<string, unknown>;
+    expect(await getRequestServed({ org: "dev", namespace: "team" }, "  req-1  ", false)).toEqual(answer);
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.reliance$/);
+    // `consumer` is what every dashboard request carries.
+    expect(body(0)).toEqual({ consumer: "loom-ui", org: "dev", namespace: "team", request_id: "req-1" });
+    await getRequestServed({ org: "dev", namespace: "team" }, "r".repeat(REQUEST_ID_MAX + 20), false);
+    expect(body(1).request_id).toHaveLength(REQUEST_ID_MAX);
+  });
+
+  // Fails when Show as served on a request reads the list without the text.
+  it("asks for the text with include_content", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ found: true, items: [], truncated: false }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    await getRequestServed({ org: "dev", namespace: "team" }, "req-1", true);
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      request_id: "req-1",
+      include_content: true,
+    });
+  });
+});
+
 describe("getRevisionRuns", () => {
   // Fails when the read names the item, its window or the run namespaces under another
   // field than the server reads, or asks another operation.
@@ -81,7 +144,13 @@ describe("getRevisionRuns", () => {
     vi.stubGlobal("fetch", fetchMock);
     const got = await getRevisionRuns(
       { org: "dev", namespace: "kb" },
-      { kind: "document", key: "docs://runbook", since: "2026-11-10T00:00:00.000Z", runNamespaces: ["team"] },
+      {
+        kind: "document",
+        key: "docs://runbook",
+        since: "2026-11-10T00:00:00.000Z",
+        limit: 10,
+        runNamespaces: ["team"],
+      },
     );
     expect(got).toEqual(answer);
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/v1\/run\.revision_runs$/);
@@ -93,7 +162,45 @@ describe("getRevisionRuns", () => {
       kind: "document",
       key: "docs://runbook",
       since: "2026-11-10T00:00:00.000Z",
+      limit: 10,
       run_namespaces: ["team"],
+    });
+  });
+
+  // Fails when a read with no end date sends one (the window would end where the field
+  // says), or a read with one leaves it out.
+  it("sends until only when it is given", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ found: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    const body = (n: number) => JSON.parse(String(fetchMock.mock.calls[n][1]?.body)) as Record<string, unknown>;
+    const item = { kind: "memory" as const, key: "deploy_window", since: "2026-10-01T00:00:00.000Z", limit: 20 };
+    await getRevisionRuns({ org: "dev", namespace: "team" }, { ...item, runNamespaces: [] });
+    expect(body(0)).not.toHaveProperty("until");
+    expect(body(0)).toMatchObject({ limit: 20 });
+    await getRevisionRuns(
+      { org: "dev", namespace: "team" },
+      { ...item, until: "2026-10-31T00:00:00.000Z", runNamespaces: [] },
+    );
+    expect(body(1)).toMatchObject({ since: "2026-10-01T00:00:00.000Z", until: "2026-10-31T00:00:00.000Z" });
+  });
+
+  // Fails when a read by report also names a kind or a key: the server refuses either beside
+  // `report_id`.
+  it("names a report by report_id and sends neither kind nor key", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ found: false }));
+    vi.stubGlobal("fetch", fetchMock);
+    await getRevisionRuns(
+      { org: "dev", namespace: "team" },
+      { reportId: "0123456789abcdef0123456789abcdef", since: "2026-11-10T00:00:00.000Z", limit: 10, runNamespaces: [] },
+    );
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      report_id: "0123456789abcdef0123456789abcdef",
+      since: "2026-11-10T00:00:00.000Z",
+      limit: 10,
+      run_namespaces: [],
     });
   });
 });

@@ -5,9 +5,12 @@
   loom docs cat docs/adr/0001.md --lines 10:40 -n
   loom docs grep -i 'token validation' docs/
   loom docs stale --repo widgets
+  loom docs covering src/auth/token.ts
+  loom docs covering --changed
   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' \\
       --seen a1b2c3d4e5f6 --note "the change kept the token check"
   loom docs enable --repo widgets
+  loom docs recheck-hidden --namespace team --apply
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -93,13 +96,45 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.label.code_changed_body": "[code changed (body)]",
     "cli.label.code_moved": "[code moved]",
     "cli.label.back": "[code back to anchored text]",
+    "cli.label.back_source": "[source back to the revision it was built from]",
     "cli.stale_by": "by {author}",
     "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
+    "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
     "cli.stale_needs_writer": (
         "confirming this needs writer on {namespace}; ask a writer of it, or an admin of it "
         "to grant you writer"
     ),
     "cli.stale_by_commit": "{c} ({author}): {n} sections",
+    "cli.stale_by_source": "built from: {n} documents",
+    # What this checkout's copy of a marked section of its own repository means.
+    "cli.stale_fixed": "fixed in your checkout",
+    "cli.stale_fixed_confirm": "clears when your change reaches trunk; don't confirm",
+    "cli.stale_predates": "your checkout predates {c}",
+    "cli.covering_usage": "loom docs covering: name a path, --symbol or --changed",
+    "cli.covering_header.one": "{path} in {repo}: 1 covering section",
+    "cli.covering_header.many": "{path} in {repo}: {n} covering sections",
+    "cli.covering_anchor.symbol": "describes {name}",
+    "cli.covering_anchor.file": "covers {path}",
+    "cli.covering_anchor.glob": "covers {declared}",
+    # Covering rows may be unmarked, so the class a stale listing leaves bare has a label.
+    "cli.label.possibly_stale": "[possibly stale]",
+    "cli.covering_not_in_hook": "not in your hook: {reason}",
+    "cli.covering_reason.not_taken_up": "not taken up",
+    "cli.covering_reason.host_loaded": "loaded by the agent already",
+    "cli.covering_reason.glob_without_prefix": "glob without a folder",
+    "cli.covering_more": "{n} more: {cmd}",
+    # Past --limit's bound no command lists more.
+    "cli.covering_nearest": "the nearest {n} of {total} covering sections are listed",
+    "cli.covering_changed_cut": "{n} more changed files were left out; name them one at a time",
+    "cli.covering_changed_failed": (
+        "loom docs covering: git could not list this checkout's changes against {base}"
+    ),
+    "cli.covering_changed_no_checkout": (
+        "loom docs covering: --changed reads a git checkout; this directory is not one"
+    ),
+    "cli.covering_changed_none": "the branch changes no file against {base}",
+    "cli.covering_none.one": "1 changed file has no covering section",
+    "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
         "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
         "stale first"
@@ -113,7 +148,13 @@ CLI_TEXT: Mapping[str, str] = {
         "--row <n>, or --commit <commit> with --moved, --body or --returned"
     ),
     "cli.confirm_seen_usage": (
-        "loom docs confirm: name what you read: --seen <commit>, the commit of the change"
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, or "
+        "--document with --seen-revision <source>@<n> (and --mark <mark_id> for a source no "
+        "longer available) for a built-from mark"
+    ),
+    "cli.confirm_bad_seen_revision": (
+        "loom docs confirm: --seen-revision takes <source>@<revision>, or "
+        "<source>@<revision>:deleted for a deleted source's last revision"
     ),
     "cli.confirm_done": "confirmed {location}",
     "cli.confirm_not_open": (
@@ -132,9 +173,35 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.confirm_commit_what.body": "changed only bodies",
     "cli.confirm_commit_what.returned": "changed code that is now back as the text describes it",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
+    "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
+    "cli.files.replaced_unreadable": (
+        "loom docs cat: {address}: replaced by a document you cannot read"
+    ),
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
+    ),
+    "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
+    "cli.hidden.effect": (
+        "With --apply each document with a stored original is re-extracted from it. One "
+        "whose extracted text differs from its live revision is reported as text_changed and "
+        "left as it is: nothing is published, no mark is raised, no draft is outdated. "
+        "Documents without a stored original stay not checked."
+    ),
+    "cli.hidden.skipped": "{namespace}: skipped ({message})",
+    "cli.hidden.unread": (
+        "{namespace}: the server could not count the documents not checked; run it again"
+    ),
+    "cli.hidden.replaced": (
+        "the last run's progress file is replaced; --resume continues it instead"
+    ),
+    "cli.hidden.progress": (
+        "{namespace}: {done} documents: {checked} checked, {text_changed} text_changed, "
+        "{no_original} no_original, {gone} gone, {conflict} conflict, {failed} failed"
+    ),
+    "cli.hidden.left": (
+        "{namespace}: still not checked: {n} ({k} without a stored original, {t} whose text "
+        "changed: ingest them again to publish the new text)"
     ),
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
@@ -163,7 +230,7 @@ class Stop(Exception):
 
 
 def add_parser(sub: Any) -> None:
-    from loom import cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
 
     p = sub.add_parser(
         "docs",
@@ -191,7 +258,9 @@ def add_parser(sub: Any) -> None:
     cli_docs_files.add_grep_parser(actions, common)
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
+    cli_docs_covering.add_covering_parser(actions, common)
     _add_enable_parser(actions, common)
+    cli_docs_hidden.add_parser(actions, common)
 
 
 def add_command(
@@ -242,7 +311,7 @@ def positive(text: str) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run one `loom docs` command; its exit code."""
-    from loom import cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
@@ -250,7 +319,9 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "grep": (cli_docs_files.run_grep, "searched"),
         "stale": (cli_docs_marks.run_stale, "listed"),
         "confirm": (cli_docs_marks.run_confirm, "changed"),
+        "covering": (cli_docs_covering.run_covering, "listed"),
         "enable": (run_enable, "changed"),
+        "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
     }
     runner, done = commands[args.action]
 
@@ -432,14 +503,22 @@ async def resolve_document(
     a file of the current checkout is a document of the checkout's repository when its
     origin names one this server indexes; anything else is a source_uri in the agent's
     namespace."""
-    named, slash, source_uri = target.removeprefix(KNOWLEDGE_ADDRESS).partition("/")
-    if target.startswith(KNOWLEDGE_ADDRESS) and named and slash and source_uri:
-        return named, source_uri
+    if addressed := knowledge_address(target):
+        return addressed
     if repo:
         return repository_document(await repository(agent, repo, cmd=cmd), target, cmd=cmd)
     if not namespace and (found := await _checkout_document(agent, target)):
         return found
     return agent.namespace, target
+
+
+def knowledge_address(target: str) -> tuple[str, str] | None:
+    """(namespace, source_uri) of `knowledge:<namespace>/<source_uri>`, None for any other
+    text: a namespace name holds no `/`, so the first one ends it."""
+    named, slash, source_uri = target.removeprefix(KNOWLEDGE_ADDRESS).partition("/")
+    if target.startswith(KNOWLEDGE_ADDRESS) and named and slash and source_uri:
+        return named, source_uri
+    return None
 
 
 async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:

@@ -91,6 +91,9 @@ http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(pro
 [mcp_servers.loom.tools.loom_code_read]
 output_token_limit = 25000
 
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
 [mcp_servers.loom.tools.loom_op]
 output_token_limit = 25000
 ```
@@ -162,6 +165,15 @@ SessionStart fires on `startup`, `resume`, `clear` and `compact`; the primer is 
 to stdout, which Codex adds as developer context. Every command in `hooks/hooks.json`
 names the client as the script's third argument (`… PostToolUse codex`).
 
+## Documents that cover a file
+
+The file hook prints the document sections that cover a file the agent reads, and
+compares a section of the checkout's own repository with your copy before it prints it,
+as [under Claude Code](claude-code.md#hook-context-does-not-appear). From a terminal,
+`loom docs covering <path>` lists the sections that cover a file, `--symbol <name>` those
+that describe a symbol, and `--changed` those that cover each file the branch changes
+([`loom docs covering`](../living-documents.md#from-a-terminal-loom-docs-covering)).
+
 ## Skills
 
 The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
@@ -226,9 +238,9 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
-Codex cuts a long `loom_code_read` or `loom_op` reply to its default output limit unless
-the run also passes `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each
-of them.
+Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
+default output limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one

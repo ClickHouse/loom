@@ -329,7 +329,10 @@ async def _compared(
                 # One document at a time, off the loop: the compared form and a search
                 # of a marked text hold the interpreter.
                 text = hidden_reads.served(
-                    row.content, row.hidden_json, op="knowledge.citations.check"
+                    row.content,
+                    row.hidden_json,
+                    row.hidden_visible,
+                    op="knowledge.citations.check",
                 ).text
                 compared = await asyncio.to_thread(
                     _verdicts, document.citing, text, row.revision, passages

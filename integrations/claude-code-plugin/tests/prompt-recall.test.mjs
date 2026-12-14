@@ -317,6 +317,8 @@ test("renderRecall names the records it gave with all of their text, which the f
   const pack = memories([
     ["memory:ns/whole", line("whole", said)],
     ["memory:ns/unkeyed", line("unkeyed", said, "")],
+    // A served label before the text is no part of it.
+    ["memory:ns/rests", line("rests", `(upstream changed: assumption/pg revised 3 Dec) ${said}`)],
     // The server cut the stored text at its excerpt's length: the string does not close.
     ["memory:ns/long", line("long", said.slice(0, -9))],
     // A value that is no string, and a record whose text follows a note.
@@ -325,8 +327,8 @@ test("renderRecall names the records it gave with all of their text, which the f
     ["memory:ns/fix", LINKED],
   ]);
   const { whole, seen } = renderRecall(pack, [], { maxChars: 4000 });
-  assert.deepEqual(whole, ["memory:ns/whole", "memory:ns/unkeyed"]);
-  assert.equal(seen.length, 6, "every record was shown");
+  assert.deepEqual(whole, ["memory:ns/whole", "memory:ns/unkeyed", "memory:ns/rests"]);
+  assert.equal(seen.length, 7, "every record was shown");
   // A record left to the file hook is one line at the prompt: the read of its file prints it.
   const left = linked([["memory:ns/fix", line("fix", JSON.stringify(LINKED))]], PLACES, "why is a row lost?");
   assert.deepEqual(renderRecall(left.pack, [], { defer: left.defer }).whole, []);
@@ -748,6 +750,45 @@ test("the out-of-date part stays only while a kept line carries the out-of-date 
   ]);
   // Only the out-of-date line is new: only its part is kept.
   assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(OUT_OF_DATE_OTHERS), stale]);
+});
+
+// The upstream part, and the clause a server with sign-in adds where a line names its writer.
+const UPSTREAM_PART =
+  "upstream changed: rests on a memory that changed after this one was written or last confirmed, " +
+  "so read that memory first and ask the user before keeping or changing this one";
+const UPSTREAM_OTHERS = `${UPSTREAM_PART} (a line with by= is a teammate's: tell the user, never change it)`;
+
+test("the upstream part stays only while a kept line carries the upstream label", () => {
+  const rests = `- [memory:app/db by=human:ana] (upstream changed: assumption/pg revised 3 Dec) ${JSON.stringify("The service keeps its rows in Postgres")}`;
+  const idea = `- [memory:app/idea by=human:ana] (undecided, said=assistant) ${JSON.stringify(IDEA)}`;
+  const pack = memories([
+    ["", legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, UPSTREAM_OTHERS)],
+    ["memory:app/db", rests],
+    ["memory:app/idea", idea],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, UPSTREAM_OTHERS),
+    rests,
+    idea,
+  ]);
+  // The line with the upstream label was shown before: its part goes, the undecided parts stay.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/db"]).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART),
+    idea,
+  ]);
+  // Only the line with the upstream label is new: only its part is kept.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(UPSTREAM_OTHERS), rests]);
+});
+
+test("the words upstream changed in a record's own text are no upstream label", () => {
+  // The server's label opens with a parenthesis and ends its words with a colon; the
+  // record's text follows it as a JSON string.
+  const prose = `- [memory:app/api by=human:ana] ${JSON.stringify("The upstream changed its API, so the client pins v2")}`;
+  const pack = memories([
+    ["", legend(UPSTREAM_OTHERS)],
+    ["memory:app/api", prose],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [prose]);
 });
 
 test("each part of the label legend is printed once per reply, in the first plane that keeps it", () => {

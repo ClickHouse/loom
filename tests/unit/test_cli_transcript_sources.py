@@ -259,6 +259,23 @@ def test_opencode_prefers_v2_then_v1_then_json_tree(home: Path) -> None:
     assert ctx.skipped == []
 
 
+def test_opencode_reads_v2_beside_1x_tables_in_an_unknown_format(home: Path) -> None:
+    """Fails when 1.x tables the reader does not know hide the 2.x sessions of the same
+    store: those are read, and the store is named for its 1.x sessions."""
+    db = write_opencode_db(
+        _oc_dir(home) / "opencode.db",
+        v2=[oc_session("a", TURNS)],
+        v1=[oc_session("b", [("user", "b from v1")])],
+    )
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("ALTER TABLE part RENAME COLUMN session_id TO sid")
+    ctx, found = _oc(home)
+    assert set(found) == {"a"} and _texts(found["a"], ctx) == TURNS
+    assert [(s.path, s.reason) for s in ctx.skipped] == [
+        (db, "opencode 1.x tables in an unknown format")
+    ]
+
+
 def test_opencode_skips_child_sessions_and_incomplete_assistant(home: Path) -> None:
     data = _oc_dir(home)
     v2 = oc_session("v2", [("user", "ask"), ("assistant", "done"), ("assistant", "writing")])
@@ -765,9 +782,13 @@ def _unknown_opencode(home: Path) -> Path:
 
 
 def _unknown_opencode_parts(home: Path) -> Path:
-    """A 2.x store whose `session_part` has columns the turn read does not know."""
+    """A 2.x store whose `session_part` has columns the turn read does not know: its 1.x
+    copy of a session is not read in place of the newer one."""
     path = write_opencode_db(
-        _oc_dir(home) / "opencode.db", v2=[oc_session("s", TURNS)], parts=False
+        _oc_dir(home) / "opencode.db",
+        v2=[oc_session("s", TURNS)],
+        v1=[oc_session("s", TURNS)],
+        parts=False,
     )
     with closing(sqlite3.connect(path)) as conn:
         conn.execute("CREATE TABLE session_part (id TEXT, body TEXT)")

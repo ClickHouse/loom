@@ -171,7 +171,8 @@ export function ReviewQueue() {
   // any content before showing them. Learnings is empty by default in
   // single-user / dev mode. Exceptions fills only when an admin allows a
   // pair, of conflicting memories or of definitions. Hiding empty sub-tabs until they have
-  // content reduces noise; they reappear automatically.
+  // content reduces noise; they reappear at the next probe (a namespace load, or for
+  // Exceptions an allow).
   // The probe's answers seed the panels, so opening a tab does not ask the same question
   // a second time.
   const [probedLearnings, setProbedLearnings] = useState<LearningEntry[] | null>(null);
@@ -384,7 +385,10 @@ export function ReviewQueue() {
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })
-        .catch(() => {});
+        .catch(() => {
+          // A refused or failed check offers no tab, so a held `tab=auto` goes back to Conflicts.
+          if (live()) setProbedAuto({ found: false, scope: scopeKey });
+        });
     },
     [identity.org, identity.namespace, autoReadable],
   );

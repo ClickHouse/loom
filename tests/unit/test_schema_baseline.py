@@ -277,6 +277,11 @@ def test_the_journal_files() -> None:
         "225_documents_auto_anchors_off.sql",
         "226_agent_runs_summary.sql",
         "227_hidden_text_marks.sql",
+        "228_entity_decisions.sql",
+        "229_document_links.sql",
+        "230_document_parses_links.sql",
+        "231_hidden_text_review.sql",
+        "232_document_check_columns.sql",
     ]
 
 

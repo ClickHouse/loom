@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
+from server.core import pg
 from server.core.schema import pg_migrate
 
 
@@ -81,3 +82,19 @@ async def own_database() -> AsyncIterator[str]:
         yield target
     finally:
         await drop_database(dsn, name)
+
+
+@contextlib.asynccontextmanager
+async def own_connection() -> AsyncIterator[Any]:
+    """A connection to an `own_database` with the server's JSON codecs, and a temporary
+    sequence `seqs` for the commit order a test's heads stamp."""
+    import asyncpg
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            await pg.init_connection(conn)
+            await conn.execute("CREATE TEMP SEQUENCE seqs")
+            yield conn
+        finally:
+            await conn.close()

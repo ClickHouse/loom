@@ -6,13 +6,14 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from server.cli._transcripts.sqlite_read import StoreCopies, StoreTooLarge
+from server.cli.client_state import switch_word
 
 # Injected client wrapper blocks that may precede or wrap user prompts.
 _INJECTED_TAG_NAMES = (
@@ -25,10 +26,46 @@ _INJECTED_TAG_RE = re.compile(
     rf"<({_INJECTED_TAG_NAMES})\b[^>]*>[\s\S]*?</\1>",
     re.IGNORECASE,
 )
+# The blocks the plugin strips before it reads a switch: all of them but the skill's command
+# echo (`command-*`), which the plugin's `isSwitchRow` reads.
+_PROMPT_BLOCK_NAMES = "|".join(
+    name for name in _INJECTED_TAG_NAMES.split("|") if not name.startswith("command-")
+)
+# One such block at the start of a text, and the space after it. A block ends at the first
+# closing tag of its name, even one inside its own content.
+_PROMPT_BLOCK_LEAD_RE = re.compile(
+    rf"<({_PROMPT_BLOCK_NAMES})\b[^>]*>[\s\S]*?</\1>\s*", re.IGNORECASE
+)
+_PROMPT_BLOCK_CLOSE_RE = re.compile(rf"</(?:{_PROMPT_BLOCK_NAMES})\s*>", re.IGNORECASE)
 
 
 def _strip_injected_tags(text: str) -> str:
     return _INJECTED_TAG_RE.sub("", text).strip()
+
+
+def _typed_text(block: str) -> str:
+    """A text block as typed, without the client blocks that open it (the plugin's
+    `typedText`). Where one of them held a closing tag of such a block in its own content,
+    the strip ended there and what is left may be that block's text, such as a file a shell
+    command printed: text that still holds such a closing tag reads as nothing unless it is
+    an `off-record` line, which only keeps more out."""
+    text = block.strip()
+    stripped = False
+    while m := _PROMPT_BLOCK_LEAD_RE.match(text):
+        text = text[m.end() :]
+        stripped = True
+    if stripped and _PROMPT_BLOCK_CLOSE_RE.search(text):
+        sw = switch_word(text)
+        if sw is None or sw[0] != "off-record":
+            return ""
+    return text
+
+
+def switch_text(blocks: Iterable[str]) -> str:
+    """The text a prompt's `loom:` switch is read from (the plugin's `promptText`): its text
+    blocks, each without the client blocks that open it, joined by newlines. The text after
+    them stays as typed, so the rest of a switch matches the key its prompt hook stored."""
+    return "\n".join(t for t in map(_typed_text, blocks) if t)
 
 
 @dataclass(frozen=True)
@@ -37,8 +74,9 @@ class SessionTurn:
     content: str
     timestamp: str = ""  # ISO-8601; "" unknown
     native_id: str = ""  # the source's message id; "" none
-    # The text a `loom:` switch is read from when it is not `content`: a Claude Code
-    # prompt's text blocks, without the lines for its images. None: `content`.
+    # The text a `loom:` switch is read from when it is not `content`: a prompt's text
+    # blocks without the lines for its images, each as typed after the client blocks that
+    # open it (`switch_text`). None: `content`.
     switch_text: str | None = None
 
 
@@ -52,6 +90,9 @@ class SessionInfo:
     first_ts: str
     last_ts: str
     project_hash: str = ""  # Gemini CLI: sha256 of the project root
+    # `path` is a store of many sessions (Cursor's state.vscdb, an opencode database),
+    # whose change time is not this session's
+    shared_store: bool = False
 
 
 @dataclass(frozen=True)

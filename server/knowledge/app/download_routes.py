@@ -142,7 +142,9 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         # Text-only document: the stored text is the document, so serve it.
         text, omitted = doc.content, 0
         if not person:
-            served = hidden_reads.served(doc.content, doc.hidden_json, op="knowledge.download")
+            served = hidden_reads.served(
+                doc.content, doc.hidden_json, doc.hidden_visible, op="knowledge.download"
+            )
             text, omitted = served.text, served.omitted
         answer = _download_response(
             text.encode("utf-8"),
@@ -154,7 +156,7 @@ async def _download(org: str, namespace: str, source_uri: str, *, inline: bool) 
         if omitted:
             answer.headers["X-Loom-Hidden-Omitted"] = str(omitted)
         return answer
-    if not person and hidden_text.holds_hidden_text(doc.hidden_json):
+    if not person and hidden_text.holds_hidden_text(doc.hidden_json, doc.hidden_visible):
         # The original's bytes hold the hidden passages; its text leaves them out.
         raise AuthInsufficientError(
             mark_notes.refusal_text("download_hidden"), reason="include_hidden_person_only"

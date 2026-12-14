@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.cli import restore as cli_restore
+from server.core import leases
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
     CH_AUTHORITY_STEPS,
@@ -187,14 +188,21 @@ def test_a_point_older_than_the_ledger_refuses(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_ledger_days_stop_inside_what_the_clickhouse_ledger_reads() -> None:
-    """Its reads keep `LIVE_LEDGER`'s 89 days: a point past them would miss erasures."""
+    """Its reads keep `LIVE_LEDGER`'s days: a point past them would miss erasures. The
+    catalog cannot import the erasure plane, so its bound is pinned here, as is the table's
+    TTL that `pg_ledger.sweep` follows."""
+    from server.erasure.domain.ledger_sql import LEDGER_TTL_DAYS, LIVE_LEDGER_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER
     from server.settings.catalog import ErasureSettings
 
     field = ErasureSettings.model_fields["erasure_ledger_days"]
     most = next(m.le for m in field.metadata if getattr(m, "le", None) is not None)
+    assert most == LIVE_LEDGER_DAYS
     assert f"INTERVAL {most} DAY" in LIVE_LEDGER
     assert field.default <= most
+    assert f"TTL requested_at + toIntervalDay({LEDGER_TTL_DAYS})," in clickhouse_local.ddl(
+        "erasure_requests"
+    )
 
 
 def test_a_live_worker_refuses_unless_allowed() -> None:
@@ -356,6 +364,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
         order.append("copy")
         return 3
 
+    monkeypatch.setattr(leases, "forget_rows_after_restore", adding("leases", None))
     monkeypatch.setattr(replay, "completed_since", adding("list", [completed]))
     monkeypatch.setattr(replay, "still_open", adding("list", [still_open]))
     monkeypatch.setattr(replay, "copy_refusals", copy)
@@ -385,7 +394,7 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
     assert rc == 0
     ran = [name for name in order if name not in ("list", "hold", "publish")]
     if restored == "postgres":
-        assert ran == ["copy", "erase", "requeue"]
+        assert ran == ["leases", "copy", "erase", "requeue"]
         assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
     else:
         assert ran == ["erase", "requeue"]
@@ -409,7 +418,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     )
     assert rc == 1
     assert "erase" not in order and "requeue" not in order
-    assert [step.step for step in steps] == ["list", "source_cleanup", "refusals"]
+    assert [step.step for step in steps] == ["leases", "list", "source_cleanup", "refusals"]
     assert "refusals not copied back; run again" in capsys.readouterr().err
 
 
@@ -516,6 +525,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "publish_held", taking(6, 2))
     monkeypatch.setattr(knowledge_reconcile, "publish_held", taking(0, 1))
     monkeypatch.setattr(restore_reconcile, "replay_redaction", taking(7, "redacted"))
+    monkeypatch.setattr(leases, "forget_rows_after_restore", taking(0, None))
 
 
 def test_a_reconcile_ends_with_each_steps_seconds_and_rows(
@@ -558,7 +568,15 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
         (
             "postgres",
             True,
-            ["list", "source_cleanup", "refusals", "erasures", "open_erasures", "redactions"],
+            [
+                "leases",
+                "list",
+                "source_cleanup",
+                "refusals",
+                "erasures",
+                "open_erasures",
+                "redactions",
+            ],
         ),
         ("clickhouse", False, ["list", "source_cleanup"]),
         ("postgres", False, ["list", "source_cleanup"]),
@@ -590,7 +608,7 @@ def test_a_step_that_stops_the_run_is_still_timed(
         cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
     )
     assert rc == 1
-    assert [step.step for step in steps] == ["list", "source_cleanup"]
+    assert [step.step for step in steps] == ["leases", "list", "source_cleanup"]
     assert "  source_cleanup: 0.000 s" in capsys.readouterr().out
 
 

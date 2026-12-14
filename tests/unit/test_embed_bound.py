@@ -181,7 +181,7 @@ async def test_the_launched_entity_boost_counts_into_the_search(
     from server.memory.app.search import side_legs
 
     _entity_store(monkeypatch)
-    ctx = _leg_ctx(effective_entity_filter=["lab"])
+    ctx = _leg_ctx(effective_entity_filter=["lab"], identity_by_ns={})
     task = side_legs._launch_entity_boost(ctx)
     assert task is not None
     async with asyncio.timeout(1):

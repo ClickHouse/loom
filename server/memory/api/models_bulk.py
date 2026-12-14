@@ -29,6 +29,7 @@ from server.memory.api.models_crud import MemoryGetOutput
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
 from server.operations.base import MCP_HIDDEN
 
@@ -220,6 +221,14 @@ class MemorySetFromMessagesInput(_Identity):
     messages: list[_Message] = Field(..., min_length=1, max_length=400)
     # Applied to every extracted fact, merged with the LLM-extracted tags.
     extra_tags: list[str] = Field(default_factory=list)
+    # A downgrade every extracted fact is stored with in place of `extracted`: `imported`
+    # for a transcript an importer brought in. Refused while the deployment setting
+    # memory_extract_declared_source_class is off, and `imported` while the namespace
+    # does not record conversations (`logging_disabled`); default none. With it, a
+    # message whose msg_id names a turn removed from the session's thread under this
+    # agent is not extracted, and a request left with none is neither queued nor
+    # extracted.
+    source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # The text the session's own Loom tool calls carried —
     # the values they wrote, the queries they asked, the results they got
     # (the plugin reads them from the transcript at SessionEnd). A fact that
@@ -403,8 +412,8 @@ class MemorySetFromMessagesOutput(BaseModel):
     # that memory (an adoption, memory.history shows both), not a new row.
     adopted: int = 0
     # Request fields the server did not apply: unknown keys, `agent_learnings=true`
-    # while the deployment setting memory_extract_agent_learnings is off, and
-    # `proposed` and `expire_offered_before` in a namespace that is not the caller's own.
+    # while memory_extract_agent_learnings is off or with a `source_class`, and
+    # `proposed` and `expire_offered_before` outside the caller's own namespace.
     ignored_args: list[str] = Field(default_factory=list)
     # Which planner cut them: whole | size. With `segments`
     # this makes the segmentation fire rate one GROUP BY on agent_events

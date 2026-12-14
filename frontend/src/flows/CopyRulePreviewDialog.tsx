@@ -1,23 +1,33 @@
 // The copy rule preview: what a run of the rule would propose, memory by memory, who can
 // read a proposal and who decides it, and for the rule's owner the run itself. The preview
 // is the confirmation: the Run button names how many memories it proposes. Opened by the
-// Schedule switch, the same preview is the owner's consent to a daily schedule: its button
-// stores the schedule for the revision previewed and runs nothing. The dialog shows the
-// keys, agents and hash prefixes the answer carries, and no memory text.
-import { Suspense, lazy, useState, type MouseEvent } from "react";
+// Schedule switch, the same preview is the owner's consent to a schedule: under the rows
+// the owner sets its interval, and the button stores it for the revision previewed and
+// runs nothing. The dialog shows the keys, agents and hash prefixes the answer carries,
+// and no memory text.
+import { Suspense, lazy, useId, useRef, useState, type MouseEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
+import { NumberField } from "@clickhouse/click-ui/NumberField";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
 import { listCopyRules, runCopyRule, setCopyRule, type CopyRule, type CopyRuleRun } from "../api/copyRules";
 import { AgentBadge } from "../components/AgentBadge";
-import { Alert, Loading, Unavailable } from "../components/ui";
+import { Alert, Loading, Unavailable, fieldError } from "../components/ui";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import {
-  DAILY_HOURS,
+  DAILY_FORM,
   ONLY_PREVIEWS,
   RUN_REFUSED,
+  SCHEDULE_EVERY,
   SCHEDULE_IGNORED,
   SCHEDULE_LABEL,
+  SCHEDULE_ON,
+  SCHEDULE_RANGE,
+  SCHEDULE_UNITS,
+  SCHEDULE_UNIT_MAX,
+  SCHEDULE_UNIT_NAME,
   TRUNCATED,
   outcomeWords,
   previewSummary,
@@ -25,10 +35,12 @@ import {
   runRefusal,
   runSummary,
   runUnavailable,
+  scheduleHours,
   scheduleUnavailable,
   shownOf,
   whoDecides,
   whoReads,
+  type ScheduleForm,
 } from "../lib/copyRules";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
@@ -36,6 +48,7 @@ import { fmtInt } from "../lib/format";
 import { isModifiedClick } from "../lib/graphLink";
 import { useAbortableEffect } from "../lib/hooks";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { oneOf } from "../lib/oneOf";
 import { hasAdminClaim } from "../lib/role";
 import { navigationHref, useIdentity, useStore } from "../lib/state";
 
@@ -118,8 +131,9 @@ export function CopyRulePreviewDialog({
 }: {
   /** The rule as the page lists it: its owner and its state decide who runs it. */
   rule: CopyRule;
-  /** The owner's consent to a schedule: the primary button stores a daily schedule for the
-   *  revision previewed, in place of the run, and the dialog closes. */
+  /** The owner's consent to a schedule: the schedule's form is drawn under the preview, and
+   *  the primary button stores what it holds for the revision previewed, in place of the
+   *  run, and the dialog closes. */
   consent?: boolean;
   onClose: () => void;
   /** The rule as the server stores it now: read again for a preview after the first, or
@@ -141,6 +155,13 @@ export function CopyRulePreviewDialog({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
   const [members, setMembers] = useState(false);
+  // The consent's schedule form. Held here, not under the preview, so a new preview keeps
+  // what was typed.
+  const [form, setForm] = useState<ScheduleForm>(DAILY_FORM);
+  // An empty interval is said from the first press of the button on.
+  const [checked, setChecked] = useState(false);
+  const everyId = useId();
+  const everyField = useRef<HTMLInputElement>(null);
 
   useAbortableEffect(
     async (signal, live) => {
@@ -192,22 +213,36 @@ export function CopyRulePreviewDialog({
     }
   };
 
+  // Null for an interval the form cannot read as 1 hour to 30 days: nothing is sent then.
+  const hours = scheduleHours(form);
+  // A value out of range is said as it is typed; an empty field once the button was pressed.
+  const everyError = form.on && hours === null && (form.every.trim() !== "" || checked) ? SCHEDULE_RANGE : null;
+  const everyErrorId = `${everyId}error`;
+
   const schedule = async () => {
     if (busy || answer === null) return;
+    if (hours === null) {
+      setChecked(true);
+      everyField.current?.focus();
+      return;
+    }
     setBusy(true);
     setRefusal(null);
     try {
-      // The rule as stored, with the consent: daily, for the revision the preview answered.
+      // The rule as stored, with the consent: the interval the form holds, for the revision
+      // the preview answered. A form with the schedule off stores none, and names no
+      // revision: the server refuses one sent without an interval.
       const saved = await setCopyRule(identity, {
         rule_id: rule.rule_id,
         from_namespace: rule.from_namespace,
         conditions: rule.conditions,
         enabled: rule.enabled,
-        schedule_hours: DAILY_HOURS,
-        schedule_revision: answer.revision,
+        schedule_hours: hours,
+        ...(hours > 0 && { schedule_revision: answer.revision }),
       });
       // A server one build behind stores no schedule, and names the field it did not read.
-      if (saved.ignored_args?.includes("schedule_hours")) {
+      // It holds none to turn off either, so a form with the schedule off closes.
+      if (hours > 0 && saved.ignored_args?.includes("schedule_hours")) {
         setRefusal({ text: SCHEDULE_IGNORED, state: "warning", again: false });
         return;
       }
@@ -304,6 +339,55 @@ export function CopyRulePreviewDialog({
               </p>
               {shown.rows.length > 0 && <Rows answer={shown} />}
             </>
+          )}
+          {consent && answer !== null && (
+            <div className="space-y-3">
+              <Checkbox
+                label={SCHEDULE_ON}
+                checked={form.on}
+                onCheckedChange={(on) => setForm((was) => ({ ...was, on: on === true }))}
+                disabled={busy}
+              />
+              {form.on && (
+                <fieldset className="m-0 min-w-0 space-y-3 border-0 p-0">
+                  <legend className="mb-1 p-0 text-sm font-semibold">{SCHEDULE_EVERY}</legend>
+                  {/* Two narrow columns: the number is at most three digits, and its
+                      message wraps under it. */}
+                  <div className="grid grid-cols-[8rem_10rem] items-start gap-3">
+                    <NumberField
+                      ref={everyField}
+                      id={everyId}
+                      aria-label={SCHEDULE_EVERY}
+                      value={form.every}
+                      onChange={(every) => setForm((was) => ({ ...was, every }))}
+                      min={1}
+                      max={SCHEDULE_UNIT_MAX[form.unit]}
+                      step={1}
+                      disabled={busy}
+                      {...fieldError(everyErrorId, everyError)}
+                    />
+                    <Select
+                      value={form.unit}
+                      onSelect={(v) => {
+                        const unit = oneOf(SCHEDULE_UNITS, v);
+                        if (unit !== null) setForm((was) => ({ ...was, unit }));
+                      }}
+                      disabled={busy}
+                      triggerProps={{
+                        "aria-label": SCHEDULE_UNIT_NAME,
+                        "aria-describedby": everyError !== null ? everyErrorId : undefined,
+                      }}
+                    >
+                      {SCHEDULE_UNITS.map((unit) => (
+                        <Select.Item key={unit} value={unit}>
+                          {unit}
+                        </Select.Item>
+                      ))}
+                    </Select>
+                  </div>
+                </fieldset>
+              )}
+            </div>
           )}
           {refusal !== null && <Alert role="alert" state={refusal.state} text={refusal.text} />}
         </div>

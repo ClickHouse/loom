@@ -112,6 +112,8 @@ function FileDialog({
               revision={doc.revision ?? 0}
               writeReason={writeReason}
               onReload={reload}
+              derivedFrom={doc.derived_from}
+              properties={doc.properties}
             />
           </Suspense>
         </>

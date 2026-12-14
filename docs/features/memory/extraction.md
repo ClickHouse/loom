@@ -72,7 +72,15 @@ registered (at most 16; an HTTP `hook.*` step is refused). See the
 **Keys** are minted from a fact's subject and attribute, never its value. A later
 session that states the same attribute lands on the same key and revises the row. When
 the user asks to forget something, the matching rows are retired and named in
-`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content).
+`forgotten` / `forgotten_keys` (a window's latest 50 requests are matched by content). A
+request that declares a `source_class` retires only what its own session stored under
+that class, from earlier windows: its turns are imported history, said before the
+memories other sessions and agents stored since, which it leaves as they are. It relies
+on the queue extracting a session's windows in order, which a retry breaks: a window
+whose extraction failed is claimed again after its backoff, while the session's later
+windows go on, so a request to forget in one of those retires nothing the failed window
+stores on its retry. A request with no session, or with agent `*` or `-`, retires
+nothing. Its window's own facts under the key stay out of the write either way.
 
 **A stored fact said again** by a later coding capture is dropped when the verifier
 finds the memory that states it. `loom.verify_durable` reads the stored memories nearest
@@ -222,7 +230,8 @@ The decision is written as a new fact instead when the row was deleted, decided,
 attested or locked since the verifier read it, when the namespace's
 [review rule](./writing.md#the-review-rule) covers the capture's writer (or the rule
 cannot be read), when the capture is
-[held for its writer's review](#held-for-the-writers-review), and when the revision is
+[held for its writer's review](#held-for-the-writers-review) or declares a `source_class`
+(the revision would keep the stored row's class and tags), and when the revision is
 refused or fails before its version is in. The
 revision is refused as a pipeline's is ([conflicts](conflicts-and-refusal.md)): next to
 another memory that would make it a duplicate, a merge, a refinement or a conflict, or
@@ -700,9 +709,11 @@ restart, see [runtime settings](../../operations/runtime-settings.md)), the extr
 call also returns these, marked `"about": "agent"`, at no extra model call. The setting
 is the only way on: a request's `agent_learnings=false` turns it off for that call, and
 `agent_learnings=true` while the setting is off is ignored and named in `ignored_args`
-(and the `X-Loom-Ignored-Args` header). It adds a block to the extraction prompt. Turn
-it on, and review `assistant_turn` candidates, only once no replica runs a build
-without it: an older build does not erase `loom.learnings_supporters`, and on promote
+(and the `X-Loom-Ignored-Args` header). A request that declares a `source_class` files
+none, and its `agent_learnings=true` is ignored the same way: an approved rule is stored
+`extracted`, above the class the request declared. It adds a block to the extraction
+prompt. Turn it on, and review `assistant_turn` candidates, only once no replica runs a
+build without it: an older build does not erase `loom.learnings_supporters`, and on promote
 it writes the bot's rule as the approver's own memory
 ([rolling upgrades](../../architecture/rolling-upgrades.md)). Before rolling back to
 such a build, turn it off, then delete the rows of `loom.learnings_supporters`, where
@@ -1301,21 +1312,22 @@ Field lists: [operations reference](../../reference/operations.md#memory),
 
 ### Request fields
 
-| Field                          | Effect                                                                                                                                                                     |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                                                     |
-| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                                                            |
-| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                                 |
-| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                                   |
-| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                                |
-| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                                   |
-| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                             |
-| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                                   |
-| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                |
-| `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).     |
-| `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)). |
-| `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                            |
-| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                        |
+| Field                          | Effect                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `messages`                     | 1–400 turns: `role`, `content`, optional `timestamp` (anchors facts to the turn) and `name` (speaker).                                                                                                                                                                                                                                                                                                                         |
+| `last_messages`                | Up to 20 earlier turns, shown for context and not re-extracted.                                                                                                                                                                                                                                                                                                                                                                |
+| `observation_date`             | `YYYY-MM-DD` anchor for relative dates. Unset: `LOOM_MEMORY_EXTRACT_OBSERVATION_DATE_DEFAULT` (`request_time`, today UTC).                                                                                                                                                                                                                                                                                                     |
+| `extra_tags`                   | Added to every extracted fact. `source:<client>` marks a coding capture.                                                                                                                                                                                                                                                                                                                                                       |
+| `extraction_instructions`      | A prompt suffix (up to 4,096 characters). The [operator's policy](#operator-extraction-policy) outranks it.                                                                                                                                                                                                                                                                                                                    |
+| `record_schema` + `memory_key` | Extract one typed record ([typed records](./writing.md#typed-records)). Never deferred by the allowlist.                                                                                                                                                                                                                                                                                                                       |
+| `valid_at`                     | Fallback validity time for facts the extractor did not anchor; not taken by a fact that ended on or before it.                                                                                                                                                                                                                                                                                                                 |
+| `defer`                        | `true` queues instead of extracting inline; `false` extracts inline even for an agent on `LOOM_EXTRACTION_DEFER_AGENTS`.                                                                                                                                                                                                                                                                                                       |
+| `agent_learnings`              | `false` stops filing the assistant's rules for this call ([above](#rules-the-assistant-states-about-itself)); only the setting turns it on.                                                                                                                                                                                                                                                                                    |
+| `proposed`                     | With a `session_id`: every fact waits for its writer's review, in a namespace that is the caller's own ([held for the writer's review](#held-for-the-writers-review)).                                                                                                                                                                                                                                                         |
+| `expire_offered_before`        | When the writer was last offered a review: its offered waiting session memories past the period or the cap are rejected first ([expiry and the cap](#expiry-and-the-cap)).                                                                                                                                                                                                                                                     |
+| `count_user_corrections`       | `true` (a coding plugin's capture) records the turns where the user corrects the agent ([user corrections](#user-corrections)).                                                                                                                                                                                                                                                                                                |
+| `served_keys`                  | Up to 200 memory keys the session was served; with `count_user_corrections`, the corrections call sees their heads.                                                                                                                                                                                                                                                                                                            |
+| `source_class`                 | `imported`, `external` or `derived` in place of `extracted` on every fact; such a request retires only its own session's rows, adopts no idea, and extracts no turn removed from its session's thread. Refused while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off, and `imported` while its namespace does not record conversations (`detail.reason` `logging_disabled`), since the imported turns would be refused too. |
 
 ### Response fields
 
@@ -1392,6 +1404,7 @@ See the [Extraction section](../../reference/configuration.md#extraction) unless
 | `LOOM_MEMORY_EXTRACT_COVERAGE_SWEEP_*`                    | A second reading of turns the first pass cited nowhere (one more call).                                           |
 | `LOOM_MEMORY_EXTRACT_VALUE_UPDATES`                       | Off by default: supersede an older memory when a fresh one restates it with a different value.                    |
 | `LOOM_MEMORY_EXTRACT_AGENT_LEARNINGS`                     | Off by default: file the assistant's rules about itself for review.                                               |
+| `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`               | Off by default: take a request's `source_class`. Turn it on once every replica and extraction worker takes it.    |
 | `LOOM_EXTRACTION_QUEUE_*`, `LOOM_EXTRACTION_DEFER_AGENTS` | The deferred queue: cadence, pass deadline, lease, attempts, concurrency, forced deferral, prompt cache lifetime. |
 | `LOOM_OBSERVE_EXTRACT_*`                                  | The observe plane's distillation worker (off by default; makes model calls).                                      |
 | `LOOM_MEMORY_CHUNKS_MAX_PER_CALL`                         | Verbatim chunks one call writes ([Chunking](../../reference/configuration.md#chunking)).                          |

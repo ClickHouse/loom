@@ -235,7 +235,7 @@ const openQueue = (query: Record<string, string>) => useStore.getState().navigat
  *  page lists it; any other address by a navigation. */
 function openLink({ view, query }: EntryLink) {
   const store = useStore.getState();
-  if (view === "knowledge" && query.doc) store.openDocument(query.doc, query.mark);
+  if (view === "knowledge" && query.doc) store.openDocument(query.doc, { mark: query.mark });
   else store.navigate(view, { query });
 }
 
@@ -267,7 +267,16 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
   return listOf(answer.entries)
     .filter((e) => e.kind === kind)
     .map((entry) => ({
-      key: JSON.stringify([entry.kind, entry.target_kind, entry.ref, entry.agent, entry.target_key]),
+      // An `upstream_changed` row has an entry per upstream and relation it rests on.
+      key: JSON.stringify([
+        entry.kind,
+        entry.target_kind,
+        entry.ref,
+        entry.agent,
+        entry.target_key,
+        entry.upstream?.key,
+        entry.upstream?.relation,
+      ]),
       entry,
     }));
 }

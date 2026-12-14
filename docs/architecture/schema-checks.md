@@ -344,6 +344,9 @@ role, and reads again when the content on screen changes. It shows:
 - the registration's name, and when and by whom the newest result was checked;
 - each declared object that was not as declared, with what was found, and a count of the
   objects that were;
+- what the check declares: the count of its columns, which opens to each column and its
+  declared type, for every role that reads the check;
+- who attached the check and when, for every role that reads the check;
 - **History**: the earlier results, each marked when it is of earlier content or of an
   earlier definition, with **Load older** while the server has an older page.
 
@@ -358,6 +361,10 @@ caller below writer sees it unavailable with the role it needs, and a check in s
 attaches the check to the current content. After a 503 the section shows the server's
 words and counts down the seconds the answer names before the button is available
 again. The section offers no write to the content.
+
+In state `drift` the section offers **Report this result…**, which opens the
+[report dialog](knowledge-reports.md#dashboard) for the item with the newest result as
+its evidence, and which a role below writer sees unavailable with the role it needs.
 
 A namespace admin attaches, changes, keeps and detaches the check from the same section,
 through `knowledge.schema_checks.set`. Each control stays in view for every role: a

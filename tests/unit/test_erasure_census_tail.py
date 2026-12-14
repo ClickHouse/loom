@@ -774,7 +774,9 @@ async def test_entity_vectors_delete_sits_beside_the_graph_steps(monkeypatch) ->
     # the user saga's graph rows and communities go in graph_links.delete, which reads
     # ownership from the links first
     assert "entity_graph.delete" not in calls and "entity_communities.delete" not in calls
-    assert calls.index("entity_vectors.delete") == calls.index("graph_links.delete") - 1
+    # the prune between them reads the names the links below still hold
+    assert calls.index("entity_vectors.delete") == calls.index("entity_names.prune") - 1
+    assert calls.index("entity_names.prune") == calls.index("graph_links.delete") - 1
     assert calls[-1] == "verify.residue"
 
 
@@ -825,7 +827,14 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     async def fake_run_saga(
-        *, input, row, erasure_id, requested_at, previously_completed, residue=None
+        *,
+        input,
+        row,
+        erasure_id,
+        requested_at,
+        previously_completed,
+        residue=None,
+        resumes_abandoned,
     ):
         calls.append(
             ("resume", erasure_id, row["attempts"], sorted(previously_completed), input.external)
@@ -1359,7 +1368,7 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
 
     async def by_namespace(org, namespace, *, before=None, ch=None):
         steps.append((org, namespace, before, erasure_mutations.current_saga()))
-        return 5
+        return 5, {("notes", "doc://built.md")}
 
     async def by_user(org, folded, *, before=None, ch=None):
         steps.append((org, list(folded), before, erasure_mutations.current_saga()))
@@ -1383,10 +1392,11 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     assert left == 0
     named = scope if scope_type == "namespace" else spellings
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
-    # a user's repair has the reconcile parse the touched documents still live again
-    want = [("o", [("docs", "doc://a.md")], True)] if scope_type == "user" else []
-    assert focused == want
-    assert "parse records, anchors and marks before the census: deleted 5; left 0" in (
+    # a user's repair has the reconcile parse the touched documents still live again, a
+    # namespace's observe the pages whose edges to its documents were scrubbed
+    touched = ("docs", "doc://a.md") if scope_type == "user" else ("notes", "doc://built.md")
+    assert focused == [("o", [touched], True)]
+    assert "parse records, anchors, marks and links before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
     assert erasure_mutations.current_saga() == ("", "")

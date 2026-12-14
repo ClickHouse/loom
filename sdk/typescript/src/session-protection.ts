@@ -119,6 +119,22 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// What a text block may carry around the object it holds: Unicode white space, U+001C to
+// U+001F, U+FEFF and NUL. Every client's walk drops the same characters.
+const PADDING =
+  "\x00\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680" +
+  "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+  "\u2028\u2029\u202f\u205f\u3000\ufeff";
+
+/** The text between its first and its last character that is not padding. */
+function unpadded(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && PADDING.includes(text[start])) start++;
+  while (end > start && PADDING.includes(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
 function markedEnvelope(value: unknown): boolean {
   const pending: unknown[] = [value];
   const visited = new Set<object>();
@@ -150,7 +166,7 @@ function markedEnvelope(value: unknown): boolean {
         if (block.text.length > textBytes) throw new SessionProtectionUnavailable();
         textBytes -= new TextEncoder().encode(block.text).byteLength;
         if (textBytes < 0) throw new SessionProtectionUnavailable();
-        const text = block.text.trim();
+        const text = unpadded(block.text);
         if (text.startsWith("{")) pending.push(JSON.parse(text));
       }
     }

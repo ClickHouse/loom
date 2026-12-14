@@ -629,7 +629,7 @@ def test_shape_read_is_scoped_to_the_agent_and_skips_structured_types(
 
 def test_planes_carry_the_mentored_flag() -> None:
     assert mentor_rules.plane_mentored("code index") and mentor_rules.plane_mentored("documents")
-    for plane in ("conversations", "profile", "namespace", "erasure"):
+    for plane in ("skills", "tasks", "conversations", "profile", "namespace", "erasure"):
         assert not mentor_rules.plane_mentored(plane), plane
     assert not mentor_rules.plane_mentored("nonexistent")
 
@@ -1266,6 +1266,82 @@ def test_mentor_brief_over_mcp_names_ops_for_the_listing(monkeypatch: pytest.Mon
     assert "working_memory.set (via loom_op)" in text
     whens = " ".join(plane.when for plane in out.planes)
     assert "search.query" not in whens and "loom_search" in whens
+
+
+def test_the_skills_and_tasks_lines_are_named_for_each_listing() -> None:
+    when_of = {plane: when for _, plane, when, _ in mentor_rules.PLANES}
+    skills, tasks = when_of["skills"], when_of["tasks"]
+    for when in (skills, tasks):
+        _assert_rendered_cleanly(when)
+
+    def named(when: str, toolset: str) -> str:
+        return mcp_tools.mentor_text_for_toolset(when, toolset)
+
+    # Neither core nor coding lists any of the five: each is marked as reached through loom_op.
+    for toolset in ("core", "coding"):
+        for op in ("skill.list", "skill.get"):
+            assert f"{op} (via loom_op)" in named(skills, toolset), (toolset, op)
+        for op in ("inbox.list", "task.pull", "task.create"):
+            assert f"{op} (via loom_op)" in named(tasks, toolset), (toolset, op)
+    # The tasks toolset lists the three task tools by name; the skill ops stay marked.
+    on_tasks = named(tasks, "tasks")
+    for tool in ("loom_inbox_list", "loom_task_pull", "loom_task_create"):
+        assert tool in on_tasks, on_tasks
+    assert "(via loom_op)" not in on_tasks
+    for op in ("skill.list", "skill.get"):
+        assert f"{op} (via loom_op)" in named(skills, "tasks"), op
+    # A read-only connection routes no write: the two writes stay plain dotted names.
+    readonly = named(tasks, "readonly")
+    assert "inbox.list (via loom_op)" in readonly
+    for op in ("task.pull", "task.create"):
+        assert op in readonly and f"{op} (via loom_op)" not in readonly, readonly
+    for op in ("skill.list", "skill.get"):
+        assert f"{op} (via loom_op)" in named(skills, "readonly"), op
+
+
+def test_mentor_brief_lists_skills_and_tasks_with_the_agents_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.insights.api.models_mentor import MentorBriefInput
+
+    usage = {"memory.set": 10}
+
+    async def _p(*a: Any, **k: Any) -> Any:
+        return _fake_profile(usage=usage)
+
+    monkeypatch.setattr(m, "mentor_profile", _p)
+    monkeypatch.setattr(handler, "get_client", lambda: _CH())
+
+    def brief() -> Any:
+        return asyncio.run(
+            handler.handle_mentor_brief(MentorBriefInput(org="o", namespace="ns", agent="a"))
+        )
+
+    quiet = {p.plane: p for p in brief().planes}
+    assert quiet["skills"].calls == 0 and quiet["tasks"].calls == 0
+
+    # task.counts is counted with the rest: a coding-agent plugin's session-start hook sends it
+    # under the session's agent, and the ledger cannot tell that call from the agent's own.
+    usage.update(
+        {"skill.get": 3, "skill.list": 1, "task.pull": 2, "inbox.list": 1, "task.counts": 4}
+    )
+    out = brief()
+    names = [p.plane for p in out.planes]
+    assert len(names) == len(set(names)), names
+    at = names.index("skills")
+    assert names[at - 1 : at + 3] == ["conflicts", "skills", "tasks", "conversations"]
+    planes = {p.plane: p for p in out.planes}
+    skills, tasks = planes["skills"], planes["tasks"]
+    assert (skills.calls, skills.available, skills.mentored) == (4, True, False)
+    # The profile reads no inbox, so the mentor cannot tell whether the namespace has one.
+    assert (tasks.calls, tasks.available, tasks.mentored) == (7, None, False)
+    assert planes["claims"].calls == 10
+    # Without a namer (HTTP, the SDKs, the CLI) each line reads as stored.
+    when_of = {plane: when for _, plane, when, _ in mentor_rules.PLANES}
+    assert (skills.when, tasks.when) == (when_of["skills"], when_of["tasks"])
+    rows = [line.split() for line in handler.render_table(out).splitlines()]
+    assert ["skills", "4", "yes"] in [row[:3] for row in rows]
+    assert ["tasks", "7", "-"] in [row[:3] for row in rows]
 
 
 def test_mentor_brief_returns_the_profile_planes_and_adoption(

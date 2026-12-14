@@ -167,11 +167,13 @@ A write that replaces a live value also judges the value it replaced. Another me
 that states the old value in other words is out of date once the value changes, and
 nothing about the new value is close to it. So the replaced text is embedded in the
 write's own embed request, and after the write its vector is compared, as a new write's
-is, with the live (active or conflicted) rows of other keys of the same type in the
-writer's scope, at the conflict threshold, policy and allowlist the write was judged by.
-Each row at or above the threshold that does not restate the new value is flagged
-`conflicted` against the row that holds the new value: its `conflict_with` names that
-row, its version goes up, and nothing else of it changes.
+is, with the live (active or conflicted) rows of other keys of the replaced value's type
+in the writer's scope, at that type's conflict threshold and the policy and allowlist the
+write was judged by. When the write changes the key's type, the rows of the new type are
+read too, at the new type's threshold; rows of any other type are not. Each row at or
+above its threshold that does not restate the new value is flagged `conflicted` against
+the row that holds the new value: its `conflict_with` names that row, its version goes
+up, and nothing else of it changes.
 
 The flag is one-sided. The row that replaced the value is not written and names none of
 the rows flagged against it, so deciding a flagged row decides that row alone
@@ -186,9 +188,10 @@ Replacements that are judged so:
   conflict-check cap of them in all; the replaced texts of its revisions ride the
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
-None is judged when the write is a dry run, a proposal, a `definition`, `high`, an
-undecided write, an unchanged value, a write the verdict made a merge or a duplicate,
-a pipeline's revision, or under `append_only`. A pinned row and an undecided row are
+None is judged when the write is a dry run, a proposal, a `definition`, an undecided
+write, an unchanged value, a write the verdict made a merge or a duplicate, a pipeline's
+revision, or under `append_only`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`). A pinned row and an undecided row are
 never flagged, nor a row the write's own verdict already flagged, nor one whose pair is
 allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
 whose pair was allowed against the old text is flagged: the allow was about that text.
@@ -205,13 +208,13 @@ identity and content hash, never by value.
 With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
 restatement whose value it has not judged yet and judges it against the row that
 replaced the value whatever their cosine, as it does any flagged peer it may read (not a
-pinned row, nor one of another user or, for the anonymous user `-`, of another agent):
-an update it is sure of can retire the restatement, and a compatible pair clears the
-flag. Once the row that replaced the value is retired or deleted, that read releases the
-flag instead. A restatement it judged before waits for a person, as does one whose
-replacing row it may not read: from the side of the row that replaced the value, the
-pair is judged only at `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` or more, which a
-restatement of the old value and the new value seldom are.
+pinned row, nor one of another type, of another user or, for the anonymous user `-`, of
+another agent): an update it is sure of can retire the restatement, and a compatible
+pair clears the flag. Once the row that replaced the value is retired or deleted, that
+read releases the flag instead. A restatement it judged before waits for a person, as
+does one whose replacing row it may not read: from the side of the row that replaced the
+value, the pair is judged only at `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` or
+more, which a restatement of the old value and the new value seldom are.
 
 ## Resolving conflicts
 
@@ -479,9 +482,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
-(below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+applies `conflicts.resolve`. Its tabs include **Learnings**
+([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
+and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
+each is shown.
 
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
@@ -597,8 +601,9 @@ owed the same way.
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists the records of the last 30 days (or since `since`), one row per retired memory,
 newest record first: its ids, keys and identity, the reason, `unconfirmed` and the
-conflict resolver's `judge_*` fields. A caller whose read is narrowed to one user or
-session gets only that user's or session's rows. A page holds about `limit` rows (50 by
+conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
+without a pin, is refused, since the op takes no `user_id` or `session_id`; any other token
+pinned to one user (`read_user_id`) gets only that user's rows. A page holds about `limit` rows (50 by
 default): a record is never split across pages, and one whose rows the read scope leaves
 out still moves `next_cursor`. `memory.statuses` reads which retirements still stand.
 

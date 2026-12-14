@@ -141,3 +141,133 @@ test.describe("Consolidations", () => {
     });
   });
 });
+
+const PURGE = "knowledge_retired_purge";
+// The sentence the server answers for the worker, cut at its length limit.
+const PURGE_SAYS =
+  "Retired-version purge: deletes the replaced chunk versions of documents of class `imported`, once past " +
+  "`knowledge_retired_version_purge_seconds`; its pass record counts the versions read, purged and…";
+const MODE_OFF =
+  "Runs only under the Postgres memory authority; this deployment runs under the ClickHouse memory authority.";
+const LAG = { lag_seconds: 7200, pending_windows: 2, windows_closed: 3 };
+const PASS = {
+  enabled: true,
+  effective: true,
+  state: "healthy",
+  interval_seconds: 3600,
+  last_run_at: new Date(Date.now() - 20_000).toISOString(),
+  last_duration_ms: 8400,
+  consecutive_failures: 0,
+  last_pass_status: "ok",
+  reporting_from: "deploy:workers:green",
+  source: "store",
+  llm_calls: 0,
+  spent_usd: 0,
+  partial_failures: 0,
+};
+
+/** `/v1/admin/workers.status` as the server answers it: a stored pass with its outcome, a
+ *  worker with counts, and a worker the mode of the process that answers does not run. */
+const WORKERS = {
+  workers: {
+    [PURGE]: {
+      ...PASS,
+      description: PURGE_SAYS,
+      items_planned: 40,
+      items_done: 40,
+      rows_written: 0,
+      detail: JSON.stringify({
+        items_planned: 40,
+        items_done: 40,
+        rows_written: 0,
+        read: 40,
+        purged: 35,
+        kept: 5,
+        postings_kept: 1,
+        deletes: 3,
+        stopped: "budget",
+        swept: false,
+        tombstones: 2,
+        batch_ms: 12,
+      }),
+    },
+    audit_verifier: {
+      ...PASS,
+      items_planned: 0,
+      items_done: 0,
+      rows_written: 0,
+      counts: LAG,
+      detail: JSON.stringify(LAG),
+    },
+    pg_delivery: {
+      enabled: false,
+      effective: false,
+      state: "disabled",
+      interval_seconds: 5,
+      disabled_reason: "disabled_by_setting",
+      disabled_detail: MODE_OFF,
+      outside_mode: "postgres",
+    },
+  },
+  store: { table: "loom.worker_status", rows: 2, reporters: ["deploy:workers:green"] },
+};
+
+/** The Workers tab of Health, open on the two workers that run. */
+async function openWorkers(page: Page): Promise<Locator> {
+  await installApi(page);
+  // Registered after installApi, so this answers first.
+  await page.route("**/v1/admin/workers.status", (r) => r.fulfill({ json: WORKERS }));
+  await page.goto("/admin/health");
+  const table = page.getByRole("table", { name: "Workers" });
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  return table;
+}
+
+/** The purge's row with its Details opened by keyboard: the panel lists the pass. */
+async function openPurge(table: Locator): Promise<{ row: Locator; details: Locator }> {
+  const row = table.locator("tbody tr").filter({ hasText: PURGE });
+  const details = row.getByRole("button", { name: "Details" });
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await details.focus();
+  await details.press("Enter");
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  const value = (label: string) => row.locator("dt", { hasText: label }).locator("xpath=following-sibling::dd[1]");
+  await expect(value("Items")).toHaveText("40 of 40");
+  await expect(value("Versions purged")).toHaveText("35");
+  await expect(value("Stopped early at")).toHaveText("its time budget");
+  return { row, details };
+}
+
+test.describe("Workers", () => {
+  test("a worker's Details open to what its last pass counted", async ({ page }) => {
+    const table = await openWorkers(page);
+    const { row, details } = await openPurge(table);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+    await details.press("Space");
+    await expect(details).toHaveAttribute("aria-expanded", "false");
+    await expect(row.getByText("Versions purged", { exact: true })).toHaveCount(0);
+  });
+
+  test.describe("375 px", () => {
+    test.use({ viewport: { width: 375, height: 900 } });
+    test("a worker's Details open to what its last pass counted", async ({ page }) => {
+      const table = await openWorkers(page);
+      await openPurge(table);
+      expect(await sideways(page)).toBeLessThanOrEqual(0);
+      expect(await violations(page)).toEqual([]);
+    });
+  });
+
+  test("a worker this mode does not run says so", async ({ page }) => {
+    const table = await openWorkers(page);
+    const show = page.getByRole("button", { name: "Show 1 disabled worker" });
+    await show.focus();
+    await show.press("Enter");
+    const badge = table.locator("tbody tr").filter({ hasText: "pg_delivery" }).getByRole("note");
+    await expect(badge).toHaveText("Not run in this mode");
+    await badge.focus();
+    await expect(page.getByRole("tooltip")).toHaveText(MODE_OFF);
+    expect(await violations(page)).toEqual([]);
+  });
+});

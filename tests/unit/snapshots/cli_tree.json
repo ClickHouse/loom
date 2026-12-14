@@ -9834,7 +9834,8 @@
                 "server_url",
                 "token",
                 "profile",
-                "apply"
+                "apply",
+                "json"
                ]
               }
              ],
@@ -9961,6 +9962,21 @@
                "type": null,
                "required": false,
                "help": "Set the method",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
                "metavar": null
               }
              ]
@@ -26195,6 +26211,7 @@
         "discover",
         "project",
         "client",
+        "extract",
         "undo",
         "newest",
         "retention_days",
@@ -26406,6 +26423,21 @@
        "type": null,
        "required": false,
        "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--extract"
+       ],
+       "dest": "extract",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Also have the server extract memories, stored as imported, from the turns of the Claude Code, Codex and Cursor sessions the import writes, in the windows the coding-agent plugins send; needs a server with LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns it finds stored.",
        "metavar": null
       },
       {
@@ -27645,6 +27677,54 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "runs": {
+     "prog": "loom runs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "guardrails": {
+     "prog": "loom guardrails",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27747,7 +27827,9 @@
     "learnings": "loom learnings",
     "stewardship": "loom stewardship",
     "tasks": "loom tasks",
-    "git-hook": "loom git-hook"
+    "git-hook": "loom git-hook",
+    "runs": "loom runs",
+    "guardrails": "loom guardrails"
    },
    "choices_help": [
     {
@@ -27857,7 +27939,7 @@
     },
     {
      "dest": "reextract",
-     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written.",
+     "help": "Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is never written. To check documents for hidden text, see `loom docs recheck-hidden`.",
      "metavar": "reextract"
     },
     {
@@ -28197,7 +28279,7 @@
     },
     {
      "dest": "namespace",
-     "help": "List the namespaces you reach and whether each is in your sessions (`loom namespace --help`).",
+     "help": "List the namespaces you reach, show and set a namespace's settings, list and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
      "metavar": "namespace"
     },
     {
@@ -28249,6 +28331,16 @@
      "dest": "git-hook",
      "help": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`).",
      "metavar": "git-hook"
+    },
+    {
+     "dest": "runs",
+     "help": "List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served).",
+     "metavar": "runs"
+    },
+    {
+     "dest": "guardrails",
+     "help": "Show, set and clear the extraction rules of an org or a namespace, and list, add, remove and sweep the patterns a namespace never saves (`loom guardrails --help`).",
+     "metavar": "guardrails"
     }
    ]
   }

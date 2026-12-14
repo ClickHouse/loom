@@ -35,6 +35,7 @@ from server.erasure.domain.ledger_sql import (
     unfinished_reaching_params,
 )
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope, scope_and
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.expire_reasons import ANONYMIZED_REASON
 from server.memory.domain.memory_types import DEFINITION
 from server.memory.domain.past_time import CHANGE_LIVE_STATUSES
@@ -712,7 +713,8 @@ def scope_reduction(
             having.append("head_type = {mt:String}")
             params["mt"] = head.memory_type
         if head.source_trace is not None:
-            tested["head_trace"] = "source_trace"
+            # A moved row matches its trace as written, without the move marker.
+            tested["head_trace"] = TRACE_BODY_SQL
             having.append("head_trace = {st:String}")
             params["st"] = head.source_trace
         if head.pinned_only:

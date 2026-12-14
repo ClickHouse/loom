@@ -455,10 +455,13 @@ const EXPLAINED = {
   "out of date": /\(out of date:/,
   // `(contradicted by the user on <date>; confirm first)`, the same kind of label.
   contradicted: /\(contradicted by the user\b/,
+  // `(upstream changed: <key> <change> <day>)`, the same kind of label.
+  "upstream changed": /\(upstream changed:/,
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
-const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date", "contradicted"]);
-const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted)\b/g;
+const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date", "contradicted", "upstream changed"]);
+const EXPLAINED_WORDS =
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -572,12 +575,12 @@ function cutRecord(text, max, key) {
 }
 
 // The label the server prints before a record's text, `(undecided, said=assistant) `,
-// `(out of date: …) `, `(contradicted by the user on …) ` or where a scoped row
-// applies (`(this session only) `, `(applies to: …) `, `(branch feat/x only) `,
-// `(session ended) `): no part of the stored text. A label never holds a
-// parenthesis (`served_label.label_text`).
+// `(out of date: …) `, `(contradicted by the user on …) `, `(upstream changed: …) ` or
+// where a scoped row applies (`(this session only) `, `(applies to: …) `,
+// `(branch feat/x only) `, `(session ended) `): no part of the stored text. A label
+// never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
-  /^\((?:undecided|out of date:|contradicted by|this session only|applies to|branch |session ended)[^()]*\) /;
+  /^\((?:undecided|out of date:|contradicted by|upstream changed:|this session only|applies to|branch |session ended)[^()]*\) /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with

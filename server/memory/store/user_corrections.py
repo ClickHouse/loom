@@ -128,7 +128,9 @@ async def open_offers(
     in two or more sessions (dismissed corrections left out), never accepted, and
     corrected again since their last decline. Each with its count of sessions, the
     subject, text, stated key and repository of its newest correction, and the version
-    of its newest decline an undecline rewrote (`reopened`, 0 for none)."""
+    of its newest decline an undecline rewrote (`reopened`, 0 for none). The stated key
+    is the newest correction's, '' included: the group of memory K also holds the
+    corrections that say K is wrong."""
     live = "kind = 'correction' AND dismissed = 0"
     return await (ch or _default_client()).query_all(
         f"""
@@ -141,7 +143,7 @@ async def open_offers(
                argMaxIf(subject, observed_at, {live}) AS subject,
                argMaxIf(claim, observed_at, {live}) AS claim,
                argMaxIf(instruction, observed_at, {live}) AS instruction,
-               argMaxIf(stated_key, observed_at, {live} AND stated_key != '') AS stated_key,
+               argMaxIf(stated_key, observed_at, {live}) AS stated_key,
                argMaxIf(repo_tag, observed_at, {live}) AS repo_tag
         FROM {TABLE} FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}

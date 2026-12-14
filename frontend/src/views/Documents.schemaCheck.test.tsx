@@ -1,9 +1,10 @@
 // "Schema check" in the Library's document preview: offered for a document whose text was
 // read, read only when a person opens it, for that document in the place its row lives in,
-// and kept open for the next document.
+// kept open for the next document, and out of reach while the preview shows the document
+// of a record time or of a picked revision.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getSchemaCheck } from "../api/schemaChecks";
+import { getSchemaCheck, type SchemaCheckRead } from "../api/schemaChecks";
 import type { SchemaCheckProps } from "../flows/SchemaCheckPanel";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
@@ -39,6 +40,62 @@ const BILLING = {
 const PLAN = { ...BILLING, source_uri: "notes/plan.md", title: "Plan" };
 const SHA = "c".repeat(64);
 const PLACE = { org: "acme", namespace: "team" };
+const THEN = "2030-01-01T09:00:00Z";
+/** The document as a read at `THEN`, or of an earlier revision, serves it. */
+const EARLIER = {
+  found: true,
+  source_uri: BILLING.source_uri,
+  title: BILLING.title,
+  content: null,
+  doc_id: "doc-billing",
+  revision: 2,
+  as_recorded: "identified",
+  passages: [{ chunk_idx: 0, doc_version: 7, revision: 2, content: "Billing, as it was." }],
+  recorded_at: "2029-12-30T10:00:00Z",
+  since: "unchanged",
+  history_coverage: {
+    clock: "record",
+    known_as_of: THEN,
+    namespace: "team",
+    complete: true,
+    gaps: [],
+    todays: ["access", "title", "tags"],
+    summary: "Documents as recorded at 2030-01-01 09:00:00 UTC in namespace team: complete.",
+  },
+};
+/** A check in state drift, whose newest result is of the content of now. */
+const DRIFTED: SchemaCheckRead = {
+  found: true,
+  item: {
+    target_kind: "document",
+    target_key: BILLING.source_uri,
+    agent: "-",
+    source: "warehouse",
+    objects: [{ database: "sales", table: "orders", column: "amount", type: "Float" }],
+    definition_id: "def-1",
+    defined_by: "human:ana@example.com",
+    defined_at: "2026-03-01T10:00:00Z",
+    of_current_content: true,
+    state: "drift",
+    last_result: { result_id: "r-1" },
+  },
+  results: [
+    {
+      result_id: "r-1",
+      outcome: "drift",
+      reason: null,
+      checked_at: "2026-03-02T10:00:00Z",
+      checked_by: "human:ana@example.com",
+      of_current_content: true,
+      of_current_definition: true,
+      ok_count: 0,
+      findings: [
+        { database: "sales", table: "orders", column: "amount", finding: "column_missing", expected: "Float" },
+      ],
+    },
+  ],
+  next_before: null,
+};
 // How long a wait on an element may take: the list and the preview each make a read.
 const WAIT = { timeout: 10_000 };
 
@@ -133,5 +190,28 @@ describe("Schema check in the document preview", () => {
     render(<Documents />);
     const dialog = await preview("Billing notes");
     expect(within(dialog).queryByRole("button", { name: "Schema check" })).not.toBeInTheDocument();
+  });
+
+  // Fails when the section can be reached while the preview shows the document of a record
+  // time or of a picked revision: the check's newest result is of the content of now, and
+  // "Report this result…" would cite it in a report that names the revision on screen.
+  it.each([
+    ["at a record time", `/library?known_as_of=${THEN}`],
+    ["on a picked revision", "/library"],
+  ])("%s the section and its report are out of reach", async (_name, url) => {
+    api.getKnowledge.mockResolvedValue(EARLIER);
+    vi.mocked(getSchemaCheck).mockResolvedValue(DRIFTED);
+    history.replaceState(null, "", url);
+    render(<Documents />);
+    fireEvent.click(await screen.findByRole("button", { name: "Preview Billing notes" }, WAIT));
+    const dialog = await screen.findByRole("dialog", { name: "Billing notes" }, WAIT);
+    await within(dialog).findByText("Billing, as it was.", {}, WAIT);
+    expect(within(dialog).queryByRole("button", { name: "Schema check" })).toBeNull();
+    // Opened all the same, with a drift read: the control is drawn in the part of the panel
+    // that is hidden, where no pointer and no key reaches it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Schema check", hidden: true }));
+    const report = await within(dialog).findByRole("button", { name: /^Report this result…/, hidden: true }, WAIT);
+    expect(report).not.toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: /^Report this result…/ })).toBeNull();
   });
 });

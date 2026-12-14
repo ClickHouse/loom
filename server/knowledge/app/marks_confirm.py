@@ -2,7 +2,8 @@
 change of its code, and the section's mark closes `confirmed`.
 
 `plan_confirm` runs under the document's claim, before any write of the call, and reads
-only: it refuses an agent without a note, an address that names no single section, a
+only: it refuses an agent without a note, an entry that names more than one of
+`seen_commit`, `seen_source` and `mark_id`, an address that names no single section, a
 `seen_commit` that is no commit, and a caller who cannot read a repository of a mark it
 names (403 naming none, 503 when the grant could not be read). When the code of any
 listed mark changed again since the commit its entry names, the plan is a conflict and
@@ -10,14 +11,15 @@ nothing of the call is written: those entries answer `conflict`, and the others 
 mark would have closed answer `skipped`. Otherwise each listed mark closes with the
 note, and its anchors are settled: one whose code moved or changed is anchored again
 where the code is now, one whose code is missing or no longer resolves is muted (until
-its declaration changes, which makes a new anchor). `apply` writes marks, then anchors,
-in one wave.
+its declaration changes, which makes a new anchor). The entries that name a source or a
+built-from mark go to `link_confirm`, checked in the same plan. `apply` writes marks,
+then anchors and edges, in one wave.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -25,8 +27,8 @@ from typing import Any, Literal
 from server.auth.authz import Role, row_reach
 from server.core.ch import sequential_reads
 from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
-from server.knowledge.api.models_anchors import MarkRef
-from server.knowledge.app import mark_refs
+from server.knowledge.api.models_anchors import MarkRef, SeenSource
+from server.knowledge.app import link_confirm, link_effects, mark_refs
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import hidden_text, marks
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_after
@@ -35,6 +37,7 @@ from server.knowledge.domain.marks import ClientChannel, Close, Mark, open_parts
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, from_record, keyed
 from server.knowledge.domain.sections import resolve_address as resolve_section
 from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.documents import DocumentRow
 
@@ -47,6 +50,14 @@ class ConfirmEntry:
     index: int
     section: str
     seen_commit: str
+    seen_source: SeenSource | None = None
+    mark_id: str = ""
+
+    def source(self) -> link_confirm.SourceEntry | None:
+        """The entry as a built-from one, when it names a source or a mark."""
+        if self.seen_source is None and not self.mark_id:
+            return None
+        return link_confirm.SourceEntry(self.index, self.section, self.seen_source, self.mark_id)
 
 
 @dataclass(frozen=True)
@@ -59,6 +70,8 @@ class ConfirmResult:
     result: Literal["cleared", "conflict", "skipped", "not_open"]
     latest_commit: str = ""
     state: str = ""
+    revision_now: int = 0  # a built-from conflict: the source's revision now (or last)
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,6 +82,7 @@ class ConfirmPlan:
     conflict: bool
     marks: MarkWrites = field(default_factory=MarkWrites)
     anchors: list[AnchorRow] = field(default_factory=list)
+    links: list[LinkRow] = field(default_factory=list)  # edges re-read at their live source
     cleared: list[MarkRef] = field(default_factory=list)  # the marks it closes
     still_open: list[MarkRef] = field(default_factory=list)  # the document's marks left open
     moved_on: str = ""  # on a conflict: the first conflicting entry's sentence
@@ -85,6 +99,15 @@ async def _sections(doc: DocumentRow) -> list[DocSection]:
     if document_parses.is_current(rec, content_sha256=doc.content_sha256, version=doc.version):
         return held
     return keyed(doc.source_uri, doc.content, held, shape=hidden_text.row_shape(doc))
+
+
+def _refuse_combined(entries: Sequence[ConfirmEntry]) -> None:
+    """422 for the first entry that names more than one of seen_commit, seen_source and
+    mark_id: only one of them would be applied."""
+    for e in entries:
+        if sum((bool(e.seen_commit.strip()), e.seen_source is not None, bool(e.mark_id))) > 1:
+            text = refusal_text("confirm_forms_combined", index=e.index)
+            raise ValidationError(text, reason="forms_combined", index=e.index)
 
 
 def _keys(
@@ -190,6 +213,26 @@ async def _settled_anchors(
     return [a for r in rows if (a := settled_anchor(r, actor=actor, at=at)) is not None]
 
 
+def _closed(listed: Iterable[Mark], close: Close) -> list[tuple[Mark, Mark]]:
+    """Each of `listed` with every open part closed by `close`."""
+    out: list[tuple[Mark, Mark]] = []
+    for m in listed:
+        after = marks.close_parts(m, {p["key"] for p in open_parts(m)}, close)
+        if after is not None:
+            out.append((m, after))
+    return out
+
+
+def _code_moved_on(doc: DocumentRow, r: ConfirmResult) -> str:
+    # the document level is named by its address
+    section = r.section or doc.source_uri
+    return refusal_text("confirm_moved_on", section=section, commit=r.latest_commit[:12])
+
+
+def _source_result(r: link_confirm.SourceResult) -> ConfirmResult:
+    return ConfirmResult(r.index, "", r.mark_id, r.result, "", r.state, r.revision_now, r.deleted)
+
+
 async def plan_confirm(
     doc: DocumentRow,
     entries: Sequence[ConfirmEntry],
@@ -204,45 +247,55 @@ async def plan_confirm(
     kind = marks.actor_kind(actor)
     if kind != "person" and not note.strip():
         raise ValidationError(refusal_text("confirm_note_required"), reason="note_required")
+    _refuse_combined(entries)
+    code = [e for e in entries if e.source() is None]
+    built = [s for e in entries if (s := e.source()) is not None]
     sections = await _sections(doc)
-    keys = _keys(doc, entries, sections)
+    keys = _keys(doc, code, sections)
+    page = (doc.namespace, doc.source_uri)
     with sequential_reads():
-        found = await document_marks.open_of_documents(doc.org, [(doc.namespace, doc.source_uri)])
-    held = found.get((doc.namespace, doc.source_uri), [])
+        held = (await document_marks.open_of_documents(doc.org, [page])).get(page, [])
     by_key = {m.section_key: m for m in held if m.cause == "code"}
     listed = {by_key[k].mark_id: by_key[k] for k in keys if k in by_key}
     await _require_readers(doc.org, list(listed.values()))
-    results = [_result(e, by_key.get(k)) for e, k in zip(entries, keys, strict=True)]
-    first = next((r for r in results if r.result == "conflict"), None)
-    if first is not None:
-        _, still = mark_refs.settled(held, (), sections)
-        # the document level is named by its address
-        section = first.section or doc.source_uri
-        moved_on = refusal_text(
-            "confirm_moved_on", section=section, commit=first.latest_commit[:12]
-        )
-        return ConfirmPlan(_skipped(results), True, still_open=still, moved_on=moved_on)
     close = Close(
         how="confirmed", by=actor, by_kind=kind, channel=channel, at=at, note=note.strip()
     )
-    changes: list[tuple[Mark, Mark]] = []
-    for m in listed.values():
-        after = marks.close_parts(m, {p["key"] for p in open_parts(m)}, close)
-        if after is not None:
-            changes.append((m, after))
+    source_mark = next((m for m in held if m.cause == "source"), None)
+    sources = (
+        await link_confirm.confirm_sources(doc, built, source_mark, close=close) if built else None
+    )
+    code_results = [_result(e, by_key.get(k)) for e, k in zip(code, keys, strict=True)]
+    results = sorted(
+        [*code_results, *(_source_result(r) for r in (sources.results if sources else []))],
+        key=lambda r: r.index,
+    )
+    known = {page: sources.edges} if sources else {}
+    moved_on = {r.index: _code_moved_on(doc, r) for r in code_results if r.result == "conflict"}
+    moved_on |= sources.moved_on if sources else {}
+    if moved_on:
+        _, still = mark_refs.settled(held, (), sections)
+        [still] = await link_effects.named(doc.org, [(page, still)], known)
+        return ConfirmPlan(
+            _skipped(results), True, still_open=still, moved_on=moved_on[min(moved_on)]
+        )
+    code_changes = _closed(listed.values(), close)
+    changes = [*code_changes, *([sources.change] if sources and sources.change else [])]
     writes = MarkWrites()
     identity = DocIdentity(doc.agent, doc.user_id, doc.session_id)
     for before, after in changes:
         writes.add(doc.org, identity, before=before, after=after, actor=actor)
-    anchors = await _settled_anchors(doc, [b for b, _ in changes], actor=actor, at=at)
+    anchors = await _settled_anchors(doc, [b for b, _ in code_changes], actor=actor, at=at)
     cleared, still = mark_refs.settled(held, changes, sections)
-    return ConfirmPlan(results, False, writes, anchors, cleared, still)
+    cleared, still = await link_effects.named(doc.org, [(page, cleared), (page, still)], known)
+    links = sources.reread if sources else []
+    return ConfirmPlan(results, False, writes, anchors, links, cleared, still)
 
 
 async def apply(p: ConfirmPlan | None) -> None:
     """Write `p` (None: the call confirms nothing) under the document's claim: marks, then
-    anchors with the write stamps of their repositories."""
-    if p is None or p.conflict or not (p.marks or p.anchors):
+    anchors with the write stamps of their repositories and the edges it re-read."""
+    if p is None or p.conflict or not (p.marks or p.anchors or p.links):
         return
     touched = {(a["org"], a["code_namespace"]) for a in p.anchors if a["code_namespace"]}
-    await write_wave(WavePlan(marks=p.marks, anchors=p.anchors, touched=touched))
+    await write_wave(WavePlan(marks=p.marks, anchors=p.anchors, links=p.links, touched=touched))

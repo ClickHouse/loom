@@ -18,8 +18,10 @@ import {
   type SearchTraceLogRow,
 } from "../api";
 import { type NewReportSearch, searchReference } from "../api/reports";
+import { PageLink } from "../components/PageLink";
 import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
 import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
+import { REQUEST, REQUEST_LINK } from "../lib/runsWords";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { MemoryTabs } from "../components/MemoryTabs";
@@ -1084,6 +1086,22 @@ export function RecallLab() {
                 </div>
               )}
               {scoresTable}
+              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {unfound && scoresTable && (
+                <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
+                  <span>
+                    {REQUEST} <span className="break-all font-mono">{unfound.request_id}</span>
+                  </span>
+                  <PageLink
+                    view="runs"
+                    query={{ request: unfound.request_id }}
+                    namespace={identity.namespace}
+                    mono={false}
+                  >
+                    {REQUEST_LINK}
+                  </PageLink>
+                </p>
+              )}
             </>
           )}
           {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (

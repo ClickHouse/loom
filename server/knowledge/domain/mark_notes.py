@@ -4,11 +4,12 @@
 of the string catalogue; the functions below pick and fill them: how a write that stored
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
-`mark_note`), a repository's check state (`check_line`), what turning its documents on
-does (`documents_enable_effects`), an anchor warning (`warning_text`), how a line names a
-section (`location`) and the file hook's lines (`hook_row_lines`, `edit_line`,
-`checkout_lines`, `overflow_line`, `documents_off_notice`). A template's `[...]` part is
-printed only when every value it names is set (`_fill`). Pure: no I/O."""
+`mark_note`, `replaced_line`), a repository's check state (`check_line`), what turning its
+documents on does (`documents_enable_effects`), an anchor warning (`warning_text`), a
+frontmatter replaces entry not linked (`link_warning_text`), how a line names a section
+(`location`) and the file hook's lines (`hook_row_lines`, `edit_line`, `checkout_lines`,
+`overflow_line`, `documents_off_notice`). A template's `[...]` part is printed only when
+every value it names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -21,12 +22,14 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.invisible_chars import json_literal
 from server.knowledge.domain import marks as marks_domain
+from server.knowledge.domain.document_links import REPLACES_MAX, UNVERIFIED
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
 
 if TYPE_CHECKING:
     from server.knowledge.domain.anchor_grammar import AnchorWarning
+    from server.knowledge.domain.document_links import LinkWarning
     from server.knowledge.domain.text_owner import TextOwner
     from server.knowledge.domain.write_outcome import DocumentCurrent
 
@@ -143,7 +146,57 @@ TEMPLATES: dict[str, str] = {
     "synth_stale": "[Loom: this section may be stale: {what_changed}, {c}]",
     # the commit is printed only to a caller who reads the mark's repositories
     "synth_stale_unread": "[Loom: this section may be stale: {what_changed}]",
+    "synth_stale_source": "[Loom: this page may be stale: {what_changed}]",
     "cannot_check.code": "Only someone who can read {repos} can check this; ask a steward who can",
+    "cannot_check.source": (
+        "Only someone who can read this page's sources can check this; ask a steward who can"
+    ),
+    # What a page built from other documents is told of a source that changed
+    # (`source_clause`); `display` is the source's address, with its namespace when it is
+    # not the page's, and `more` counts the note's other parts.
+    "source.revised": (
+        "built from {display}, now revision {now}, was {used}[; +{more} more]: check it "
+        "before relying on this page"
+    ),
+    "source.deleted": (
+        "built from {display}, which was deleted[; +{more} more]: check it before relying "
+        "on this page"
+    ),
+    "source.gone": (
+        "a document it was built from is no longer available[; +{more} more]: check before "
+        "relying on this page"
+    ),
+    "source.revised_unread": (
+        "a source you cannot read changed since this page was built[; +{more} more]"
+    ),
+    "source.deleted_unread": "a source you cannot read is no longer available[; +{more} more]",
+    # Several changed: how many, the first in its `source.first.*` words, then the check.
+    "source.several": (
+        "built from {total} documents, {n} changed since: {first}[; +{more} more]; check "
+        "them before relying on this page"
+    ),
+    "source.first.revised": "{display} is now revision {now}, was {used}",
+    "source.first.deleted": "{display} was deleted",
+    "source.first.gone": "one is no longer available",
+    "source.first.revised_unread": "one you cannot read changed",
+    "source.first.deleted_unread": "one you cannot read is no longer available",
+    "source.returned": "{display} is back to the text this page was built from[; +{n} more]",
+    # A document a live document replaces (`replaced_line`): the replacer as its reader
+    # may know of it; `{named}` is `[<address>] <title>`.
+    "replaced.readable": "replaced by {named}: read that one instead",
+    "replaced.unreadable": "replaced by a document you cannot read",
+    # A frontmatter replaces or supersedes entry stored but not linked (`link_warning_text`).
+    "link_warning.replaces_unknown": (
+        "Stored; {key}: {declared} is not linked: it names no document you can write."
+    ),
+    "link_warning.replaces_unverified": (
+        "Stored; {key}: {declared} is not linked yet: the next save by a person or an agent "
+        "links it."
+    ),
+    "link_warning.bad_syntax": "Stored; {key}: {declared} is not a document address ({detail}).",
+    "link_warning.limit_exceeded": (
+        "Stored; only the first {max} replaces and supersedes entries are linked."
+    ),
     # A repository's check state (`check_line`) and its reason (`reason_words`).
     "check.checked": "Loom has checked {repo} up to {c}",
     "check.checked_unread": "Loom has checked {repo}",
@@ -377,6 +430,12 @@ REFUSALS: dict[str, str] = {
         'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
         'heading path joined with " > ".'
     ),
+    # A confirm entry that names more than one of seen_commit, seen_source and mark_id
+    # (422): one form would be applied and the other dropped.
+    "confirm_forms_combined": (
+        "confirm[{index}]: send one of seen_commit, seen_source and mark_id; confirm each "
+        "in an entry of its own."
+    ),
     # A confirm entry without a 7-40 hex `seen_commit` (422).
     "confirm_seen_commit_required": (
         "confirm[{index}]: send seen_commit, the commit you read the change at."
@@ -391,10 +450,68 @@ REFUSALS: dict[str, str] = {
         "Hidden passages are served only to a person. Work from the visible text; tell the "
         "user if you need the hidden part."
     ),
+    # `hidden_visible` from an agent or over MCP (403).
+    "person_only": ("Only a person can choose which hidden passages agents read. Tell the user."),
+    # A write every live replica must understand, before every replica runs its migration
+    # (503, retried after 30 s).
+    "rollout_incomplete": (
+        "Not every replica runs this version yet. Finish the rollout, then retry."
+    ),
+    # A `hidden_visible` entry that is not a passage the document holds now (422).
+    "hidden_passage_unknown": (
+        "Entry {index} of hidden_visible names no hidden passage this document holds now; "
+        "read it with include_hidden."
+    ),
+    # A `hidden_visible` of more than `hidden_text.VISIBLE_MAX` entries (422).
+    "hidden_visible_too_many": (
+        "hidden_visible holds at most {limit} entries; send all_current to show every "
+        "passage the document holds."
+    ),
+    # knowledge.ingest with both or neither of upload_id and recheck_hidden (422).
+    "upload_or_recheck": (
+        "Send upload_id to ingest a file, or recheck_hidden to re-check a live document; not both."
+    ),
+    # knowledge.ingest recheck_hidden with a field that describes an upload (422).
+    "recheck_fields": (
+        "A recheck keeps the live document's revision, title, tags, metadata and options: "
+        "send it without {fields}."
+    ),
+    # A recheck of a document Loom did not extract from DOCX, HTML or PDF (422).
+    "not_extracted": "Only DOCX, HTML and PDF files Loom extracted are checked for hidden text.",
+    # A recheck of a document whose original is not stored (409).
+    "no_original": "This document's original is not stored: it stays not checked.",
     # A download of an original that holds hidden text, by an agent or over MCP (403).
     "download_hidden": (
         "This original holds text hidden from agents; read it with knowledge.get, which "
         "leaves the hidden passages out."
+    ),
+    # A `derived_from` entry naming a source that is missing, unreadable, at a revision
+    # above its live one, the page itself or named twice (422); `{field}` is the entry's
+    # field path. One text for every case.
+    "derived_from_unknown": (
+        "Not written: {field} names no document you can read at that revision."
+    ),
+    # A `replaces` entry naming a document that is missing, in a namespace the writer
+    # cannot write, malformed, the document itself or named twice (422); `{field}` is the
+    # entry's field path. One text for every case.
+    "replaces_unknown": "Not written: {field} names no document you can write.",
+    # A built-from confirm whose `seen_source` is not the source's live revision (or its
+    # last one, deleted); nothing of the call was written.
+    "confirm_source_moved_on": (
+        "Not confirmed: {uri} is now at revision {revision}. Read that revision first."
+    ),
+    "confirm_source_deleted": (
+        "Not confirmed: {uri} was deleted at revision {revision}; send that revision with "
+        "deleted: true."
+    ),
+    # A built-from confirm entry with a section (422).
+    "confirm_source_section": (
+        'confirm[{index}]: a page\'s built-from mark is document level: send section "".'
+    ),
+    # A `mark_id` confirm of a mark whose open parts still name sources (422).
+    "confirm_mark_names_sources": (
+        "confirm[{index}]: this mark still names sources you can read: confirm each with "
+        "seen_source."
     ),
 }
 
@@ -502,6 +619,53 @@ class ServedClose:
     revision: int
     commit: str  # '' for a caller who cannot read the part's repository
     commit_author: str
+    replaced_by: ServedReplacer | None = None  # `replaced`: the document whose link closed it
+
+
+@dataclass(frozen=True)
+class ServedSource:
+    """A source a page was built from, as one reader may know of it: unreadable leaves out
+    its namespace, address, title and revisions."""
+
+    readable: bool
+    state: str  # live | revised | deleted | gone | returned
+    namespace: str
+    source_uri: str
+    display: str  # the address, with its namespace when not the page's
+    title: str
+    revision: int
+    revision_now: int
+
+
+@dataclass(frozen=True)
+class ServedReplacer:
+    """The live document that replaces a document, as one reader may know of it:
+    unreadable leaves out its namespace, address and title."""
+
+    readable: bool
+    namespace: str = ""
+    source_uri: str = ""
+    display: str = ""  # the address, with its namespace when not the replaced document's
+    title: str = ""
+
+
+def replaced_line(replacer: ServedReplacer) -> str:
+    """What a replaced document's hit says of the document that replaces it."""
+    if not replacer.readable:
+        return TEMPLATES["replaced.unreadable"]
+    named = f"[{replacer.display}] {replacer.title}".rstrip()
+    return TEMPLATES["replaced.readable"].format(named=named)
+
+
+def link_warning_text(w: LinkWarning) -> str:
+    """Why a frontmatter replaces entry was stored but not linked, in one sentence."""
+    if w.code == "limit_exceeded":
+        return TEMPLATES["link_warning.limit_exceeded"].format(max=REPLACES_MAX)
+    if w.code == "replaces_unknown" and w.detail == UNVERIFIED:
+        return TEMPLATES["link_warning.replaces_unverified"].format(key=w.key, declared=w.declared)
+    return TEMPLATES[f"link_warning.{w.code}"].format(
+        key=w.key, declared=w.declared, detail=w.detail
+    )
 
 
 @dataclass(frozen=True)
@@ -527,6 +691,7 @@ class ServedPart:
     opened_at: datetime
     returned_at: datetime | None
     closed: ServedClose | None
+    source: ServedSource | None = None  # a built-from part's source
 
 
 @dataclass(frozen=True)
@@ -559,6 +724,7 @@ class ServedMark:
     body_label: bool
     # how a closed episode closed; None while open
     closed: ServedClose | None = None
+    sources_total: int = 0  # a built-from mark: the page's live sources
 
     @property
     def open_parts(self) -> list[ServedPart]:
@@ -767,34 +933,82 @@ def _moved_link(p: ServedPart) -> dict[str, Any]:
 
 
 _RANK = code_change.STATE_RANK
+# a built-from mark's lead source: deleted, then revised, then one no longer available
+_SOURCE_LEAD = {"deleted": 0, "revised": 1, "gone": 2}
+
+
+def _source_form(p: ServedPart) -> tuple[str, dict[str, Any]]:
+    """How one changed source of a page is worded, as its reader may know of it: the
+    template's last key segment and its fields."""
+    src = p.source
+    if p.state == "gone" or src is None:
+        return "gone", {}
+    state = "deleted" if p.state == "deleted" else "revised"
+    if not src.readable:
+        return f"{state}_unread", {}
+    return state, {"display": src.display, "now": src.revision_now, "used": src.revision}
+
+
+def source_clause(p: ServedPart, *, more: int = 0) -> str:
+    """What one changed source of a page says; `more` other parts count as `+N more`
+    before its closing check."""
+    form, fields = _source_form(p)
+    return _fill(f"source.{form}", more=more, **fields)
+
+
+def _source_group(src: Sequence[tuple[ServedPart, ServedMark]], later: int) -> str:
+    """The note of a page's changed sources: the one, or how many of how many and the
+    first; `later` parts of later groups count as `+N more`."""
+    if len(src) == 1:
+        return source_clause(src[0][0], more=later)
+    form, fields = _source_form(src[0][0])
+    first = TEMPLATES[f"source.first.{form}"].format(**fields)
+    total = max(src[0][1].sources_total, len(src))
+    return _fill("source.several", total=total, n=len(src), first=first, more=later)
+
+
+def _sources_back(back: Sequence[tuple[ServedPart, ServedMark]]) -> str:
+    """The note of sources back to the text the page was built from: the first its reader
+    can read, the others as `+N more`; '' when they can read none."""
+    shown = [p.source for p, _ in back if p.source is not None and p.source.readable]
+    return _fill("source.returned", display=shown[0].display, n=len(back) - 1) if shown else ""
+
+
+def _source_order(x: tuple[ServedPart, ServedMark]) -> tuple[int, str]:
+    src = x[0].source
+    return (_SOURCE_LEAD[x[0].state], src.display if src else "")
 
 
 def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
-    """The first non-empty group, in the order code changes, moves, returns; the parts
-    past its first NAMED and every later group's count as `+N more`. A returned part
-    is no alarm: alone it says the code is back."""
+    """The first non-empty group, in the order code changes, changed sources, moves, code
+    returns, source returns; the parts past its first NAMED and every later group's count
+    as `+N more`. A returned part is no alarm: alone it says the code or the source is
+    back."""
     code = sorted(
         (x for x in parts if x[0].state in ("changed", "unresolved", "missing")),
         key=lambda x: -_RANK[x[0].state],
     )
+    src = sorted((x for x in parts if x[0].state in _SOURCE_LEAD), key=_source_order)
     moved = [x for x in parts if x[0].state == "moved" and x[0].place and x[0].was]
-    back = [x for x in parts if x[0].state == "returned"]
-    groups = [g for g in (code, moved, back) if g]
+    returned = [x for x in parts if x[0].state == "returned"]
+    back = [x for x in returned if x[1].cause != "source"]
+    src_back = [x for x in returned if x[1].cause == "source"]
+    groups = [g for g in (code, src, moved, back, src_back) if g]
     if not groups:
         return ""
     lead, later = groups[0], sum(len(g) for g in groups[1:])
     n = max(len(lead) - NAMED, 0) + later
     if lead is code:
         return _code_group(code, n, fix)
+    if lead is src:
+        return _source_group(src, later)
     if lead is moved:
         note = code_change.moved_note([_moved_link(p) for p, _ in moved[:NAMED]])
         return TEMPLATES["hit.moved"].format(moved_note=note + (f"; +{n} more" if n else ""))
-    return _fill(
-        "hit.returned",
-        a1=_anchor(back[0][0]),
-        a2=_anchor(back[1][0]) if len(back) > 1 else "",
-        n=n,
-    )
+    if lead is back:
+        a2 = _anchor(back[1][0]) if len(back) > 1 else ""
+        return _fill("hit.returned", a1=_anchor(back[0][0]), a2=a2, n=n)
+    return _sources_back(src_back)
 
 
 def reason_words(state: str, reason: str) -> str:
@@ -828,6 +1042,7 @@ def _clauses(
     if any(not m.change_readable for m in code):
         out.append(TEMPLATES["hit.unreadable"])
     parts = [(p, m) for m in code if m.change_readable for p in m.open_parts]
+    parts += [(p, m) for m in marks if m.cause == "source" for p in m.open_parts]
     lead = _lead(parts, fix_clause(owner, mode, draft_clears=draft_clears))
     if lead:
         out.append(f" ({lead})")
@@ -851,13 +1066,16 @@ def hit_note(
     owner: TextOwner,
     mode: WriteMode,
     draft_clears: bool,
+    replaced_by: ServedReplacer | None = None,
 ) -> str:
-    """A search hit's note, with its leading space: the code state label, then what
-    changed, where to fix the text and what to check; '' when nothing applies. `marks`
-    are the open marks that apply to the hit, already served to its reader; `checks`
-    the repositories of its section's anchors and marks."""
+    """A search hit's note, with its leading space: the document that replaces this one
+    first, then the code state label, what changed, where to fix the text and what to
+    check; '' when nothing applies. `marks` are the open marks that apply to the hit,
+    already served to its reader; `checks` the repositories of its section's anchors and
+    marks; `replaced_by` the live document that replaces it."""
+    lead = f" ({replaced_line(replaced_by)})" if replaced_by is not None else ""
     clauses = _clauses(marks, checks, owner, mode, draft_clears)
-    return _label(marks, checks) + "".join(clauses) if clauses else ""
+    return lead + (_label(marks, checks) + "".join(clauses) if clauses else "")
 
 
 def _bare(clause: str) -> str:
@@ -894,6 +1112,8 @@ def cannot_check_note(mark: ServedMark) -> str:
     as the caller may see it; '' when the caller reads it all."""
     if mark.change_readable:
         return ""
+    if mark.cause == "source":
+        return TEMPLATES["cannot_check.source"]
     unread = {p.repo_id for p in mark.parts if not p.change_readable}
     labels = [
         label for rid, label in zip(mark.repo_ids, mark.repo_labels, strict=True) if rid in unread
@@ -911,7 +1131,14 @@ _FIRST_CLAUSE = {
 def synth_stale_line(mark: ServedMark) -> str:
     """The line a synthesis window carries before a section with a demoting mark: the
     first clause of its note (its worst open code part's, as `_lead` orders them) and the
-    commit that marked it."""
+    commit that marked it; for a page built from other documents, its first changed
+    source."""
+    if mark.cause == "source":
+        changed = sorted(
+            ((p, mark) for p in mark.open_parts if p.state in _SOURCE_LEAD), key=_source_order
+        )
+        what = source_clause(changed[0][0]) if changed else _fill("source.gone", more=0)
+        return TEMPLATES["synth_stale_source"].format(what_changed=what)
     first = max(
         (p for p in mark.open_parts if p.state in _FIRST_CLAUSE),
         key=lambda p: _RANK[p.state],

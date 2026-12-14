@@ -908,6 +908,25 @@ def _tier_ids(
     return count_ids, overload_ids
 
 
+def definition_ids(
+    rows: list[dict[str, Any]], fn_rows: list[dict[str, Any]]
+) -> list[tuple[list[str], int]]:
+    """For each touched function row, (the ids the index keeps its calls under, its last
+    line or 0 when its extent is not known), from the function rows of its file: its
+    definition's tier ids (`_definition_row`), else every id under its file and name."""
+    _, overload_ids = _tier_ids(fn_rows)
+    by_key = _by_key(fn_rows)
+    out: list[tuple[list[str], int]] = []
+    for r in rows:
+        f = _definition_row(r, by_key)
+        if f is None:
+            out.append((overload_ids.get((str(r["path"]), str(r["qualified_name"])), []), 0))
+        else:
+            ids = [str(t) for t in f.get("tier_ids") or [f["symbol_id"]]]
+            out.append((ids, int(f.get("end_line") or 0)))
+    return out
+
+
 def _own_id(impact_row: dict[str, Any]) -> str:
     """The id an impact row's callers and stats are under."""
     return str(impact_row.get("symbol_id") or "")

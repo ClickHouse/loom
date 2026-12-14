@@ -1,5 +1,6 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DerivedFromOut } from "../../api/knowledge";
 import { staleHistory } from "../../api/livingDocs";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen } from "../../test/rtl";
@@ -45,7 +46,7 @@ describe("StaleHistory", () => {
     expect(staleHistory).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: /Stale history/ }));
     expect(await screen.findByText("Only the log line moved.")).toBeInTheDocument();
-    expect(staleHistory).toHaveBeenCalledWith(PLACE, "loom://docs/setup.md", expect.anything());
+    expect(staleHistory).toHaveBeenCalledWith(PLACE, "loom://docs/setup.md");
     expect(screen.getByText("dana (person, via CLI)").parentElement).toHaveTextContent(
       /^Confirmed dana \(person, via CLI\)$/,
     );
@@ -56,6 +57,32 @@ describe("StaleHistory", () => {
     expect(screen.getByText("Setup > Load").parentElement).toHaveTextContent(/^Setup > Load$/);
     expect(screen.getByText("Older episodes are not shown.")).toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("names a built-from episode's sources the caller reads, never an edge id", async () => {
+    const source = (key: string, over: Partial<DerivedFromOut>) =>
+      part({ key, kind: "derived_from", declared: "", source: { readable: true, state: "revised", ...over } });
+    vi.mocked(staleHistory).mockResolvedValue({
+      marks: [
+        mark({
+          cause: "source",
+          section: "",
+          parts: [
+            source("edge-1", { namespace: "team", source_uri: "specs/billing.md", title: "Billing spec" }),
+            source("edge-2", { namespace: "legal", source_uri: "terms.md" }),
+            source("edge-3", { readable: false }),
+            source("edge-4", { readable: false, state: "gone" }),
+          ],
+        }),
+      ],
+      more: false,
+    });
+    render(<StaleHistory place={PLACE} sourceUri="summaries/billing.md" />);
+    await userEvent.click(screen.getByRole("button", { name: /Stale history/ }));
+    const names = (await screen.findByText("Billing spec")).parentElement;
+    expect(names?.children).toHaveLength(2);
+    expect(names).toHaveTextContent(/^Billing speclegal\/terms\.md$/);
+    expect(screen.queryByText(/edge-/)).toBeNull();
   });
 
   it("says no section was marked when the served history is empty", async () => {
