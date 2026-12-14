@@ -23,7 +23,8 @@ VERDICTS = frozenset(
     }
 )
 SCOPES = frozenset({"module", "member", "nested"})
-# The verdicts whose reply carries a diff and a patch_command; any other abstains.
+# The verdicts whose reply carries the plan's diff, and a patch_command when it edits a
+# file; any other abstains.
 DIFF_VERDICTS = frozenset({"complete", "review_unresolved"})
 # Why one site is in `unresolved` rather than in the diff.
 SITE_CAUSES = frozenset(

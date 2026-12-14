@@ -651,6 +651,14 @@ def test_changed_paths_are_never_edited(world: World) -> None:
     assert world.traces[0]["args"]["changed_paths"] == 1
 
 
+def test_a_path_holding_a_newline_keys_another_plan_than_two_paths(world: World) -> None:
+    joined = _call(name="Foo", changed_paths=["app/use.py\npkg/models.py"])
+    both = _call(name="Foo", changed_paths=["app/use.py", "pkg/models.py"])
+    assert [t["route"] for t in world.traces] == ["rename_plan", "rename_plan"]
+    assert {"app/use.py", "pkg/models.py"} <= {f.path for f in joined.files}
+    assert not {"app/use.py", "pkg/models.py"} & {f.path for f in both.files}
+
+
 def test_an_index_stale_file_lists_its_sites(world: World) -> None:
     world.commit({"app/use.py": FILES["app/use.py"] + b"\n\ndef again():\n    return Foo()\n"})
     world.state_value = world.head
@@ -988,7 +996,6 @@ def test_the_edge_read_takes_every_census_id_or_the_targets_alone(
 def test_page_two_renders_from_the_mirror_only(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(limits, "PAGE_TOKENS", 1)
     monkeypatch.setattr(reply_mod.patch, "page_tokens", lambda start, lists: 1)
     whole = _call(name="Foo", format="patch")
     first = _call(name="Foo")
@@ -1332,10 +1339,13 @@ def test_next_steps_hold_one_entry_per_cause() -> None:
     out = _page(plan, {})
     assert list(out.next_steps) == ["dynamic_dispatch"]
     assert all(set(u.model_dump()) == {"site", "cause"} for u in out.unresolved)
-    assert out.patch_command
 
 
 def test_patch_command_only_where_a_diff_is_carried() -> None:
+    edited, blobs = _file("pkg/models.py", 1)
     for verdict, carried in [("capped", False), ("shadowing", False), ("complete", True)]:
-        plan = Plan(verdict=verdict, causes=(), as_of="a" * 40, target=_target())
-        assert bool(_page(plan, {}).patch_command) is carried, verdict
+        plan = Plan(verdict=verdict, causes=(), as_of="a" * 40, target=_target(), files=(edited,))
+        assert bool(_page(plan, blobs).patch_command) is carried, verdict
+    unparsed = assemble.unparsed_definition(["pkg/models.py"], "a" * 40, _target())
+    assert unparsed.verdict == "review_unresolved" and not unparsed.files
+    assert _page(unparsed, {}).patch_command == ""

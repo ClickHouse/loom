@@ -1003,7 +1003,8 @@ Pages hold whole files. Pass `next_offset` as `offset` for the next page; every 
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan
 with `patch_command`, which runs the `loom` CLI and pipes every page to `git apply`,
 rather than retyping `diff`: a typed diff loses the carriage returns of a CRLF file. When
-`patch_command` fails, pipe each page's `diff` to the `apply` line instead. Over HTTP,
+`patch_command` fails, pipe each page's `diff` to the `apply` line instead. A plan that
+edits no file answers an empty `patch_command`: fix its `unresolved` sites. Over HTTP,
 `format: "patch"` answers every page's diff in one reply. After applying, run
 `local_check`: it lists the old name in the files your checkout changed since `as_of`.
 

@@ -1137,9 +1137,11 @@ nothing but its cache rows; the agent applies the diff.
 
 - **The mirror is the text.** Chunks do not hold every byte of a file, and no table holds
   columns, so the plan reads the files at `as_of` from the replica's mirror: `git grep
--l -F -w` for the files that hold the old name (cached per commit), one `cat-file
---batch-check` for their blob ids and sizes, and one `cat-file --batch` for their
-  content (`gitrepo.blob_meta_at`, `read_blobs`). The code files' bytes are capped
+-l -F -w` for the files that hold the old name (cached per commit), then `cat-file
+--batch-check` for blob ids and sizes and `cat-file --batch` for content, in turn: the
+  code candidates, the files a class family or a module set follows, and last the text
+  files and notebooks, with the manifests that declare import roots read apart
+  (`gitrepo.blob_meta_at`, `read_blobs`). The code files' bytes are capped
   (`bytes_capped`); a file that can only mention the name, or that the plan does not
   parse, takes only the bytes the code reads leave. The index answers what the
   parse is checked against: the other definitions of both names, the edges into them,

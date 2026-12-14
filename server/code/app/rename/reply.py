@@ -186,7 +186,7 @@ def _out(
         plan_id=plan.plan_id,
         trace_run_id=ask.trace_run_id,
         patch_command=patch.patch_command(ask.org, ask.ns, t)
-        if t and plan.verdict in causes.DIFF_VERDICTS
+        if t and plan.files and plan.verdict in causes.DIFF_VERDICTS
         else "",
         local_check=patch.local_check(plan.as_of, t.old_name)
         if t and _COMMIT.fullmatch(plan.as_of)

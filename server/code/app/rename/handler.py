@@ -114,7 +114,8 @@ async def _plan_at(req: Request, input: CodeRenamePlanInput, head: str) -> _Plan
     parts = {
         "target": fold(found.info.qualified_name),
         "new": req.new,
-        "changed": hashlib.sha256("\n".join(sorted(req.changed)).encode()).hexdigest()[:32],
+        # joined by NUL, which changed_paths refuses in a path: no two lists share a digest
+        "changed": hashlib.sha256("\0".join(sorted(req.changed)).encode()).hexdigest()[:32],
         "stamp": stamp,
     }
     # The old contents a build in this call read, by blob id: its pages render from them.
