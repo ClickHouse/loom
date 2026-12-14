@@ -935,7 +935,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.code_repos": (
         "A repository entry a person added (GitHub owner/name, branch, "
         "join rule, an encrypted fetch token) — deployment configuration keyed by "
-        "(org, namespace), holding no memory or source content; retired by active=false."
+        "(org, namespace), holding no memory or source content; retired by active=false. "
+        "An operator entry's retirement is a removed page row naming the repository and "
+        "the admin who retired it."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------

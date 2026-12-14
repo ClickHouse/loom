@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from loom.ops import Citation, EventFlag, UseGuidance
+from loom.ops import Citation, EventFlag, UpstreamFlag, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -531,6 +531,10 @@ class MemorySearchHit:
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
     event: EventFlag | None = field(default=None, kw_only=True)
+    # True when a memory this row rests on (`depends_on`, `derived_from`) changed after the
+    # row was written or last confirmed, and the newest such change; None otherwise.
+    upstream_changed: bool | None = field(default=None, kw_only=True)
+    upstream_change: UpstreamFlag | None = field(default=None, kw_only=True)
     # The identity axes the row was written under, when the server read them.
     agent: str = field(default="", kw_only=True)
     user_id: str = ""
@@ -808,6 +812,8 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         verified=bool(r.get("verified") or False),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
+        upstream_changed=r.get("upstream_changed"),
+        upstream_change=r.get("upstream_change"),
         agent=str(r.get("agent") or ""),
         user_id=str(r.get("user_id") or ""),
         session_id=str(r.get("session_id") or ""),

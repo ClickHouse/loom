@@ -5,11 +5,12 @@ the code tables sit outside the memory erasure saga (they are the repository's
 content, not anyone's memory). A retired index must leave no readable rows.
 
 Retiring does four things in order: registry row `active = false` (the worker stops on its next
-refresh), directory row `active = false` (the page and tokens stop listing it), an erasure saga over
-the namespace (every code_* table keyed by (org, namespace) through the saga's count-then-mutate,
-checkpointed, resumed by erasure_recovery, proven by the residue census —
+refresh), directory row `active = false` (the page and tokens stop listing it), the bare mirror on
+disk when no other active entry of the same repository still uses it, and an erasure saga over the
+namespaces retired (every code_* table keyed by (org, namespace) through the saga's
+count-then-mutate, checkpointed, resumed by erasure_recovery, proven by the residue census —
 `code_tables_keyed_by_namespace` below is the table scan both the saga step and the handler's count
-use), and the bare mirror on disk when no other active entry of the same repository still uses it.
+use).
 Reads for the namespace are refused the moment the directory row is inactive; the saga runs in the
 background.
 """

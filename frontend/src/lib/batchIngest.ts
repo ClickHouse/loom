@@ -20,6 +20,7 @@ import { ApiError } from "./errors";
 import { errorLine, humanizeError } from "./errorWords";
 import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
 import { CREATE_ONLY } from "./guardedWrite";
+import { inTurn } from "./inTurn";
 
 /** A batch's jobs open at once (queued or running), across all its namespaces. */
 export const BATCH_OPEN = 3;
@@ -300,17 +301,6 @@ export async function withRetry<T>(
 /** `withRetry` with no line to show: for a read, or a step whose row says nothing of a wait. */
 export function quietRetry(signal?: AbortSignal): <T>(step: () => Promise<T>) => Promise<T> {
   return (step) => withRetry(step, () => {}, signal);
-}
-
-/** `run` over `items`, `limit` at a time, answering in their order. */
-export async function inTurn<T, R>(items: T[], limit: number, run: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    for (let i = next++; i < items.length; i = next++) out[i] = await run(items[i]);
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return out;
 }
 
 /** The line of a file another of its name goes to the same collection ahead of. */
