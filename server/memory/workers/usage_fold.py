@@ -992,12 +992,13 @@ async def acted_pass(
     # past the new watermark (ACTED_WRITE_LAG_SECONDS back, or a full page's last second):
     # its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
-    # A leader stopped during the lookups writes no mark and no event.
-    pass_context.check_stop()
     # The marks are read after the lookups, so they also hold what a leader overlapping
     # this one marked meanwhile: those credits are its own.
     taken = await _credited_pairs(ch, since) if ids_by_org else set()
     marks, emits = _credits_to_give(pending, ids_by_org, taken)
+    # A leader stopped during the lookups or the marks read writes no mark and no event:
+    # the read fails open, so a stale leader past it could credit a new leader's pairs.
+    pass_context.check_stop()
     if marks:
         await _record_credits(ch, marks)
     # A pass that stops between the marks and the events loses those credits.
