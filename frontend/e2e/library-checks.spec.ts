@@ -1,0 +1,69 @@
+import { expect, test, type Route } from "@playwright/test";
+import { installApi } from "./fixtures";
+import { violations } from "./axe";
+
+// Library › Checks: the namespace's document check opened from the Library, a place of a
+// finding opening its document's preview.
+
+const CODES = [
+  "anchor_broken",
+  "anchor_invalid",
+  "document_link_broken",
+  "derived_from_gone",
+  "anchor_precision_low",
+  "near_duplicate_sections",
+  "document_over_budget",
+  "section_over_budget",
+];
+const BROKEN = "docs/runbooks/handbook-001.md";
+
+const finding = (code: string, sections: Record<string, unknown>[] = []) => ({
+  code,
+  kind: "usage_heuristic",
+  severity: sections.length ? "warning" : "info",
+  rule_version: 1,
+  source_op: "knowledge.inspect",
+  count: sections.length,
+  share: 0,
+  population: null,
+  sample_limit: 20,
+  samples: sections.map((s) => s.source_uri),
+  samples_complete: true,
+  detail: `${code} detail`,
+  remedy: `${code} remedy`,
+  exceptions: "",
+  uncertainty: "",
+  ingested: 0,
+  ingested_samples: [],
+  sections,
+  next_sample_cursor: null,
+});
+
+test("a place of a finding opens its document's preview", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4 });
+  const asked: Record<string, unknown>[] = [];
+  await page.route("**/v1/knowledge.inspect", async (route: Route) => {
+    asked.push(route.request().postDataJSON() as Record<string, unknown>);
+    const place = {
+      source_uri: BROKEN,
+      section: "Drain",
+      line: 7,
+      detail: "link to `replay.md`: no Loom document there",
+    };
+    await route.fulfill({
+      json: {
+        findings: CODES.map((c) => finding(c, c === "document_link_broken" ? [place] : [])),
+        coverage: { rules_run: CODES, rules_skipped: [], complete: true },
+        skipped: [],
+      },
+    });
+  });
+  await page.goto("/library?checks=1");
+  const place = page.getByRole("button", { name: `${BROKEN} › Drain` });
+  await expect(place).toBeVisible();
+  expect(asked).toHaveLength(1);
+  expect(await violations(page)).toEqual([]);
+  await place.click();
+  await expect(page.getByRole("heading", { name: "Runbook 1: lane 1 recovery" })).toBeVisible();
+  await expect(page).toHaveURL(/[?&]doc=/);
+});

@@ -402,8 +402,8 @@ export interface WorklistItem {
  *  the thing it names. */
 export interface WorklistEntry {
   kind: string;
-  /** What waits: `memory`, `document`, `definition`, `skill`, `report`, `correction`, or a
-   *  target added later. */
+  /** What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
+   *  `correction`, or a target added later. */
   target_kind: string;
   target_key: string;
   /** `-` when the target has no agent. */
@@ -674,6 +674,10 @@ export interface FindingSection {
   detail: string;
   /** The link's 1-based line; 0 when the finding has none. */
   line: number;
+  /** near_duplicate_sections: the group of near-identical sections, from 1; absent or 0 otherwise. */
+  group?: number;
+  /** near_duplicate_sections: the group's text is in 5 or more documents, listed once and not counted. */
+  boilerplate?: boolean;
 }
 
 /** One repository and kind whose marks were mostly confirmed rather than fixed. */
@@ -800,6 +804,8 @@ export interface KnowledgeInspection {
   /** Absent from a server that does not report anchors. */
   anchors?: AnchorTotals;
   skipped: string[];
+  /** Inputs this server does not know (a release behind), named rather than refused. */
+  ignored_args?: string[];
 }
 
 export async function inspectKnowledge(scope: Scope, opts: RequestOpts = {}): Promise<KnowledgeInspection> {

@@ -1010,8 +1010,108 @@ Two switches keep a document out of these three checks, never out of the anchor 
 checks:
 
 - `knowledge.update_metadata` with `check: false`, which holds across later writes,
-  mirror passes and syncs until `check: true`; the answer echoes `check`.
+  mirror passes and syncs until `check: true`; the answer echoes `check`. The dashboard's
+  **Leave out of content checks**, on each place of a content finding, sends it.
 - `loom-check: false` in the document's frontmatter.
+
+### A branch's Markdown files: `check_texts`
+
+`check_texts` checks Markdown files a branch adds or changes before they reach the trunk.
+Each entry is a file's `repo`, `repo_path` and `content`, at most 50 entries and 1 MiB of
+UTF-8 text a call. Loom parses each text as the repository's mirror would and resolves its
+anchors and links against the trunk's indexed code, storing nothing. The answer holds
+`check_results` alone, one per entry in the order sent:
+
+- `known: false` when the repository is unknown to the server or you cannot read it,
+  which answer alike, and nothing else is checked;
+- `selected`: whether the repository's document paths select the file;
+- `indexed_commit`: the trunk commit the anchors resolved at;
+- `anchors`, each with `finding: "anchor_broken"` when it resolves to nothing there, a
+  glob's `glob_re2` and the `declared_path` of a file or `path#Name` anchor;
+- `warnings`: the declarations a write could not use (`anchor_invalid`);
+- `links_broken`: links to Loom documents that do not exist for you, with the
+  `target_path` a relative link resolves to.
+
+As in the stored check, a call reads the first 5,000 link targets in other namespaces and
+a text's first 500 links. A link past either is not checked, and `skipped` names the cut
+under `document_link_broken`.
+
+`check_texts` is sent without `source_uri`, `finding` and `sample_cursor` (422
+`VALIDATION_FAILED`, `reason: "field_combination"`). More than 1 MiB of text answers
+`check_texts_too_large`, and a `repo_path` that is not a repository's relative path
+answers `bad_repo_path` with the entry's `index`.
+
+### From a terminal: `loom docs check`
+
+`loom docs check` prints every finding with every place it names, with the stored
+session:
+
+```bash
+loom docs check --namespace team-arch            # a namespace's documents
+loom docs check --repo widgets                   # a repository's documents
+loom docs check docs/specs/auth.md --repo widgets # one document
+loom docs check --changed                        # the branch's Markdown files
+loom docs check --local docs/ README.md          # files at or under these paths
+```
+
+`--changed [<base>]` sends the Markdown files the branch adds or changes since its merge
+base with `<base>` (the checkout's trunk by default), and the untracked ones; `--local`
+the Markdown files at or under the paths. Both send them through `check_texts` in batches
+of 50 files within 1 MiB, and check `anchor_invalid`, `anchor_broken` and
+`document_link_broken` only. An anchor that names a file, glob or symbol the branch
+brings resolves after merge and does not count, nor does a link to a file the checkout
+holds. A file git ignores is not the branch's. Without the base, `--local` still checks
+and counts only the untracked files as the branch's for a symbol anchor.
+
+`--codes` names the findings that count, by default `anchor_broken`, `anchor_invalid`,
+`derived_from_gone` and `document_link_broken`; the others are printed and do not count.
+With `--changed` or `--local` it may name only the three codes those modes check. Under
+each finding, `note:` lines say what its rule did not check, such as documents whose
+parse record is older than the release, or a read cut at its bound.
+
+The command exits 0 when no finding of `--codes` counts and 1 when one does. It exits 2
+when the check could not run or a code of `--codes` was not checked: a usage error, a code
+`--changed` or `--local` does not check, a file over 1 MiB, an unknown repository, a base
+`--changed` cannot find, a refusal, or a server that does not support the check. `--json`
+prints the answers.
+
+In CI, check a pull request's Markdown with the full history, so the merge base is there.
+With only the SDK installed, the command is `python -m loom docs check`:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- run: pip install clickhouse-loom
+- run: python -m loom docs check --changed origin/${{ github.base_ref }}
+  env:
+    LOOM_BASE_URL: ${{ vars.LOOM_BASE_URL }}
+    LOOM_API_KEY: ${{ secrets.LOOM_API_KEY }}
+```
+
+### In the dashboard
+
+The Library's **Checks** button opens the document check of the namespace shown: links
+and anchors, the repositories' flag precision, and the content checks. Each finding lists
+its places, each opening its document, and **Load more** pages the rest. A check that did
+not run says `Not checked:` with the reason, never clean, and shared boilerplate is
+listed apart and not counted. **Leave out of content checks**, on each place of a content
+finding and in a document's preview, sends `check: false` for that document. A
+repository's card has **Check documents**, which runs the check of its trunk code
+namespace when pressed and links to the Library's Checks of that namespace.
+
+### Counted by the curator
+
+The curator's daily pass counts the document check with its other reports: each code is
+stored as `knowledge.<code>` in the pass's finding counts, which
+`namespace.findings_history` serves with the code's meaning. The curator runs only on
+shared memory namespaces whose curator mode is not `off`, so the daily counts never cover
+repository documents, collections or knowledge namespaces: check those with
+`loom docs check` on a schedule. The pass runs as no reader, so a daily count can differ
+from your own check. A link into another namespace counts as resolved whenever a document
+is at its target, where your check counts a link to a document you cannot read as broken.
+Flag precision is computed from the marks of every namespace, where your check uses the
+namespaces you read, so `anchor_precision_low` can be higher or lower.
 
 ## Related
 

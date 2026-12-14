@@ -1,8 +1,11 @@
 """The worklist's lister of open problem reports: the count is the knowledge plane's
 one open-report count, the list is the oldest filed first under the limit, an entry
 names an id, a kind, a state and a time and no word of the report, and a document's
-address is named only for a document of the namespace itself that it still holds. The
-statements run against ClickHouse in tests/integration/test_namespace_worklist.py."""
+address is named only for a document of the namespace itself that it still holds. Its
+lister of the regression suites whose draft cases wait: one entry a suite, with the
+suite's name, how many drafts it holds and when the oldest was filed, from one read
+made under sequential reads. The statements run against ClickHouse in
+tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
@@ -13,9 +16,10 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_var
 from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
@@ -414,3 +418,160 @@ def test_stale_section_count_caps(monkeypatch: pytest.MonkeyPatch) -> None:
         knowledge_worklist.stale_sections("o", "n", 0, Caller("viewer", "bob"))
     )
     assert (total, capped, entries, reads.counted) == (cap, True, [], [cap + 1])
+
+
+# ---- Suite drafts ----
+
+
+class _Suites:
+    """The namespace's suites that hold a pending draft as the store answers them, the
+    oldest draft first, each row with the whole count. `asked` holds the scope and the
+    limit of each read, and whether it ran under sequential reads."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.asked: list[tuple[str, str, int, bool]] = []
+        self.error: Exception | None = None
+        monkeypatch.setattr(suite_stores, "pending_suites", self)
+
+    async def __call__(self, org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
+        self.asked.append((org, namespace, limit, sequential_reads_var.get()))
+        if self.error is not None:
+            raise self.error
+        return [{**row, "total": len(self.rows)} for row in self.rows[:limit]]
+
+
+def _suite(name: str, pending: int, n: int) -> dict[str, Any]:
+    """A suite with `pending` drafts, the oldest filed `n` hours after `FILED`."""
+    return {"suite": name, "pending": pending, "oldest_at": FILED + timedelta(hours=n)}
+
+
+def _drafts(limit: int = 10) -> tuple[int, bool, list[Entry]]:
+    return asyncio.run(knowledge_worklist.suite_drafts_waiting("o", "n", limit, ADMIN))
+
+
+def test_a_suite_with_pending_drafts_is_one_entry_named_by_the_suite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a suite's entry names anything but the suite, counts its drafts
+    wrongly in the label, or waits since another time than its oldest draft's filing."""
+    reads = _Suites(monkeypatch, [_suite("billing", 3, 0), _suite("shipping", 1, 2)])
+    total, capped, entries = _drafts()
+    assert (total, capped) == (2, False)
+    assert entries == [
+        Entry(
+            kind="suite_draft",
+            target_kind="suite",
+            target_key="billing",
+            agent="-",
+            ref="billing",
+            revision=None,
+            state="pending",
+            label="3 draft cases",
+            waiting_since=FILED,
+        ),
+        Entry(
+            kind="suite_draft",
+            target_kind="suite",
+            target_key="shipping",
+            agent="-",
+            ref="shipping",
+            revision=None,
+            state="pending",
+            label="1 draft case",
+            waiting_since=FILED + timedelta(hours=2),
+        ),
+    ]
+    # Stewardship addresses no suite, and the entry is no row of another writer.
+    assert all((e.steward, e.responsible, e.steward_problem) == ("", "", "") for e in entries)
+    assert all(e.user_id is None and e.upstream is None for e in entries)
+    # One read, of the scope the lister was given, after the caller's own writes.
+    assert reads.asked == [("o", "n", 10, True)]
+
+
+def test_no_suite_with_drafts_is_a_count_of_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    _Suites(monkeypatch, [])
+    assert _drafts() == (0, False, [])
+
+
+def test_a_count_of_suite_drafts_asks_for_one_row_and_lists_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a count-only call reads no row, so the total is lost, or lists the row
+    it read for the total."""
+    reads = _Suites(monkeypatch, [_suite("billing", 2, 0), _suite("shipping", 1, 1)])
+    assert _drafts(0) == (2, False, [])
+    assert reads.asked == [("o", "n", 1, True)]
+
+
+def test_suites_keep_the_reads_order_and_the_total_counts_those_past_the_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lister reorders the suites, or takes the total from the rows it
+    lists."""
+    rows = [_suite("shipping", 1, 0), _suite("billing", 5, 1), _suite("returns", 2, 2)]
+    reads = _Suites(monkeypatch, rows)
+    total, capped, entries = _drafts(2)
+    assert (total, capped) == (3, False)
+    assert [(e.ref, e.label) for e in entries] == [
+        ("shipping", "1 draft case"),
+        ("billing", "5 draft cases"),
+    ]
+    assert reads.asked == [("o", "n", 2, True)]
+
+
+def _only_suite_drafts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kinds of memory rows, none waiting, and the suite draft kind with its lister."""
+    kinds = tuple(k for k in KINDS if k.row or k.kind == "suite_draft")
+    monkeypatch.setattr(worklist_app, "KINDS", kinds)
+    monkeypatch.setattr(
+        worklist_app, "LISTERS", {"suite_draft": knowledge_worklist.suite_drafts_waiting}
+    )
+    RecordingCH(strict=False).install(monkeypatch)
+
+
+def test_a_suite_read_that_fails_makes_the_kind_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call fails, when a store that did not answer is served as holding
+    no suite with drafts, or when the other kinds do not answer."""
+    reads = _Suites(monkeypatch, [_suite("billing", 2, 0)])
+    reads.error = BackendUnavailableError("the store is away")
+    _only_suite_drafts(monkeypatch)
+    with degradations.scoped():
+        found = _waiting(ADMIN)
+        noted = degradations.current()
+    assert [(c.kind.kind, c.total) for c in found.kinds] == [
+        ("conflict", 0),
+        ("evidence_changed", 0),
+        ("stale_verification", 0),
+        ("proposal", 0),
+    ]
+    assert [(n.kind, n.cause, n.listing_role, n.code) for n in found.not_listed] == [
+        ("suite_draft", "unavailable", "admin", "BACKEND_UNAVAILABLE")
+    ]
+    assert found.entries == []
+    assert noted == ["namespace.worklist: kind_unavailable (suite_draft)"]
+
+
+@pytest.mark.parametrize("role", ["viewer", "writer"])
+def test_a_caller_below_admin_never_reaches_the_suite_read(
+    monkeypatch: pytest.MonkeyPatch, role: str
+) -> None:
+    """Fails when a suite is counted or named for a caller below admin, the role that
+    reads a suite: a writer is the agent the suite grades."""
+    reads = _Suites(monkeypatch, [_suite("billing", 2, 0)])
+    _only_suite_drafts(monkeypatch)
+    found = _waiting(Caller(role, "bob"))
+    assert [(n.kind, n.cause, n.listing_role, n.code) for n in found.not_listed] == [
+        ("suite_draft", "role", "admin", "")
+    ]
+    assert all(c.kind.kind != "suite_draft" for c in found.kinds)
+    assert (found.entries, reads.asked) == ([], [])
+    assert "billing" not in str(found)
+    # An admin is listed it, whoever the admin is: the read is shared by every caller.
+    found = _waiting(ADMIN)
+    assert [(e.kind, e.ref, e.label) for e in found.entries] == [
+        ("suite_draft", "billing", "2 draft cases")
+    ]
+    assert found.not_listed == [] and "suite_draft" in worklist_app.ANY_CALLER

@@ -12,7 +12,9 @@ import type {
   PostingsState,
   SourceJobs,
 } from "../../api";
+import { DOCUMENT_CHECK_CODES } from "../../api";
 import { SectionHeading } from "../../components/ui";
+import { checkLabel } from "../../lib/documentChecks";
 import { ListTime } from "../../components/ui/ListTime";
 import { fmtInt } from "../../lib/format";
 import { ExactNames } from "./ExactNames";
@@ -50,11 +52,7 @@ const FINDING_LABEL: Record<string, string> = {
   ingest_content_rejected: "Content rejected",
   ingest_failed_on_server: "Failed on the server's side",
   extraction_incomplete: "Extraction incomplete",
-  anchor_broken: "Broken anchors",
-  anchor_invalid: "Unusable anchors",
-  document_link_broken: "Broken document links",
-  derived_from_gone: "Sources gone",
-  anchor_precision_low: "Low flag precision",
+  ...Object.fromEntries(DOCUMENT_CHECK_CODES.map((code) => [code, checkLabel(code)])),
 };
 
 // What a check counts when it is not its section's noun. The ranking check counts chunks and

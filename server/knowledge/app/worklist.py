@@ -1,12 +1,14 @@
-"""What the knowledge plane lists in a namespace's worklist: the open problem reports,
-to its admins, the corrections that stopped or whose change plan waits for review, to
-its writers, and the document sections that may be stale, to every reader."""
+"""What the knowledge plane lists in a namespace's worklist: the open problem reports
+and the regression suites whose draft cases wait, to its admins, the corrections that
+stopped or whose change plan waits for review, to its writers, and the document sections
+that may be stale, to every reader."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from server.knowledge.app import copy_freshness
+from server.core.ch import own_write_reads
+from server.knowledge.app import copy_freshness, suite_stores
 from server.knowledge.app.report_counts import open_report_counts
 from server.knowledge.domain.correction_plan import PARTLY_APPLIED
 from server.knowledge.domain.marks import section_address
@@ -132,6 +134,43 @@ async def corrections_waiting(
         for row in rows[:limit]
     ]
     return (int(rows[0]["total"]) if rows else 0), False, entries
+
+
+async def suite_drafts_waiting(
+    org: str, namespace: str, limit: int, caller: Caller
+) -> tuple[int, bool, list[Entry]]:
+    """The namespace's regression suites that hold a pending draft case, one entry a
+    suite: the whole count of such suites, and at most `limit` of them, the suite whose
+    oldest pending draft was filed first leading. The kind's listing role already asked
+    the caller for admin, the role that reads and publishes a suite. The read has no scan
+    cap, so the count is exact. An entry holds the suite's name, how many drafts it
+    holds and when the oldest was filed, and no case id, prompt, expectation, origin or
+    drafter."""
+    # A suite leaves the list on the read after a publish or a dismissal, on any replica.
+    with own_write_reads():
+        # A count-only call asks for one row: the first row carries the count.
+        rows = await suite_stores.pending_suites(org, namespace, limit=max(limit, 1))
+    entries = [
+        Entry(
+            kind="suite_draft",
+            target_kind="suite",
+            target_key=str(row["suite"]),
+            agent="-",
+            # The name the suite ops take.
+            ref=str(row["suite"]),
+            revision=None,
+            state="pending",
+            label=_draft_cases(int(row["pending"])),
+            waiting_since=row["oldest_at"],
+        )
+        for row in rows[:limit]
+    ]
+    return (int(rows[0]["total"]) if rows else 0), False, entries
+
+
+def _draft_cases(pending: int) -> str:
+    """How many of a suite's drafts are pending, as its entry's label says it."""
+    return f"{pending} draft case{'' if pending == 1 else 's'}"
 
 
 # The stale sections one count reads; past it the count is capped.
