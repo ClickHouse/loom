@@ -323,8 +323,9 @@ async def _erase_page(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
-        # In the rows' transaction, so the ciphertext they leave in freed pages and backups
-        # can no longer be opened once they are gone.
+        # In the rows' transaction, so the key goes with them. The ciphertext they leave in
+        # freed pages and backups stays readable until the key's partition is rewritten and
+        # the backups and WAL archived before the rewrite expire (storage-authority.md).
         await conn.execute(_DELETE_KEYS, *args[:3])
         if last:
             await _mark_step(conn, org)
