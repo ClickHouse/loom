@@ -299,7 +299,19 @@ def test_an_empty_listing_says_so_and_a_cut_one_says_more_match(
     assert (code, err) == (0, "")
     assert out == "No report in this namespace matches the filters.\n"
     more = "more match than were listed: narrow the filters or raise --limit"
-    server.reports, server.truncated = {RID: _report()}, True
+    # A cut page can hold no row: the server drops a row the caller may not know of.
+    server.truncated = True
+    code, out, _ = _run(capsys, "list")
+    assert code == 0
+    assert out.split("\n") == ["No report in this namespace matches the filters.", more, ""]
+    code, out, _ = _run(capsys, "list", "group_by=target")
+    assert code == 0
+    assert out.split("\n") == [
+        "No reported revision in this namespace matches the filters.",
+        more,
+        "",
+    ]
+    server.reports = {RID: _report()}
     code, out, _ = _run(capsys, "list", "--limit", "1")
     assert code == 0 and out.split("\n")[1:] == [more, ""]
     server.targets = [_target(target_kind="document", target_key="docs/a.md")]

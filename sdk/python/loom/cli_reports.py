@@ -275,15 +275,15 @@ def _table(rows: Sequence[Sequence[str]]) -> list[str]:
     ]
 
 
-def _target(row: Mapping[str, Any], revision: str) -> str:
-    """What a report is about, its key and version joined by `revision`: `-` for nothing,
+def _target(row: Mapping[str, Any], joiner: str) -> str:
+    """What a report is about, its key and version joined by `joiner`: `-` for nothing,
     and no address for a document the server did not name to the caller."""
     if not row.get("target_kind"):
         return "-"
     if row["target_kind"] == "document" and not row.get("target_key"):
         return _WITHHELD_DOCUMENT
     version = _line(row.get("target_version_text") or 0)
-    return f"{_line(row['target_kind'])} {_line(row.get('target_key'))}{revision}{version}"
+    return f"{_line(row['target_kind'])} {_line(row.get('target_key'))}{joiner}{version}"
 
 
 def _identity(row: Mapping[str, Any]) -> list[str]:
@@ -338,10 +338,11 @@ def render_list(answer: Mapping[str, Any], *, folded: bool) -> str:
     revision, then a line when more match than were listed."""
     held = answer.get("targets" if folded else "reports") or []
     found = [row for row in held if isinstance(row, Mapping)]
-    if not found:
+    if found:
+        lines = _table(_target_rows(found) if folded else _report_rows(found))
+    else:
         what = "reported revision" if folded else "report"
-        return f"No {what} in this namespace matches the filters."
-    lines = _table(_target_rows(found) if folded else _report_rows(found))
+        lines = [f"No {what} in this namespace matches the filters."]
     if answer.get("truncated"):
         lines.append("more match than were listed: narrow the filters or raise --limit")
     return "\n".join(lines)
