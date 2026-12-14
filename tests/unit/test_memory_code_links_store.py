@@ -271,7 +271,8 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
     flat = " ".join(sql.split())
     bound = f"{predicate} {page}"
     assert flat.endswith(f") {page}")  # the union's own page, which `backfill` counts
-    # DISTINCT in each leg: a link leg's page counts memories, not their many links.
+    # DISTINCT in each leg: a page counts memories, not a key's links or unmerged versions,
+    # and a short page ends the scan.
     leg = "SELECT DISTINCT org, namespace, agent, user_id, session_id, memory_key FROM"
     assert (
         f"{leg} loom.memory WHERE tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, "
@@ -461,3 +462,34 @@ async def test_the_drop_takes_the_links_of_a_raw_tool_observation_and_of_a_memor
     assert await store._drop_unlinkable(ch, {"o": set(ids.values())}) == 3
     left = await ch.query_all(f"SELECT memory_key {store._LIVE} ORDER BY memory_key")
     assert [r["memory_key"] for r in left] == [keys["lesson"]]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_backfill_page_counts_memories_not_their_links_or_versions(tmp_path) -> None:
+    ch = clickhouse_local.KeptCH(
+        tmp_path, clickhouse_local.ddl("memory"), clickhouse_local.ddl("memory_code_links")
+    )
+    # "m1" twice, as two unmerged versions; "l1" with three links: each counts once.
+    for key, tags, version in (
+        ("m1", "['repo:r']", 1),
+        ("m1", "['repo:r']", 2),
+        ("m2", "['repo:r']", 1),
+    ):
+        await ch.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_id, value, status, tags, version) VALUES "
+            f"('o', 'n', 'a', '-', '-', '{key}', '{uuid.uuid4()}', '\"v\"', 'active', {tags}, "
+            f"{version})"
+        )
+    ids = {"l1": uuid.uuid4(), "l2": uuid.uuid4()}
+    for key, name in (("l1", "f"), ("l1", "g"), ("l1", "h"), ("l2", "f")):
+        await ch.execute(
+            "INSERT INTO loom.memory_code_links (org, code_namespace, path, qualified_name, "
+            "namespace, memory_id, memory_key, agent, state, version) VALUES ('o', 'c', "
+            f"'p.py', '{name}', 'n', '{ids[key]}', '{key}', 'a', 'fresh', 1)"
+        )
+    links, _ = await store.backfill_page(None, 2, [], ch=ch)
+    assert [i[-1] for i in links] == ["l1", "l2"]
+    memories, _ = await store.backfill_page(links[-1], 2, [], ch=ch)
+    assert [i[-1] for i in memories] == ["m1", "m2"]
