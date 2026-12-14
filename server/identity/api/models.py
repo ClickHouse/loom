@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
@@ -212,6 +213,13 @@ class NamespaceRegisterInput(BaseModel):
     captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
     # The least resolver confidence `resolver_update` retires at.
     captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
+    # The repository this namespace's documents describe when they name none themselves
+    # (no `repo:` tag, no `loom-repo:` frontmatter): a repository id, `owner/name` or a
+    # remote URL the caller reads. '' clears it; None keeps the stored value.
+    document_repo: str | None = Field(default=None, max_length=256)
+    # Whether names written as code in this namespace's documents become anchors
+    # (automatic anchors). None keeps the stored value; a fresh namespace has them on.
+    document_auto_anchors: bool | None = None
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
     @classmethod
@@ -282,6 +290,9 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    # The namespace's document rules as stored, when the call named `document_repo` or
+    # `document_auto_anchors`; None otherwise.
+    document_rules: DocumentRulesOut | None = None
 
 
 class NamespaceListInput(BaseModel):
@@ -447,6 +458,9 @@ class NamespaceGetOutput(BaseModel):
     guide_revision: int | None = None
     # The guide's one-line summary; empty when there is no guide or it was cleared.
     guide_summary: str | None = None
+    # The repository the namespace's documents describe when they name none, and whether
+    # their names written as code become anchors. None when not found.
+    document_rules: DocumentRulesOut | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

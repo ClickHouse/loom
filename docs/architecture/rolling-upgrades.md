@@ -4981,6 +4981,32 @@ full stop covers it.
      `tests/unit/test_cell_fingerprint_reservations.py` the fields; the mixed-version gate
      does not check this rule.
 
+255. **Automatic anchors and the switches that turn them off** (`loom.document_rules`,
+     migration `224_document_rules.sql`; `loom.documents.auto_anchors_off`, migration
+     `225_documents_auto_anchors_off.sql`): nothing is gated. N-1 neither reads nor
+     writes parse records, anchors or marks (rules 247 and 253). N's `namespace.register`
+     `document_repo` and `document_auto_anchors`, `update_metadata.auto_anchors`, the
+     `code.repo.set_documents` switches and a source's `repo` are fields N-1 does not
+     know: it names them in `ignored_args` and stores nothing. Under the ClickHouse
+     authority a document write N-1 serves keeps `auto_anchors_off`, which
+     `loom.documents` carries through `rmt_carry` (rule 2). Under the Postgres authority
+     N-1 commits the head's `row` without the column, which N reads as 0: the document's
+     switch is lost and its automatic anchors come back at its next parse, so an
+     operator sets it again (`knowledge.update_metadata` `auto_anchors`) once every
+     process runs N. The rest N-1 rewrites without them: N-1's
+     `code.repo.set_documents` stores the anchor switches at their defaults, which N's
+     reconcile applies on its next cycle, and N-1's update of a source drops its `repo`,
+     so N's sync retags its documents without one. A sync turn N-1 serves writes the
+     documents it adds or changes with the trunk's tag alone and keeps the `repo_applied`
+     an N turn recorded, so N leaves them without the source's `repo:<id>` until their
+     text changes again: an operator sets a source's `repo` only once every process runs
+     N, and clears one set before then (`repo: ""`) once they do, then sets it again
+     after the source's next sync turn. An erasure N-1 runs leaves the
+     `loom.document_rules` rows in its scope, which hold no document text, and a user's
+     name where a repository's documents options record them as a setter, until N's
+     `living_documents.delete` step runs for that scope again. A rollback leaves the
+     table and the column, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

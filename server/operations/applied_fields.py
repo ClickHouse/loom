@@ -11,6 +11,15 @@ TypeScript `OpSpec.appliedFields`. A field of each item of a list is written
 `entries[].<name>` and must name a proof."""
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # The switches of automatic anchors; a server that stores a namespace's rules answers
+    # them in `document_rules`.
+    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "namespace.register": {
+        "document_auto_anchors": "document_rules",
+        "document_repo": "document_rules",
+    },
+    "knowledge.source.add": {"repo": ""},
+    "knowledge.source.update": {"repo": ""},
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`.
     "knowledge.add": {"expected_revision": "outcome"},
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
@@ -19,6 +28,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `line_count` null whether or not `lines` was applied.
     "knowledge.get": {"lines": ""},
     "knowledge.list": {"delimiter": "", "property_equals": ""},
-    "knowledge.update_metadata": {"expected_revision": "outcome"},
+    "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }

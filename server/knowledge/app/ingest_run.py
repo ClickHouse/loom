@@ -550,7 +550,9 @@ async def _publish(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
             await _still_to_publish(job, prior, datasets_read, lease)
-            row = _document_row(job, parsed, version=version, revision=revision, now=now)
+            row = _document_row(
+                job, parsed, prior=prior, version=version, revision=revision, now=now
+            )
             effects = WriteContext.stored(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior
             )
@@ -581,12 +583,19 @@ async def _publish(
 
 
 def _document_row(
-    job: dict[str, Any], parsed: Parsed, *, version: int, revision: int, now: datetime
+    job: dict[str, Any],
+    parsed: Parsed,
+    *,
+    prior: DocumentRow | None,
+    version: int,
+    revision: int,
+    now: datetime,
 ) -> DocumentInsertRow:
-    """The loom.documents row the job publishes: its extracted text, original and
-    artifact, at `version` and `revision`."""
+    """The loom.documents row the job publishes over `prior`: its extracted text,
+    original and artifact, at `version` and `revision`."""
     return documents_repo.build_document_row(
         **_author(job),
+        prior=prior,
         org=job["org"],
         namespace=job["namespace"],
         source_uri=job["source_uri"],

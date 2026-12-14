@@ -1457,6 +1457,7 @@ class _Library:
         """A searchable copy of `document_id`, as an earlier turn uploaded it."""
         uri = assigned_uri(source_id, document_id)
         row = documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=HOME,
             source_uri=uri,
@@ -1699,6 +1700,7 @@ def test_put_never_overwrites_a_document_the_source_does_not_own(
     claim = _claim().claim
     taken = assigned_uri(src.source_id, "page-1")
     theirs = documents_repo.build_document_row(
+        prior=None,
         org=ORG,
         namespace=HOME,
         source_uri=taken,

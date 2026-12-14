@@ -95,6 +95,9 @@ type AuditListOutput = wire.AuditListOutput
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
 
+// AutomaticOut is a model used by Loom operations.
+type AutomaticOut = wire.AutomaticOut
+
 // BacklinkDigest is a model used by Loom operations.
 type BacklinkDigest = wire.BacklinkDigest
 
@@ -1300,6 +1303,9 @@ type DocumentPassage = wire.DocumentPassage
 
 // DocumentRevision is a model used by Loom operations.
 type DocumentRevision = wire.DocumentRevision
+
+// DocumentRulesOut is a model used by Loom operations.
+type DocumentRulesOut = wire.DocumentRulesOut
 
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
