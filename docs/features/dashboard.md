@@ -2412,20 +2412,21 @@ for now." For an administrator of the namespace, and for a writer in a namespace
 their own, each row has a checkbox, except a sensitive row, which says why and is decided
 from its own review. Each of several pending proposals under one key is decided from its own
 row, in its review or in a batch: a review and an acceptance name the row by the hash of the
-full read, a batch rejection by the hash the list served. When another listed proposal of
-the key lists the hash of the full read, the decision would land on that proposal, or on
-neither: the review offers no decision and says why, and an **Accept…** plan leaves the text
-out. The check compares every loaded proposal of the key, also for a writer, whose decision
-the server makes among their own session memories alone; a proposal on a page not yet loaded
-is not compared, and a decision whose hash it also lists lands on it, or on neither. A text
-whose full-read hash differs from the hash the list served, such as an object with a null
-field, is answered `changed` from its review while another proposal holds its key; the row's
-checkbox rejects it with the listed hash. A batch holds one row of a key: while one proposal
-of a key is selected, the checkbox of another proposal of that key is unavailable and says
-why, and the select-all checkbox takes one row of each key. A link that names a key several
-pending proposals hold opens none of them and says how many hold it. While rows are selected
-the toolbar holds **Reject…** and **Accept…**, and each opens a plan before anything is
-sent:
+full read, a batch rejection by the hash the list served. The server names one of several
+pending proposals of a key by the hash the list served, so a review or an **Accept…** plan
+whose hash would name another proposal, or none, offers no decision and says why, or leaves
+the text out. A hash another listed proposal of the key lists lands on it, or on neither,
+and a full-read hash that is not the row's listed one, as for an object with a null field,
+names no row while another proposal holds the key; the row's checkbox rejects that text with
+the listed hash. The check compares the hashes the list served for the key, also for a
+writer, whose decision the server makes among their own session memories alone. A proposal
+on a page not yet loaded lists no hash, nor does a sensitive one, and a decision whose hash
+it holds lands on it, or on neither. A batch holds one row of a key: each row of a key that
+several rows hold says so under its key, and while one of them is selected, the checkboxes
+of the others are unavailable. The select-all checkbox takes one row of each key. A link
+that names a key several pending proposals hold opens none of them and says how many hold
+it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and each opens a
+plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
@@ -2436,11 +2437,11 @@ sent:
   a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
-  and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
-  lands in Conflicts when accepted, and leaves out, by name, a text it could not read or
-  whose hash another listed proposal of its key lists. Each row shows the hash of its read,
-  cut and copied the same way, and a row left out shows none.
-  It accepts each text under the hash its row shows.
+  and bidirectional control characters drawn as code points (`U+202E`), marks a proposal
+  that lands in Conflicts when accepted, and leaves out, by name, a text it could not read
+  or whose hash would name another proposal of its key, or none. Each row shows the hash of
+  its read, cut and copied the same way, and a row left out shows none. It accepts each text
+  under the hash its row shows.
 
 The button of a plan counts the rows it sends, and sends each key with the hash its row
 shows. It is unavailable while a text is being read and when every row is left out.
