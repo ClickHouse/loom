@@ -50,7 +50,7 @@ async def sources_read(bot: Agent, cited: list[dict[str, Any]]) -> list[dict[str
         revision = seen.get(uri, 0)
         if not revision:
             doc = await bot.knowledge.get(uri)
-            revision = doc["revision"] if doc else 0
+            revision = doc["revision"] if doc and doc["found"] else 0
         out.append({"source_uri": uri, "revision": revision})
     return out
 

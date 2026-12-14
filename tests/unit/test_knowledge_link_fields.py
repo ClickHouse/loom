@@ -1,5 +1,6 @@
-"""The wire limits of the built-from fields: at most 50 sources a write, a revision from 1,
-an address within the document address bounds; a confirm's seen revision from 0.
+"""The wire limits of the link fields: at most 50 sources a write, a revision from 1, an
+address within the document address bounds; a confirm's seen revision from 0; at most 10
+documents a write replaces, each a non-empty address.
 
 A defect these fail on: a write that names thousands of sources (one write fanning out to
 every page of a namespace on each change); revision 0, which no document has, accepted
@@ -13,8 +14,12 @@ import pytest
 from pydantic import ValidationError
 
 from server.knowledge.api.models_anchors import ConfirmIn, DerivedFromIn, SeenSource
-from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBulkAddInput
-from server.knowledge.domain.document_links import DERIVED_FROM_MAX
+from server.knowledge.api.models_knowledge import (
+    KnowledgeAddInput,
+    KnowledgeBulkAddInput,
+    KnowledgeUpdateMetadataInput,
+)
+from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 
 
 def _sources(n: int) -> list[dict[str, Any]]:
@@ -61,3 +66,27 @@ def test_a_confirm_names_a_seen_revision_from_0() -> None:
     assert entry.seen_source == SeenSource(source_uri="kb/a.md", revision=0)
     with pytest.raises(ValidationError):
         SeenSource(source_uri="kb/a.md", revision=-1)
+
+
+def _replacing(build: str, replaces: Any) -> Any:
+    if build == "add":
+        return KnowledgeAddInput(
+            org="o", namespace="n", source_uri="kb/page.md", content="x", replaces=replaces
+        )
+    if build == "metadata":
+        return KnowledgeUpdateMetadataInput(
+            org="o", namespace="n", source_uri="kb/page.md", replaces=replaces
+        )
+    entry = {"source_uri": "kb/page.md", "content": "x", "replaces": replaces}
+    return KnowledgeBulkAddInput(org="o", namespace="n", entries=[entry]).entries[0]
+
+
+@pytest.mark.parametrize("build", ["add", "bulk", "metadata"])
+def test_a_write_replaces_at_most_10_documents_each_named(build: str) -> None:
+    assert REPLACES_MAX == 10
+    names = [f"kb/{i}.md" for i in range(REPLACES_MAX)]
+    assert _replacing(build, names).replaces == names
+    assert _replacing(build, None).replaces is None
+    for bad in ([*names, "kb/x.md"], [""], ["x" * 2049]):
+        with pytest.raises(ValidationError):
+            _replacing(build, bad)

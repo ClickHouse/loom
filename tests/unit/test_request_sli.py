@@ -1366,6 +1366,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # The namespaces that hold a mark in a repository, with no token: no grant is read,
         # so no refusal is unverified. A token's check goes through `CachedGate`.
         ("server/knowledge/app/marks_read.py", "_reach", never),
+        # A linked document a read names is served either way; this picks whether its
+        # address is shown. An unread grant keeps a frontmatter link's stored edge or warns,
+        # and a write field's check answers a retryable 503 (`verified`).
+        ("server/knowledge/app/link_targets.py", "_reach", never),
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),

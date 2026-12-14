@@ -562,6 +562,65 @@ Erasing a source's namespace or user scrubs the address from every page that nam
 no row keeps the address, the page reads the source `gone`, and the reconcile pass that
 follows marks it.
 
+## Replaces and renames
+
+A document that supersedes others names them in `replaces` on `knowledge.add`,
+`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to 10
+addresses. A plain `source_uri` names a document in the same namespace;
+`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
+to write. A repository's own document may name another file of its repository by its path,
+relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
+frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
+or as one comma-separated value:
+
+```markdown
+---
+replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
+---
+```
+
+Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
+every link it declared. A link declared in both places is kept while either declares it.
+An entry that names a missing document, one in a namespace you cannot write, a malformed
+address, the document itself or the same address twice is refused with one 422, reason
+`replaces_unknown`, whose text names only the entry (`replaces[1]`,
+`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
+stored and the answer's `link_warnings` says why the entry is not linked, each with its
+`message`:
+
+```text
+Stored; supersedes: docs/old.md is not linked: it names no document you can write.
+```
+
+A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
+next save from a person or an agent, whose write grant can be checked.
+
+When a link is made, every open mark of the replaced document closes as `replaced`, in the
+writer's name, and in its history (`knowledge.inspect`) the close's `replaced_by` names the
+replacing document as you may know of it. While a live document replaces it, no new mark
+opens on it. The replaced document stays live and searchable, and a read says what
+replaces it:
+
+- A search hit carries `replaced_by` (`readable`, and for a document you can read its
+  `namespace`, `source_uri` and `title`), ranks below its peers as a stale section does,
+  and its note and `use_guidance` say to read the other document:
+
+  ```text
+  (replaced by [docs/billing.md] Billing: read that one instead)
+  ```
+
+- `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
+  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+- A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
+  out.
+
+To rename a document, write it at the new address with `replaces` naming the old one, then
+delete the old one. A get of the old address then answers `found: false` with
+`replaced_by`, and `loom docs cat` of it names the new address. The link stays through
+the new document's later saves while they still declare it. A replacer you cannot read
+is named by `readable: false` alone. Deleting the replacer ends its links, and the
+replaced document reads as before.
+
 ## Repository documents are edited in their file
 
 A repository's Markdown file that `code.repo.set_documents` mirrors as a document is

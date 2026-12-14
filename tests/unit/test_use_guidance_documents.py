@@ -3,13 +3,19 @@ sources, the worse of it and a sync state when the document has both.
 
 A defect these fail on: a page whose source was revised read as unchanged (an agent uses
 it as current); a synced copy's `not_syncing` hiding a deleted source, or a fresh build
-hiding a sync that stopped; a document built from nothing given a built-from state."""
+hiding a sync that stopped; a document built from nothing given a built-from state; a
+document another one replaces used as current."""
 
 from __future__ import annotations
 
 import pytest
 
-from server.memory.domain.use_guidance import document_guidance, worse_source_state
+from server.memory.domain.use_guidance import (
+    at_code_state,
+    document_guidance,
+    with_dispute,
+    worse_source_state,
+)
 
 
 @pytest.mark.parametrize(
@@ -48,3 +54,17 @@ def test_the_worse_of_a_sync_state_and_the_sources(
 def test_a_document_built_from_nothing_keeps_its_own_source_state() -> None:
     assert document_guidance("asserted").freshness.source == "not_applicable"
     assert document_guidance("imported").freshness.source == "unknown"
+
+
+def test_a_replaced_document_asks_to_read_its_replacement() -> None:
+    g = document_guidance("asserted", code_state="fresh", replaced=True)
+    assert g.next_step == "recheck_source" and "document_replaced" in g.reasons
+    assert "document_replaced" not in document_guidance("asserted", code_state="fresh").reasons
+
+
+def test_a_replaced_document_stays_replaced_at_another_code_state_and_dispute() -> None:
+    g = document_guidance("asserted", code_state="fresh", replaced=True)
+    for again in (at_code_state(g, "changed"), with_dispute(g, "none", None)):
+        assert again.next_step == "recheck_source" and "document_replaced" in again.reasons
+    disputed = with_dispute(g, "unresolved", None)
+    assert disputed.next_step == "clarify_dispute" and "document_replaced" in disputed.reasons

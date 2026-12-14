@@ -33,9 +33,12 @@ from server.knowledge.api.models_anchors import (
     ConfirmResultOut,
     DerivedFromIn,
     DerivedFromOut,
+    LinkWarningOut,
     MarkOut,
     MarkRef,
     PartOut,
+    ReplacedByOut,
+    ReplacesOut,
 )
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -46,7 +49,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
-from server.knowledge.domain.document_links import DERIVED_FROM_MAX
+from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
@@ -81,6 +84,10 @@ NamedNamespaces = Annotated[
 # The worst state of the code a knowledge section describes, as a hit or a cited chunk
 # serves it: the memory hit's names, '' for a section that tracks no code.
 SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
+
+
+# One `replaces` entry: a document's address as written.
+ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 
 
 class KnowledgeAddInput(BaseModel):
@@ -140,6 +147,11 @@ class KnowledgeAddInput(BaseModel):
     # clears its mark (a rebuild). Without expected_revision, a rebuild whose document
     # another write changed in the meantime answers 409; send it again.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    # Documents this one replaces (supersession, renames): up to 10 addresses in this
+    # namespace, or knowledge:<namespace>/<source_uri> in another you can write. Their open
+    # marks close and readers see this document as their replacement. Sending it replaces
+    # the list the field declared; omitting it keeps it.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
 
 # ---- Safe concurrent writes (FR-25..FR-28) ----
@@ -200,6 +212,9 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
+    # is stored either way.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -235,6 +250,9 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
+    # is stored either way.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -370,6 +388,9 @@ class _SearchHit(BaseModel):
     # The documents this page was built from that changed since (revised, deleted, no
     # longer available, or back to the text used), as you may know of them.
     derived_from_changes: list[DerivedFromOut] = Field(default_factory=list)
+    # The live document that replaces this one, as you may know of it; read that one
+    # instead. Null when none does.
+    replaced_by: ReplacedByOut | None = None
     # Where the document's text is changed.
     text_owner: TextOwner | None = None
     # What changed, where to fix the text and what to check, for this hit; '' when
@@ -658,6 +679,8 @@ class _KnowledgeBulkEntry(BaseModel):
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
     # As `knowledge.add`'s, for this entry.
     derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    # As `knowledge.add`'s, for this entry.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -726,6 +749,8 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     # Frontmatter values of the written entry not served as properties, each `key: why`;
     # the entry is stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # As knowledge.add's: the entry's frontmatter replaces stored but not linked.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
     # As knowledge.add's: the marks this entry's write settled, and those still open.
     marks_cleared: list[MarkRef] = Field(default_factory=list)
     marks_open: list[MarkRef] = Field(default_factory=list)
@@ -770,6 +795,9 @@ class KnowledgeBulkAddOutput(BaseModel):
     # The documents the `derived_from` lists of the entries written or rebuilt name. Null
     # from a server that does not read `derived_from`.
     sources_linked: int | None = None
+    # The documents the `replaces` lists of the entries written or rebuilt name. Null from
+    # a server that does not read `replaces`.
+    replaces_linked: int | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -1066,8 +1094,9 @@ class KnowledgeGetOutput(BaseModel):
                 data.pop(name, None)
         return data
 
-    # False when no document matched; every other field except `source_uri` is then None
-    # (and, on a read with `known_as_of` or `revision`, `history_coverage`).
+    # False when no document matched; every other field except `source_uri` and
+    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
     source_uri: str
@@ -1127,6 +1156,13 @@ class KnowledgeGetOutput(BaseModel):
     # The documents this one was built from, each with its state now, as you may know of
     # them; [] when it names none, null when they were not read (as stale_sections).
     derived_from: list[DerivedFromOut] | None = None
+    # The live document that replaces this one, as you may know of it; also on
+    # `found: false` for a deleted address a live document replaces (a rename). Null
+    # when none does.
+    replaced_by: ReplacedByOut | None = None
+    # The documents this one replaces, each with who declared it and whether it is still
+    # live, as you may know of them; [] when it replaces none, null when not read.
+    replaces: list[ReplacesOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -1194,7 +1230,8 @@ class KnowledgeListInput(BaseModel):
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
-    # Also list soft-deleted and superseded documents (their `superseded` is True).
+    # Also list soft-deleted and superseded documents (their `superseded` is True). A
+    # replaced document is live and listed whatever this says; see `exclude_replaced`.
     include_superseded: bool = False
     # Only documents whose frontmatter property equals the value exactly, for every pair
     # (up to 4); reads no document text. Empty (the default) filters nothing. Does not
@@ -1203,6 +1240,10 @@ class KnowledgeListInput(BaseModel):
         Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
         Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
     ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
+    # Leave out the documents a live document replaces (they are live and listed
+    # otherwise, only demoted in search); `include_superseded` is the other way round: it
+    # brings back deleted documents.
+    exclude_replaced: bool = False
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
     # (`recent`), so an import written in one hour lists by its sources' dates. With
     # `stale`, `stale_since` lists the oldest open mark first, and documents whose marks
@@ -1217,8 +1258,8 @@ class KnowledgeListInput(BaseModel):
     cursor: str | None = None
     # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
     # lists the top) and, in `prefixes`, each next path segment with its document count,
-    # in path order and cursor pages. Combines with the tag, date, namespace and
-    # include_superseded filters, not with `order` or `property_equals`
+    # in path order and cursor pages. Combines with the tag, date, namespace,
+    # include_superseded and exclude_replaced filters, not with `order` or `property_equals`
     # (filter_combination).
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
@@ -1308,6 +1349,9 @@ class _KnowledgeListEntry(ProjectedRow):
     hidden_new_since_review: bool = False
     # The person who last chose which hidden passages agents read; '' for nobody.
     hidden_reviewed_by: str = ""
+    # The live document that replaces this one, as you may know of it; null when none
+    # does.
+    replaced_by: ReplacedByOut | None = None
 
 
 class DirectoryPrefix(BaseModel):
@@ -1455,11 +1499,12 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags, automatic anchors), or confirm
-    that a stale section still holds after its code changed (`confirm`). Leaves chunk
-    embeddings and stored context alone unless reindex=True. To change content, use
-    knowledge.upsert; to rename the URI, delete + re-add — source_uri is
-    the stable identifier the agent cites and isn't editable.
+    """Edit doc-level metadata (title, description, tags, automatic anchors, the documents
+    it replaces), or confirm that a stale section still holds after its code changed
+    (`confirm`). Leaves chunk embeddings and stored context alone unless reindex=True. To
+    change content, use knowledge.upsert; to rename the URI, write the document at the new
+    address with `replaces` naming the old one, then delete the old one: source_uri is the
+    stable identifier the agent cites and isn't editable.
     """
 
     org: str
@@ -1477,6 +1522,9 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # namespace allow them; false turns them off for this document until set true again,
     # through every later write and sync. None leaves it unchanged.
     auto_anchors: bool | None = None
+    # Set the documents this one replaces without changing its text (the forms and limit
+    # of knowledge.upsert's `replaces`); None leaves them unchanged.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1512,8 +1560,9 @@ class KnowledgeUpdateMetadataInput(BaseModel):
 
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description, tags, automatic-anchor switch or the hidden
-    # passages served changed; a reindex's rewrite shows in chunks_reindexed.
+    # True when the title, description, tags, automatic-anchor switch, the documents it
+    # replaces or the hidden passages served changed; a reindex's rewrite shows in
+    # chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""

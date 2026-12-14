@@ -2679,6 +2679,8 @@ pub enum UseGuidanceReasonsItem {
     DisputeUnknown,
     #[serde(rename = "stage_undecided")]
     StageUndecided,
+    #[serde(rename = "document_replaced")]
+    DocumentReplaced,
     #[serde(other)]
     Unknown,
 }
@@ -3647,6 +3649,37 @@ pub struct AnchorWarningOut {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkWarningOutCode {
+    #[serde(rename = "replaces_unknown")]
+    ReplacesUnknown,
+    #[serde(rename = "bad_syntax")]
+    BadSyntax,
+    #[serde(rename = "limit_exceeded")]
+    LimitExceeded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LinkWarningOutKey {
+    #[serde(rename = "replaces")]
+    Replaces,
+    #[serde(rename = "supersedes")]
+    Supersedes,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LinkWarningOut {
+    pub code: LinkWarningOutCode,
+    pub key: LinkWarningOutKey,
+    pub declared: String,
+    #[serde(default = "default_link_warning_out_detail")]
+    pub detail: String,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeAddOutput {
@@ -3678,6 +3711,8 @@ pub struct KnowledgeAddOutput {
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_add_output_properties_skipped")]
     pub properties_skipped: Vec<String>,
+    #[serde(default = "default_knowledge_add_output_link_warnings")]
+    pub link_warnings: Vec<LinkWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3811,6 +3846,12 @@ pub struct KnowledgeAddInput {
         deserialize_with = "present_nullable"
     )]
     pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<Vec<String>>>,
 }
 impl KnowledgeAddInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -3833,6 +3874,7 @@ impl KnowledgeAddInput {
             source_class: None,
             expected_revision: None,
             derived_from: None,
+            replaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3921,6 +3963,14 @@ impl KnowledgeAddInput {
     }
     pub fn derived_from_null(mut self) -> Self {
         self.derived_from = Some(None);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.replaces = Some(Some(replaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
     pub async fn send(
@@ -4133,6 +4183,18 @@ pub enum CloseOutByKind {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReplacedByOut {
+    pub readable: bool,
+    #[serde(default = "default_replaced_by_out_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_replaced_by_out_source_uri")]
+    pub source_uri: String,
+    #[serde(default = "default_replaced_by_out_title")]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CloseOut {
     pub at: String,
     pub how: CloseOutHow,
@@ -4148,6 +4210,8 @@ pub struct CloseOut {
     pub commit: String,
     #[serde(default = "default_close_out_commit_author")]
     pub commit_author: String,
+    #[serde(default = "default_close_out_replaced_by")]
+    pub replaced_by: Option<ReplacedByOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4270,6 +4334,30 @@ pub struct MarkOut {
     pub line: Integer,
     #[serde(default = "default_mark_out_closed")]
     pub closed: Option<CloseOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ReplacesOutDeclaredBy {
+    #[serde(rename = "field")]
+    Field,
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ReplacesOut {
+    pub readable: bool,
+    pub declared_by: ReplacesOutDeclaredBy,
+    #[serde(default = "default_replaces_out_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_replaces_out_source_uri")]
+    pub source_uri: String,
+    #[serde(default = "default_replaces_out_title")]
+    pub title: String,
+    #[serde(default = "default_replaces_out_live")]
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4534,6 +4622,10 @@ pub struct KnowledgeGetOutput {
     pub stale_sections: Option<Vec<MarkOut>>,
     #[serde(default = "default_knowledge_get_output_derived_from")]
     pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default = "default_knowledge_get_output_replaced_by")]
+    pub replaced_by: Option<ReplacedByOut>,
+    #[serde(default = "default_knowledge_get_output_replaces")]
+    pub replaces: Option<Vec<ReplacesOut>>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -4833,6 +4925,8 @@ pub struct KnowledgeSearchHit {
     pub stale_anchors: Vec<PartOut>,
     #[serde(default = "default_knowledge_search_hit_derived_from_changes")]
     pub derived_from_changes: Vec<DerivedFromOut>,
+    #[serde(default = "default_knowledge_search_hit_replaced_by")]
+    pub replaced_by: Option<ReplacedByOut>,
     #[serde(default = "default_knowledge_search_hit_text_owner")]
     pub text_owner: Option<TextOwner>,
     #[serde(default = "default_knowledge_search_hit_stale_note")]
@@ -31501,6 +31595,8 @@ pub struct KnowledgeBulkEntryOutcome {
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_properties_skipped")]
     pub properties_skipped: Vec<String>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_link_warnings")]
+    pub link_warnings: Vec<LinkWarningOut>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_marks_cleared")]
     pub marks_cleared: Vec<MarkRef>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_marks_open")]
@@ -31519,6 +31615,8 @@ pub struct KnowledgeBulkAddOutput {
     pub outcomes: Option<Vec<KnowledgeBulkEntryOutcome>>,
     #[serde(default = "default_knowledge_bulk_add_output_sources_linked")]
     pub sources_linked: Option<Integer>,
+    #[serde(default = "default_knowledge_bulk_add_output_replaces_linked")]
+    pub replaces_linked: Option<Integer>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -31576,6 +31674,12 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_nullable"
     )]
     pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<Vec<String>>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -31590,6 +31694,7 @@ impl KnowledgeBulkEntry {
             source_modified_at: None,
             expected_revision: None,
             derived_from: None,
+            replaces: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -31638,6 +31743,14 @@ impl KnowledgeBulkEntry {
     }
     pub fn derived_from_null(mut self) -> Self {
         self.derived_from = Some(None);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.replaces = Some(Some(replaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
 }
@@ -35887,6 +36000,12 @@ pub struct KnowledgeListEntry {
         deserialize_with = "present_value"
     )]
     pub hidden_reviewed_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaced_by: Option<Option<ReplacedByOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36003,6 +36122,12 @@ pub struct KnowledgeListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub exclude_replaced: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub order: Option<KnowledgeListInputOrder>,
     #[serde(
         default,
@@ -36078,6 +36203,7 @@ impl KnowledgeListInput {
             uri_prefix: None,
             include_superseded: None,
             property_equals: None,
+            exclude_replaced: None,
             order: None,
             limit: None,
             cursor: None,
@@ -36143,6 +36269,10 @@ impl KnowledgeListInput {
         property_equals: std::collections::HashMap<String, String>,
     ) -> Self {
         self.property_equals = Some(property_equals);
+        self
+    }
+    pub fn exclude_replaced(mut self, exclude_replaced: bool) -> Self {
+        self.exclude_replaced = Some(exclude_replaced);
         self
     }
     pub fn order(mut self, order: KnowledgeListInputOrder) -> Self {
@@ -44549,6 +44679,12 @@ pub struct KnowledgeUpdateMetadataInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reindex: Option<bool>,
@@ -44593,6 +44729,7 @@ impl KnowledgeUpdateMetadataInput {
             description: None,
             tags: None,
             auto_anchors: None,
+            replaces: None,
             reindex: None,
             expected_revision: None,
             confirm: None,
@@ -44639,6 +44776,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn auto_anchors_null(mut self) -> Self {
         self.auto_anchors = Some(None);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.replaces = Some(Some(replaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
     pub fn reindex(mut self, reindex: bool) -> Self {
@@ -44745,6 +44890,8 @@ pub struct KnowledgeUpsertOutput {
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_upsert_output_properties_skipped")]
     pub properties_skipped: Vec<String>,
+    #[serde(default = "default_knowledge_upsert_output_link_warnings")]
+    pub link_warnings: Vec<LinkWarningOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44848,6 +44995,12 @@ pub struct KnowledgeUpsertInput {
         deserialize_with = "present_nullable"
     )]
     pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<Vec<String>>>,
 }
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -44870,6 +45023,7 @@ impl KnowledgeUpsertInput {
             source_class: None,
             expected_revision: None,
             derived_from: None,
+            replaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44958,6 +45112,14 @@ impl KnowledgeUpsertInput {
     }
     pub fn derived_from_null(mut self) -> Self {
         self.derived_from = Some(None);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.replaces = Some(Some(replaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
     pub async fn send(
@@ -87751,6 +87913,12 @@ fn default_knowledge_add_output_anchor_warnings() -> Vec<AnchorWarningOut> {
 fn default_knowledge_add_output_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_link_warning_out_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_add_output_link_warnings() -> Vec<LinkWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_get_output_title() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -87907,6 +88075,18 @@ fn default_close_out_commit() -> String {
 fn default_close_out_commit_author() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_replaced_by_out_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_by_out_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaced_by_out_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_close_out_replaced_by() -> Option<ReplacedByOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_part_out_closed() -> Option<CloseOut> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -87950,6 +88130,24 @@ fn default_knowledge_get_output_stale_sections() -> Option<Vec<MarkOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_derived_from() -> Option<Vec<DerivedFromOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_replaced_by() -> Option<ReplacedByOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_replaces_out_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaces_out_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaces_out_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_replaces_out_live() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_get_output_replaces() -> Option<Vec<ReplacesOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
@@ -88152,6 +88350,9 @@ fn default_knowledge_search_hit_stale_anchors() -> Vec<PartOut> {
 }
 fn default_knowledge_search_hit_derived_from_changes() -> Vec<DerivedFromOut> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_hit_replaced_by() -> Option<ReplacedByOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_hit_text_owner() -> Option<TextOwner> {
     serde_json::from_str("null").expect("schema default")
@@ -92439,6 +92640,9 @@ fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOu
 fn default_knowledge_bulk_entry_outcome_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_link_warnings() -> Vec<LinkWarningOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_bulk_entry_outcome_marks_cleared() -> Vec<MarkRef> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -92449,6 +92653,9 @@ fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntry
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_bulk_add_output_sources_linked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_bulk_add_output_replaces_linked() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_citation_answer_reason() -> String {
@@ -94699,6 +94906,9 @@ fn default_knowledge_upsert_output_anchor_warnings() -> Vec<AnchorWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_properties_skipped() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
