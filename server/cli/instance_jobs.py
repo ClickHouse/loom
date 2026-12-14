@@ -2,9 +2,9 @@
 
 The `instance_transfers` worker takes each transfer `server.identity.app.instance_transfers`
 queues and runs it with the engine the `loom instance` commands run, as the admin who asked
-for it: a ledger transfer under its own KeeperMap lease, and under the Postgres authority a
-transfer kept as a job under the job's claim, whose token each of the run's changes names.
-An export's bundle is stored as a tar in `loom.instance_transfer_parts`, where
+for it: a ledger transfer under its own lease, and under the Postgres authority a transfer
+kept as a job under the job's claim, whose token each of the run's changes names. An
+export's bundle is stored as a tar in `loom.instance_transfer_parts`, where
 `instance.bundle.put_part` stores an upload's parts as they arrive; the worker checks an
 upload once its last part lands."""
 
@@ -192,7 +192,7 @@ def _undone(claimed: dict[str, Any]) -> dict[str, Any]:
 
 
 class _LedgerRun:
-    """How a run changes a ledger transfer, under the transfer's KeeperMap lease."""
+    """How a run changes a ledger transfer, under the transfer's lease."""
 
     async def start(self, row: dict[str, Any]) -> dict[str, Any]:
         row = store.next_row(row, **_started(row))

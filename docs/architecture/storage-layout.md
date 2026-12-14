@@ -375,8 +375,8 @@ them:
   through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
   and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
   (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
-  finds it. A transfer a build before this one queued stays in the ledger under its
-  KeeperMap lease.
+  finds it. A transfer a build before this one queued stays in the ledger, run under a
+  `leases` row.
 
 `memory_code_link_queue` is not merged: the journal already orders every write, so the
 code-link worker reads `memory_revisions` from its [cursor](#cursors).
