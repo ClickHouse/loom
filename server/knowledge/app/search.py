@@ -570,51 +570,13 @@ async def keys_search(
 ) -> list[ChunkHit]:
     """The exact-key leg: chunks whose `keys` (what their blocks define or read: a
     SQL statement's objects, a TOML key path) include one of the query's candidate
-    keys, the most keys matched first, then by cosine distance. The `keys` bloom
-    index skips the parts with none. Returns [] when the query names no key."""
+    keys, the most keys matched first, then by cosine distance, then by key
+    (`lexical_leg.keys_page`). The ranking reads no vector, and the rows and exact
+    distances are read at the page's keys. The `keys` bloom index skips the granules
+    with none. Returns [] when the query names no key, before any statement."""
     if not q.keys:
         return []
-    ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    params["keys"] = list(q.keys)
-    where.append("hasAny(keys, {keys:Array(String)})")
-    sql = f"""
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            arrayIntersect(keys, {{keys:Array(String)}}) AS matched
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY length(matched) DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-    """
-    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            ingested_at=r.get("ingested_at"),
-            score=1.0 - float(r["distance"]),
-            keys_matched=tuple(str(k) for k in (r.get("matched") or [])),
-            **_structure(r.get("chunk_metadata")),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.keys_page(q, ch=ch)).hits

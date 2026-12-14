@@ -1,7 +1,8 @@
 """The statements of knowledge.search's ranked lexical leg over `loom.chunks`: the
 ranking, which reads the two lower-case text columns and no vector, and the read that
-orders one tie group by distance. The rows of a page are read at their keys
-(`source_candidates.chunks_at`). Also the terms of the two exact matches every leg
+orders one tie group by distance. The exact-key leg's two statements of the same kind:
+its ranking reads the chunks' keys and no vector. The rows of a page are read at their
+keys (`source_candidates.chunks_at`). Also the terms of the two exact matches every leg
 filters by: every word of the query, and a literal string."""
 
 from __future__ import annotations
@@ -23,6 +24,19 @@ KEY = "namespace, source_uri, chunk_idx, doc_version"
 # A chunk holds the needle when its lower-case text does, so the match ignores case and
 # ClickHouse folds both sides. The needle is a bound parameter.
 HOLDS_NEEDLE = "position(content_lc, lowerUTF8({needle:String})) > 0"
+# The exact-key leg. A chunk is a candidate when its `keys` hold one of the query's
+# keys, and it is scored by how many of them it holds. The query's keys are not bound
+# as `keys`: the row read binds a page's chunk keys under that name
+# (`source_candidates.chunks_at`).
+KEY_CANDIDATE = "hasAny(keys, {query_keys:Array(String)})"
+KEYS_MATCHED = "arrayIntersect(keys, {query_keys:Array(String)})"
+KEYS_MATCHED_N = f"length({KEYS_MATCHED})"
+# The rows the compact-code read rescores to order the leg's tie group, for each row
+# of the leg's page. Measured on 5,000 chunks that hold one key, with distinct vectors
+# of 3,072 dimensions around five centres, against the exact order: of the nearest 20,
+# the deployment's default multiplier of 3 kept 0.84, 6 kept 0.95 and 10 kept every
+# one, as it did for pages of 30 to 300 (`tests/integration/test_keys_leg_ch.py`).
+KEYS_GROUP_SHORTLIST = 10.0  # not a setting: the value that holds the leg's recall bar
 # A statement that names a text-index function reads the index as a skip index only:
 # its direct read can drop rows under ORDER BY ... LIMIT.
 _DIRECT_READ_OFF = {"query_plan_direct_read_from_text_index": 0}
@@ -129,6 +143,70 @@ async def tie_group(
         {vector_search_settings(limit=places, table="loom.chunks")}
         """,
         params={**_without(params, "top_k"), "bits": int(bits), "places": int(places)},
+        **text_index_settings(where),
+    )
+
+
+async def keys_ranked(
+    ch: _Reader, where: list[str], params: dict[str, Any], *, window: int
+) -> list[dict[str, Any]]:
+    """The exact-key leg's ranking: the first `window` chunk keys under `where` whose
+    `keys` hold one of `{query_keys}`, by how many of them they hold, then by key. Each
+    row is a key and that count, `matched_n`, which says whether two keys tie. One row
+    a key, as in `ranked`. It reads `keys` and what `where` filters on: no vector and no
+    text. The `keys` bloom index skips the granules that hold none of the query's."""
+    return await ch.query_all(
+        f"""
+        SELECT {KEY}, {KEYS_MATCHED_N} AS matched_n
+        FROM loom.chunks
+        WHERE {" AND ".join([*where, KEY_CANDIDATE])}
+        ORDER BY matched_n DESC, {KEY}
+        LIMIT 1 BY {KEY}
+        LIMIT {{window:UInt32}}
+        """,
+        # The ranking names no vector: the query's is not sent with it.
+        params={**_without(params, "q", "top_k"), "window": int(window)},
+        **text_index_settings(where),
+    )
+
+
+async def keys_tie_group(
+    ch: _Reader,
+    where: list[str],
+    params: dict[str, Any],
+    *,
+    matched_n: int,
+    places: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """The `places` nearest chunks under `where` that hold exactly `matched_n` of
+    `{query_keys}`: the exact-key leg's tie group at a page's cut, ordered by distance
+    alone, as `tie_group` orders the lexical leg's. It returns rows, not keys, for the
+    same reason.
+
+    The compact-code read's short list is `KEYS_GROUP_SHORTLIST` rows for each row of
+    `limit`, the leg's page, whatever part of that page the group fills: a group that
+    fills three places of twenty is cut from the short list a group that fills all
+    twenty is. The order is exact when the group is no larger than the short list."""
+    tied = f"{KEYS_MATCHED_N} = {{matched_n:UInt32}}"
+    # Half a row over survives ClickHouse's Float32 rounding of the multiplier, and
+    # ClickHouse refuses one above 1000.
+    multiplier = min((KEYS_GROUP_SHORTLIST * limit + 0.5) / places, 1000.0)
+    codes = vector_search_settings(limit=places, fetch_multiplier=multiplier, table="loom.chunks")
+    return await ch.query_all(
+        f"""
+        SELECT {KEY}, cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+        FROM loom.chunks
+        WHERE {" AND ".join([*where, KEY_CANDIDATE, tied])}
+        ORDER BY distance ASC
+        LIMIT {{places:UInt32}}
+        {codes}
+        """,
+        params={
+            **_without(params, "top_k"),
+            "matched_n": int(matched_n),
+            "places": int(places),
+        },
         **text_index_settings(where),
     )
 
