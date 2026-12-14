@@ -684,11 +684,11 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
 ) -> None:
     """A pass finds its tier current at `2` and moves the watermark's stamp forward
     (`restamp_current`) while an uploaded batch, a Go batch of module `b` at `2` or a
-    TypeScript batch at `3`, would write its watermark between the restamp's reads and its
-    write: a batch that starts during those reads, or one that read the rows to mark
-    before they began. The batch's watermark stands, its batch id with it: a Go watermark
-    a batch wrote vouches only for the modules it holds, so the next native pass runs
-    every module, and the TypeScript batch's edges are those of `3`."""
+    TypeScript batch at `3`, publishes: one that starts during the restamp's reads of the
+    rows, or one that read its rows to mark before the restamp began and writes while the
+    restamp holds the fence for its write. The batch's watermark stands, its batch id with
+    it: a Go watermark a batch wrote vouches only for the modules it holds, so the next
+    native pass runs every module, and the TypeScript batch's edges are those of `3`."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 
@@ -704,32 +704,41 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
         "restamp": lambda: restamp_current(repo, cfg, tier, worker.WATERMARK, C2, _ago(10)),
         "batch": lambda: _apply_uploads(org, monkeypatch, None),
     }
-    read = CodeRepo.paths_written_after
+    read, entry_of = CodeRepo.paths_written_after, CodeRepo.get_state_entry
     tasks: list[asyncio.Task[None]] = []
-    restamp_reads = asyncio.Event()
+    in_fence = asyncio.Event()
+    entry_reads: list[None] = []
 
-    async def interleaved(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
+    async def scan(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        me = asyncio.current_task()
-        if len(tasks) == 1 and me is tasks[0]:  # the first one's first read
+        if len(tasks) == 1 and asyncio.current_task() is tasks[0]:  # the first one's first read
             tasks.append(asyncio.create_task(runs["batch" if first == "restamp" else "restamp"]()))
             if first == "restamp":
                 await asyncio.wait(tasks[1:], timeout=3)  # the batch publishes, or waits
             else:
-                await asyncio.wait_for(restamp_reads.wait(), 30)
-        elif first == "batch" and me is tasks[1] and not restamp_reads.is_set():
-            restamp_reads.set()
-            await asyncio.wait(tasks[:1], timeout=3)  # the batch writes, or waits
+                await asyncio.wait_for(in_fence.wait(), 30)
         return written
 
+    async def entry(self: CodeRepo, *args: Any, **kw: Any) -> Any:
+        got = await entry_of(self, *args, **kw)
+        if first == "batch" and len(tasks) == 2 and asyncio.current_task() is tasks[1]:
+            entry_reads.append(None)
+            if len(entry_reads) == 2:  # the restamp's read again, in the fence
+                in_fence.set()
+                await asyncio.wait(tasks[:1], timeout=3)  # the batch writes, or waits
+        return got
+
     with monkeypatch.context() as patch:
-        patch.setattr(CodeRepo, "paths_written_after", interleaved)
+        patch.setattr(CodeRepo, "paths_written_after", scan)
+        patch.setattr(CodeRepo, "get_state_entry", entry)
         tasks.append(asyncio.create_task(runs[first]()))
         await tasks[0]
         await tasks[1]
-    entry = await repo.get_state_entry(org, ns, worker.WATERMARK)
-    assert entry is not None
-    assert (entry["value"], entry["detail"]) == (commit, str(uuid.UUID(batch)))
+    if first == "batch":
+        assert in_fence.is_set()
+    got = await repo.get_state_entry(org, ns, worker.WATERMARK)
+    assert got is not None
+    assert (got["value"], got["detail"]) == (commit, str(uuid.UUID(batch)))
 
 
 @pytest.mark.asyncio

@@ -55,7 +55,8 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
-# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
+# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`,
+# `restamp_current`)
 FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 
 # The exit code every tier harness gives when the window's base commit is
@@ -630,14 +631,7 @@ def target_stamp() -> datetime:
 
 
 async def restamp_current(
-    repo: CodeRepo,
-    cfg: RepoConfig,
-    producer: str,
-    watermark: str,
-    target: str,
-    stamp: datetime,
-    *,
-    native: bool = False,
+    repo: CodeRepo, cfg: RepoConfig, producer: str, watermark: str, target: str, stamp: datetime
 ) -> None:
     """A pass that finds its tier current at `target` moves the watermark's stamp forward
     to `stamp` (`target_stamp`) when the tier has a file row newer than the watermark's
@@ -645,30 +639,35 @@ async def restamp_current(
     content the build compiled. So a file the fast tier wrote from the target while the
     last build ran reads current one pass later. A newer row of another commit, from a
     fast tier on another host whose mirror is ahead of this one, keeps them all stale.
-    The reads and the write are in the namespace's file-rows fence, taken after the caller
-    chose `stamp` (a held one raises `FileRowsHeld`): the rows stamped before it have
-    landed, and the reads see them on any replica (`own_write_reads`). An uploaded batch
-    writes the watermark in that fence too (`code_scip_apply`), so the entry the reads find
-    is the one the write replaces, and the write keeps its detail. A watermark that moved
-    since the pass read it, whose stamp is not before `stamp`, or, with `native`, that a
-    batch wrote (its detail names the batch) stays as it is."""
+    A watermark whose stamp is not before `stamp`, or that a Go batch wrote (its detail
+    names the batch, which vouches only for the modules it holds), stays as it is. The
+    caller took and gave up the file-rows fence after it chose `stamp`
+    (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
+    them on any replica (`own_write_reads`). The write is in the fence, in which every
+    uploaded batch writes its watermark (`code_scip_apply`): it reads the entry again
+    there and writes only over the one it read, keeping its detail. A held fence raises
+    `FileRowsHeld`."""
     from server.code.app.index.scip_delta import holding_file_rows
     from server.core.ch import own_write_reads
 
-    key = (cfg.org, cfg.namespace, watermark, SUFFIXES[producer])
-    async with holding_file_rows(cfg.org, cfg.namespace):
+    org, ns = cfg.org, cfg.namespace
+    key = (org, ns, watermark, SUFFIXES[producer])
+    with own_write_reads():
+        entry = await repo.get_state_entry(org, ns, watermark)
+        if not entry or entry.get("value") != target:
+            return
+        stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
+        if stamped is None or stamped >= stamp or (producer == "go" and detail):
+            return
+        if not await repo.paths_written_after(*key, limit=1):
+            return
+        if await repo.paths_written_after(*key, limit=1, other_than=target):
+            return
+    async with holding_file_rows(org, ns):
         with own_write_reads():
-            entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
-            if not entry or entry.get("value") != target:
-                return
-            stamped, detail = entry.get("updated_at"), str(entry.get("detail") or "")
-            if stamped is None or stamped >= stamp or (native and detail):
-                return
-            if not await repo.paths_written_after(*key, limit=1):
-                return
-            if await repo.paths_written_after(*key, limit=1, other_than=target):
-                return
-        await repo.set_state(cfg.org, cfg.namespace, watermark, target, detail, updated_at=stamp)
+            if await repo.get_state_entry(org, ns, watermark) != entry:
+                return  # a batch moved it since the reads
+        await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

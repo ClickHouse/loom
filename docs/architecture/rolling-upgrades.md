@@ -5045,14 +5045,14 @@ full stop covers it.
      a batch of another tier than Go, and a Python or C++ native move, two seconds before
      its read of the rows, where N-1 stamps it when it writes it. An N TypeScript or Go
      pass that finds its tier current moves the watermark's stamp forward when every row
-     newer than it was indexed at its target, reading the watermark and the rows and
-     writing it inside the fence, in which every N batch writes its watermark. N-1 has no
-     such pass and writes a batch's watermark outside the fence, so while N-1 applies the
-     batches, one it publishes during an N pass's reads can be written over: a Go batch at
+     newer than it was indexed at its target, and writes it inside the fence, over the
+     watermark it read only, as every N batch writes its watermark there. N-1 has no such
+     pass and writes a batch's watermark outside the fence, so while N-1 applies the
+     batches, one it publishes during an N pass's write can be written over: a Go batch at
      the target loses its batch id, so the next N pass reads it as its own and does not
      run every module, and a TypeScript batch's later commit goes back to the pass's until
-     the next move. A rollback leaves the marks, which read stale as above until an apply of the
-     file.
+     the next move. A rollback leaves the marks, which read stale as above until an apply
+     of the file.
      `tests/integration/test_code_scip_tier_watermark.py` checks N's marks and the fence,
      and `tests/unit/test_code_file_rows_fence.py` the rows it stamps; the mixed-version
      gate does not check this rule.

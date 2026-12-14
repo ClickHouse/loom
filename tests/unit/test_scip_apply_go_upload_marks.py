@@ -364,14 +364,19 @@ async def test_another_tiers_batch_stamps_the_watermark_with_the_second_before_i
     ],
     ids=["busy", "no-lease-store"],
 )
+@pytest.mark.parametrize("take", [0, 1], ids=["before-its-reads", "for-its-watermark"])
 async def test_another_tiers_batch_that_cannot_take_its_fence_stays_pending(
-    monkeypatch: pytest.MonkeyPatch, refusal: Exception
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception, take: int
 ) -> None:
+    """Refused before its reads, the batch reads nothing; refused when it takes the fence
+    again for its watermark, it has read and tied its rows, and neither moves the
+    watermark nor records itself applied."""
     repo = _Uploads([ScipDelta(commit=C)], "scip-python", rows={"lib/run.py"})
-    repo.refusals = [refusal]
+    repo.refusals = [*[None] * take, refusal]
     result = await _run(monkeypatch, repo)
     assert (result.batches_held, result.batches_applied, result.errors) == (1, 0, [])
-    assert repo.writes == [] and repo.statuses == [] and repo.calls == []
+    assert repo.writes == [] and repo.statuses == []
+    assert repo.calls == ([("read scip_commit_py", False)] if take else [])
 
 
 @pytest.mark.asyncio

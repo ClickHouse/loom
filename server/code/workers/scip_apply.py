@@ -175,7 +175,8 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     rows stamped since it first took the fence, which the first read may not have seen,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
     Every batch writes the watermark and records itself applied inside the fence, where a
-    pass's restamp reads and writes it (`restamp_current`). False, the batch left pending,
+    pass's restamp reads the watermark again and writes it (`restamp_current`), so the
+    restamp does not write over the batch's move. False, the batch left pending,
     when it cannot take the fence or its work in the fence runs past the fence's deadline,
     before or after the watermark moved: each pass applies its delta again until one
     records it applied."""
@@ -194,8 +195,6 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                     await _mark_unlisted(repo, org, ns, delta)
                 else:
                     await mark_uncovered(repo, org, ns, tier, commit, until=settled)
-                # A pass's restamp reads and writes the watermark in the fence too
-                # (`restamp_current`): it cannot write over this batch's move.
                 await stack.enter_async_context(file_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)

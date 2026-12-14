@@ -1719,13 +1719,14 @@ fetched the commit that changed the file. A later pass that finds the tier curre
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. That pass reads the watermark and those rows, and writes the new stamp,
-inside the namespace's file-rows fence (below), in which every uploaded batch writes its
-watermark too: a batch that publishes meanwhile keeps its commit and its batch id, and the
-Go pass leaves a watermark a batch wrote as it is. The Python and C++ workers, and `code_scip_apply` for an uploaded batch,
-stamp the watermark two seconds before their last read of the files to mark (below), so on
-those tiers a file the fast tier writes while a build runs can read current against that
-build when its row was indexed at a commit the build contains.
+builds again. That pass writes the new stamp inside the namespace's file-rows fence
+(below), in which every uploaded batch writes its watermark too, and only over the
+watermark it read: a batch that publishes meanwhile keeps its commit and its batch id. The
+Go pass leaves a watermark a Go batch wrote as it is. The Python and C++ workers, and
+`code_scip_apply` for an uploaded batch, stamp the watermark two seconds before their last
+read of the files to mark (below), so on those tiers a file the fast tier writes while a
+build runs can read current against that build when its row was indexed at a commit the
+build contains.
 
 A row's age alone does not say which commit's bytes it holds. A delayed batch of an older
 commit can publish after the fast tier indexed a later one, and a native build on a
@@ -1811,8 +1812,8 @@ fence's deadline, stays pending, with the namespace's later batches for its wate
 the next pass applies them again (`batches_held` in the pass's outcome). A native pass
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
-TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
-delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
+TypeScript or Go pass before it builds, or at its restamp when it finds the tier current,
+a C++ or Python delta pass after it applied its delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
 pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
 seconds, for as long as a fence an unanswered insert left can live and one wait more
 (about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a

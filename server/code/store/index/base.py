@@ -37,33 +37,35 @@ from server.core.versions import next_version
 logger = logging.getLogger(__name__)
 
 # How long a file row's insert, or a watermark's move, waits for its namespace's file-rows
-# fence before it is held (`FileRowsHeld`; an upload's batch stays pending): a Go batch
-# holds the fence for a few statements, a move takes and gives it up, each other file-row
-# insert of the namespace (a backfill's workers take turns) holds it for its send, and an
-# insert the server did not answer for its lifetime.
+# fence before it is held (`FileRowsHeld`; an upload's batch stays pending): a batch holds
+# the fence for a few statements (a Go batch for a few more), a move takes and gives it up,
+# a restamp holds it for a read and a write, each other file-row insert of the namespace (a
+# backfill's workers take turns) holds it for its send, and an insert the server did not
+# answer for its lifetime.
 # not a setting: the next pass retries what it holds
 FILE_ROWS_FENCE_WAIT_S = 30.0
 
 
 class FileRowsHeld(BackendUnavailableError):
-    """A file row's insert, or a watermark's move (`settle_file_rows`), could not take its
-    namespace's file-rows fence: an insert the server did not answer left it to expire
-    (`lease_writes: fences left to expire` in the log), a Go upload's batch or the
-    namespace's other file-row inserts held it past `FILE_ROWS_FENCE_WAIT_S`, or the lease
-    store did not answer; or the insert, admitted, failed as a later one may not
-    (`_passes`). The fast tier holds the entry for the pass, with no failure, as it does
-    for a held model call, and a compiler tier skips it, its watermark unmoved."""
+    """A file row's insert, or a watermark's move or restamp (`settle_file_rows`,
+    `restamp_current`), could not take its namespace's file-rows fence: an insert the
+    server did not answer left it to expire (`lease_writes: fences left to expire` in the
+    log), an upload's batch or the namespace's other file-row inserts held it past
+    `FILE_ROWS_FENCE_WAIT_S`, or the lease store did not answer; or the insert, admitted,
+    failed as a later one may not (`_passes`). The fast tier holds the entry for the pass,
+    with no failure, as it does for a held model call, and a compiler tier skips it, its
+    watermark unmoved."""
 
 
 def file_rows_fence(
     namespaces: list[tuple[str, str]], *, ch: Any = None
 ) -> AbstractAsyncContextManager[Callable[[bool], None]]:
     """The file-rows fence of each `(org, namespace)`: a `lease_writes` fence, so of the
-    fast tier's insert of a live file row, a watermark's move
-    taking it before it reads the rows to mark (`settle_file_rows`), and a Go upload's
-    batch between its watermark's stamp and its write (`code_scip_apply`), one runs at a
-    time, and an insert the server has not answered keeps the others out until it can no
-    longer land."""
+    fast tier's insert of a live file row, a watermark's move taking it before it reads
+    the rows to mark (`settle_file_rows`), an upload's batch writing its watermark, a Go
+    one from its watermark's stamp on (`code_scip_apply`), and a restamp's write over the
+    entry it reads again (`restamp_current`), one runs at a time, and an insert the server
+    has not answered keeps the others out until it can no longer land."""
     from server.core import lease_writes
 
     names = [f"code_file_rows:{quote(org, safe='')}/{quote(ns, safe='')}" for org, ns in namespaces]

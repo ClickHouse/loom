@@ -488,7 +488,7 @@ async def settle_file_rows(org: str, ns: str) -> None:
     longer land, once this returns: the namespace's file-rows fence (`file_rows_fence`)
     was taken and given up. A held fence raises `FileRowsHeld`. A pass settles them after
     it chose the stamp its watermark gets and before it reads the rows that stamp reads
-    current, so those rows are all there to tie (`mark_uncovered`)."""
+    current, so those rows are all there to tie (`mark_uncovered`, `restamp_current`)."""
     async with holding_file_rows(org, ns):
         pass
 
