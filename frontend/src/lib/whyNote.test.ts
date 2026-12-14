@@ -45,10 +45,21 @@ describe("signed / whyTerms", () => {
     expect(terms.map(termText)).toEqual(["+2", "-3", "+0.25"]);
   });
 
-  it("names the places a memory whose upstream changed moved down, after a stale memory's", () => {
+  it("names the places a memory whose upstream changed moved down", () => {
+    const terms = whyTerms({ upstream_changed_places: -3, rerank_delta: 1, semantic: 0.25 });
+    expect(terms.map((t) => t.label)).toEqual(["reranked", "upstream changed", "semantic"]);
+    expect(terms.map(termText)).toEqual(["+1", "-3", "+0.25"]);
+  });
+
+  it("shows one term when one move recorded both its code and its upstream", () => {
     const terms = whyTerms({ upstream_changed_places: -3, code_changed_places: -3, semantic: 0.25 });
-    expect(terms.map((t) => t.label)).toEqual(["code changed", "upstream changed", "semantic"]);
-    expect(terms.map(termText)).toEqual(["-3", "-3", "+0.25"]);
+    expect(terms.map((t) => t.label)).toEqual(["code and upstream changed", "semantic"]);
+    expect(terms.map(termText)).toEqual(["-3", "+0.25"]);
+  });
+
+  it("keeps the two terms apart when their places differ", () => {
+    const terms = whyTerms({ upstream_changed_places: -2, code_changed_places: -3 });
+    expect(terms.map((t) => t.label)).toEqual(["code changed", "upstream changed"]);
   });
 
   it("shows an unknown component under its own spelling rather than hiding it", () => {

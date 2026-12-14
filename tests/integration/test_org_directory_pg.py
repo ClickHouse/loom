@@ -165,12 +165,12 @@ async def test_the_feed_is_in_commit_order_whatever_build_writes(router_db: str)
             await c.close()
 
 
-async def test_the_routers_placement_set_reads_every_cells_routable_orgs(
+async def test_the_routers_placement_set_reads_every_cells_placed_orgs(
     router_db: str,
 ) -> None:
-    """The org host placement set (server/router/org_hosts.py) over the real feed: every
-    cell's orgs from seq 0, without a placement that has no row, a legacy or a deleted
-    one; a backfilled row joins within one refresh with its legacy mark. The routing read
+    """The placement set (server/router/org_hosts.py) over the real feed: every cell's
+    orgs from seq 0, a placement that has no row, a legacy or a deleted one marked
+    hostless; a backfilled row clears the mark within one refresh. The routing read
     carries each cell's fingerprint suffix, and an org a platform admin created under a
     reserved name, which the set holds, gets no org host."""
     await directory.migrate()
@@ -198,16 +198,26 @@ async def test_the_routers_placement_set_reads_every_cells_routable_orgs(
             "('beta', 'active', 'beta', false, 'admin', 1), "
             "('www', 'active', 'www', false, 'admin', 1)"
         )
+        placed = {
+            "acme": FIRST,
+            "Old_Org": FIRST,
+            "gone": FIRST,
+            "early": FIRST,
+            "beta": LATER,
+            "www": LATER,
+        }
         placements = org_hosts.Placements()
         await placements.refresh(0.0)
-        assert placements.cells == {"acme": FIRST, "beta": LATER, "www": LATER}
+        assert placements.cells == placed
+        assert placements.hostless == {"Old_Org", "gone", "early"}
         assert placements.cursor == max((await _feed(conn)).values())
         await conn.execute(
             "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
             "origin, version) VALUES ('early', 'active', 'early', false, 'backfill', 1)"
         )
         await placements.refresh(5.0)
-        assert placements.cells == {"acme": FIRST, "beta": LATER, "www": LATER, "early": FIRST}
+        assert placements.cells == placed
+        assert placements.hostless == {"Old_Org", "gone"}
         cells, aliases = await directory.routing()
         assert {c["cell"]: c["org_host_suffix"] for c in cells} == {
             FIRST: None,
@@ -218,7 +228,13 @@ async def test_the_routers_placement_set_reads_every_cells_routable_orgs(
         )
 
         def status(host: str) -> int:
-            return routing.decide(table, host=host, path="/", org_cells=placements.cells).status
+            return routing.decide(
+                table,
+                host=host,
+                path="/",
+                org_cells=placements.cells,
+                hostless=placements.hostless,
+            ).status
 
         assert status("beta.orgs.example.test") == 503  # its cell, with no upstream here
         assert status("www.orgs.example.test") == 421
@@ -330,7 +346,8 @@ async def test_backfill_after_a_cell_of_the_orgs_name_registered_keeps_its_org_h
         }
         placements = org_hosts.Placements()
         await placements.refresh(0.0)
-        assert placements.cells == {LATER: FIRST, "loom": FIRST}
+        assert placements.cells == {LATER: FIRST, "loom": FIRST, "api": FIRST}
+        assert placements.hostless == {"api"}
     finally:
         await conn.close()
 
@@ -368,7 +385,13 @@ async def test_a_configured_reserved_name_backfilled_routes_once_the_setting_cle
                 cells, aliases, shared_host="", passthrough="", org_host_suffix="orgs.example.test"
             )
             host = "billing.orgs.example.test"
-            return routing.decide(table, host=host, path="/", org_cells=placements.cells).status
+            return routing.decide(
+                table,
+                host=host,
+                path="/",
+                org_cells=placements.cells,
+                hostless=placements.hostless,
+            ).status
 
         assert status() == 421
         monkeypatch.setattr(settings, "org_reserved_names", "")

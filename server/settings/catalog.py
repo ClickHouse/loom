@@ -5128,8 +5128,10 @@ class ObservabilitySettings(BaseModel):
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
     # tuned for local CH) at the comparison site, and sets the entity identity read's
     # timeout (50 ms times this; past it a read matches names as written and lists
-    # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
-    # RTT and name-matching reads keep their clusters.
+    # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
+    # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
+    # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
+    # clusters and reads name changed upstreams.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -7228,6 +7230,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,
     "code.repo.remove": 30000,
+    # one retirement per branch the caller administers
+    "code.repo.remove_all": 120000,
     "code.repo.set_access": 5000,
     "code.repo.set_documents": 3000,
     "code.repo.set_source": 3000,
@@ -8159,6 +8163,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": deduplication dropped the saved turn, + the rewritten row's wait.
     "conversation.import": {"rewrite": 180},
     "conversation.save_message": {"rewrite": 350},
+    # "namespaces": precedents of named namespaces too, one more search a namespace, run
+    # side by side. Not measured.
+    "decision.precedents": {"namespaces": 1200},
     # "anchored": a write whose anchors were resolved on a repository's code index: the
     # parse, the reads of the parse record, the stored anchors and the index, and one
     # insert per table, on top of the write. Not measured.

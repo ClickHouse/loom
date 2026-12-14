@@ -16,7 +16,6 @@ import {
   capBatch,
   existingSources,
   foldersNotRead,
-  inTurn,
   type KeptFields,
   MAX_BATCH_BYTES,
   MAX_BATCH_FILES,
@@ -28,6 +27,7 @@ import {
   runBatch,
 } from "../lib/batchIngest";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
+import { inTurn } from "../lib/inTurn";
 import { errorLine } from "../lib/errorWords";
 import { tagsFrom } from "../lib/fileIngest";
 import { formatBytesShort } from "../lib/format";

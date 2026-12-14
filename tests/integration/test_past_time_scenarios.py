@@ -94,13 +94,20 @@ async def written(control_plane_url: str, request: pytest.FixtureRequest) -> Asy
         out.oracle = await oracle.write(store, ORACLE_PLACE)
 
     wanted = _selected(request)
+    chosen = [s for s in SCENARIOS.values() if s.id in wanted]
     writes = [
         one(scenario, order)
-        for scenario in SCENARIOS.values()
-        if scenario.id in wanted
+        for scenario in chosen
+        if not scenario.erases_a_user
         for order in range(len(scenario.orders))
     ]
     await asyncio.gather(worked_example(), *writes)
+    # A user erasure holds back the organization's intake until it answers: no other
+    # write runs beside it.
+    for scenario in chosen:
+        if scenario.erases_a_user:
+            for order in range(len(scenario.orders)):
+                await one(scenario, order)
     await store.settle(ORACLE_PLACE)
     yield out
 

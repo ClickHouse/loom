@@ -137,3 +137,14 @@ def test_the_exact_revision_reaches_the_hit() -> None:
         "9007199254740993"
     )
     assert _parse_search_hit(base).version_text == ""
+
+
+def test_an_upstream_change_reaches_the_hit() -> None:
+    base = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
+    base |= {"distance": 0.1, "similarity": 0.9}
+    change = {"key": "fact/base", "change": "revised", "changed_at": "2026-01-02T00:00:00Z"}
+    hit = _parse_search_hit(base | {"upstream_changed": True, "upstream_change": change})
+    assert (hit.upstream_changed, hit.upstream_change) == (True, change)
+    # The server leaves both off the wire when nothing the row rests on changed.
+    bare = _parse_search_hit(base)
+    assert (bare.upstream_changed, bare.upstream_change) == (None, None)
