@@ -274,23 +274,20 @@ async def _provision_jit(
     await tenancy.ensure_held(org, None)
     if owner:
         # The admin row first, as an owner claim's redeem writes it: an account without one
-        # would never be made the org's admin again.
+        # would never be made the org's admin again. A failed account write keeps it, since
+        # the account may land after the error: the next sign-in finds that account or makes
+        # it under the same name and row (`free_name`).
         await org_admins.grant(org, name)
-    try:
-        await provision_account(
-            org=org,
-            namespace=name,
-            subject=name,
-            contact_email=ident,
-            password_hash="",  # SSO-only account
-            description="Auto-provisioned via OIDC SSO.",
-            tags=tags,
-            index_role="owner" if owner else "member",
-        )
-    except Exception:
-        if owner:
-            await _ungrant_unless_landed(org, name, ident)
-        raise  # the account write's error
+    await provision_account(
+        org=org,
+        namespace=name,
+        subject=name,
+        contact_email=ident,
+        password_hash="",  # SSO-only account
+        description="Auto-provisioned via OIDC SSO.",
+        tags=tags,
+        index_role="owner" if owner else "member",
+    )
     await audit.emit(
         "auth.jit_provisioned",
         org=org,
@@ -301,22 +298,6 @@ async def _provision_jit(
     # Two processes that both found the name free write the same row, and
     # ReplacingMergeTree keeps one.
     return await _resolve_as_written(ident, connection_org, platform_org)
-
-
-async def _ungrant_unless_landed(org: str, name: str, ident: str) -> None:
-    """After an owner's account write failed: revoke the admin row it granted when the
-    account did not land. One that did (its owner grant failed, or its write raised after
-    landing) keeps the row, and its next sign-in writes the grant
-    (`finish_unfinished_account`). A read or revoke that fails leaves the row, which the
-    owner's next sign-in takes again with the name (`free_name`), so nobody is asked to
-    remove it."""
-    from server.core import org_admins
-
-    try:
-        if not is_their_account(await registry_row(org, name), ident):
-            await org_admins.revoke(org, name)
-    except Exception as e:  # noqa: BLE001 — best effort: the account write's error answers
-        log.warning("oidc jit: the admin row of %s in %s may be left live: %s", name, org, e)
 
 
 async def _admission(org: str, ident: str) -> str:
@@ -397,9 +378,9 @@ def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:
 
 
 async def admin_row_live(org: str, namespace: str) -> bool:
-    """Whether a live org admin row names `namespace`, read as of every write
-    that landed. A redeem whose account write failed can leave one with no
-    account (`org_claims._ungrant`)."""
+    """Whether a live org admin row names `namespace`, read as of every write that landed.
+    A redeem or an owner's sign-in whose account write failed can leave one with no
+    account."""
     from server.core import org_admins
     from server.core.ch import own_write_reads
 

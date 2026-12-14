@@ -657,9 +657,8 @@ async def _claimed_by(org: str, subject: str, *, password: bool) -> Response:
 
 async def _ungrant(org: str, subject: str) -> None:
     """Revoke the admin row a failed redeem granted. A revoke that fails leaves the row
-    live: no account can take its name but JIT's first account of a personal org, which
-    becomes the org's admin anyway (JIT walks past it otherwise, every other account creator
-    refuses it), and `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
+    live: no other account can take its name (`jit.free_name`, sign-up refuses it), and
+    `auth.org_owner_ungrant_failed` names it for `remove_org_admin`."""
     from server.observability import audit
 
     try:

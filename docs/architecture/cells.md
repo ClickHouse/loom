@@ -555,13 +555,12 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   admin. It also makes one for an email a live grant of the org is stored under, in any
   case, as an invitation under the OIDC provider is. A release and a delete keep the
   account's row, so an owner row admits only the org's first account. The owner's admin row
-  is written before the account and revoked only when the account did not land: one that
-  landed without its owner grant keeps it, and its next sign-in writes the grant. A read or
-  revoke that fails leaves the row, and the owner's next sign-in finds the account that
-  landed or takes the same name and row again: a live admin row keeps no name from an
-  account that becomes the org's admin anyway. A sign-in nothing admits removes its row, so
-  a stale row misroutes once. An org's own sign-in connection provisions anyone it admits,
-  with no index admission.
+  is written before the account and kept when the account write fails, as the write may
+  still land. The owner's next sign-in finds the account that landed and writes any owner
+  grant it lacks, or makes it under the same name and row: a live admin row does not stop an
+  account that becomes the org's admin anyway from taking its name. A sign-in nothing admits
+  removes its row, so a stale row misroutes once. An org's own sign-in connection provisions
+  anyone it admits, with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
