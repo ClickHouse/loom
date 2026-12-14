@@ -21,6 +21,14 @@ keywords = [
   "knowledge-base",
   "llm",
   "sdk",
+  "coding-agents",
+  "claude-code",
+  "codex",
+  "cursor",
+  "code-index",
+  "memory-linked-to-code",
+  "decision-records",
+  "mcp-server",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
