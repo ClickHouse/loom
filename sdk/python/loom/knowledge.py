@@ -540,7 +540,7 @@ class KnowledgeClient:
         8601 text with an offset): a document's date is its `source_modified_at`,
         or its write time when it has none. `tags_none` leaves out a document
         carrying any one of them, as written (up to 8); a server that does not
-        know it names it in the answer's `ignored_args` and lists them.
+        know it names it in the answer's `ignored_args` and leaves none out.
 
         `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
         path order: `rows` holds the documents directly under it and `prefixes` each

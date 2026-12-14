@@ -58,8 +58,8 @@ def _body(call: Callable[[Agent], Any]) -> dict[str, Any]:
 
 
 def test_resolve_sends_confirm_with_both_hashes() -> None:
-    """Fails when `resolve` drops a hash or swaps the two, or sends an empty hash on a
-    resolve that takes none, which the server would name in `ignored_args`."""
+    """Fails when `resolve` drops a hash or swaps the two, or sends a hash key on a
+    resolve that was given none, which a server that predates the hashes does not know."""
     body = _body(
         lambda a: a.conflicts.resolve(
             "m1",
