@@ -263,8 +263,7 @@ async def reconcile(
 
 
 async def _forget_leases(steps: list[StepTime]) -> None:
-    """A Postgres restore starts with no lease held, and no token drawn after it may equal
-    one drawn before it, which the restored sequence can have gone back below."""
+    """No process holds a lease across a Postgres restore (`leases.RowLease`)."""
     from server.core import leases
 
     with _timed(steps, "leases"):

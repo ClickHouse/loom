@@ -2,13 +2,15 @@
 for `loom.leases` that answers the module's statements as the table would
 (tests/integration/test_lease_rows_pg.py runs them on Postgres): a second taker gets a name
 only after its expiry, and with a larger token; a renewal after a takeover finds the lease
-lost; a release by a stale holder deletes nothing; the sweep deletes rows an hour past
-their expiry. ClickHouse-only takes the KeeperMap key whatever the caller asks for."""
+lost; a release by a stale holder deletes nothing; a take whose answer was lost deletes its
+row; the holder reads see the row; the sweep deletes rows an hour past their expiry.
+ClickHouse-only uses the KeeperMap key whatever the caller asks for."""
 
 from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -21,58 +23,67 @@ from tests.unit.claims_fake import FakeLockTable
 
 
 class _Rows:
-    """loom.leases in memory: name -> [holder, token, renewed_at, ttl_s], times on this
-    process's monotonic clock (the database clock here), and the sequence."""
+    """loom.leases in memory: name -> [holder, token, renewed_at, ttl_s, nonce], times on
+    this process's monotonic clock (the database clock here), and the sequence."""
 
     def __init__(self) -> None:
         self.rows: dict[str, list[Any]] = {}
         self.seq = 0
         self.sent: list[str] = []
-        self.down = False
+        # The next take lands, and its answer is lost.
+        self.lose_answer = False
 
-    def expired(self, name: str, now: float) -> bool:
+    def live(self, name: str, now: float) -> bool:
         row = self.rows.get(name)
-        return row is None or row[2] + row[3] < now
+        return row is not None and row[2] + row[3] >= now
 
     def age(self, name: str, seconds: float) -> None:
         """Move the row's last renewal `seconds` into the past."""
         self.rows[name][2] -= seconds
 
+    def take_over(self, name: str, holder: str) -> None:
+        """Another take replaces the row, as after its expiry."""
+        self.seq += 1
+        self.rows[name] = [holder, self.seq, time.monotonic(), self.rows[name][3], uuid.uuid4()]
+
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
-        if self.down:
-            raise PostgresUnavailableError("Postgres did not answer")
         now = time.monotonic()
         if sql == leases.ROW_TAKE:
             self.sent.append("take")
-            name, holder, ttl_s = args
-            self.seq += 1  # drawn by every take, a refused one too
+            name, holder, nonce, ttl_s = args
             before = self.rows.get(name)
-            if not self.expired(name, now):
+            if self.live(name, now):
                 return [{"token": None, "holder": before[0]}]
-            self.rows[name] = [holder, self.seq, now, ttl_s]
+            self.seq += 1
+            self.rows[name] = [holder, self.seq, now, ttl_s, nonce]
+            if self.lose_answer:
+                raise PostgresUnavailableError("the connection closed")
             return [{"token": self.seq, "holder": None if before is None else before[0]}]
         if sql == leases.ROW_RENEW:
             self.sent.append("renew")
-            name, holder, token = args
+            name, nonce = args
             row = self.rows.get(name)
-            if row is None or row[:2] != [holder, token]:
+            if row is None or row[4] != nonce:
                 return []
             row[2] = now
-            return [{"token": token}]
+            return [{"?column?": 1}]
         raise AssertionError(f"unexpected statement: {sql}")
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
         rows = await self.fetch(sql, *args)
         return rows[0] if rows else None
 
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        assert sql == leases.ROW_HOLDER
+        (name,) = args
+        return self.rows[name][0] if self.live(name, time.monotonic()) else None
+
     async def execute(self, sql: str, *args: Any) -> str:
-        if self.down:
-            raise PostgresUnavailableError("Postgres did not answer")
         now = time.monotonic()
         if sql == leases.ROW_RELEASE:
             self.sent.append("release")
-            name, holder, token = args
-            if self.rows.get(name, [None, None])[:2] == [holder, token]:
+            name, nonce = args
+            if name in self.rows and self.rows[name][4] == nonce:
                 del self.rows[name]
             return "DELETE"
         assert sql == leases.ROW_SWEEP
@@ -89,6 +100,7 @@ def rows(monkeypatch: pytest.MonkeyPatch) -> _Rows:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", table.fetch)
     monkeypatch.setattr(pg, "fetchrow", table.fetchrow)
+    monkeypatch.setattr(pg, "fetchval", table.fetchval)
     monkeypatch.setattr(pg, "execute", table.execute)
     return table
 
@@ -115,8 +127,8 @@ async def test_a_renewal_after_a_takeover_finds_the_lease_lost(rows: _Rows) -> N
     second = await leases.take("job", ttl_s=60, row=True)
     assert second is not None
     assert not await first.renew()
-    # the same holder name taking again does not revive the old token's renewals
-    rows.rows["job"][0] = first.holder
+    # the same holder name taking again does not revive the old lease's renewals
+    rows.take_over("job", first.holder)
     assert not await first.renew()
 
 
@@ -148,11 +160,11 @@ async def test_a_lease_left_to_expire_keeps_its_row_and_a_released_one_sends_onc
 
 
 async def test_a_held_block_is_cancelled_once_its_row_is_taken_over(rows: _Rows) -> None:
-    """The renewal timing of a KeeperMap lease: a renewal that finds another token ends the
-    block with LeaseLost, and the release that follows leaves the new holder's row."""
+    """The renewal timing of a KeeperMap lease: a renewal that finds the row replaced ends
+    the block with LeaseLost, and the release that follows leaves the new holder's row."""
     with pytest.raises(leases.LeaseLost):
         async with leases.cluster_lease("job", ttl_s=0.6, row=True) as lease:
-            rows.rows["job"][:2] = ["usurper", lease.token + 1]
+            rows.take_over("job", "usurper")
             await asyncio.sleep(5)
     assert rows.rows["job"][:2] == ["usurper", lease.token + 1]
 
@@ -170,11 +182,29 @@ async def test_cluster_leases_and_holding_take_rows(rows: _Rows) -> None:
     assert rows.rows == {}
 
 
-async def test_an_unanswered_take_is_unavailable_and_sends_no_release(rows: _Rows) -> None:
-    rows.down = True
+async def test_a_take_whose_answer_was_lost_deletes_the_row_it_wrote(rows: _Rows) -> None:
+    rows.lose_answer = True
     with pytest.raises(leases.LeaseUnavailable):
         await leases.take("job", ttl_s=60, row=True)
-    assert rows.sent == []
+    assert rows.sent == ["take", "release"] and rows.rows == {}
+
+
+async def test_a_refused_take_sends_no_release(rows: _Rows) -> None:
+    first = await leases.take("job", ttl_s=60, row=True)
+    assert first is not None
+    assert await leases.take("job", ttl_s=60, row=True) is None
+    assert rows.sent == ["take", "take"]
+
+
+async def test_the_holder_reads_see_the_row_until_its_expiry(rows: _Rows) -> None:
+    lease = await leases.take("job", ttl_s=60, row=True, holder="me")
+    assert lease is not None
+    assert await leases.held_by("job", "me", row=True)
+    assert not await leases.held_by("job", "other", row=True)
+    assert await leases.has_live_holder("job", row=True)
+    rows.age("job", 61)
+    assert not await leases.held_by("job", "me", row=True)
+    assert not await leases.has_live_holder("job", row=True)
 
 
 async def test_a_row_take_cannot_ask_may_take_over(rows: _Rows) -> None:
@@ -204,7 +234,7 @@ async def test_clickhouse_only_takes_the_keeper_key_whatever_row_says(
         raise AssertionError("ClickHouse-only sent a Postgres statement")
 
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    for name in ("fetch", "fetchrow", "execute"):
+    for name in ("fetch", "fetchrow", "fetchval", "execute"):
         monkeypatch.setattr(pg, name, no_postgres)
     plain, asked = FakeLockTable(), FakeLockTable()
     for ch, row in ((plain, False), (asked, True)):
@@ -212,6 +242,8 @@ async def test_clickhouse_only_takes_the_keeper_key_whatever_row_says(
         assert lease is not None and type(lease) is leases.Lease and lease.token is None
         async with leases.holding("claim", ttl_s=5, ch=ch, row=row) as mine:
             assert mine
+        assert await leases.held_by("job", "me", ch=ch, row=row)
+        assert await leases.has_live_holder("job", ch=ch, row=row)
         await lease.release()
         assert await leases.sweep_dead_keys(ch) == len(leases.DEAD_KEYS)
     assert asked.sql == plain.sql

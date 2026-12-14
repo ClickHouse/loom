@@ -357,6 +357,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
         order.append("copy")
         return 3
 
+    monkeypatch.setattr(leases, "forget_rows_after_restore", adding("leases", None))
     monkeypatch.setattr(replay, "completed_since", adding("list", [completed]))
     monkeypatch.setattr(replay, "still_open", adding("list", [still_open]))
     monkeypatch.setattr(replay, "copy_refusals", copy)
@@ -386,7 +387,7 @@ def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_aga
     assert rc == 0
     ran = [name for name in order if name not in ("list", "hold", "publish")]
     if restored == "postgres":
-        assert ran == ["copy", "erase", "requeue"]
+        assert ran == ["leases", "copy", "erase", "requeue"]
         assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
     else:
         assert ran == ["erase", "requeue"]
@@ -410,7 +411,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     )
     assert rc == 1
     assert "erase" not in order and "requeue" not in order
-    assert [step.step for step in steps] == ["list", "source_cleanup", "refusals"]
+    assert [step.step for step in steps] == ["leases", "list", "source_cleanup", "refusals"]
     assert "refusals not copied back; run again" in capsys.readouterr().err
 
 

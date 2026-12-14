@@ -1,16 +1,16 @@
 """Lease rows against Postgres, on a database of the test's own (LOOM_PG_DSN): of takers
-racing for a free name one wins; a taker after the expiry gets the name with a larger
-token while the first holder's renewal and release find nothing of theirs; two processes
-contending for one name hold it one after the other; the sweep deletes a dead holder's
-row; and the restore step empties the table and moves the token sequence above every
-token drawn before the restore (server/core/leases.py, `RowLease`)."""
+racing for a free name one wins; a take refused by a live row draws no token and locks
+nothing; a taker after the expiry gets the name with a larger token while the first
+holder's renewal and release find nothing of theirs; the holder reads see a live row
+only; two processes contending for one name hold it one after the other; the sweep
+deletes a dead holder's row; and the restore step empties the table and moves the token
+sequence above every token drawn before the restore (server/core/leases.py, `RowLease`)."""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import sys
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,19 @@ async def test_of_takers_racing_for_a_free_name_one_wins(dsn: str) -> None:
     assert await _row("race") is None
 
 
+async def test_a_take_refused_by_a_live_row_draws_no_token_and_locks_nothing(dsn: str) -> None:
+    held = await leases.take("busy", ttl_s=30, row=True, holder="holder")
+    assert held is not None
+    drawn = await pg.fetchval("SELECT last_value FROM loom.lease_tokens")
+    with pytest.raises(leases.LeaseBusy) as busy:
+        await leases.take("busy", ttl_s=30, row=True, holder="other", raise_busy=True)
+    assert busy.value.holder == "holder"
+    assert await pg.fetchval("SELECT last_value FROM loom.lease_tokens") == drawn
+    # no transaction locked the row: its xmax is still the insert's 0
+    assert await pg.fetchval("SELECT xmax::text FROM loom.leases WHERE name = 'busy'") == "0"
+    await held.release()
+
+
 async def test_a_taker_after_the_expiry_gets_a_larger_token_and_the_first_loses(
     dsn: str,
 ) -> None:
@@ -73,6 +86,18 @@ async def test_a_taker_after_the_expiry_gets_a_larger_token_and_the_first_loses(
     assert (row["holder"], row["token"], row["ttl_s"]) == ("first", second.token, 30.0)
     await second.release()
     assert await _row("job") is None
+
+
+async def test_the_holder_reads_see_a_live_row_only(dsn: str) -> None:
+    lease = await leases.take("entry", ttl_s=1, row=True, holder="ingest")
+    assert lease is not None
+    assert await leases.held_by("entry", "ingest", row=True)
+    assert not await leases.held_by("entry", "other", row=True)
+    assert await leases.has_live_holder("entry", row=True)
+    await asyncio.sleep(1.2)  # past the expiry on the Postgres clock
+    assert not await leases.held_by("entry", "ingest", row=True)
+    assert not await leases.has_live_holder("entry", row=True)
+    assert not await leases.has_live_holder("never taken", row=True)
 
 
 _CONTENDER = """
@@ -129,9 +154,10 @@ async def test_the_sweep_deletes_a_dead_holders_row_only(dsn: str) -> None:
     live = await leases.take("live", ttl_s=30, row=True)
     assert live is not None
     await pg.execute(
-        "INSERT INTO loom.leases (name, holder, token, acquired_at, renewed_at, ttl_s) "
-        "VALUES ('dead', 'gone', nextval('loom.lease_tokens'), now() - interval '2 hours', "
-        "now() - interval '2 hours', 60), ('recent', 'gone', nextval('loom.lease_tokens'), "
+        "INSERT INTO loom.leases (name, holder, nonce, token, acquired_at, renewed_at, ttl_s) "
+        "VALUES ('dead', 'gone', gen_random_uuid(), nextval('loom.lease_tokens'), "
+        "now() - interval '2 hours', now() - interval '2 hours', 60), "
+        "('recent', 'gone', gen_random_uuid(), nextval('loom.lease_tokens'), "
         "now() - interval '10 minutes', now() - interval '10 minutes', 60)"
     )
     assert await leases.sweep_dead_keys(_NoKeeper()) == len(leases.DEAD_KEYS) + 1
@@ -144,7 +170,7 @@ async def test_the_restore_step_empties_the_table_and_tokens_continue_above(dsn:
     assert held is not None and held.token is not None
     # A restore to an earlier point: the sequence has gone back below the token drawn.
     await pg.fetchrow("SELECT setval('loom.lease_tokens', 1)")
-    before = int(time.time() * 1_000_000)
+    before = await pg.fetchval("SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint")
     await leases.forget_rows_after_restore()
     assert await pg.fetch("SELECT name FROM loom.leases") == []
     after = await leases.take("held", ttl_s=30, row=True)
