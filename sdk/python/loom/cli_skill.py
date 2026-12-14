@@ -1328,8 +1328,10 @@ def render_plan(
             command += ["--evidence", cited]
         lines.append("The server checks at the save that each exists and that this token reads it.")
     lines.append("nothing was saved. To save this folder as a draft:")
-    lines.append(f"  {shlex.join([*command, *given])}{session}")
-    return "\n".join(_shown(line) for line in lines)
+    # A line feed and a tab of a quoted value stay as they are: a shell would send the
+    # escape printed in their place.
+    run = _shown(shlex.join([*command, *given]) + session, keep="\t\n")
+    return "\n".join(_shown(line) for line in lines) + f"\n  {run}"
 
 
 def render_saved(answer: dict[str, Any], expected: int, *, findings: bool = True) -> str:

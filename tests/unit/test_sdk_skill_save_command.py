@@ -985,6 +985,25 @@ def test_the_plan_command_carries_the_note_the_source_and_the_session_options(
     assert server.store.rows == []
 
 
+def test_the_plan_command_keeps_a_line_feed_and_a_tab_of_the_note(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a line feed or a tab of the note is printed as its escape inside the
+    quoted word of the plan's command: a shell would send the escape, and the save run
+    as printed would store another note than the plan was run with. Fails too if a
+    character a terminal acts on is printed as it is."""
+    note = "first line\n\tsecond line"
+    assert _save(folder, "--note", note) == 0
+    out = capsys.readouterr().out
+    command = out[out.index("  loom skill save") :]
+    again = cli.build_parser().parse_args(shlex.split(command)[1:])
+    assert (again.note, again.apply) == (note, True)
+    assert _save(folder, "--note", "a\x1bb") == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "--note 'a\\x1bb'" in out
+    assert server.store.rows == []
+
+
 def _saved(**fields: Any) -> dict[str, Any]:
     """A written save as `skill.save` answers it."""
     answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}
