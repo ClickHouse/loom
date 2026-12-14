@@ -410,6 +410,23 @@ def test_a_field_set_by_a_flag_and_a_token_is_a_usage_error(
     assert len(server.calls) == 2
 
 
+def test_an_inbox_and_posted_by_me_together_are_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With both, the operation lists the caller's posts and ignores the inbox, so a token
+    cannot add the one the flag did not name."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    for args in (("--inbox", INBOX, "posted_by_me=true"), ("--posted-by-me", f"inbox={INBOX}")):
+        code, out, err = _run(capsys, "list", *args)
+        assert (code, out) == (2, "")
+        assert err == "loom tasks list: inbox and posted_by_me are both set; give one\n"
+    assert server.calls == []
+    # A token that leaves it off is sent as given: the inbox is still what is listed.
+    code, _, _ = _run(capsys, "list", "--inbox", INBOX, "posted_by_me=false")
+    sent = server.calls[-1][1]
+    assert code == 0 and (sent["inbox"], sent["posted_by_me"]) == (INBOX, False)
+
+
 def test_an_empty_listing_says_so_and_a_cut_one_says_more_match(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -560,6 +560,9 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
         "limit": args.limit,
     }
     body = cli_fields.with_flags(_given(flags), args.token_fields)
+    # With both, the op lists the caller's posts and ignores the inbox.
+    if body.get("inbox") and body.get("posted_by_me"):
+        raise cli_fields.FieldError("inbox and posted_by_me are both set; give one")
     # The op orders by priority, then oldest first: with every status an inbox with
     # history would list its oldest finished tasks first.
     unfinished = "statuses" not in body and not args.all
