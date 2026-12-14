@@ -55,14 +55,7 @@ def _wire_fields(op: str) -> set[str] | None:
 
 def _statements(fn: _Function) -> list[ast.stmt]:
     """The body of `fn` without its docstring."""
-    first = fn.body[0]
-    if (
-        isinstance(first, ast.Expr)
-        and isinstance(first.value, ast.Constant)
-        and isinstance(first.value.value, str)
-    ):
-        return fn.body[1:]
-    return fn.body
+    return fn.body[1:] if ast.get_docstring(fn, clean=False) is not None else fn.body
 
 
 def _names(fn: _Function) -> set[str]:
