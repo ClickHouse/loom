@@ -1,14 +1,17 @@
 """The merge of a document's stored anchor rows with what its new revision declares.
 
 `to_resolve` says which declarations and sections need the code index; `plan` merges
-what resolution found with the stored rows. A declaration in a section whose text did not
-change keeps its row untouched, whoever writes: its follow state and its marks stay, as
-does a row resolved in a scope repository the writer cannot read. A changed section
+what resolution found with the stored rows. A declaration in a section whose text did
+not change keeps its row untouched, whoever writes: its follow state and its marks stay,
+as does a row resolved in a scope repository the writer cannot read. A changed section
 re-anchors its rows at the head and finds its automatic anchors again, a removed
 declaration or section tombstones them, and each decision carries its cause for the
 marks that follow. A section whose explicit declarations or auto-anchors-off marker
-changed is found again too: neither is part of its text hash. Automatic anchors turned
-off tombstone their rows and stop their section's file anchors tracking, with the cause
+changed is found again too: neither is part of its text hash. Where a found-again
+section's text and the scope stand, its followed rows keep their place, follow state and
+marks (the follow leg's): a file anchor takes only the names it tracks now, and an
+automatic anchor stays while the section names it. Automatic anchors turned off
+tombstone their rows and stop their section's file anchors tracking, with the cause
 `auto_off`. After a record that found no automatic anchors (parsed before them, with
 them off, or by a writer who read no index) every section is found again, and what that
 changes in the derived rows and the file anchors' tracking where the text and the scope
@@ -88,6 +91,8 @@ _RESOLUTION = (
 _PLACE = ("code_namespace", "path", "qualified_name")
 # carried from the stored row of the same anchor: its mark and whether it is muted
 _CARRIED = ("mark_id", "muted_at", "muted_by")
+# what a file anchor tracks: the switches, the section's names and its file decide it
+_TRACKING = ("tracks", "cited_names")
 
 
 @dataclass(frozen=True)
@@ -380,7 +385,9 @@ class _Merge:
         if p is None:
             self.insert(r, None)
             return
-        if all(p[k] == r[k] for k in _PLACE):  # type: ignore[literal-required]
+        if self.standing(p):
+            self.retrack(r, p)
+        elif all(p[k] == r[k] for k in _PLACE):  # type: ignore[literal-required]
             self.same_place(r, p)
         elif self.still_cited(r, p):
             self.lost(r, p)
@@ -429,6 +436,45 @@ class _Merge:
             and r["resolvable"] == 1
             and r["reason"] in ("not_found", "ambiguous")
         )
+
+    def standing(self, p: AnchorRow) -> bool:
+        """Whether `p` is found again only because its section is: followed once, in a
+        section whose text and the scope stand, its declaration still there and not
+        resolved again. Its place and follow state are the follow leg's (FR-12a)."""
+        if is_companion(p) and not self.parent_kept(p):
+            return False
+        return (
+            not _never_resolved(p)
+            and p["section_key"] not in self.changed
+            and not self.context
+            and p["anchor_key"] not in self.declared_again
+        )
+
+    def retrack(self, r: AnchorRowIn, p: AnchorRow) -> None:
+        """`p`, standing, kept with its place, follow state and mark. A file anchor takes
+        the names it tracks now when resolution read its file where it is, or none where
+        automatic anchors are off; its fingerprint is of the lines naming them, so its
+        baseline is owed again, taken at its anchored commit. Only tracking that
+        automatic anchors turned off closes its part."""
+        here = r["state"] == "fresh" and all(p[k] == r[k] for k in _PLACE)  # type: ignore[literal-required]
+        tracking = {k: r[k] for k in _TRACKING}  # type: ignore[literal-required]
+        same = all(p[k] == v for k, v in tracking.items())  # type: ignore[literal-required]
+        if p["kind"] != "file" or same or not (here or self.auto_off(r["section_key"])):
+            self.keep(p, r["section_path"], r["section_sha256"])
+            return
+        row = anchor_row(
+            p,
+            version=version_after(p["version"], self.at),
+            actor=self.actor,
+            section_path=r["section_path"],
+            section_sha256=r["section_sha256"],
+            fingerprint_version="",
+            **tracking,
+        )
+        self.rows.append(row)
+        self.final.append(row)
+        if self.tracking_lost(r, p):
+            self.reanchored.append((p, row, "auto_off"))
 
     def same_place(self, r: AnchorRowIn, p: AnchorRow) -> None:
         equal = all(p[k] == r[k] for k in _RESOLUTION)  # type: ignore[literal-required]
@@ -486,24 +532,30 @@ class _Merge:
             return "reparsed"
         if derived(p) and self.auto_off(key):
             return "auto_off"
+        if is_companion(p) and self.standing(p):
+            return "reparsed"  # its section's names no longer cite its file's
         return "context_changed" if self.context else "declaration_removed"
 
     def derived_kept(self, p: AnchorRow, need: Resolve) -> bool:
         """Whether a derived row stays as it is: its section stands, a per-section row's
         declaration is still there and not resolved again (then its rows come from this
-        resolution), and its section is not found again, or is found again by a writer
-        who cannot read its repository while automatic anchors are on there, and an
-        automatic anchor's changed section still names it: they cannot tell whether it
-        still resolves, as for a declaration of that repository."""
+        resolution), and its section is not found again; or, while automatic anchors are
+        on there, an automatic anchor its standing section still names (the follow leg
+        keeps its state), or a row in a repository the writer cannot read whose section
+        is unchanged or, for an automatic anchor, still names it: they cannot tell
+        whether it still resolves, as for a declaration of that repository."""
         key = p["section_key"]
         companion = is_companion(p)
         if key not in self.paths or (companion and not self.parent_kept(p)):
             return False
         if key not in need.sections:
             return True
-        if p["code_namespace"] not in self.inp.unread or self.auto_off(key):
+        if self.auto_off(key):
             return False
-        return companion or key not in self.changed or (key, p["declared"]) in self.inp.automatic
+        named = p["channel"] == "automatic" and (key, p["declared"]) in self.inp.automatic
+        if p["code_namespace"] in self.inp.unread:
+            return companion or key not in self.changed or named
+        return named and self.standing(p)
 
     def parent_kept(self, p: AnchorRow) -> bool:
         """Whether a per-section row's document-level declaration is still there and not
@@ -540,7 +592,8 @@ def plan(
     declaration `need` (`to_resolve(inp)`) names and the automatic, per-section and
     section file anchor rows of the sections it names. Declarations not resolved again
     keep their rows (a heading rename versions only the section path), as do the derived
-    rows of sections not found again; stored rows no longer declared are tombstoned with
+    rows of sections not found again and the followed rows of found-again sections whose
+    text and scope stand (`standing`); stored rows no longer declared are tombstoned with
     their cause. At most ANCHOR_ROWS_MAX rows stay live (`dropped` counts the derived
     rows left out)."""
     m = _Merge(inp, need, at)

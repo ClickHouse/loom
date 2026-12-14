@@ -363,29 +363,33 @@ def test_a_document_level_container_resolves_again_when_a_section_changes() -> N
 
 
 def _open_mark(
-    sections: Sequence[DocSection], row: AnchorRow, title: str = "Billing", mark_id: str = "m1"
+    sections: Sequence[DocSection], *rows: AnchorRow, title: str = "Billing", mark_id: str = "m1"
 ) -> Any:
+    """The section's open code mark with a `changed` part for each of `rows`."""
     from server.knowledge.domain import marks
 
     section = next(s for s in sections if s.path[-1:] == (title,))
-    change = marks.PartChange(
-        key=row["anchor_key"],
-        kind="symbol",
-        channel="inline",
-        declared=row["declared"],
-        state="changed",
-        change_kind="body",
-        commit=NEXT,
-        author="ada",
-        place=None,
-        was=None,
-        repo_id=row["repo_id"],
-        code_namespace=CNS,
-        row_version=row["version"],
-    )
+    changes = [
+        marks.PartChange(
+            key=row["anchor_key"],
+            kind="symbol",
+            channel="inline",
+            declared=row["declared"],
+            state="changed",
+            change_kind="body",
+            commit=NEXT,
+            author="ada",
+            place=None,
+            was=None,
+            repo_id=row["repo_id"],
+            code_namespace=CNS,
+            row_version=row["version"],
+        )
+        for row in rows
+    ]
     m = marks.raise_parts(
         None,
-        [change],
+        changes,
         namespace="docs",
         source_uri=URI,
         cause="code",
@@ -493,8 +497,8 @@ def test_two_gone_sections_of_one_text_relocate_neither() -> None:
     )
     row = {r["section_key"]: r for r in first.rows}
     open_marks = [
-        _open_mark(sections, row[billing.section_key], "Billing", mark_id="m1"),
-        _open_mark(sections, row[refunds.section_key], "Refunds", mark_id="m2"),
+        _open_mark(sections, row[billing.section_key], title="Billing", mark_id="m1"),
+        _open_mark(sections, row[refunds.section_key], title="Refunds", mark_id="m2"),
     ]
     stored = [
         {**row[billing.section_key], "mark_id": "m1"},
@@ -710,19 +714,28 @@ def test_a_record_that_found_no_automatic_anchors_is_found_again_quietly(
     """D-07: what the first parse that finds automatic anchors changes where the text
     stands (a new automatic anchor, a file anchor's narrower names, a per-section row no
     longer cited) closes no part and raises no mark, after a record parsed before them or
-    one whose writer read no index."""
+    one whose writer read no index; the file anchor keeps its follow state."""
     sections = _sections()
     w, r = _file_anchor(sections)
     v1 = _plan(_input(sections, [w]), [r, _companion(sections)], at=T0)
-    stored = [{**row, "mark_id": "m1"} for row in v1.rows]
-    inp = replace(_input(sections, [w], stored), auto=True, **previous)  # type: ignore[arg-type]
+    stored = [{**row, "mark_id": "m1", "state": "changed"} for row in v1.rows]
+    inp = replace(
+        _input(sections, [w], stored, anchor_commit={CNS: NEXT}),  # type: ignore[arg-type]
+        auto=True,
+        **previous,
+    )
     assert to_resolve(inp).sections == {s.key for s in sections}
     out = _plan(inp, [{**r, "tracks": 0, "cited_names": []}, _automatic(sections)], at=T1)
-    assert [cause for _, _, cause in out.reanchored] == ["reparsed"]
+    assert out.reanchored == ()
     assert [cause for _, cause in out.removed] == ["reparsed"]
     assert {row["channel"] for row in out.live} == {"inline", "automatic"}
-    file_row = next(row for row in v1.rows if row["channel"] == "inline")
-    assert _closes(out, sections, _open_mark(sections, file_row)).changes == []
+    file_row = next(row for row in out.live if row["channel"] == "inline")
+    assert (file_row["state"], file_row["anchored_commit"], file_row["tracks"]) == (
+        "changed",
+        HEAD,
+        0,
+    )
+    assert _closes(out, sections, _open_mark(sections, stored[0])).changes == []
 
 
 def _document_file(sections: Sequence[DocSection]) -> tuple[Wanted, AnchorRowIn]:
@@ -880,6 +893,67 @@ def test_a_record_whose_markers_are_unknown_finds_every_section_again() -> None:
         _input(sections, [], first.rows), auto=True, previous_auto=True, previous_off=None
     )
     assert to_resolve(trailing).sections == {s.key for s in sections}
+
+
+def _followed(sections: Sequence[DocSection]) -> tuple[Wanted, AnchorRowIn, list[AnchorRow]]:
+    """A Billing file anchor and an automatic anchor of `charge`, stored as the follow leg
+    left them: `changed` (the automatic one's lines shifted), each part of the open
+    mark m1."""
+    w, r = _file_anchor(sections)
+    v1 = _plan(replace(_input(sections, [w]), auto=True), [r, _automatic(sections)], at=T0)
+    followed = {"state": "changed", "changed_since": NEXT, "mark_id": "m1"}
+    lines = {"start_line": 14, "end_line": 24}
+    stored = [
+        {**row, **followed, **(lines if row["channel"] == "automatic" else {})} for row in v1.rows
+    ]
+    return w, r, stored  # type: ignore[return-value]
+
+
+def _trailing(sections: Sequence[DocSection], w: Wanted, stored: list[AnchorRow]) -> PlanInput:
+    """A re-parse over a record that trails its text, whose markers are then unknown,
+    of text that still names `charge` in Billing."""
+    return replace(
+        _input(sections, [w], stored, anchor_commit={CNS: NEXT}),
+        auto=True,
+        previous_auto=True,
+        previous_off=None,
+        automatic=frozenset({(_key(sections, "Billing"), "charge")}),
+    )
+
+
+@pytest.mark.parametrize("found", ["here", "elsewhere", "nothing"])
+def test_a_section_found_again_keeps_what_the_follow_leg_found(found: str) -> None:
+    """In a section whose text and scope stand, rows found again only because every
+    section is keep their place, follow state and marks, wherever resolution at the head
+    puts the name now: a code change nobody handled stays marked."""
+    sections = _sections()
+    w, r, stored = _followed(sections)
+    inp = _trailing(sections, w, stored)
+    need = to_resolve(inp)
+    assert (need.explicit, need.sections) == ((), {s.key for s in sections})
+    automatic = {
+        "here": [_automatic(sections)],
+        "elsewhere": [{**_automatic(sections), "path": "src/pay.py"}],
+        "nothing": [],
+    }[found]
+    out = plan(inp, need, [r, *automatic], at=T1)
+    assert (out.rows, out.removed, out.reanchored) == ((), (), ())
+    assert sorted(out.live, key=lambda row: row["anchor_key"]) == sorted(
+        stored, key=lambda row: row["anchor_key"]
+    )
+    assert _closes(out, sections, _open_mark(sections, *stored)).changes == []
+
+
+def test_a_standing_file_anchor_takes_its_new_names_and_owes_its_baseline() -> None:
+    """Its fingerprint is of the lines naming what it tracks: new names are fingerprinted
+    again at its anchored commit, while its state and mark stay."""
+    sections = _sections()
+    w, r, stored = _followed(sections)
+    out = _plan(_trailing(sections, w, stored), [{**r, "cited_names": ["charge", "key"]}], at=T1)
+    (row,) = out.rows
+    assert (row["cited_names"], row["fingerprint_version"]) == (["charge", "key"], "")
+    assert (row["state"], row["anchored_commit"], row["mark_id"]) == ("changed", HEAD, "m1")
+    assert (out.removed, out.reanchored) == ((), ())
 
 
 def _frontmatter_file(declared: str) -> Wanted:

@@ -127,22 +127,23 @@ whole document above the first heading). Explicit anchors hold at every level.
 
 What decides a parse beside the text is the record's `rules_digest`
 (`AnchorRules.digest()`: the default repository, the namespace switch and the indexed
-scope repositories' switches and exclusions) and its `inputs_sha256` (the `repo:` tags and
-the document's switch). A setter stores the switch with who set it and asks the reconcile
-leg to re-parse the documents it covers first (a focus item for the namespace or the
-repository's scope). The re-parse removes automatic rows and closes their parts with
-`auto_anchors_off` in the name of that setter; a file anchor that stops tracking is
-re-anchored with the same cause. A switch is not a new declaration: the names a section's
-file anchor tracks are found again in its own repository where the writer reads it, and
-where they do not (the reconcile leg reads only what a worker's write may), the anchor
-stops tracking if the switch turned automatic anchors off and is otherwise kept as it is,
-as are the automatic rows in that repository. A record parsed before automatic anchors
-(parse version 1) is parsed again in every section. A repository's `body_marks` option is
-not in the digest: it decides only the stored `demotes` and `sorts_last` flags of open
-marks, which every mark write reads (`mark_writes.body_marks_of`, reused for 60 s) and the
-follow leg rewrites under the documents' claims (`body_marks_refresh`, a page of 10,000
-documents at a time) once a changed option is three minutes old, so no write still
-serving the old one from its cache comes after the rewrite.
+scope repositories' switches and exclusions) and its `inputs_sha256` (the `repo:` tags
+and the document's switch). A setter stores the switch with who set it and asks the
+reconcile leg to re-parse the documents it covers first (a focus item for the namespace
+or the repository's scope). The re-parse removes automatic rows and closes their parts
+with `auto_anchors_off` in the name of that setter; a file anchor that stops tracking
+closes its part with the same cause and keeps its follow state. A switch is not a new
+declaration: the names a section's file anchor tracks are found again in its own
+repository where the writer reads it, and where they do not (the reconcile leg reads only
+what a worker's write may), the anchor stops tracking if the switch turned automatic
+anchors off and is otherwise kept as it is, as are the automatic rows in that repository.
+A record parsed before automatic anchors (parse version 1) is parsed again in every
+section. A repository's `body_marks` option is not in the digest: it decides only the
+stored `demotes` and `sorts_last` flags of open marks, which every mark write reads
+(`mark_writes.body_marks_of`, reused for 60 s) and the follow leg rewrites under the
+documents' claims (`body_marks_refresh`, a page of 10,000 documents at a time) once a
+changed option is three minutes old, so no write still serving the old one from its cache
+comes after the rewrite.
 
 The record's `auto_anchors` says the automatic anchors were found: they are on and the
 writer read an index of the scope, or the previous record found them in the same scope (a
@@ -209,6 +210,11 @@ declaration. A section whose explicit declarations or `auto-anchors off` marker 
 is found again too, since its text hash reads neither: the previous markers are read
 from the text the record was parsed from (the new text when it is the same, else the
 revision the write replaced), and a write that has neither finds every section again.
+Where a found-again section's text and the scope stand, its rows followed once keep their
+place, follow state and marks, which are the follow leg's: an automatic anchor stays while
+the section names it, and a file anchor takes only the names it tracks now, with its
+baseline owed again so the follow leg fingerprints those names' lines at its anchored
+commit. There only automatic anchors turned off close a part.
 A followed symbol the changed section still cites whose definition is gone, or now
 ambiguous, keeps its place and its follow state and is checked at its own repository's
 commit: `missing`, or `unresolved` when ambiguous. An automatic anchor followed once
