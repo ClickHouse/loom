@@ -1,9 +1,13 @@
-// The words of the Regression suites page for a past revision, the draft details and the
-// dismissal of drafts. The kinds' words are apart, in `suiteCaseWords.ts`, which a review
-// loads without this page.
+// The words of the Regression suites page for a past revision, the draft details, the
+// dismissal of drafts and the shared collection it reads. The kinds' words are apart, in
+// `suiteCaseWords.ts`, which a review loads without this page.
 import { fmtInt } from "./format";
 
 const drafts = (n: number) => `${fmtInt(n)} ${n === 1 ? "draft" : "drafts"}`;
+
+/** Whose suites the page shows when it reads a shared collection: the collection's title,
+ *  or its address until the title is read. */
+export const suitesOf = (name: string) => `Regression suites of ${name}.`;
 
 export const REVISION = "Revision";
 /** The suite's newest revision among the select's items. */

@@ -9,7 +9,9 @@ caller-supplied host is ever connected to.
 A `gdrive`, `notion` or `linear` source reads a list of items (`parse_items`);
 `config` in the id-list form (`folder_ids`, `page_ids`, `project_ids`) is turned into
 items (`items_from_config`) and written alongside them while every item fits in
-it (`config_from_items`). A `recording` source keeps its config and has no items.
+it (`config_from_items`). A `recording` source keeps its config and has no items. A
+`slack` source reads channel items, each stamped with the time reading started
+(`read_from`), and keeps `backfill_days` and the workspace's `team_id` in its config.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
 # `server.knowledge.app.source_probes`.
-KINDS = ("gdrive", "linear", "notion", "recording")
+KINDS = ("gdrive", "linear", "notion", "recording", "slack")
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
@@ -56,6 +58,17 @@ RECORDING_ID_RE = {
 }
 MAX_RECORDING_IDS = 20  # not a setting: the add op's wire contract (1 to 20 ids)
 
+# A Slack source's channels: public ones only, by id (C…); an old private (G…) or a
+# direct (D…) conversation is never read.
+SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
+MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
+DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
+MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
+# The migration whose build first knows the `slack` kind: a `slack` source is added or
+# changed only once every live process runs it, since an older build's sync would run
+# its folder turn on the row.
+SLACK_SOURCE_MIGRATION = 237
+
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
 # Items a probe checks, at most: every item while there are this many, else the
@@ -76,6 +89,8 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     },
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
+    # `read_from` is accepted as list answers it and dropped: the server stamps it.
+    "slack": {"channel": frozenset({"id", "read_from"})},
 }
 # A filter's fields go into a store query (escaped by the client), so each has a
 # narrow pattern: a name fragment of printable characters and an ISO date.
@@ -149,7 +164,8 @@ class KnowledgeSource:
     # `worker_history`. The store writes `stored_config(src)`.
     config: dict[str, Any] = field(default_factory=dict)
     # The things the source reads (`parse_items`); a row an older build wrote has them
-    # filled from `config_json` by the store.
+    # filled from `config_json` by the store. A slack source's channels each carry the
+    # `read_from` the server stamped when reading started.
     items: list[dict[str, Any]] = field(default_factory=list)
     # The sealed credential: in `credential_enc` while the source fits the id-list config
     # (a build without items can use it), else in `secret_enc`.
@@ -290,6 +306,11 @@ def parse_config(kind: str, config: dict[str, Any]) -> dict[str, Any]:
         return _notion_config(config)
     if kind == "recording":
         return _recording_config(config)
+    if kind == "slack":
+        raise BadConfigError(
+            "a slack source takes channel items or links, not config; backfill_days is its "
+            "own field"
+        )
     raise BadConfigError(f"no config rule for kind {shown(kind)}")
 
 
@@ -442,7 +463,8 @@ def max_items(kind: str) -> int:
     item on every pass and its listing has no pass-time bound, so those keep their 20; a
     `gdrive` turn stops at the pass deadline between walk levels and between items, though
     it walks its recursive folders and reads each `file` item's metadata on every pass."""
-    return {"linear": MAX_PROJECTS, "notion": MAX_PAGE_STORE_IDS}.get(kind, MAX_ITEMS)
+    limits = {"linear": MAX_PROJECTS, "notion": MAX_PAGE_STORE_IDS, "slack": MAX_SLACK_CHANNELS}
+    return limits.get(kind, MAX_ITEMS)
 
 
 def item_key(item: dict[str, Any]) -> str:
@@ -468,6 +490,8 @@ def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
         return _filter_item(raw, where)
     if item_type == "project":
         return _project_item(raw, where)
+    if item_type == "channel":
+        return _channel_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -500,6 +524,19 @@ def _project_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
     if not _PROJECT_ID_RE.fullmatch(value):
         raise BadConfigError(f"{where}.id: {shown(project)} is not a project id (a UUID)")
     return {"type": "project", "id": value}
+
+
+def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A Slack channel by its id, upper-cased; a `read_from` sent back as list answers it
+    is dropped."""
+    channel = raw.get("id")
+    value = channel.strip().upper() if isinstance(channel, str) else ""
+    if not SLACK_CHANNEL_ID_RE.fullmatch(value):
+        raise BadConfigError(
+            f"{where}.id: {shown(channel)} is not a public channel id (C followed by capitals "
+            "and digits)"
+        )
+    return {"type": "channel", "id": value}
 
 
 def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
@@ -626,7 +663,7 @@ def stored_items(raw: str) -> list[dict[str, Any]]:
 
 def options_in(kind: str, config: dict[str, Any]) -> dict[str, Any]:
     """The options alone of a config, without the ids its items came from."""
-    if kind == "recording":
+    if kind in ("recording", "slack"):
         return config
     return {"include": include_in(config)} if kind == "gdrive" else {}
 
@@ -971,6 +1008,7 @@ __all__ = [
     "CUT_READER_BOUND",
     "CUT_REASONS",
     "CUT_TIME",
+    "DEFAULT_BACKFILL_DAYS",
     "GDRIVE_DEFAULT_INCLUDE",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
@@ -980,10 +1018,12 @@ __all__ = [
     "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
     "MAX_FOLDERS",
+    "MAX_BACKFILL_DAYS",
     "MAX_ITEMS",
     "MAX_PAGE_STORE_IDS",
     "MAX_PROJECTS",
     "MAX_RECORDING_IDS",
+    "MAX_SLACK_CHANNELS",
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
@@ -999,6 +1039,8 @@ __all__ = [
     "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
     "SAMPLE_ITEMS",
+    "SLACK_CHANNEL_ID_RE",
+    "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
     "SYNC_FIELDS",
     "SYNC_WORKER_ACTOR",

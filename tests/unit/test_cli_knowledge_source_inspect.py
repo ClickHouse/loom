@@ -630,3 +630,25 @@ def test_both_commands_need_a_name_and_a_namespace(
 def test_the_documents_bound_is_the_stores() -> None:
     """Fails when the op answers another number of documents than the command says."""
     assert inspect_cli.DOCUMENTS_ANSWERED == DOCUMENTS_LIMIT
+
+
+def test_a_slack_source_prints_its_channels_and_its_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from server.knowledge.api.models_sources import KnowledgeSourceChannel
+
+    read_from = "2026-12-13T10:00:00+00:00"
+    channels = [
+        KnowledgeSourceChannel(id="C0123ABCD", name="design", read_from=read_from),
+        KnowledgeSourceChannel(
+            id="C0123ABCE", name="", status="channel_private", read_from=read_from
+        ),
+    ]
+    lines = _shown(monkeypatch, capsys, _plain(kind="slack", channels=channels, backfill_days=30))
+    assert "backfill_days: 30" in lines
+    at = lines.index("channels: 2")
+    assert lines[at + 1 : at + 3] == [
+        f"  C0123ABCD\tdesign\tok\t{read_from}",
+        f"  C0123ABCE\t\tchannel_private\t{read_from}",
+    ]
+    assert not any(line.startswith("channels:") for line in _shown(monkeypatch, capsys, _plain()))
