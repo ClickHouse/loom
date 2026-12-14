@@ -227,8 +227,10 @@ async def test_task_result_receiver_posts_each_finished_task_once(
 ) -> None:
     example = load("task_result_receiver", monkeypatch)
     store = example.Store(tmp_path / "receiver.sqlite")
-    after = loom_time(store.started + 1)
-    before = loom_time(store.started - 86_400)
+    # The file has served ci-bot for half a year; the ops inbox's first notice comes now.
+    first_seen = store.started("ci-bot", now=time.time() - 180 * 86_400)
+    after = loom_time(time.time() + 1)
+    before = loom_time(first_seen - 86_400)
     github = "https://github.com/acme/api/issues/812"
 
     def task(task_id: str, status: str, **fields: Any) -> dict[str, Any]:
@@ -253,12 +255,24 @@ async def test_task_result_receiver_posts_each_finished_task_once(
             origin="https://linear.app/acme/issue/ENG-123/flaky-upload",
             reason="the bucket is gone",
         ),
+        "t-not-json": task("t-not-json", "done", origin="https://linear.app/acme/issue/ENG-124"),
         "t-confidential": task("t-confidential", "done", disclosure="confidential"),
         "t-free-text": task("t-free-text", "done", origin="the standup on Monday"),
+        # A control character httpx refuses in a URL, under the `acme/*` entry.
+        "t-control": task("t-control", "done", origin="https://github.com/acme/a\x01b/issues/1"),
         "t-reopened": task("t-reopened", "in_progress"),
         "t-history": task("t-history", "done", updated_at=before),
         "t-outage": task("t-outage", "done", origin="https://github.com/acme/api/issues/813"),
         "t-elsewhere": task("t-elsewhere", "done", origin="https://github.com/other/api/issues/1"),
+        "t-refailed": task("t-refailed", "failed", origin="https://github.com/acme/api/issues/814"),
+        # The ops inbox's: one finished after the file first saw ci-bot, before it saw ops.
+        "t-ops-old": task(
+            "t-ops-old",
+            "done",
+            origin="https://github.com/acme/api/issues/816",
+            updated_at=loom_time(time.time() - 30 * 86_400),
+        ),
+        "t-ops-new": task("t-ops-new", "done", origin="https://github.com/acme/api/issues/815"),
     }
 
     def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -276,34 +290,52 @@ async def test_task_result_receiver_posts_each_finished_task_once(
             return httpx.Response(502)
         if request.url.host == "api.github.com":
             return httpx.Response(201, json={"id": 1})
-        query = json.loads(request.content)["query"]
-        if "issue(id:" in query:
+        sent = json.loads(request.content)
+        if sent["variables"].get("id") == "ENG-124":
+            # A proxy in front of Linear answers 200 with a page, not JSON.
+            return httpx.Response(200, text="<html>Bad gateway</html>")
+        if "issue(id:" in sent["query"]:
             return httpx.Response(200, json={"data": {"issue": {"id": "issue-uuid"}}})
         return httpx.Response(200, json={"data": {"commentCreate": {"success": True}}})
 
+    def finished(seq: int, task_id: str, status: str) -> dict[str, Any]:
+        statuses = {"from_status": "in_progress", "to_status": status}
+        return {"seq": seq, "task_id": task_id, "event": status, **statuses}
+
     events = [
-        {"seq": seq, "task_id": t, "event": s, "from_status": "in_progress", "to_status": s}
+        finished(seq, t, s)
         for seq, (t, s) in enumerate(
             [
                 ("t-github", "done"),
                 ("t-linear", "failed"),
+                ("t-not-json", "done"),
                 ("t-confidential", "done"),
                 ("t-free-text", "done"),
+                ("t-control", "done"),
                 ("t-reopened", "done"),
                 ("t-history", "done"),
                 ("t-unknown", "done"),
                 ("t-outage", "done"),
                 ("t-elsewhere", "done"),
+                # Failed, reopened and failed again before the first event was drained.
+                ("t-refailed", "failed"),
+                ("t-refailed", "failed"),
             ],
             start=1,
         )
     ]
+    ops_events = [finished(20, "t-ops-old", "done"), finished(21, "t-ops-new", "done")]
+    # A task's version is the seq of the event that last wrote it.
+    for e in [*events, *ops_events]:
+        if e["task_id"] in tasks:
+            tasks[e["task_id"]]["version"] = e["seq"]
     # Declined in triage: never queued, so never read.
-    triaged = {"seq": 10, "task_id": "t-triaged", "from_status": "triage", "to_status": "wont_do"}
+    triaged = {"seq": 14, "task_id": "t-triaged", "from_status": "triage", "to_status": "wont_do"}
     store.queue("ci-bot", [*events, triaged])
+    store.queue("ops", ops_events)
     drain = functools.partial(
         example.drain,
-        allow=example.Allow(frozenset({"acme/api"}), frozenset({"ENG"})),
+        allow=example.Allow(frozenset({"acme/*"}), frozenset({"ENG"})),
         max_disclosure="public_ok",
         env={"GITHUB_TOKEN": "<github token>", "LINEAR_API_KEY": "<linear api key>"},
     )
@@ -311,22 +343,28 @@ async def test_task_result_receiver_posts_each_finished_task_once(
         example.Agent("acme", "my-team", "task-result-receiver") as agent,
         httpx.AsyncClient(transport=httpx.MockTransport(trackers)) as http,
     ):
-        assert await drain(agent, http, store) == 2
-        # Loom delivers the batch again: nothing is read or posted twice.
+        assert await drain(agent, http, store) == 4
+        # Loom delivers the batches again: nothing is read or posted twice.
         store.queue("ci-bot", events)
+        store.queue("ops", ops_events)
         assert await drain(agent, http, store) == 0
-    # The refused post is due again after the first wait.
+    # The refused post and the unreadable answer are due again after the first wait.
     retry_at = time.time() + example.RETRY_SECONDS + 1
-    assert [(r.task_id, r.seq) for r in store.due(now=retry_at)] == [("t-outage", 8)]
+    assert [(r.task_id, r.seq) for r in store.due(now=retry_at)] == [
+        ("t-not-json", 3),
+        ("t-outage", 10),
+    ]
     store.close()
 
     assert sorted(b["task_id"] for op, b in calls if op == "task.get") == sorted(
-        [*tasks, "t-unknown"]
+        [*tasks, "t-unknown", "t-refailed"]
     )
     to_github = [r for r in posts if r.url.host == "api.github.com"]
     assert [str(r.url) for r in to_github] == [
         "https://api.github.com/repos/acme/api/issues/812/comments",
         "https://api.github.com/repos/acme/api/issues/813/comments",
+        "https://api.github.com/repos/acme/api/issues/814/comments",
+        "https://api.github.com/repos/acme/api/issues/815/comments",
     ]
     assert to_github[0].headers["authorization"] == "Bearer <github token>"
     comment = json.loads(to_github[0].content)["body"]
@@ -334,11 +372,13 @@ async def test_task_result_receiver_posts_each_finished_task_once(
         comment
         == 'Loom task "Task t-github" is done.\n\nt-github is fixed.\n\nloom-task: t-github event 1'
     )
+    refailed = json.loads(to_github[2].content)["body"]
+    assert refailed.splitlines()[-1] == "loom-task: t-refailed event 13"
     to_linear = [json.loads(r.content) for r in posts if r.url.host == "api.linear.app"]
     assert [r.headers["authorization"] for r in posts if r.url.host == "api.linear.app"] == [
         "<linear api key>"
-    ] * 2
-    assert to_linear[0]["variables"] == {"id": "ENG-123"}
+    ] * 3
+    assert [r["variables"].get("id") for r in to_linear] == ["ENG-123", None, "ENG-124"]
     created = to_linear[1]["variables"]["input"]
     assert created["issueId"] == "issue-uuid"
     assert created["body"].splitlines()[-1] == "loom-task: t-linear event 2"
@@ -351,33 +391,43 @@ async def test_task_result_receiver_polls_from_its_cursor(
 ) -> None:
     example = load("task_result_receiver", monkeypatch)
     store = example.Store(tmp_path / "receiver.sqlite")
-    now = loom_time(store.started + 1, "milliseconds")
-    old = loom_time(store.started - 86_400, "milliseconds")
+    # The file first polled ci-bot a day ago; it polls ops for the first time below.
+    first_seen = store.started("ci-bot", now=time.time() - 86_400)
+    now = loom_time(time.time() + 1, "milliseconds")
+    old = loom_time(first_seen - 86_400, "milliseconds")
+    hour_ago = loom_time(time.time() - 3_600, "milliseconds")
 
     def event(seq: int, task_id: str, to_status: str, ts: str = now) -> dict[str, Any]:
         statuses = {"from_status": "in_progress", "to_status": to_status}
         return {"seq": seq, "task_id": task_id, "event": to_status, **statuses, "ts": ts}
 
     answers = {
-        0: {"events": [event(4, "t-old", "done", old), event(5, "t-1", "in_progress")]},
-        5: {"events": [event(6, "t-1", "done"), event(7, "t-2", "failed")]},
+        ("ci-bot", 0): [event(4, "t-old", "done", old), event(5, "t-1", "in_progress")],
+        ("ci-bot", 5): [event(6, "t-1", "done"), event(7, "t-2", "failed", hour_ago)],
+        ("ops", 0): [event(2, "t-ops-old", "done", hour_ago), event(3, "t-ops", "done")],
     }
 
     def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
-        out = answers[body["since_seq"]]
-        return {**out, "next_seq": out["events"][-1]["seq"], "waited_ms": 0}
+        out = answers[body["inbox"], body["since_seq"]]
+        return {"events": out, "next_seq": out[-1]["seq"], "waited_ms": 0}
 
     calls = serve(monkeypatch, handler)
     async with example.Agent("acme", "my-team", "task-result-receiver") as agent:
         await example.poll(agent, store, "ci-bot")
         assert store.due() == []
         await example.poll(agent, store, "ci-bot")
-    assert [(r.seq, r.task_id, r.status) for r in store.due()] == [
-        (6, "t-1", "done"),
-        (7, "t-2", "failed"),
+        await example.poll(agent, store, "ops")
+    assert [(r.inbox, r.seq, r.task_id, r.status) for r in store.due()] == [
+        ("ops", 3, "t-ops", "done"),
+        ("ci-bot", 6, "t-1", "done"),
+        ("ci-bot", 7, "t-2", "failed"),
     ]
-    assert store.cursor("ci-bot") == 7
+    assert (store.cursor("ci-bot"), store.cursor("ops")) == (7, 3)
     store.close()
     sent = [(b["inbox"], b["since_seq"], b["limit"], b["wait_seconds"]) for _, b in calls]
-    assert ops(calls) == ["task.updates"] * 2
-    assert sent == [("ci-bot", 0, example.POLL_LIMIT, 30), ("ci-bot", 5, example.POLL_LIMIT, 30)]
+    assert ops(calls) == ["task.updates"] * 3
+    assert sent == [
+        ("ci-bot", 0, example.POLL_LIMIT, 30),
+        ("ci-bot", 5, example.POLL_LIMIT, 30),
+        ("ops", 0, example.POLL_LIMIT, 30),
+    ]

@@ -131,6 +131,16 @@ def test_the_receiver_verifies_what_loom_signs(receiver: ModuleType, raw: str) -
         ("https://github.com/acme/api/issues/812abc", None),
         ("https://github.com/acme/api/issues/", None),
         ("https://github.com/acme/issues/812", None),
+        # The owner and repository go into the API path: only GitHub's name characters.
+        ("https://github.com/acme/.github/issues/3", ("github", "acme/.github", 3)),
+        ("https://github.com/acme/my_api.js/issues/3", ("github", "acme/my_api.js", 3)),
+        ("https://github.com/acme/a\x01b/issues/1", None),
+        ("https://github.com/acme/x?y/issues/1", None),
+        ("https://github.com/acme/x#y/issues/1", None),
+        ("https://github.com/acme/a%2Fb/issues/1", None),
+        ("https://github.com/acme/../issues/1", None),
+        ("https://github.com/acme/./issues/1", None),
+        ("https://github.com/../api/issues/1", None),
         ("https://example.com/acme/api/issues/812", None),
         ("https://linear.app/acme/issue/eng-123", None),
         ("see https://github.com/acme/api/issues/812", None),
@@ -225,14 +235,21 @@ def test_a_failed_post_waits_longer_each_time_then_stops(
         assert store.due(now=now + 10**9) == []
 
 
-def test_the_poll_cursor_survives_a_restart(receiver: ModuleType, tmp_path: Path) -> None:
+def test_the_cursor_and_each_inbox_first_sight_survive_a_restart(
+    receiver: ModuleType, tmp_path: Path
+) -> None:
     with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
         assert store.cursor("ci-bot") == 0
         store.advance("ci-bot", 42)
-        started = store.started
+        assert store.started("ci-bot", now=1_000.0) == 1_000.0
+        # Another inbox on the same file: its first notice, even one with no finished
+        # event, dates its history, not the file's first inbox.
+        store.queue("ops", [_event(3, "t-1", "claimed", "todo", "in_progress")])
+        ops = store.started("ops", now=2e9)
+        assert 1_000.0 < ops < 2e9
     with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
         assert (store.cursor("ci-bot"), store.cursor("other")) == (42, 0)
-        assert store.started == started
+        assert (store.started("ci-bot", now=3e9), store.started("ops", now=3e9)) == (1_000.0, ops)
 
 
 def _task(**fields: Any) -> dict[str, Any]:

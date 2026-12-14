@@ -206,10 +206,16 @@ DRAIN_SECONDS = 10  # webhook mode posts at least this often, and at once on a n
 MAX_NOTICE_BYTES = 1 << 20
 POLL_LIMIT = 1_000  # the most events one `task.updates` call returns
 # A task's `updated_at` is in whole seconds on Loom's clock, so "finished before the
-# receiver first started" allows this much for the rounding and for clock skew.
+# receiver first saw its inbox" allows this much for the rounding and for clock skew.
 HISTORY_GRACE_SECONDS = 300
 
-_GITHUB = re.compile(r"https://github\.com/([^/\s]+/[^/\s]+)/(?:issues|pull)/(\d+)(?:[/?#]|$)")
+# The owner and repository go into an API path, so they take GitHub's own name characters
+# only, and a repository is never `.` or `..`: a `?`, `#`, `%` or dot segment would move
+# the post to another path.
+_GITHUB = re.compile(
+    r"https://github\.com/([A-Za-z0-9-]+/(?!\.\.?/)[A-Za-z0-9._-]+)"
+    r"/(?:issues|pull)/(\d+)(?:[/?#]|$)"
+)
 _LINEAR = re.compile(r"https://linear\.app/[^/\s]+/issue/([A-Z][A-Z0-9]*-\d+)(?:[/?#]|$)")
 
 
@@ -314,9 +320,9 @@ The queue file:
 
 ```python
 class Store:
-    """The queue of finished events and the poll cursor, in one SQLite file. Its
-    (inbox, seq) key is what keeps an event Loom announces twice from posting twice,
-    so the file must survive restarts."""
+    """The queue of finished events, the poll cursor and when each inbox was first
+    seen, in one SQLite file. Its (inbox, seq) key is what keeps an event Loom
+    announces twice from posting twice, so the file must survive restarts."""
 
     def __init__(self, path: Path | str) -> None:
         self.db = sqlite3.connect(path, timeout=30)
@@ -327,30 +333,43 @@ class Store:
                 " status TEXT, state TEXT DEFAULT 'queued', tries INTEGER DEFAULT 0,"
                 " next_try REAL DEFAULT 0, PRIMARY KEY (inbox, seq))"
             )
+            # Posted and skipped rows stay, for their key; `due` reads the queued ones.
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS pending_due ON pending (next_try, seq)"
+                " WHERE state = 'queued'"
+            )
             self.db.execute(
                 "CREATE TABLE IF NOT EXISTS cursor (inbox TEXT PRIMARY KEY, seq INTEGER)"
             )
-            self.db.execute("CREATE TABLE IF NOT EXISTS started (at REAL)")
-            self.db.execute(
-                "INSERT INTO started SELECT ? WHERE NOT EXISTS (SELECT 1 FROM started)",
-                (time.time(),),
-            )
-        # When the file was created: a task that finished well before it is not posted.
-        self.started: float = self.db.execute("SELECT min(at) FROM started").fetchone()[0]
+            self.db.execute("CREATE TABLE IF NOT EXISTS started (inbox TEXT PRIMARY KEY, at REAL)")
 
     def close(self) -> None:
         self.db.close()
 
+    def started(self, inbox: str, *, now: float | None = None) -> float:
+        """When this file first saw the inbox, which the first call records. Loom's first
+        notice for an inbox, and a first poll, start at the inbox's first event, so a
+        task that finished well before then is history and is not posted."""
+        with self.db:
+            self.db.execute(
+                "INSERT OR IGNORE INTO started (inbox, at) VALUES (?, ?)",
+                (inbox, time.time() if now is None else now),
+            )
+        (at,) = self.db.execute("SELECT at FROM started WHERE inbox = ?", (inbox,)).fetchone()
+        return float(at)
+
     def queue(self, inbox: str, events: Iterable[Mapping[str, Any]]) -> int:
         """Queue the events that finished a task; returns how many were not queued yet.
         A task declined in triage is left out: its owner never took it on, and its
-        poster chose its title and `origin`."""
+        poster chose its title and `origin`. The first call for an inbox dates its
+        history, whatever its events."""
         rows = [
             (inbox, int(e["seq"]), str(e["task_id"]), str(e["to_status"]))
             for e in events
             if e.get("to_status") in FINISHED
             and e.get("from_status") not in {"triage", e["to_status"]}
         ]
+        self.started(inbox)
         before = self.db.total_changes
         with self.db:
             self.db.executemany(
@@ -473,10 +492,15 @@ def _destination(
         raise Skip(f"{to} is not in --repo or --linear-team")
     if task["status"] != row.status:
         raise Skip(f"the task is {task['status']} now")
-    if DISCLOSURES.index(task["disclosure"]) > DISCLOSURES.index(max_disclosure):
+    # A task's version is the seq of the event that last wrote it. A later one finished
+    # it again after a reopen; that event has its own comment.
+    if int(task["version"]) > row.seq:
+        raise Skip("a later event finished it again")
+    # A level this file does not know counts as above every level it does.
+    if task["disclosure"] not in DISCLOSURES[: DISCLOSURES.index(max_disclosure) + 1]:
         raise Skip(f"its disclosure {task['disclosure']} is above {max_disclosure}")
     if _epoch(task["updated_at"]) < started - HISTORY_GRACE_SECONDS:
-        raise Skip("it finished before the receiver first started")
+        raise Skip("it finished before the receiver first saw its inbox")
     if not (token := env.get(TOKENS[to.host], "")):
         raise Skip(f"{TOKENS[to.host]} is not set")
     return to, token
@@ -492,8 +516,8 @@ async def drain(
     env: Mapping[str, str],
 ) -> int:
     """Post every queued event that is due; returns how many comments were posted. A
-    post that failed is due again later. A Loom call that fails raises, and the event
-    stays queued."""
+    post that failed, for whatever reason, is due again later. A Loom call that fails
+    raises, and the event stays queued."""
     posted = 0
     while rows := store.due():
         for row in rows:
@@ -505,7 +529,7 @@ async def drain(
                     env,
                     allow=allow,
                     max_disclosure=max_disclosure,
-                    started=store.started,
+                    started=store.started(row.inbox),
                 )
             except Skip as why:
                 store.mark(row.inbox, row.seq, "skipped")
@@ -513,11 +537,11 @@ async def drain(
                 continue
             try:
                 await POSTERS[to.host](http, to, comment(task, row.status, row.seq), token)
-            except (httpx.HTTPError, NotPosted) as e:
+            except Exception as e:  # noqa: BLE001 — one row's bad address or answer must not stop the queue
                 answer = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else e
                 store.failed(row.inbox, row.seq)
                 log.warning(
-                    "task %s event %d not posted to %s: %s", row.task_id, row.seq, to, answer
+                    "task %s event %d not posted to %s: %r", row.task_id, row.seq, to, answer
                 )
                 continue
             store.mark(row.inbox, row.seq, "posted")
@@ -568,12 +592,12 @@ def serve(
 
 async def poll(agent: Agent, store: Store, inbox: str) -> None:
     """One long poll of the inbox's events. An event from before the receiver first
-    started is not queued, so its task is not read. The cursor moves only after the
-    events are queued, so a crash in between reads them again and queues each once."""
+    polled the inbox is not queued, so its task is not read. The cursor moves only after
+    the events are queued, so a crash in between reads them again and queues each once."""
+    since = store.started(inbox) - HISTORY_GRACE_SECONDS
     out = await agent.tasks.updates(
         inbox=inbox, since_seq=store.cursor(inbox), limit=POLL_LIMIT, wait_seconds=30
     )
-    since = store.started - HISTORY_GRACE_SECONDS
     store.queue(inbox, (e for e in out["events"] if _epoch(e["ts"]) >= since))
     store.advance(inbox, int(out["next_seq"]))
 
@@ -678,9 +702,10 @@ How it works:
 
 - **The handler only queues.** A verified notice's finished events (`done`, `failed`,
   `wont_do`) go into the SQLite file and the answer is 204 at once; `drain` posts from
-  the file. A body without a length or over 1 MiB is refused unread. Neither GitHub nor Linear takes an idempotency key for a comment, so a post
-  made inside the handler and cut off by Loom's 10-second limit would be made again when
-  Loom delivers the notice again.
+  the file. A body without a length or over 1 MiB is refused unread. Neither GitHub nor
+  Linear takes an idempotency key for a comment, so a post made inside the handler and
+  cut off by Loom's 10-second limit would be made again when Loom delivers the notice
+  again.
 - **It keys on the event, not the notice.** `webhook-id` is the batch's last seq, and a
   failed delivery is read again from the last acknowledged seq. A batch that grew while
   it failed comes back under a new id and repeats its earlier events. The file's
@@ -692,16 +717,23 @@ How it works:
   `loom-task: <task id> event <seq>`. Never the brief.
 - **What it skips**, with a log line that says why: a task the token cannot read, an
   `origin` that is not an issue address, an issue outside `--repo` and `--linear-team`, a
-  task no longer in the event's status (it was reopened), a `disclosure` above
-  `--max-disclosure`, a task that finished more than five minutes before the receiver's
-  file was created, and a host whose token is not set. A task declined in `triage` is not
-  queued at all. A receiver pointed at an inbox with a history posts nothing for that
-  history, and in poll mode does not read those tasks.
-- **A failed post** (a refusal, or no answer) is tried again after 1 minute, then 2, 4,
-  8 and 16 minutes, and is left as `failed` in the file after the sixth try. A post whose
-  answer was lost may appear twice; its last line names the event.
-- **The log** names the task id, the seq, the issue and the HTTP status, never a token,
-  the secret or the comment.
+  task no longer in the event's status (it was reopened), an event of a task that failed
+  again after a reopen (the later event is posted), a `disclosure` above
+  `--max-disclosure`, a task that finished more than five minutes before the receiver
+  first saw its inbox, and a host whose token is not set. A task declined in `triage` is
+  not queued at all.
+- **It leaves each inbox's history alone.** The file records when it first saw each
+  inbox: the inbox's first notice in webhook mode, its first poll in poll mode. A first
+  poll, and Loom's first notice for an inbox, can start at the inbox's first event, so a
+  receiver pointed at an inbox with a history posts nothing for that history, and in poll
+  mode does not read those tasks. A task that finishes while the receiver is down,
+  before it takes the inbox's first notice, counts as history too.
+- **A failed post** (a refusal, no answer, or an answer it cannot read) is tried again
+  after 1 minute, then 2, 4, 8 and 16 minutes, and is left as `failed` in the file after
+  the sixth try. One event's failed post does not hold up the others. A post whose answer
+  was lost may appear twice; its last line names the event.
+- **The log** names the task id, the seq, the issue and the HTTP status or the error,
+  never a token, the secret or the comment.
 
 ## Run it
 
@@ -724,7 +756,9 @@ $ python examples/task_result_receiver.py --namespace my-team --poll --inbox ci-
 
 Webhook mode takes the notices of every inbox registered with its address, so every such
 inbox names a variable that holds the same secret value. A notice signed with another
-value gets 401, and Loom's retries for that inbox slow to one every 30 minutes.
+value gets 401, and Loom's retries for that inbox slow to one every 30 minutes. Start the
+receiver before the `inbox.register` call that points an inbox at it, since the first
+notice it takes for an inbox dates that inbox's history.
 
 ```console
 $ export RECEIVER_WEBHOOK_SECRET=<the value of LOOM_WEBHOOK_SECRET_ACME__RESULTS>
