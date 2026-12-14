@@ -60,7 +60,9 @@ Three writers write the row, each a whole row with every column:
   clients send it again, while a begin that answered success without the row would leave
   the run without its repository and presence choice for its whole life. A begin that
   sends no `presence` keeps the stored choice, so a retry never turns presence on; a
-  run's first begin without one stores `on`.
+  run's first begin without one stores `on`. A begin sets the repository only while the
+  run has no repository id, as a report does: a reference that resolves to less, such
+  as an `owner/name` while the code registry cannot be read, never erases a known one.
 - `run.progress` (`handle_run_progress`): the reported fields over the stored row
   (`merge_progress` in `server/tasks/domain/run_states.py`), accepted on an active run
   from the run's own person in any of their spellings, or from any writer for a service
@@ -76,10 +78,11 @@ An MCP session's run and a curator's (`is_session_run_id`, `is_curator_run_id` i
 
 A begin or a report that names a Loom task id (a UUID) also stores the task's inbox in
 `task_inbox` when the writer may read the task (`task_inbox_of`), so a later read of the
-task is a read by its whole key `(org, inbox, task_id)`. A begin that names one reads the
-task by its id, concurrently with the stored row and outside its sequential scope; a
-report reads it only when the run's `task_id` changes, never on a poll. Any other
-`task_id` stores `''`.
+task is a read by its whole key `(org, inbox, task_id)`. A begin or a report reads the
+task only when the run's `task_id` changes, never on a retry or a poll. A begin reads
+it, and resolves a repository the run does not have yet, after the stored row and
+outside its sequential scope; a begin that opens a new run row reads no stored row, so
+it starts them at once. Any other `task_id` stores `''`.
 
 Free text is cleaned before it is stored: `clean` in `server/tasks/domain/run_text.py`
 drops control characters, replaces every credential-shaped span with `[redacted]`

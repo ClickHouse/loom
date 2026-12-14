@@ -913,8 +913,15 @@ class RunScope:
 
     async def __aenter__(self) -> RunScope:
         turn = self._opened(await self._client.begin(**self._begin_kwargs))
+        # Bound before the turn report, which then carries this run's label. A report
+        # that never returns (cancelled) leaves no exit to unbind it, so it unbinds here.
         self._token = _ACTIVE_RUN.set(self)
-        await turn
+        try:
+            await turn
+        except BaseException:
+            _ACTIVE_RUN.reset(self._token)
+            self._token = None
+            raise
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:

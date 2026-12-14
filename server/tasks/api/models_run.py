@@ -122,9 +122,9 @@ class RunBeginInput(BaseModel):
         default_factory=list, max_length=20, json_schema_extra=MCP_HIDDEN
     )
     # The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the
-    # 10-hex id, `owner/name` or a code namespace. "" keeps the stored one. Hidden over MCP
-    # with the four fields below: a run's caller sets them from its checkout, not the
-    # agent it runs.
+    # 10-hex id, `owner/name` or a code namespace; stored only while the run has none, as
+    # run.progress takes it. Hidden over MCP with the four fields below: a run's caller
+    # sets them from its checkout, not the agent it runs.
     repo: str = Field(default="", max_length=REF_MAX, json_schema_extra=MCP_HIDDEN)
     # The branch the run works on; "" keeps the stored one.
     branch: str = Field(default="", max_length=BRANCH_CHARS, json_schema_extra=MCP_HIDDEN)
@@ -336,7 +336,8 @@ class RunProgressInput(BaseModel):
     # its own run.
     user_id: IdentityName = Field(default=SENTINEL)
     session_id: IdentityName = Field(default=SENTINEL)
-    # The run to report on; it must be in this namespace.
+    # The run to report on; it must be in this namespace. "-" names no run: a report never
+    # acts on the run an X-Loom-Run-Id header names.
     run_id: str = Field(min_length=1, max_length=128)
     # What the run is doing now, one sentence; null keeps the stored value, "" clears it.
     doing: str | None = Field(default=None, max_length=DOING_CHARS)
@@ -361,6 +362,13 @@ class RunProgressInput(BaseModel):
     base_commit: str | None = Field(default=None, max_length=64, pattern=r"^[0-9a-fA-F]{0,64}$")
     # The task the run works on now; null keeps.
     task_id: str | None = Field(default=None, max_length=TASK_ID_CHARS)
+
+    @field_validator("run_id")
+    @classmethod
+    def _names_a_run(cls, v: str) -> str:
+        if named(v.strip()) is None:
+            raise ValueError("run_id names no run: pass the id of the run to report on")
+        return v
 
 
 class RunProgressOutput(BaseModel):

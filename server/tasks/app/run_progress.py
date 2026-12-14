@@ -30,6 +30,7 @@ from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import HUMAN_PREFIX
 from server.observability import degradations, metrics
+from server.observability.run_context import clean_run_id
 from server.settings import settings
 from server.tasks.api.models_run import (
     RequirementView,
@@ -43,7 +44,7 @@ from server.tasks.api.models_run import (
 from server.tasks.app import repo_ref, run_text
 from server.tasks.app.common import _readable
 from server.tasks.app.run import _iso, _parse_metadata
-from server.tasks.app.run_resolve import requested_run_id, resolve_run
+from server.tasks.app.run_resolve import resolve_run
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     DOING_CHARS,
@@ -107,8 +108,15 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     with own_write_reads():
         resolved, stored = await asyncio.gather(
             resolve_run(org, ns, input.run_id),
-            state_store.fetch_state(ch, org, ns, requested_run_id(input.run_id)),
+            state_store.fetch_state(ch, org, ns, clean_run_id(input.run_id)),
+            return_exceptions=True,
         )
+    # Both reads have ended: a run the caller cannot reach answers as missing before a
+    # failed state read.
+    if isinstance(resolved, BaseException):
+        raise resolved
+    if isinstance(stored, BaseException):
+        raise stored
     reported = {f: v for f in STATE_FIELDS if (v := getattr(input, f)) is not None}
     out = RunProgressOutput(run_id=resolved.run_id)
     if stored is not None:
@@ -240,17 +248,53 @@ async def write_begin_state(
     run_id = str(row["run_id"])
     if not _reports_state(run_id):
         return
-    org, task_id = input.org, clean(input.task_id, TASK_ID_CHARS)
-    stored, inbox, ref = await asyncio.gather(
-        _base_state(ch, org, input.namespace, run_id, new=existing is None),
-        task_inbox_of(org, task_id),
-        repo_ref.resolve(org, input.repo),
-    )
-    now = naive_utc_now_ms()
+    org = input.org
+    stored = await _base_state(ch, org, input.namespace, run_id, new=existing is None)
     prior: Mapping[str, Any] = stored or {}
-    last = to_naive_utc(prior.get("last_activity_at"))
     off_record = bool(_parse_metadata(row.get("metadata")).get("off_record"))
-    reopened: dict[str, Any] = {
+    if stored is not None and not await _writes_state(org, stored):
+        # Another writer's begin: the run opens again, and its person's state stays theirs.
+        presence = "off" if off_record else known_presence(stored.get("presence"))
+        await state_store.insert_state(
+            ch, {**stored, **_reopened(row, stored), "presence": presence}
+        )
+        return
+    # Read only what the begin changes: a task other than the stored one, and the
+    # repository while the run has none, as a report takes it, so a reference that
+    # resolves to less (an unreadable registry) never erases a known one.
+    task_id = clean(input.task_id, TASK_ID_CHARS)
+    repo = "" if prior.get("repo_id") else input.repo.strip()
+    task = "" if task_id == prior.get("task_id") else task_id
+    ref, inbox = await asyncio.gather(repo_ref.resolve(org, repo), task_inbox_of(org, task))
+    state: dict[str, Any] = {
+        **_NO_LIVE_STATE,
+        **{c: prior[c] for c in _NO_LIVE_STATE if c in prior},
+        **_reopened(row, prior),
+        # The first begin owns the run.
+        "actor": str(prior.get("actor") or "") or label_actor(),
+        "source_class": source_class_for(default="observed"),
+        "client": (input.environment or input.consumer)[:64],
+        # A begin that sends no choice keeps the stored one: a retry never turns it on.
+        "presence": "off" if off_record else input.presence or prior.get("presence") or "on",
+    }
+    if repo:
+        state |= {"repo_id": ref.repo_id, "repo_name": ref.name}
+    if input.branch:
+        state["branch"] = clean(input.branch, BRANCH_CHARS)
+    for field in ("head_sha", "base_commit"):
+        if value := getattr(input, field):
+            state[field] = value.lower()
+    if task:
+        state |= {"task_id": task, "task_inbox": inbox}
+    await state_store.insert_state(ch, state)
+
+
+def _reopened(row: RunLedgerRow, prior: Mapping[str, Any]) -> dict[str, Any]:
+    """The columns every begin sets over the stored row `prior`: the run row's identity,
+    active, and a version that takes the clock and stands above the stored one."""
+    now = naive_utc_now_ms()
+    last = to_naive_utc(prior.get("last_activity_at"))
+    return {
         **_identity(row),
         "status": "active",
         "closed_at": None,
@@ -259,32 +303,6 @@ async def write_begin_state(
         "updated_at": now,
         "version": max(time.time_ns(), int(prior.get("version") or 0) + 1),
     }
-    if stored is not None and not await _writes_state(org, stored):
-        # Another writer's begin: the run opens again, and its person's state stays theirs.
-        presence = "off" if off_record else known_presence(stored.get("presence"))
-        await state_store.insert_state(ch, {**stored, **reopened, "presence": presence})
-        return
-    state: dict[str, Any] = {
-        **_NO_LIVE_STATE,
-        **{c: prior[c] for c in _NO_LIVE_STATE if c in prior},
-        **reopened,
-        # The first begin owns the run.
-        "actor": str(prior.get("actor") or "") or label_actor(),
-        "source_class": source_class_for(default="observed"),
-        "client": (input.environment or input.consumer)[:64],
-        # A begin that sends no choice keeps the stored one: a retry never turns it on.
-        "presence": "off" if off_record else input.presence or prior.get("presence") or "on",
-    }
-    if input.repo:
-        state |= {"repo_id": ref.repo_id, "repo_name": ref.name}
-    if input.branch:
-        state["branch"] = clean(input.branch, BRANCH_CHARS)
-    for field in ("head_sha", "base_commit"):
-        if value := getattr(input, field):
-            state[field] = value.lower()
-    if task_id:
-        state |= {"task_id": task_id, "task_inbox": inbox}
-    await state_store.insert_state(ch, state)
 
 
 async def _base_state(ch: Any, org: str, ns: str, run_id: str, *, new: bool) -> RunStateRow | None:

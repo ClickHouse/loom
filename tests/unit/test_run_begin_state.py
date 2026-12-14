@@ -119,24 +119,20 @@ def test_a_begin_writes_the_runs_state_with_every_field(monkeypatch: pytest.Monk
     assert (row["agent"], row["session_id"]) == ("claude", "s1"), "the run row's identity"
 
 
-def test_the_task_inbox_is_read_concurrently_with_the_stored_state(
+def test_a_begin_reads_the_task_after_the_stored_state_and_outside_its_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each read waits for the other to start: run one after the other, they time out.
-    Only the state read, which the new version is computed from, is sequentially
-    consistent; the task read and its grant checks are not."""
-    started = {"state": asyncio.Event(), "inbox": asyncio.Event()}
-    consistent: dict[str, bool] = {}
+    """Only the state read, which the new version is computed from, is sequentially
+    consistent; the task read and its grant checks are not, and start once the stored row
+    says the task changed."""
+    reads: list[tuple[str, bool]] = []
 
-    async def fetch_state(ch: Any, org: str, ns: str, run_id: str) -> None:
-        consistent["state"] = sequential_reads_active()
-        started["state"].set()
-        await asyncio.wait_for(started["inbox"].wait(), 1)
+    async def fetch_state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        reads.append(("state", sequential_reads_active()))
+        return _stored(task_id="T-1", task_inbox="")
 
     async def inbox(org: str, task_id: str) -> str:
-        consistent["inbox"] = sequential_reads_active()
-        started["inbox"].set()
-        await asyncio.wait_for(started["state"].wait(), 1)
+        reads.append(("inbox", sequential_reads_active()))
         return "triage"
 
     ch = _install(monkeypatch, None)
@@ -144,7 +140,48 @@ def test_the_task_inbox_is_read_concurrently_with_the_stored_state(
     monkeypatch.setattr(run_progress, "task_inbox_of", inbox)
     _begin(task_id=TASK)
     assert ch.inserted("run_state")[0]["task_inbox"] == "triage"
-    assert consistent == {"state": True, "inbox": False}
+    assert reads == [("state", True), ("inbox", False)]
+
+
+def test_a_re_begin_reads_neither_its_task_nor_its_repository_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored task is the one sent and the run has its repository: nothing to read."""
+    resolved: list[str] = []
+
+    async def resolve(org: str, ref: str) -> Any:
+        resolved.append(ref)
+        return run_progress.repo_ref.NO_REPO
+
+    ch = _install(monkeypatch, _stored())
+    monkeypatch.setattr(run_progress.repo_ref, "resolve", resolve)
+    _begin(task_id=TASK, repo="acme/api")
+    assert ch.statements("FROM loom.tasks") == [] and not any(resolved)
+    (row,) = ch.inserted("run_state")
+    assert (row["task_id"], row["task_inbox"]) == (TASK, "triage")
+
+
+def test_a_known_repository_outlives_a_reference_that_resolves_to_less(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An `owner/name` while the registry cannot be read resolves to no id: the run keeps
+    the repository it has, as a report does, and takes one only while it has none."""
+
+    async def unread(org: str, ref: str) -> Any:
+        return run_progress.repo_ref.RepoRef("", "acme/api")
+
+    resolve = run_progress.repo_ref.resolve
+    monkeypatch.setattr(run_progress.repo_ref, "resolve", unread)
+    ch = _install(monkeypatch, _stored())
+    _begin(repo="acme/api")
+    (row,) = ch.inserted("run_state")
+    assert (row["repo_id"], row["repo_name"]) == ("e1dcaa3496", "acme/api")
+
+    monkeypatch.setattr(run_progress.repo_ref, "resolve", resolve)
+    ch = _install(monkeypatch, _stored(repo_id="", repo_name="acme/api"))
+    _begin(repo="github.com/acme/api")
+    (row,) = ch.inserted("run_state")
+    assert (row["repo_id"], row["repo_name"]) == ("e1dcaa3496", "acme/api")
 
 
 def test_a_new_run_reads_no_live_state(monkeypatch: pytest.MonkeyPatch) -> None:

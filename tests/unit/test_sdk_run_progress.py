@@ -1,28 +1,32 @@
 """The SDK's run live state: `RunClient.begin` and `RunClient.progress` send only the
 fields given, and a run scope opens its turn once on entry, in the async and the blocking
-form, without a failed report ever failing the block."""
+form, without a failed report ever failing the block, and without an interrupted one
+leaving the scope bound as the active run."""
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 from typing import Any
 
 import pytest
 from loom import Agent, SyncAgent
+from loom.run import current_run
 
 
 class _Transport:
     session_protection = None
 
-    def __init__(self, *, fail_progress: bool = False) -> None:
+    def __init__(self, *, progress_error: BaseException | None = None) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
-        self.fail_progress = fail_progress
+        self.progress_error = progress_error
 
     async def post(
         self, op_path: str, payload: dict[str, Any], idempotency_key: Any = None, **_: Any
     ) -> dict[str, Any]:
         self.calls.append((op_path, payload))
-        if op_path == "/v1/run.progress" and self.fail_progress:
-            raise RuntimeError("ledger down")
+        if op_path == "/v1/run.progress" and self.progress_error is not None:
+            raise self.progress_error
         if op_path == "/v1/run.begin":
             return {"run_id": "run-1"}
         return {"run_id": payload.get("run_id", "")}
@@ -106,7 +110,7 @@ async def test_a_scopes_signals_keep_growing_within_one_millisecond(
 
 
 async def test_a_failed_report_never_fails_the_block() -> None:
-    t = _Transport(fail_progress=True)
+    t = _Transport(progress_error=RuntimeError("ledger down"))
     async with _agent(t).run_scope(goal="g") as run:
         assert await run.progress(doing="x") is None
     assert t.bodies("/v1/run.complete")[0]["status"] == "completed"
@@ -128,3 +132,23 @@ def test_a_blocking_scope_opens_its_turn_once() -> None:
     (opened,) = t.bodies("/v1/run.progress")
     assert (opened["run_id"], opened["turn_open"]) == ("run-1", True)
     assert [o for o, _ in t.calls] == ["/v1/run.begin", "/v1/run.progress", "/v1/run.complete"]
+
+
+async def test_an_interrupted_turn_report_leaves_no_active_run() -> None:
+    """The scope is bound before its turn report, so the report carries the run's label;
+    a report that does not return fails the entry, which no exit follows, and the entry
+    unbinds the scope itself."""
+    t = _Transport(progress_error=asyncio.CancelledError())
+    with pytest.raises(asyncio.CancelledError):
+        async with _agent(t).run_scope(goal="g"):
+            pass
+    assert current_run() is None
+
+
+def test_an_interrupted_blocking_turn_report_leaves_no_active_run() -> None:
+    t = _Transport(progress_error=asyncio.CancelledError())
+    with SyncAgent("o", "n", "ag", base_url="http://x", api_key="k") as sa:
+        sa._agent.transport = t  # type: ignore[assignment]
+        with pytest.raises(concurrent.futures.CancelledError), sa.run_scope(goal="g"):
+            pass
+        assert current_run() is None

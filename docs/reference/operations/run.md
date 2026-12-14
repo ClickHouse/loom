@@ -33,7 +33,7 @@ Open a RUN — one execution of a task — BEFORE you start working on it.
 | `budget_usd` | `float` | `0.0` | Model spend in USD the run may reach; needs a session_id (0 = none, kept on a re-sent begin of the same run_id). |
 | `budget_seconds` | `int` | `0` | Seconds the run may take (0 = none, kept on a re-sent begin of the same run_id). |
 | `requirements` | `list[Requirement]` | *(computed)* | What the run must achieve, at most 20 `{id, text}` items with ids unique in the run (a repeated id is refused, 422). |
-| `repo` | `str` | `''` | The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, `owner/name` or a code namespace. "" keeps the stored one. |
+| `repo` | `str` | `''` | The repository the run works in: `host/owner/name`, a remote URL, `repo:<id>`, the 10-hex id, `owner/name` or a code namespace; stored only while the run has none, as run.progress takes it. |
 | `branch` | `str` | `''` | The branch the run works on; "" keeps the stored one. |
 | `head_sha` | `str` | `''` | The commit the run's checkout is at, hex; "" keeps the stored one. |
 | `base_commit` | `str` | `''` | The commit the run's work started from, hex; "" keeps the stored one. |
@@ -233,7 +233,7 @@ Record what the run reports about its live state.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | The run's user and conversation, as run.begin took them (empty reads as `-`): a token narrowed to one session resolves its scope from these, and reports only on its own run. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | required | The run to report on; it must be in this namespace. |
+| `run_id` | `str` | required | The run to report on; it must be in this namespace. "-" names no run: a report never acts on the run an X-Loom-Run-Id header names. |
 | `doing` | `str \| None` | `None` | What the run is doing now, one sentence; null keeps the stored value, "" clears it. |
 | `turn_open` | `bool \| None` | `None` | True between a person's prompt and the agent's reply; false after it; null keeps. |
 | `waiting` | `Literal['', 'permission', 'asked_in_session'] \| None` | `None` | A prompt waiting on the person: `permission` or `asked_in_session`; "" clears; null keeps. |

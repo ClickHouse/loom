@@ -1,10 +1,12 @@
 """Both transports bind `X-Loom-Run-Id` as the caller's claim on its run, so a call that
-names no run acts on the active run the header names; on the assistant MCP toolset the
-header is an answer's id, and claims no run."""
+names no run resolves the active run the header names; on the assistant MCP toolset the
+header is an answer's id, and claims no run. `run.progress` never reads the claim: its
+`run_id` must name the run, and `-` names none."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -17,9 +19,10 @@ import server.auth.bearer as bearer_mod
 from server.auth.jwt import AuthInfo
 from server.core.errors import RunRequiredError
 from server.observability.run_context import claimed_run, claimed_run_var
-from server.operations.base import Role
+from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
+from server.tasks.api.models_run import RunProgressInput, RunProgressOutput
 from server.tasks.app.run_resolve import resolve_run
 from tests.unit.ch_fake import RecordingCH
 
@@ -45,7 +48,7 @@ def _runs(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     return ch.install(monkeypatch, "server.tasks.app.run_resolve", "server.tasks.app.run_progress")
 
 
-def _http(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+def _http(monkeypatch: pytest.MonkeyPatch, op: Operation) -> TestClient:
     from server.transport import http as http_mod
 
     token = AuthInfo(
@@ -66,17 +69,24 @@ def _http(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "identity_provider", "", raising=False)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(return_value=token))
-    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [OPERATIONS_BY_NAME["run.progress"]])
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])
     monkeypatch.setattr(http_mod, "_emit_event", lambda *a, **k: None)
     app = FastAPI()
     app.include_router(http_mod.build_router())
     return TestClient(app, raise_server_exceptions=False)
 
 
+async def _by_claim(input: RunProgressInput) -> RunProgressOutput:
+    """A handler that resolves its run as an op whose run_id may be left out does."""
+    return RunProgressOutput(run_id=(await resolve_run(input.org, input.namespace, "")).run_id)
+
+
 def test_http_binds_the_header_as_the_claimed_run(monkeypatch: pytest.MonkeyPatch) -> None:
     _runs(monkeypatch)
-    client = _http(monkeypatch)
-    body = {"org": "o", "namespace": "n", "run_id": "-"}
+    client = _http(
+        monkeypatch, dataclasses.replace(OPERATIONS_BY_NAME["run.progress"], handler=_by_claim)
+    )
+    body = {"org": "o", "namespace": "n", "run_id": "r9"}
     auth = {"Authorization": "Bearer t"}
     claimed = client.post("/v1/run.progress", json=body, headers={**auth, **CLAIM})
     assert claimed.status_code == 200, claimed.text
@@ -84,6 +94,20 @@ def test_http_binds_the_header_as_the_claimed_run(monkeypatch: pytest.MonkeyPatc
     unclaimed = client.post("/v1/run.progress", json=body, headers=auth)
     assert unclaimed.status_code == 422, unclaimed.text
     assert "RUN_REQUIRED" in unclaimed.text
+
+
+def test_a_report_over_http_names_its_run_whatever_the_header_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _runs(monkeypatch)
+    client = _http(monkeypatch, OPERATIONS_BY_NAME["run.progress"])
+    body = {"org": "o", "namespace": "n", "run_id": "-", "doing": "x"}
+    sent = client.post(
+        "/v1/run.progress", json=body, headers={"Authorization": "Bearer t", **CLAIM}
+    )
+    assert sent.status_code == 422, sent.text
+    assert "run_id names no run" in sent.text
+    assert ch.inserted("run_state") == []
 
 
 def _mcp(monkeypatch: pytest.MonkeyPatch) -> TestClient:
@@ -100,9 +124,11 @@ def _mcp(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def test_an_mcp_call_acts_on_the_run_its_header_claims(monkeypatch: pytest.MonkeyPatch) -> None:
-    _runs(monkeypatch)
-    report = {"op": "run.progress", "arguments": {"run_id": "-"}}
+def test_a_report_over_mcp_names_its_run_whatever_the_header_claims(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ch = _runs(monkeypatch)
+    report = {"op": "run.progress", "arguments": {"run_id": "-", "doing": "x"}}
     call = {
         "jsonrpc": "2.0",
         "id": 7,
@@ -110,8 +136,9 @@ def test_an_mcp_call_acts_on_the_run_its_header_claims(monkeypatch: pytest.Monke
         "params": {"name": "loom_op", "arguments": report},
     }
     result = _mcp(monkeypatch).post("/mcp", json=call, headers=CLAIM).json()["result"]
-    assert not result.get("isError"), result
-    assert result["structuredContent"]["run_id"] == "r1"
+    assert result.get("isError"), result
+    assert "run_id names no run" in str(result)
+    assert ch.inserted("run_state") == []
 
 
 @pytest.mark.parametrize(("query", "claim"), [("", "r1"), ("?toolset=assistant", "")])

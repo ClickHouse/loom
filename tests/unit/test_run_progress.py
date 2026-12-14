@@ -1,5 +1,6 @@
-"""`run.progress`: who may report a run's live state, what a report stores, the row a run
-begun before live state gets, and the task inbox a report records."""
+"""`run.progress`: the run a report names, who may report a run's live state, what a
+report stores, the row a run begun before live state gets, the task inbox a report
+records, and the rate-limit bucket reports draw."""
 
 from __future__ import annotations
 
@@ -9,13 +10,16 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from server.core.ch import sequential_reads_active
+from server.core.errors import NotFoundError
+from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.memory.app import blacklist_guard
 from server.observability.run_context import claimed_run_var
 from server.tasks.api.models_run import RunProgressInput
 from server.tasks.app import run_progress
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.ch_fake import RecordingCH, server_error
 
 ANA, BEN = "human:ana@x.io", "human:ben@x.io"
 START = datetime(2030, 1, 1, 9, 0, 0)
@@ -133,6 +137,34 @@ async def _report(**fields: Any) -> Any:
     return await run_progress.handle_run_progress(
         RunProgressInput(org="o", namespace="n", run_id="r1", **fields)
     )
+
+
+@pytest.mark.parametrize("run_id", ["-", " - ", "  "])
+def test_a_report_names_its_run(run_id: str) -> None:
+    """`-` is the identity sentinel, not a run: a report never falls back to the run an
+    X-Loom-Run-Id header claims."""
+    with pytest.raises(ValidationError, match="run_id names no run"):
+        RunProgressInput(org="o", namespace="n", run_id=run_id, doing="x")
+
+
+@pytest.mark.asyncio
+async def test_a_run_out_of_reach_answers_as_missing_after_both_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run row and the state row are read together; the missing run is the answer
+    even when the state read fails too, and that failure is retrieved, not left behind."""
+
+    failed: list[str] = []
+
+    def down(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        failed.append(params["rid"])
+        raise server_error("Table loom.run_state does not exist", code=60)
+
+    ch = RecordingCH().on("FROM loom.agent_runs FINAL", []).on("FROM loom.run_state FINAL", down)
+    ch.install(monkeypatch, "server.tasks.app.run_progress", "server.tasks.app.run_resolve")
+    with pytest.raises(NotFoundError):
+        await _report(doing="x")
+    assert failed == ["r1"] and ch.inserted("run_state") == []
 
 
 @pytest.mark.asyncio
@@ -311,3 +343,16 @@ def test_the_seed_starts_with_no_live_signal() -> None:
     row = run_progress._seed(_ledger(), START + timedelta(minutes=1))
     assert row["live_signal_at"] is None and row["turn_open"] is None
     assert row["version"] == 0
+
+
+def test_reports_draw_their_own_rate_bucket() -> None:
+    """50 reports a second for a namespace and 150 for an org; a burst of reports leaves
+    the `default` bucket a run's begin and close draw from untouched."""
+    assert op_class_for("run.progress") == "run.progress"
+    assert DEFAULT_LIMITS["run.progress"] == Limit(capacity=100, rate=50)
+    assert DEFAULT_ORG_LIMITS["run.progress"] == Limit(capacity=300, rate=150)
+    assert op_class_for("run.begin") == op_class_for("run.complete") == "default"
+    limiter = Limiter(clock=lambda: 0.0)
+    admitted = sum(limiter.check("n", "run.progress", org="o").allowed for _ in range(150))
+    assert admitted == 100
+    assert limiter.check("n", "run.complete", org="o").allowed

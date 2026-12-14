@@ -428,8 +428,16 @@ class SyncRunScope:
     def __enter__(self) -> RunScope:
         scope = self._scope
         turn = scope._opened(self._owner._run(scope._client.begin(**scope._begin_kwargs)))
+        # Set in this thread before the turn report, which copies its context and so carries
+        # the run's label. A report that does not return (a timeout) leaves no exit to
+        # unset it, so it is unset here.
         self._token = _ACTIVE_RUN.set(scope)
-        self._owner._run(turn)
+        try:
+            self._owner._run(turn)
+        except BaseException:
+            _ACTIVE_RUN.reset(self._token)
+            self._token = None
+            raise
         return scope
 
     def __exit__(
