@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { COMMIT_CHARS, DOCS_TEXT, type DocsTextKey, docsText, shortCommit } from "./docsText";
 
-// The catalogue rows the design gives this dashboard (App. B §B.9, PR A7), each template as
-// written there, and the Take it up rows of the namespace and collection views. A key the
-// dashboard needs beyond them is worded in its chapter (§B.10).
+// The catalogue rows of the living-documents views and of Take it up in the namespace and
+// collection views, each with its template as the catalogue writes it. A key a view needs
+// beyond them is worded where that view is.
 const CATALOGUE: Record<string, string> = {
   "ui.sessions.memory_taken": "In your sessions: its guide and pinned memories at session start.",
   "ui.sessions.memory_plugins":

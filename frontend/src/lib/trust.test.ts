@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CheckStateOut, MarkOut, TrustClass } from "../api/knowledge";
 import { backCount, markTone, mergeChecks, trustLabel, trustText, trustWord } from "./trust";
 
-// The trust word of a Library row (FR-17b, D-134): marks counted by class, worst first, a
+// The trust word of a Library row (FR-17b): marks counted by class, worst first, a
 // `back` mark counted nowhere; then what was not checked; else the stewardship state.
 
 const mark = (trust: TrustClass, cause: "code" | "source" = "code"): Pick<MarkOut, "trust" | "cause"> => ({

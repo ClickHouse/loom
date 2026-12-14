@@ -99,7 +99,7 @@ export const stateWord = (state: string) => (STATE_WORD[state] ? docsText(STATE_
 export const openParts = (mark: Pick<MarkOut, "parts">): PartOut[] => (mark.parts ?? []).filter((p) => !p.closed);
 
 /** True when every open part names code that is gone or never resolved: the only mark a
- *  confirm can mute without hiding another change (D-145). */
+ *  confirm can mute without hiding another change. */
 export function onlyMissing(mark: Pick<MarkOut, "parts">): boolean {
   const open = openParts(mark);
   return open.length > 0 && open.every((p) => p.state === "missing" || p.state === "unresolved");
