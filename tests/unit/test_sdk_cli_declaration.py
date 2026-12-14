@@ -340,11 +340,18 @@ def test_list_reads_the_catalogue_at_a_terminal_without_declaring(
 ) -> None:
     """Fails when `loom call --list` declares: the operation list is a JSON list, which a
     declaring command's capsule withholds, so the server's list would never be printed
-    where a command declares."""
-    server.body = [{"name": "memory.get", "required_role": "VIEWER"}]
+    where a command declares. Fails too when a control character of a served name or role
+    reaches a terminal as sent, or is written out in a pipe."""
+    server.body = [
+        {"name": "memory.get", "required_role": "VIEWER"},
+        {"name": "zeta.\x1b[31mred", "required_role": "AD\x1bMIN"},
+    ]
     stderr = _streams(monkeypatch, out, env=env)
     assert cli.main(["call", "--list"]) == 0
-    assert _printed() == f"{'memory.get':<40} viewer\n"
+    name, role = ("zeta.\\x1b[31mred", "ad\\x1bmin") if out else ("zeta.\x1b[31mred", "ad\x1bmin")
+    assert _printed() == (
+        f"{'memory.get':<40} viewer\n{name:<40} {role}  not in this SDK: call it as /v1/{name}\n"
+    )
     assert [request.url.path for request in server.requests] == ["/v1/operations"]
     assert HEADER not in server.requests[0].headers
     assert server.held == [[]] and stderr.getvalue() == ""
@@ -354,15 +361,21 @@ def test_op_help_at_a_terminal_declares_as_any_call(
     monkeypatch: pytest.MonkeyPatch, server: Server, scratch: Path
 ) -> None:
     """Fails when the read of an op's reference is the one call of `loom call` that sends
-    no declaration at a terminal, or when a declared read's text is not printed."""
-    text = "## `memory.get`\n\nRead one memory.\n"
+    no declaration at a terminal, or when a declared read's text is not printed. Fails
+    too when a control character of the served text reaches a terminal as sent, when a tab
+    or a line end of it is written out there, or when a pipe gets other than the served
+    text."""
+    text = "## `memory.get`\n\nRead one memory.\n\n\tmemory_key\t\x1b[31mtext\n"
     server.body = {"available": True, "found": True, "path": "p.md", "text": text}
     stderr = _streams(monkeypatch, out=True)
     assert cli.main(["call", "memory.get", "--help"]) == 0
     assert [request.url.path for request in server.requests] == ["/v1/help.get"]
     assert server.requests[0].headers[HEADER] == "v1"
-    assert _printed() == text
+    assert _printed() == "## `memory.get`\n\nRead one memory.\n\n\tmemory_key\t\\x1b[31mtext\n"
     assert stderr.getvalue() == "" and list(scratch.iterdir()) == []
+    stderr = _streams(monkeypatch, out=False)
+    assert cli.main(["call", "memory.get", "--help"]) == 0
+    assert _printed() == text and stderr.getvalue() == ""
 
 
 def test_op_help_a_capsule_withholds_gives_the_installed_table(
