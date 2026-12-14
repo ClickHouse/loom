@@ -286,10 +286,11 @@ def test_what_the_answer_is_missing_goes_to_standard_error(
     answer: dict[str, Any],
     waiting: list[str],
 ) -> None:
-    """Fails when a field the server did not apply, the server's guess for it or a note
-    of a partial read prints among the answer's own lines, is not on standard error
-    after the held retirement, is worded otherwise than the SDK package's commands word
-    it, can break its line, or is printed beside the JSON."""
+    """Fails when a field the server did not apply or a note of a partial read prints
+    among the answer's own lines, is not on standard error after the held retirement, is
+    worded otherwise than the SDK package's commands word it, can break its line, or is
+    printed beside the JSON, or when the server's guess for a field prints on either
+    stream."""
     from loom.cli_output import notes
 
     transport = ("ignored_args", "did_you_mean", "degraded")

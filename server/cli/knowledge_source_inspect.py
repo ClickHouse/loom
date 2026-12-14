@@ -170,9 +170,11 @@ def _text(
 
 
 def _notes(out: dict[str, Any]) -> list[str]:
-    """What the answer is missing, as the SDK package's commands word it
+    """What the answer is missing, in the two line forms of the SDK package's commands
     (`loom.cli_output.notes`): the fields the server did not apply, then a line for each
-    `degraded` entry, in the answer's order."""
+    `degraded` entry, in the answer's order, each kept on its line (`_one_line`). The
+    server's guess for a field (`did_you_mean`) is not printed: the command, not the
+    caller, names the request's fields."""
     ignored, degraded = out.get("ignored_args"), out.get("degraded")
     names = [_one_line(str(name)) for name in ignored] if isinstance(ignored, list) else []
     lines = [f"not applied by the server: {', '.join(names)}"] if names else []
