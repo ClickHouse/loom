@@ -1198,6 +1198,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 0
     sections = _status_body(args).get("sections", ())
     print(render(answer, args.command, args.namespace, sections=sections, limit=args.limit))
+    # After the report, and on standard error: a script reads the report alone.
+    sys.stdout.flush()
     for note in notes(answer):
         print(note, file=sys.stderr)
     return 0

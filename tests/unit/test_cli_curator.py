@@ -8,6 +8,7 @@ wait and say where the weekly reminder goes."""
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -2461,6 +2462,35 @@ def test_notes_go_to_standard_error_and_json_prints_none(
     code, out, err = _status(capsys, "--org", "acme", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == noted
+
+
+def test_the_notes_follow_the_report_in_a_file_that_takes_both_streams(
+    wire: _Wire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when a note is written while the report is still in standard output's
+    buffer: a file or a pipe that takes both streams then holds the notes first."""
+    wire.reply = {
+        **ANSWER,
+        "ignored_args": ["sections"],
+        "degraded": ["flagged: the reports could not be read"],
+    }
+    both = tmp_path / "both"
+    # As a shell's `> both 2>&1` leaves them: standard output writes when its buffer
+    # fills or is flushed, standard error at the end of each line.
+    with (
+        both.open("a", encoding="utf-8") as out,
+        both.open("a", encoding="utf-8", buffering=1) as err,
+        monkeypatch.context() as streams,
+    ):
+        streams.setattr(sys, "stdout", out)
+        streams.setattr(sys, "stderr", err)
+        code = cli.main(["curator", "status", "--namespace", "support", "--org", "acme"])
+    assert code == 0
+    assert both.read_text(encoding="utf-8").splitlines() == [
+        *REPORT,
+        "not applied by the server: sections",
+        "degraded: flagged: the reports could not be read",
+    ]
 
 
 def test_a_limit_the_server_refuses_exits_1(
