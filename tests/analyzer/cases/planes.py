@@ -1560,6 +1560,16 @@ async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await run_state.states_of(ch, ORG, pairs, live_within_s=3600)
 
 
+async def _run_check_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A run's check reads: the count its limit takes before a write, its newest checks,
+    and the per-name summaries of several runs every reader shares."""
+    from server.tasks.store import run_checks
+
+    await run_checks.counts(ch, ORG, NS, "r1", ["c1", "c2"])
+    await run_checks.recent(ch, ORG, NS, "r1")
+    await run_checks.summaries(ch, ORG, [(NS, "r1"), ("team", "r2")])
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2803,6 +2813,7 @@ def cases() -> list[Case]:
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
+    out.append(Case("run_checks.reads", "server.tasks.store.run_checks", _run_check_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

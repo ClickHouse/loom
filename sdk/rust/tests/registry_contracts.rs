@@ -11546,6 +11546,11 @@ fn run_complete() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "run.complete:expiring"
     );
+    assert_eq!(
+        encoded["checks_recorded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.complete:checks_recorded"
+    );
 }
 #[test]
 fn run_progress() {
@@ -11562,6 +11567,11 @@ fn run_progress() {
         encoded["state_recorded"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.progress:state_recorded"
+    );
+    assert_eq!(
+        encoded["checks_recorded"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "run.progress:checks_recorded"
     );
     assert_eq!(
         encoded["live_signal_at"],
@@ -11658,6 +11668,16 @@ fn run_get() {
         encoded["own"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.get:own"
+    );
+    assert_eq!(
+        encoded["checks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:checks"
+    );
+    assert_eq!(
+        encoded["check_runs"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:check_runs"
     );
 }
 #[test]

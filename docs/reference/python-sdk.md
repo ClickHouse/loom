@@ -363,8 +363,13 @@ What an agent framework holds between turns:
   no version, and leaves the field out when no key has one. On entry the scope also
   sends a `run.progress` that opens the run's turn, beside the block, so the run reads
   `working` until it goes idle; the scope's `progress(...)` reports more and, while
-  that entry report is in flight, waits for it. In a `SyncAgent` scope, the scope's
-  `progress`, `note`, `append_note` and `trace` block.
+  that entry report is in flight, waits for it. The scope's
+  `check(name, result, command=..., summary=..., requirement=..., duration_ms=...)`
+  reports one check the run ran, which counts as the run's activity; `loom.run.check(...)`
+  builds the same dict for the `checks` of `bot.run.progress(...)` and
+  `bot.run.complete(...)`, with a new `check_id` unless given, so a resent dict is stored
+  once ([checks](../features/runs.md#checks)). In a `SyncAgent` scope, the scope's
+  `progress`, `check`, `note`, `append_note` and `trace` block.
   `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
   list for a run closed by hand: one entry for each key, 0 for unknown
   ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a

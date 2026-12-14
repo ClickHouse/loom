@@ -1,11 +1,14 @@
 """bench/run_coordination_seed.py: the live-state rows it writes are whole rows of the
-table, each with its own version, spread over the namespaces and repositories asked for."""
+table, each with its own version, spread over the namespaces and repositories asked for;
+the check rows are whole rows too, with failing streaks and requirements, inside the
+window the server clamps `ran_at` to."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from bench.run_coordination_seed import state_rows
+from bench.run_coordination_seed import check_rows, state_rows
+from server.tasks.store.run_checks import RUN_CHECK_COLUMNS
 from server.tasks.store.run_state import RUN_STATE_COLUMNS
 
 NOW = datetime(2026, 6, 1, 12, 0, 0)
@@ -35,3 +38,19 @@ def test_a_run_that_never_reported_has_no_live_signal() -> None:
 def test_every_row_is_inside_the_tables_ttl() -> None:
     rows = state_rows("o", 5000, 4, 3, 100, now=NOW)
     assert all(NOW - r["updated_at"] < timedelta(days=30) for r in rows)
+
+
+def test_every_check_row_carries_every_column_inside_the_clamp_window() -> None:
+    rows = check_rows("o", 30, 4, 12, now=NOW)
+    assert len(rows) == 360
+    assert all(set(r) == set(RUN_CHECK_COLUMNS) for r in rows)
+    assert len({r["check_id"] for r in rows}) == len(rows)
+    assert {r["namespace"] for r in rows} == {"ns-0", "ns-1", "ns-2", "ns-3"}
+    assert all(timedelta(0) < NOW - r["ran_at"] < timedelta(days=30) for r in rows)
+
+
+def test_a_run_reports_a_few_names_with_failing_streaks_and_requirements() -> None:
+    rows = [r for r in check_rows("o", 3, 1, 24, now=NOW) if r["run_id"] == "run-00000000"]
+    assert len({r["name"] for r in rows}) == 3
+    assert {"fail", "pass", "skipped", "error"} <= {r["result"] for r in rows}
+    assert any(r["requirement"] for r in rows) and any(not r["requirement"] for r in rows)

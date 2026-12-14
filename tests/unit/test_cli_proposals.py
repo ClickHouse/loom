@@ -67,6 +67,7 @@ from server.memory.api.models_proposals import (
     ProposalCitationCheck,
     ReplacedMemory,
 )
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -1993,11 +1994,18 @@ COVERS = (
 class _Registry:
     """A deployment's `namespace.get` and `namespace.register` for one namespace. It serves
     `row` through the read's output model, reads each register through the operation's
-    input model and keeps it, and answers `refusal` in place of registering."""
+    input model and keeps it, and answers `refusal` in place of registering. `noted`
+    holds, by operation, the keys its answer carries beside its fields."""
 
-    def __init__(self, row: dict[str, Any], refusal: httpx.Response | None = None) -> None:
+    def __init__(
+        self,
+        row: dict[str, Any],
+        refusal: httpx.Response | None = None,
+        noted: dict[str, dict[str, Any]] | None = None,
+    ) -> None:
         self.row = row
         self.refusal = refusal
+        self.noted = noted or {}
         self.calls: list[str] = []
         self.registered: list[dict[str, Any]] = []
 
@@ -2006,14 +2014,15 @@ class _Registry:
         self.calls.append(op)
         if op == "namespace.get":
             served = NamespaceGetOutput(**self.row).model_dump(mode="json", exclude_unset=True)
-            return httpx.Response(200, json=served)
+            return httpx.Response(200, json={**served, **self.noted.get(op, {})})
         assert op == "namespace.register", op
         body = json.loads(request.content)
         NamespaceRegisterInput.model_validate(body)
         self.registered.append(body)
         if self.refusal is not None:
             return self.refusal
-        return httpx.Response(200, json={"registered": True, "namespace": self.row["namespace"]})
+        answer = {"registered": True, "namespace": self.row["namespace"]}
+        return httpx.Response(200, json={**answer, **self.noted.get(op, {})})
 
 
 def _policy(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
@@ -2090,6 +2099,54 @@ def test_review_policy_prints_the_stored_rule_with_no_value(
     assert json.loads(out)["owner_email"] == "owner@example.com"
     assert json.loads(out).get("review_policy") == stored.get("review_policy")
     assert wire.registered == []
+
+
+def test_review_policy_read_prints_the_notes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the rule is printed and what the read's answer says the server did not
+    apply or could not read is not, when the notes change the printed rule, or when
+    `--json`, whose answer holds both keys, prints them a second time."""
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW))
+    plain = _policy(capsys)
+    wire.noted = {"namespace.get": NOTED}
+    assert _policy(capsys) == (0, plain[1], NOTES)
+    code, out, err = _policy(capsys, "--json")
+    assert (code, err) == (0, "")
+    assert {name: json.loads(out)[name] for name in NOTED} == NOTED
+
+
+def test_review_policy_write_prints_the_notes_in_text_and_under_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the notes of the write's answer are dropped, in text or under `--json`,
+    whose object is the row sent and holds neither key; when the notes of the read, which
+    is not printed, are printed; and when a run that sends nothing prints a note."""
+    noted = {"namespace.register": NOTED, "namespace.get": {"degraded": ["the read"]}}
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, noted=noted))
+    assert _policy(capsys, "independent", "--apply") == (0, "review policy: independent\n", NOTES)
+    code, out, err = _policy(capsys, "independent", "--apply", "--json")
+    assert (code, err) == (0, NOTES) and json.loads(out) == TURN_ON
+    assert len(wire.registered) == 2
+    code, out, err = _policy(capsys, "independent")
+    assert (code, err) == (0, "") and out.endswith(HINT + "\n")
+    assert _policy(capsys, "independent", "--json")[2] == HINT + "\n"
+    assert len(wire.registered) == 2
+
+
+def test_review_policy_exits_1_and_claims_nothing_when_the_rule_was_not_applied(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that answers 200 and names `review_policy` among the fields it
+    did not apply is reported as holding the rule: an exit code of 0, or the line that
+    states the stored rule."""
+    unapplied = {"namespace.register": {"ignored_args": ["review_policy"]}}
+    wire = _wired(monkeypatch, tmp_path, _Registry(STORED_ROW, noted=unapplied))
+    note = "not applied by the server: review_policy\n"
+    assert _policy(capsys, "independent", "--apply") == (1, "", note)
+    code, out, err = _policy(capsys, "independent", "--apply", "--json")
+    assert (code, err) == (1, note) and json.loads(out) == TURN_ON
+    assert len(wire.registered) == 2
 
 
 def test_review_policy_of_a_namespace_with_no_row_exits_1(

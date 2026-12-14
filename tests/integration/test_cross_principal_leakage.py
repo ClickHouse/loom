@@ -2317,9 +2317,15 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
 ) -> None:
     """run.progress names its run inside the call's namespace: B's writer naming A's run
     from namespace B, and another org's token naming it in A, are answered as for a run
-    that does not exist, never with A's text, and A's live state stays as it was."""
+    that does not exist, never with A's text, and A's live state and checks stay as they
+    were."""
     assert seed.run_id, "the seed began no run"
-    probe = {"run_id": seed.run_id, "doing": "tenant B", "last_action": "tenant B"}
+    probe = {
+        "run_id": seed.run_id,
+        "doing": "tenant B",
+        "last_action": "tenant B",
+        "checks": [{"name": "tenant B", "result": "fail", "command": "tenant B"}],
+    }
     # B's own namespace passes the gate, so the answer is the handler's: no such run.
     for who, namespace, statuses in (
         ("b_writer", seed.ns_b, {404}),
@@ -2341,6 +2347,7 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     ).json()
     state = got.get("state") or {}
     assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
+    assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
 
 
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:

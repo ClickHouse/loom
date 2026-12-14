@@ -16,7 +16,7 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { buildCards } from "../lib/repositoryCard";
 import { useStore } from "../lib/state";
-import type { TrackerSource, TrackerSourceNamespace } from "../lib/trackerSources";
+import { UNFILLED_NOTE, type TrackerSource, type TrackerSourceNamespace } from "../lib/trackerSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { stubCodeFetch } from "../test/codeRepos";
 import {
@@ -170,6 +170,8 @@ function actions() {
   };
   return { code, record };
 }
+
+const FEED_RUN = { provider: "github", last_run_at: "2026-09-16T17:27:00+00:00", ok: true, error: "" };
 
 /** Mounts the card opened (the page folds it by default; `open: false` mounts it as the page does). */
 function mount(
@@ -1067,6 +1069,32 @@ describe("RepositoryCard: the tracker line", () => {
     expect(screen.getByText("No credential")).toBeInTheDocument();
     expect(screen.getByText("Public · registering…")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Public/ })).toBeNull();
+  });
+
+  it("a tracker nothing fills says so", async () => {
+    const { container } = mount(
+      [branch()],
+      [source({ feed: null, freshness: { issues: 0, prs: 0, last_refresh_at: "" } })],
+    );
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    expect(within(rec).getByText("Nothing fills it yet")).toBeInTheDocument();
+    expect(within(rec).getByText(UNFILLED_NOTE)).toBeInTheDocument();
+    expect(within(rec).getByText(/0 issues · 0 PRs/)).toBeInTheDocument();
+    // The sentence sits between the counts line and the scopes.
+    const scopes = within(rec).getByRole("list", { name: "Tracker scopes" });
+    expect(scopes.previousElementSibling).toHaveTextContent(UNFILLED_NOTE);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it.each([
+    ["a reported run", { feed: FEED_RUN, freshness: { issues: 0, prs: 0, last_refresh_at: "" } }],
+    ["rows", { feed: null }],
+    ["no report from the server", { freshness: { issues: 0, prs: 0, last_refresh_at: "" } }],
+  ] as const)("a tracker with %s shows no warning", (_, over) => {
+    mount([branch()], [source(over)]);
+    const rec = screen.getByRole("group", { name: "Tracker" });
+    expect(within(rec).queryByText("Nothing fills it yet")).toBeNull();
+    expect(within(rec).queryByText(UNFILLED_NOTE)).toBeNull();
   });
 });
 

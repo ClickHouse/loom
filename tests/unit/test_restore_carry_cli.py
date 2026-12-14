@@ -84,7 +84,7 @@ def _instances(
     audit_ttl: str | None = None,
 ) -> RecordingCH:
     """`ch` with the heartbeats' answer, the last beat of a process that wrote session
-    receipts best effort (a build from migration 205 to 238) `older_build` before `NOW`,
+    receipts best effort (a build from migration 205 to 239) `older_build` before `NOW`,
     by default none ever (the epoch), the server's clock, `clock[0]` when it is read
     (`NOW` by default), the audit log's installed TTL, `audit_days` (0 for none) or the
     clause `audit_ttl`, and the record of its retention changes, `changes`: by default
@@ -122,7 +122,7 @@ def _store(
     delete's; `sessions` are the audit rows of session erasures the ledger no longer
     holds, `started` those of sessions no receipt follows; `states` the directory's orgs
     that are not active; `audit_days` the audit log's installed retention;
-    `older_build` how long ago a process of a build from migration 205 to 238 last beat
+    `older_build` how long ago a process of a build from migration 205 to 239 last beat
     (none ever, by default); `clock` the server's, and `changes` and `audit_ttl` the
     record of the audit log's retention changes and its clause (`_instances`)."""
     ch = _instances(_authority(RecordingCH()), older_build, clock, audit_days, changes, audit_ttl)
@@ -2019,7 +2019,7 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A build from migration 205 to 238 wrote a session erasure's audit rows best
+    """A build from migration 205 to 239 wrote a session erasure's audit rows best
     effort, so one it ran may have neither once the ledger drops the saga, whatever the
     audit log keeps. The record holds session erasures from that build's last beat and
     the time it may have run on after it; a point before then is refused."""
@@ -2925,7 +2925,7 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
     """On clickhouse-local, against instances as schema.sql has it (on MergeTree: the
     engine has no Keeper) and the migrations ledger, `_receipts_from` itself. 1.4's beat,
     before the session scope's migration was applied, sets no bound. A build from 205 to
-    238 does, whenever it beat: a server that does not migrate at boot serves before the
+    239 does, whenever it beat: a server that does not migrate at boot serves before the
     ledger records 205. So does an older one that beat after 205 was applied: one before
     176 pruned the newer beats an hour old after a rollback. This build's does not, and a
     ledger with no 205 row counts every older beat."""

@@ -19,7 +19,7 @@ import argparse
 import json
 from typing import Any
 
-from loom.cli_skill import _action, _ask, _caller_flags, _shown
+from loom.cli_skill import _action, _ask, _caller_flags, _print_notes, _shown
 
 USAGE_OP = "skill.usage"
 
@@ -35,6 +35,9 @@ holds. Every count is a lower bound: the ledger can drop a row, and a copy pulle
 folder is read without a fetch. A look from the dashboard, the assistant or
 `loom skill show` is counted apart. The report lists the skills you can list in the
 namespace; --by-subject names who fetched each revision and needs admin on it.
+
+What the server did not apply or could not read is printed on standard error; with
+--json it is in ignored_args and degraded.
 
 Exit 0 when the report was printed, 2 when the server does not serve skill.usage.
 """
@@ -110,4 +113,5 @@ def usage(args: argparse.Namespace, server: str | None) -> int:
     if answer is None:
         return 2
     print(json.dumps(answer, indent=2) if args.json else render_usage(answer))
+    _print_notes(args, answer)
     return 0

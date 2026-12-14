@@ -843,6 +843,120 @@ def test_get_answers_the_stored_summary_requirements_and_decisions(env, monkeypa
     assert asked == [("o", "n", ["r1"], 50)]
 
 
+def _summary(name: str, latest: str, streak: int, failing: int, **over: Any) -> dict[str, Any]:
+    """A row of the summaries read, its times as the driver answers them."""
+    epoch = datetime(1970, 1, 1)
+    return {
+        "namespace": "n",
+        "run_id": "r1",
+        "name": name,
+        "last_ran_at": T0,
+        "failures": failing,
+        "last_fail": epoch,
+        "reqs": [],
+        "req_pass": ([], []),
+        "latest_result": latest,
+        "streak_n": streak,
+        "failing_n": failing,
+        "failing_since_ms": 0,
+        **over,
+    }
+
+
+def test_get_answers_the_runs_checks_their_coverage_and_a_failing_streak(env, monkeypatch) -> None:
+    """pytest passed naming R1 after its last failure; ruff failed three times in a row:
+    R1 is covered, R2 is not, and the run reads stuck on the repeated failure."""
+    from server.tasks.app import run_progress
+
+    ms = lambda at: int((at - datetime(1970, 1, 1)).total_seconds() * 1000)  # noqa: E731
+    failing_since = T0 - timedelta(minutes=3)
+    rows = [
+        _summary("ruff", "fail", 3, 3, failing_since_ms=ms(failing_since), last_fail=T0),
+        _summary(
+            "pytest",
+            "pass",
+            1,
+            0,
+            reqs=["R1"],
+            req_pass=(["R1"], [ms(T0)]),
+            last_fail=T0 - timedelta(minutes=1),
+        ),
+    ]
+    asked: list[Any] = []
+
+    async def summaries(ch: Any, org: str, pairs: Any, *, concurrency: int = 1) -> Any:
+        asked.append((org, pairs))
+        return rows
+
+    async def recent(ch: Any, org: str, ns: str, run_id: str, *, limit: int) -> Any:
+        asked.append((ns, run_id, limit))
+        return [
+            {
+                "check_id": "c1",
+                "name": "ruff",
+                "command": "ruff check",
+                "result": "fail",
+                "summary": "2 errors",
+                "requirement": "",
+                "source": "ci",
+                "subagent": "",
+                "ran_at": T0,
+                "duration_ms": 120,
+                "actor": "svc:ci",
+            }
+        ]
+
+    async def state(ch: Any, org: str, ns: str, run_id: str) -> dict[str, Any]:
+        return {"actor": "human:ana@x.io", "live_signal_at": T0, "turn_open": True}
+
+    monkeypatch.setattr(run_progress.checks_store, "summaries", summaries)
+    monkeypatch.setattr(run_progress.checks_store, "recent", recent)
+    monkeypatch.setattr(run_progress.state_store, "fetch_state", state)
+    row = _run_row(requirements='[{"id":"R1","text":"CI is green"},{"id":"R2","text":""}]')
+    out = _get_with(env, row, cost=0.0)
+    assert [(r.id, r.covered) for r in out.requirements] == [("R1", True), ("R2", False)]
+    assert [(c.name, c.latest, c.streak, c.requirements) for c in out.checks] == [
+        ("pytest", "pass", 1, ["R1"]),
+        ("ruff", "fail", 3, []),
+    ]
+    assert out.checks[1].model_dump() == {
+        "name": "ruff",
+        "latest": "fail",
+        "streak": 3,
+        "failures": 3,
+        "last_ran_at": "2026-09-11T12:00:00.000Z",
+        "requirements": [],
+    }
+    (listed,) = out.check_runs
+    assert (listed.check_id, listed.ran_at, listed.actor) == (
+        "c1",
+        "2026-09-11T12:00:00.000Z",
+        "svc:ci",
+    )
+    assert out.state is not None and (out.state.state, out.state.reason) == (
+        "stuck",
+        "repeated_failure",
+    )
+    assert out.state.state_since == "2026-09-11T11:57:00.000Z"
+    assert ("o", [("n", "r1")]) in asked and ("n", "r1", 200) in asked
+
+
+def test_a_failed_check_read_answers_none_and_says_so(env, monkeypatch) -> None:
+    from server.observability import degradations
+    from server.tasks.app import run_progress
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("run_checks unreadable")
+
+    monkeypatch.setattr(run_progress.checks_store, "summaries", failing)
+    noted: list[tuple[str, str]] = []
+    monkeypatch.setattr(degradations, "partial", lambda p, e, r="": noted.append((p, e)))
+    out = _get_with(env, _run_row(requirements='[{"id":"R1"}]'), cost=0.0)
+    assert out.found and out.checks == [] and out.check_runs == []
+    assert [(r.id, r.covered) for r in out.requirements] == [("R1", False)]
+    assert noted == [("run_get", "checks_failed")]
+
+
 def test_get_reads_a_malformed_or_empty_column_as_none(env) -> None:
     out = _get_with(env, _run_row(summary="{not json", requirements='{"id":"R1"}'), cost=0.0)
     assert out.summary is None and out.requirements == []

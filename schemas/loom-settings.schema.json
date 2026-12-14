@@ -7476,7 +7476,7 @@
           "maximum": 50,
           "minimum": 0,
           "type": "integer",
-          "description": "Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run."
+          "description": "Failing results (fail or error) of one check name in a row, over its 50 newest, that make a run read stuck (reason repeated_failure; 0 = off)."
         },
         "run_stuck_idle_seconds": {
           "default": 1800,

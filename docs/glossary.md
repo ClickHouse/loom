@@ -31,6 +31,11 @@ Refuse (`blacklist.add`). See [how a write is judged](concepts/memory.md#how-a-w
 **Blacklist** — registered substrings or regexes that refuse matching writes
 (`422 BLACKLISTED`); `sweep=true` also tombstones existing matches.
 
+**Check** — one test or lint command a run reported with its result (`pass`, `fail`,
+`error` or `skipped`), stored in `loom.run_checks` under its `check_id`, so a resent
+report stores one row. A check may name the run requirement it covers. See
+[checks](features/runs.md#checks).
+
 **Chunk** — a piece of a knowledge document or a source file, stored and embedded
 separately so retrieval can return the passage rather than the whole document.
 

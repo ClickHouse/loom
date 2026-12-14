@@ -1,7 +1,7 @@
 // The `memory.definitions.*` client, imported from here rather than through the `api.ts`
 // barrel: only the Review queue's Definitions tab calls it.
 import { post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { getMemory, rowFields } from "./memory";
 
 /** A name a governed definition loses to another governed definition that holds it. */
@@ -32,15 +32,23 @@ export interface DefinitionList {
   ceiling: number;
   /** At most twice the ceiling, the most recently shared first. */
   definitions: DefinitionEntry[];
+  /** Set when a record time was sent: what the answer covers. An answer to such a read
+   *  without it is today's list. */
+  coverage?: Coverage | null;
 }
 
 /** POST /v1/memory.definitions.list (admin): the namespace's shared definitions, each with
- *  whether it is governed. */
+ *  whether it is governed. With `known_as_of`, a record time, those shared then; the field
+ *  is sent only when set. */
 export async function listDefinitions(
   id: Pick<Identity, "org" | "namespace">,
-  opts: RequestOpts = {},
+  opts: RequestOpts & { known_as_of?: string | null } = {},
 ): Promise<DefinitionList> {
-  return post<DefinitionList>("/v1/memory.definitions.list", { org: id.org, namespace: id.namespace }, opts.signal);
+  return post<DefinitionList>(
+    "/v1/memory.definitions.list",
+    { org: id.org, namespace: id.namespace, ...(opts.known_as_of ? { known_as_of: opts.known_as_of } : {}) },
+    opts.signal,
+  );
 }
 
 /** What a definition says it applies to; a key it does not declare is absent. */

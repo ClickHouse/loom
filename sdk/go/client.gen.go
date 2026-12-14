@@ -236,8 +236,17 @@ type ChainNodeRow = wire.ChainNodeRow
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
 
+// CheckIn is a model used by Loom operations.
+type CheckIn = wire.CheckIn
+
+// CheckRowView is a model used by Loom operations.
+type CheckRowView = wire.CheckRowView
+
 // CheckStateOut is a model used by Loom operations.
 type CheckStateOut = wire.CheckStateOut
+
+// CheckSummaryView is a model used by Loom operations.
+type CheckSummaryView = wire.CheckSummaryView
 
 // CheckTextAnchor is a model used by Loom operations.
 type CheckTextAnchor = wire.CheckTextAnchor

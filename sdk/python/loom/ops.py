@@ -29013,6 +29013,7 @@ class RunCompleteInput(TypedDict, total=False):
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -29031,6 +29032,19 @@ class RunReflection(TypedDict, total=False):
 class RunSummary(TypedDict, total=False):
     done: NotRequired[str]
     dropped: NotRequired[list[str]]
+
+
+class CheckIn(TypedDict, total=False):
+    check_id: NotRequired[str]
+    name: Required[str]
+    command: NotRequired[str]
+    result: Required[Literal["pass", "fail", "error", "skipped"]]
+    summary: NotRequired[str]
+    requirement: NotRequired[str]
+    source: NotRequired[Literal["hook", "agent", "ci"]]
+    ran_at: NotRequired[Optional[str]]
+    duration_ms: NotRequired[int]
+    subagent: NotRequired[str]
 
 
 class RunCompleteBody(TypedDict, total=False):
@@ -29053,6 +29067,7 @@ class RunCompleteBody(TypedDict, total=False):
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -29072,6 +29087,7 @@ class RunCompleteOutput(TypedDict, total=False):
     retained: NotRequired[int]
     demoted: NotRequired[int]
     expiring: NotRequired[int]
+    checks_recorded: NotRequired[int]
 
 
 class RunGetInput(TypedDict, total=False):
@@ -29103,6 +29119,8 @@ class RunGetOutput(TypedDict, total=False):
     decisions: NotRequired[list["DecisionRow"]]
     state: NotRequired[Optional["RunStateView"]]
     own: NotRequired[bool]
+    checks: NotRequired[list["CheckSummaryView"]]
+    check_runs: NotRequired[list["CheckRowView"]]
 
 
 class RunRow(TypedDict, total=False):
@@ -29166,6 +29184,31 @@ class RunStateView(TypedDict, total=False):
     last_action: NotRequired[str]
     presence: NotRequired[Literal["on", "off"]]
     client: NotRequired[str]
+    actor: NotRequired[str]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
+class CheckRowView(TypedDict, total=False):
+    check_id: Required[str]
+    name: Required[str]
+    command: NotRequired[str]
+    result: Required[str]
+    summary: NotRequired[str]
+    requirement: NotRequired[str]
+    source: NotRequired[str]
+    subagent: NotRequired[str]
+    ran_at: NotRequired[str]
+    duration_ms: NotRequired[int]
     actor: NotRequired[str]
 
 
@@ -29285,6 +29328,7 @@ class RunProgressInput(TypedDict, total=False):
     head_sha: NotRequired[Optional[str]]
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunProgressBody(TypedDict, total=False):
@@ -29303,11 +29347,13 @@ class RunProgressBody(TypedDict, total=False):
     head_sha: NotRequired[Optional[str]]
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunProgressOutput(TypedDict, total=False):
     run_id: Required[str]
     state_recorded: NotRequired[bool]
+    checks_recorded: NotRequired[int]
     live_signal_at: NotRequired[str]
     skipped: NotRequired[list[str]]
 

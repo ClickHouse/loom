@@ -31,6 +31,7 @@ import shlex
 import sys
 from typing import Any
 
+from loom.cli_output import print_notes
 from loom.cli_skill import (
     OP,
     _action,
@@ -38,6 +39,7 @@ from loom.cli_skill import (
     _caller_flags,
     _not_served,
     _note_line,
+    _print_notes,
     _read,
     _replaced,
     _session,
@@ -71,6 +73,10 @@ number from a read. The server refuses the fork when the skill has moved past N.
 The fork's text replaces the namespace's. The fork is a draft: no session is served it
 until an administrator of the namespace other than its author, signed in as a person,
 publishes it.
+
+What the server did not apply or could not read is printed on standard error, also
+after a plan printed with --json, which holds neither; with --apply --json it is in the
+answer's ignored_args and degraded.
 
 Exit 0 when the plan was printed, the fork was stored or nothing changed, 1 when no
 published skill of that name is read by this token, on a conflict or a refusal, 2 when
@@ -243,6 +249,7 @@ def _plan(args: argparse.Namespace, server: str | None, source: str, name: str) 
     if original is None:
         return 2
     if not original.get("found") or not original.get("revision"):
+        print_notes(original)
         print(
             f"loom skill fork: no published skill {_shown(name)} in {_shown(source)} that this "
             "token reads; it may not exist, may have no published revision, may be in a "
@@ -267,6 +274,9 @@ def _plan(args: argparse.Namespace, server: str | None, source: str, name: str) 
         return 2
     plan = fork_plan(args.namespace, args.note, original, replaced, target, checked)
     print(json.dumps(plan, indent=2) if args.json else render_fork_plan(args.namespace, plan))
+    # The plan is built from these answers and holds neither key, so their notes follow
+    # it with `--json` too. The read behind `replaced` is not printed, nor are its notes.
+    print_notes(original, target, checked)
     return 0
 
 
@@ -290,4 +300,5 @@ def fork(args: argparse.Namespace, server: str | None) -> int:
     if answer is None:
         return 2
     print(json.dumps(answer, indent=2) if args.json else render_forked(answer, expected))
+    _print_notes(args, answer)
     return 1 if answer.get("conflict") or answer.get("refusals") else 0

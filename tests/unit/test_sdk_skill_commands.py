@@ -217,7 +217,7 @@ def test_list_names_the_namespaces_not_listed_and_how_to_take_one_up() -> None:
         "0 skills",
         "Not listed to your sessions: team-b, team-c",
         "  You can read these namespaces and have not taken them up. To take one up:",
-        "  loom call namespace.mark_seen --namespace <namespace>",
+        "  loom namespace take-up <namespace>",
     ]
     for quiet in ({"skills": [], "total": 0}, {"skills": [], "namespaces_not_listed": []}):
         assert cli_skill.render_list(quiet) == "0 skills"
@@ -232,7 +232,7 @@ NOT_READ = [
 NOT_LISTED = [
     "Not listed to your sessions: team-b, team-c",
     "  You can read these namespaces and have not taken them up. To take one up:",
-    "  loom call namespace.mark_seen --namespace <namespace>",
+    "  loom namespace take-up <namespace>",
 ]
 
 
@@ -303,6 +303,37 @@ def test_list_names_the_namespaces_not_read_and_how_to_list_one(
     assert cli.main(argv) == 0
     ((_, sent),) = server.calls
     assert (sent["namespace"], sent["namespace_scope"]) == ("team-d", "this")
+
+
+def test_list_hints_carry_the_session_options(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command that lists a namespace the list left unread, or the one
+    that takes a namespace up, leaves out the `--org` and `--server` the list was run
+    with: copied, it would run on the default profile's server and read the org from its
+    token. Fails too when either is not a command the parser takes, or when a `--profile`
+    given is left out or reaches a shell unquoted."""
+    answer = {"skills": [], "total": 0, "namespaces_skipped": ["team-d"]}
+    server.answers["skill.list"] = {**answer, "namespaces_not_listed": ["team-b"]}
+    session = ["--org", "acme", "--server", "https://loom.example"]
+    assert cli.main(["skill", "list", *session]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    suffix = " --org acme --server https://loom.example"
+    assert lines[3] == NOT_READ[2] + suffix and lines[6] == NOT_LISTED[2] + suffix
+    parser = cli.build_parser()
+    listed = parser.parse_args(shlex.split(lines[3].replace("<namespace>", "team-d"))[1:])
+    assert (listed.cmd, listed.action, listed.namespace, listed.scope) == (
+        "skill",
+        "list",
+        "team-d",
+        "this",
+    )
+    taken = parser.parse_args(shlex.split(lines[6].replace("<namespace>", "team-b"))[1:])
+    assert (taken.cmd, taken.action, taken.namespace) == ("namespace", "take-up", "team-b")
+    for parsed in (listed, taken):
+        assert (parsed.org, parsed.server, parsed.profile) == ("acme", "https://loom.example", None)
+    args = parser.parse_args(["skill", "list", "--profile", "my work"])
+    assert cli_skill._repeated_session(args) == " --profile 'my work'"
 
 
 def test_list_follows_the_cursor_to_the_end(
