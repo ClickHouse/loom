@@ -18,7 +18,11 @@ import {
   cutLine,
   emptySourceForm,
   evidenceWords,
+  excludedWords,
+  exclusionRefusal,
+  exclusionsUnreadable,
   folderIds,
+  hasExclusionList,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -30,6 +34,7 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
+  sourceOfTags,
   notImported,
   sourceActions,
   syncBadge,
@@ -1312,5 +1317,80 @@ describe("capabilityWord", () => {
       expect(row.label).not.toBe("");
       expect(row.sentence.endsWith(".")).toBe(true);
     }
+  });
+});
+
+describe("a source's exclusion list", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  const assigned = {
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "namespace",
+    worker_subject: "sa:docs-sync",
+    managed_by: "sa:host-control",
+  };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+
+  // Fails when a source the server refuses the op for is offered a list (a mirrored
+  // source, another person's connected one, a source worker's registration), or when one
+  // of the two kinds that keep a list is offered none.
+  it("only a source whose copies live in the namespace has an exclusion list", () => {
+    expect(hasExclusionList(assigned)).toBe(true);
+    expect(hasExclusionList(shared)).toBe(true);
+    expect(hasExclusionList({ ...shared, access: "mirrored" })).toBe(false);
+    expect(hasExclusionList({ ...shared, credential_mode: "connected", access: "mirrored" })).toBe(false);
+    expect(hasExclusionList({ ...shared, credential_mode: "connected" })).toBe(false);
+    // A source worker's registration, whichever marker the row carries.
+    expect(hasExclusionList({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(hasExclusionList({ ...shared, kind: "mcp" })).toBe(false);
+  });
+
+  // Fails when a caller the server refuses is offered the buttons with no reason, when
+  // the subject that assigned the source or a platform admin is told they cannot, or when
+  // a namespace's administrator is taken for an assigned source's manager.
+  it("only the source's manager changes its list, and everyone else is told who can", () => {
+    const only =
+      "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+    expect(exclusionRefusal(assigned, { ...reader, subject: "sa:host-control" }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, platformAdmin: true }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, admin: true, writer: true }, "namespace")).toBe(only);
+    expect(exclusionRefusal(assigned, reader, "namespace")).toBe(only);
+    // A caller with no subject is never the one an empty `managed_by` would name.
+    expect(exclusionRefusal(assigned, { ...reader, subject: undefined }, "namespace")).toBe(only);
+    expect(exclusionRefusal(shared, { ...reader, admin: true, writer: true }, "namespace")).toBeNull();
+    for (const noun of ["namespace", "collection", "repository"] as const)
+      expect(exclusionRefusal(shared, { ...reader, writer: true }, noun)).toBe(
+        `Only an administrator of this ${noun} can change what its sources exclude.`,
+      );
+  });
+
+  // Fails when a source that excludes nothing, or one a server a release behind answers,
+  // prints a count.
+  it("the row counts its exclusions only above zero", () => {
+    expect(excludedWords(3)).toBe("3 excluded");
+    expect(excludedWords(1)).toBe("1 excluded");
+    expect(excludedWords(0)).toBe("");
+    expect(excludedWords(undefined)).toBe("");
+  });
+
+  // Fails when a document a person tagged `source:` by hand is offered an exclusion, or
+  // when a copy names the wrong source.
+  it("a document names its source only with both tags", () => {
+    expect(sourceOfTags(["team", "source:notes", "source-kind:design_doc"])).toBe("notes");
+    expect(sourceOfTags(["source:notes"])).toBe("");
+    expect(sourceOfTags(["source-kind:design_doc", "team"])).toBe("");
+    expect(sourceOfTags(["source:notes", "source:decks", "source-kind:design_doc"])).toBe("notes");
+    expect(sourceOfTags([])).toBe("");
+    expect(sourceOfTags(undefined)).toBe("");
+  });
+
+  // Fails when a list the server cannot read is taken for an empty one: an assigned source
+  // says so by its reason, a source Loom reads itself by its last turn's error.
+  it("an unreadable list is read from the reason or the error", () => {
+    expect(exclusionsUnreadable(sync({ status: "blocked", reason: "exclusions_unreadable" }))).toBe(true);
+    expect(exclusionsUnreadable(sync({ status: "failed", error: "exclusions_unreadable" }))).toBe(true);
+    expect(exclusionsUnreadable(sync({ status: "failed", error: "exclusions_unreadable: row 3" }))).toBe(false);
+    expect(exclusionsUnreadable(sync({ status: "blocked", reason: "server_off" }))).toBe(false);
+    expect(exclusionsUnreadable(sync())).toBe(false);
   });
 });

@@ -1381,8 +1381,8 @@ hit and `knowledge.get` show it, so nobody types an upstream id. `--id` repeats;
 takes the addresses in `add`, and `remove` for the ones to let back in, 1 to 100 over
 both. `excluded` is the size of the list after the call and `retired` the addresses of
 the copies this call retired. An address in `add` that is neither a live copy of this
-source nor on its list already is refused with 422, which names it, and nothing is
-written.
+source nor on its list already is refused with 422 (`detail.reason` `not_a_copy`),
+which names it, and nothing is written.
 
 - **Which sources.** A source whose copies live in the namespace itself: one assigned to
   a worker subject, and one added with a shared credential. A mirrored source has no
@@ -1394,9 +1394,10 @@ written.
   refused by the namespace gate (403), whether or not the source exists.
 - **What the list holds.** For each document its address, the upstream's id and its
   title, at most 1,000 documents and 256 KiB. A call that would pass either bound is
-  refused with 422 and changes nothing: remove entries first. `knowledge.source.list`
-  shows the size as `excluded`, and `knowledge.source.inspect` the entries as
-  `exclusions`; each of its document rows carries `document_id`, the upstream's id.
+  refused with 422 (`detail.reason` `list_full`) and changes nothing: remove entries
+  first. `knowledge.source.list` shows the size as `excluded`, and
+  `knowledge.source.inspect` the entries as `exclusions`; each of its document rows
+  carries `document_id`, the upstream's id.
 - **An assigned source's turns.** `knowledge.source.worker.put` for a listed document
   stores nothing and answers `unchanged`, so the worker needs no change.
   `knowledge.source.worker.claim` retires any copy of a listed document before it

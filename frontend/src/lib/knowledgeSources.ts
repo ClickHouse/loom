@@ -152,6 +152,12 @@ export interface KnowledgeSource {
   managed_by?: string;
   /** Only on an assigned source: the most documents it imports. */
   max_documents?: number;
+  /** Only on an assigned source: the start of the address of every copy it keeps; ""
+   *  on any other. Absent from an older server. */
+  uri_prefix?: string;
+  /** How many documents the source's exclusion list keeps out of it; 0 for a source with
+   *  no list and for a list the server cannot read. Absent from an older server. */
+  excluded?: number;
   /** Whether decisions are mined from the source's documents; false on a mirrored or
    *  assigned source, which is never mined. Absent from an older server. */
   mine_decisions?: boolean;
@@ -205,6 +211,9 @@ export interface KnowledgeSourceDocument {
   title: string;
   source_revision: string;
   ingested_at: string;
+  /** The upstream's id of the document, as an exclusion of it keeps it; "" for a mirrored
+   *  source's document. Absent from an older server. */
+  document_id?: string;
 }
 
 /** knowledge.source.inspect: the source and the documents it wrote. */
@@ -227,6 +236,10 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  server. A later server may send a code this dashboard does not know; `evidenceWords`
    *  words each. */
   permission_evidence?: string;
+  /** The documents the source's exclusion list keeps out of it, in the order they were
+   *  excluded; [] for a source with no list and for a list the server cannot read.
+   *  Absent from an older server. */
+  exclusions?: KnowledgeSourceExclusion[];
 }
 
 export interface KnowledgeSourceList {
@@ -1540,3 +1553,169 @@ export const WORKER_CONTROL_UNSERVED =
 export function detailsHidden(s: Pick<KnowledgeSource, "credential_mode" | "items">): boolean {
   return s.credential_mode !== "shared" && !s.items?.length;
 }
+
+/** One document a source's exclusion list keeps out of it, as knowledge.source.inspect
+ *  lists it. */
+export interface KnowledgeSourceExclusion {
+  /** The address of the copy that was excluded: what lets the document back in. */
+  source_uri: string;
+  /** The upstream's id of the document; the address for a source Loom reads itself. */
+  document_id: string;
+  /** The copy's title when it was excluded; "" when it had none. */
+  title: string;
+}
+
+/** knowledge.source.exclude: the list's size after the call and the copies it retired. */
+export interface KnowledgeSourceExcludeResult {
+  name: string;
+  /** How many documents the list holds now. */
+  excluded: number;
+  /** The addresses of the copies this call retired. */
+  retired: string[];
+}
+
+/** Whether a source keeps an exclusion list: one whose copies live in the namespace
+ *  itself, assigned to a worker subject or added with a shared credential. A mirrored
+ *  source and a source worker's registration have none. */
+export function hasExclusionList(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "credential_mode" | "access">,
+): boolean {
+  if (isAssignedSource(s)) return true;
+  return s.credential_mode === "shared" && s.access === "namespace" && !isWorkerSource(s);
+}
+
+/** Why this caller cannot change a source's exclusion list; null when they can. The
+ *  server takes a change of an assigned source's list only from the subject that assigned
+ *  it and from a platform admin, and of any other list from an administrator of the
+ *  place. It decides only what to offer: the server authorizes the call. */
+export function exclusionRefusal(
+  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">,
+  caller: SourceCaller,
+  noun: PlaceNoun,
+): string | null {
+  if (isAssignedSource(s)) {
+    if ((!!caller.subject && s.managed_by === caller.subject) || caller.platformAdmin) return null;
+    return `Only ${s.managed_by}, who assigned this source, or a platform administrator can change what it excludes.`;
+  }
+  return caller.admin ? null : `Only an administrator of this ${noun} can change what its sources exclude.`;
+}
+
+/** What a source's row says of its exclusion list: "3 excluded"; "" for none and for a
+ *  server that sends no count. */
+export function excludedWords(n: number | null | undefined): string {
+  return n && n > 0 ? `${n} excluded` : "";
+}
+
+const SOURCE_TAG = "source:";
+/** The tag every copy a source stores carries beside the tag that names the source. */
+const SOURCE_COPY_TAG = "source-kind:design_doc";
+
+/** The source a document is a copy of, from its tags: the name after `source:` in the
+ *  first tag that starts with it, only when the tags also say the document is a source's
+ *  copy; "" for any other document. */
+export function sourceOfTags(tags: readonly string[] | null | undefined): string {
+  if (!tags?.includes(SOURCE_COPY_TAG)) return "";
+  return tags.find((t) => t.startsWith(SOURCE_TAG))?.slice(SOURCE_TAG.length) ?? "";
+}
+
+/** The button on a listed document that excludes it, and the confirm's button. */
+export const EXCLUDE = "Exclude";
+/** The button on an excluded document that lets it back in, and the confirm's button. */
+export const LET_BACK_IN = "Let back in";
+
+/** The confirm before a document is excluded from its source. */
+export function excludeConfirm(source: string, title: string) {
+  return {
+    title: `Exclude this document from ${source}?`,
+    message: `${title} leaves search now and later syncs skip it. The source itself is not changed. You can let it back in from the source's details.`,
+    confirmLabel: EXCLUDE,
+    danger: true,
+  };
+}
+
+/** The confirm before an excluded document is let back in. */
+export function letInConfirm(source: string, title: string) {
+  return {
+    title: `Let ${title} back in?`,
+    message: `Loom requests a full sync of ${source}. The document is imported again when it runs, if the source still lists it.`,
+    confirmLabel: LET_BACK_IN,
+  };
+}
+
+/** The server's word for an exclusion list it cannot decode. */
+const EXCLUSIONS_UNREADABLE = "exclusions_unreadable";
+
+/** Whether Loom cannot read a source's exclusion list: an assigned source says so by its
+ *  blocked turn's reason, and a source Loom reads itself by its last turn's error. */
+export function exclusionsUnreadable(sync: Pick<KnowledgeSourceSync, "reason" | "error">): boolean {
+  return sync.reason === EXCLUSIONS_UNREADABLE || sync.error === EXCLUSIONS_UNREADABLE;
+}
+
+/** The heading of a source's exclusion list in its details. */
+export const EXCLUDED_HEADING = "Excluded";
+/** The exclusion list of a source that excludes nothing. */
+export const NONE_EXCLUDED = "No document is excluded.";
+/** In place of the empty line while the server cannot read the list. */
+export const EXCLUSIONS_UNREADABLE_LINE =
+  "Loom cannot read this source's exclusion list, so the source is not synced. Excluding one of its documents writes the list again.";
+/** The Library row menu's item that excludes a source's document. */
+export const EXCLUDE_FROM_SOURCE = "Exclude from its source…";
+/** Where an assigned source's documents are listed, in its details. */
+export const DOCUMENTS_IN_LIBRARY = "This source's documents are listed in the Library.";
+/** The button under it that filters the Library to the source. */
+export const SHOW_ITS_DOCUMENTS = "Show its documents";
+/** What follows a refused exclusion that wrote nothing. */
+export const NOTHING_EXCLUDED = "Nothing was excluded.";
+/** Why no change of the list starts after the session ended. */
+export const SIGN_IN_TO_EXCLUDE = "Sign in again to use this.";
+
+/** The rows of an assigned source's details, in their order: who syncs it, the reader
+ *  that worker runs, what it reads, how many documents it keeps at most, who assigned
+ *  it, and the start of the address of each of its copies. */
+export const ASSIGNED_ROWS = {
+  worker: "Assigned to",
+  reader: "Reader",
+  reads: "Reads",
+  limit: "Document limit",
+  manager: "Assigned by",
+  prefix: "Address prefix",
+} as const;
+/** The document limit of an assigned source that has none. */
+export const NO_DOCUMENT_LIMIT = "None";
+
+/** The button that shows the entries a cut list left out: "Show the other 10". */
+export function showTheOther(n: number): string {
+  return `Show the other ${n}`;
+}
+
+/** The accessible name of a listed document's Exclude button. */
+export function excludeLabel(title: string): string {
+  return `${EXCLUDE} ${title}`;
+}
+
+/** The accessible name of an excluded document's button; the visible words start it. */
+export function letInLabel(title: string): string {
+  return `${LET_BACK_IN}: ${title}`;
+}
+
+/** The toast after the server excluded a document. */
+export function excludedToast(title: string): string {
+  return `Excluded ${title}. It left search.`;
+}
+
+/** The toast after the server let a document back in. */
+export function letInToast(source: string, title: string): string {
+  return `${title} is let back in. A full sync of ${source} was requested.`;
+}
+
+/** What a refused change of an exclusion list says, by what the server refused. */
+export const EXCLUSION_REFUSALS = {
+  behind: {
+    exclude: "This server is a release behind and cannot exclude documents yet. Try again after the upgrade.",
+    "let-in": "This server is a release behind and cannot let documents back in yet. Try again after the upgrade.",
+  },
+  notACopy: (source: string) => `This document is no longer a copy of ${source}.`,
+  listFull: "The exclusion list is full. Let a document back in first.",
+  registrant: (source: string) =>
+    `Only the subject that assigned ${source}, or a platform administrator, can change what it excludes.`,
+} as const;
