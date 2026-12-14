@@ -33,8 +33,10 @@ _PROMPT_BLOCK_NAMES = "|".join(
 )
 # One such block at the start of a text, and the space after it. A block ends at the first
 # closing tag of its name, even one inside its own content.
-_INJECTED_LEAD_RE = re.compile(rf"<({_PROMPT_BLOCK_NAMES})\b[^>]*>[\s\S]*?</\1>\s*", re.IGNORECASE)
-_INJECTED_CLOSE_RE = re.compile(rf"</(?:{_PROMPT_BLOCK_NAMES})\s*>", re.IGNORECASE)
+_PROMPT_BLOCK_LEAD_RE = re.compile(
+    rf"<({_PROMPT_BLOCK_NAMES})\b[^>]*>[\s\S]*?</\1>\s*", re.IGNORECASE
+)
+_PROMPT_BLOCK_CLOSE_RE = re.compile(rf"</(?:{_PROMPT_BLOCK_NAMES})\s*>", re.IGNORECASE)
 
 
 def _strip_injected_tags(text: str) -> str:
@@ -49,10 +51,10 @@ def _typed_text(block: str) -> str:
     an `off-record` line, which only keeps more out."""
     text = block.strip()
     stripped = False
-    while m := _INJECTED_LEAD_RE.match(text):
+    while m := _PROMPT_BLOCK_LEAD_RE.match(text):
         text = text[m.end() :]
         stripped = True
-    if stripped and _INJECTED_CLOSE_RE.search(text):
+    if stripped and _PROMPT_BLOCK_CLOSE_RE.search(text):
         sw = switch_word(text)
         if sw is None or sw[0] != "off-record":
             return ""

@@ -22,7 +22,7 @@ from server.cli import client_state as cs
 from server.cli._ingest_off_record import OffView, kept_turns
 from server.cli._transcript_exports import ExportTurn
 from server.cli._transcripts.claude_code import parse_claude_jsonl
-from server.cli._transcripts.model import _INJECTED_TAG_NAMES
+from server.cli._transcripts.model import _PROMPT_BLOCK_NAMES, switch_text
 from tests.unit.transcript_source_fixtures import write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -415,8 +415,31 @@ def test_prompt_blocks_match_the_importer() -> None:
     src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
     body = re.search(r"const INJECTED_TAGS = \[(.*?)\];", src, re.S)
     assert body is not None
-    importer = {t for t in _INJECTED_TAG_NAMES.split("|") if not t.startswith("command-")}
-    assert set(re.findall(r'"([^"]+)"', body.group(1))) == importer
+    assert set(re.findall(r'"([^"]+)"', body.group(1))) == set(_PROMPT_BLOCK_NAMES.split("|"))
+
+
+PROMPT_CASES = [
+    ["fix the login"],
+    ["<ide_opened_file>/w/a.py</ide_opened_file>\nloom: on-record\nexplain </command-args>"],
+    ["<ide_opened_file>/w/a.py</ide_opened_file>\nloom: off-record\nthe secret"],
+    ["<bash-stdout>a </bash-stdout> b</bash-stdout>\nloom: on-record"],
+    ["<command-name>/loom</command-name>\nloom: no-recall"],
+    ["<system-reminder>r</system-reminder>", "loom: off-record\nthe secret"],
+]
+
+
+def test_prompt_text_agrees_with_the_plugin(tmp_path: Path) -> None:
+    """Fails when an import reads a prompt's switch text otherwise than the plugin's
+    `promptText`: behind an IDE block, after a forged closing tag, or with a command echo."""
+    script = (
+        f"import {{ promptText }} from {_lib('session-switches.mjs')};"
+        "import { readFileSync } from 'node:fs';"
+        "const cases = JSON.parse(readFileSync(0, 'utf8'));"
+        "console.log(JSON.stringify(cases.map((blocks) =>"
+        " promptText(blocks.map((text) => ({ type: 'text', text }))))));"
+    )
+    plugin = _plugin(script, json.dumps(PROMPT_CASES), tmp_path)
+    assert plugin == [switch_text(blocks) for blocks in PROMPT_CASES]
 
 
 REST_CASES = ["", "  ", "fix the login", "  fix\n\tthe   login  ", "naïve café\r\nnext"]
