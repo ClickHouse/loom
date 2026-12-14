@@ -4004,7 +4004,7 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
 
     seen: list[tuple[str, list[str], float | None]] = []
 
-    async def _admit(org: str, namespaces: Any, cap_s: float | None) -> bool:
+    async def _admit(org: str, namespaces: Any, cap_s: float | None, **_: Any) -> bool:
         seen.append((org, list(namespaces), cap_s))
         return False
 
@@ -4031,7 +4031,7 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+    async def _behind(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
         return pg_memory.Barrier({"n": 3}, False)
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:

@@ -4083,7 +4083,8 @@
                 "namespace",
                 "org",
                 "server_url",
-                "token"
+                "token",
+                "profile"
                ]
               }
              ],
@@ -4137,18 +4138,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -4162,8 +4164,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               }
              ]
             },
@@ -4193,6 +4210,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "kind",
                 "link",
@@ -4254,18 +4272,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -4279,8 +4298,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -4430,6 +4464,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "link",
                 "item_json",
@@ -4508,18 +4543,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -4533,8 +4569,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -4714,6 +4765,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "full",
                 "accept_absent"
@@ -4770,18 +4822,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -4795,8 +4848,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -4871,6 +4939,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "worker_subject",
                 "reader",
@@ -4936,18 +5005,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -4961,8 +5031,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5175,6 +5260,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "confirm",
                 "delete_documents"
@@ -5231,18 +5317,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -5256,8 +5343,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5332,6 +5434,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "id",
                 "remove"
@@ -5388,18 +5491,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -5413,8 +5517,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5489,6 +5608,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "limit",
                 "after_json"
                ]
@@ -5544,18 +5664,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -5569,8 +5690,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5630,6 +5766,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "worker_id",
                 "profile_digest",
                 "mode",
@@ -5697,18 +5834,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -5722,8 +5860,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5843,6 +5996,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "limit",
                 "after_json"
                ]
@@ -5898,18 +6052,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -5923,8 +6078,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -5984,6 +6154,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "worker_id",
                 "profile_digest",
                 "connection_id",
@@ -6041,18 +6212,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -6066,8 +6238,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -6157,6 +6344,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "worker_id",
                 "profile_digest",
@@ -6229,18 +6417,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -6254,8 +6443,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -6450,6 +6654,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "worker_id",
                 "profile_digest",
@@ -6522,18 +6727,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -6547,8 +6753,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -6743,6 +6964,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "worker_id",
                 "profile_digest",
                 "connection_id",
@@ -6802,18 +7024,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -6827,8 +7050,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -6948,6 +7186,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "worker_id",
                 "profile_digest",
                 "connection_id",
@@ -7005,18 +7244,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7030,8 +7270,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7121,6 +7376,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "connection_id"
                ]
@@ -7176,18 +7432,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7201,8 +7458,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7262,6 +7534,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "reader"
                ]
@@ -7317,18 +7590,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7342,8 +7616,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7403,6 +7692,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "worker_id",
                 "profile_digest"
                ]
@@ -7458,18 +7748,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7483,8 +7774,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7544,6 +7850,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "limit",
                 "after_json"
                ]
@@ -7599,18 +7906,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7624,8 +7932,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7685,6 +8008,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "name",
                 "resource",
                 "json"
@@ -7741,18 +8065,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7766,8 +8091,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -7844,6 +8184,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "source",
                 "top_k",
                 "json"
@@ -7913,18 +8254,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -7938,8 +8280,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -8204,6 +8561,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "json"
                ]
               }
@@ -8258,18 +8616,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -8283,8 +8642,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -8331,6 +8705,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "apply"
                ]
               }
@@ -8385,18 +8760,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -8410,8 +8786,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [],
@@ -8548,6 +8939,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "state"
                ]
               }
@@ -8602,18 +8994,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -8627,8 +9020,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [
@@ -8675,6 +9083,7 @@
                 "org",
                 "server_url",
                 "token",
+                "profile",
                 "kind",
                 "agent",
                 "all"
@@ -8731,18 +9140,19 @@
               },
               {
                "option_strings": [
-                "--server-url"
+                "--server-url",
+                "--server"
                ],
                "dest": "server_url",
                "action": "_StoreAction",
-               "default": "http://localhost:7777",
+               "default": null,
                "const": null,
                "choices": null,
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-               "metavar": null
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
               },
               {
                "option_strings": [
@@ -8756,8 +9166,23 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
               },
               {
                "option_strings": [],
@@ -8994,6 +9419,7 @@
         "help",
         "server_url",
         "token",
+        "profile",
         "org",
         "namespace",
         "out",
@@ -9027,18 +9453,19 @@
       },
       {
        "option_strings": [
-        "--server-url"
+        "--server-url",
+        "--server"
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-       "metavar": null
+       "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+       "metavar": "URL"
       },
       {
        "option_strings": [
@@ -9052,8 +9479,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+       "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+       "metavar": "NAME"
       },
       {
        "option_strings": [
@@ -9233,6 +9675,7 @@
         "help",
         "server_url",
         "token",
+        "profile",
         "org",
         "namespace",
         "agent",
@@ -9282,18 +9725,19 @@
       },
       {
        "option_strings": [
-        "--server-url"
+        "--server-url",
+        "--server"
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-       "metavar": null
+       "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+       "metavar": "URL"
       },
       {
        "option_strings": [
@@ -9307,8 +9751,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+       "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+       "metavar": "NAME"
       },
       {
        "option_strings": [
@@ -12218,7 +12677,8 @@
             "worker",
             "json",
             "server_url",
-            "token"
+            "token",
+            "profile"
            ]
           }
          ],
@@ -12272,18 +12732,19 @@
           },
           {
            "option_strings": [
-            "--server-url"
+            "--server-url",
+            "--server"
            ],
            "dest": "server_url",
            "action": "_StoreAction",
-           "default": "http://localhost:7777",
+           "default": null,
            "const": null,
            "choices": null,
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
-           "metavar": null
+           "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+           "metavar": "URL"
           },
           {
            "option_strings": [
@@ -12297,8 +12758,23 @@
            "nargs": null,
            "type": null,
            "required": false,
-           "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+           "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
            "metavar": null
+          },
+          {
+           "option_strings": [
+            "--profile"
+           ],
+           "dest": "profile",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+           "metavar": "NAME"
           }
          ]
         }
@@ -14812,6 +15288,7 @@
         "agent",
         "server_url",
         "token",
+        "profile",
         "dry_run",
         "dry_run"
        ]
@@ -14983,18 +15460,19 @@
       },
       {
        "option_strings": [
-        "--server-url"
+        "--server-url",
+        "--server"
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Loom server URL (default LOOM_BASE_URL, else http://localhost:7777).",
-       "metavar": null
+       "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+       "metavar": "URL"
       },
       {
        "option_strings": [
@@ -15008,8 +15486,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
+       "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+       "metavar": "NAME"
       },
       {
        "option_strings": [
@@ -23182,6 +23675,7 @@
         "help",
         "server_url",
         "token",
+        "profile",
         "org",
         "namespace",
         "agent",
@@ -23231,18 +23725,19 @@
       },
       {
        "option_strings": [
-        "--server-url"
+        "--server-url",
+        "--server"
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Loom server URL (default LOOM_BASE_URL, else http://localhost:7777).",
-       "metavar": null
+       "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+       "metavar": "URL"
       },
       {
        "option_strings": [
@@ -23256,8 +23751,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
+       "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+       "metavar": "NAME"
       },
       {
        "option_strings": [
@@ -23563,6 +24073,7 @@
         "help",
         "server_url",
         "token",
+        "profile",
         "org",
         "namespace",
         "agent",
@@ -23596,18 +24107,19 @@
       },
       {
        "option_strings": [
-        "--server-url"
+        "--server-url",
+        "--server"
        ],
        "dest": "server_url",
        "action": "_StoreAction",
-       "default": "http://localhost:7777",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else http://localhost:7777).",
-       "metavar": null
+       "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+       "metavar": "URL"
       },
       {
        "option_strings": [
@@ -23621,8 +24133,23 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then ~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with a workload token, only this flag or LOOM_API_KEY).",
+       "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
        "metavar": null
+      },
+      {
+       "option_strings": [
+        "--profile"
+       ],
+       "dest": "profile",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+       "metavar": "NAME"
       },
       {
        "option_strings": [

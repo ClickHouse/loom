@@ -13882,6 +13882,60 @@ export interface OrgGetInput {
   name: string;
 }
 
+export interface OrgIssuersDeleteInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
+  issuer: string;
+}
+
+export interface OrgIssuersDeleteOutput {
+  /** Whether the issuer was there. */
+  deleted: boolean;
+  /** Seconds within which every process stops accepting its tokens. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgIssuersGetInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+}
+
+export interface OrgIssuer {
+  /** The `iss` its tokens carry, compared exactly. */
+  issuer: string;
+  /** Where its signing keys are published. */
+  jwks_url: string;
+  /** The `aud` values its tokens may carry; empty takes the deployment's. */
+  audiences: string[];
+  /** Whether its tokens are accepted. */
+  enabled: boolean;
+  /** Raised by every change. */
+  version: number;
+}
+
+export interface OrgIssuersOutput {
+  /** The org the issuers belong to. */
+  org: string;
+  /** The org's issuers. */
+  issuers: OrgIssuer[];
+  /** Seconds within which a change reaches every process. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgIssuersSetInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
+  issuer: string;
+  /** Where its signing keys are published (an https JWKS URL at a public host); required to create. */
+  jwks_url?: string | null;
+  /** The `aud` values its tokens may carry; empty takes the deployment's audience, the default. */
+  audiences?: string[] | null;
+  /** Whether its tokens are accepted; default true. */
+  enabled?: boolean | null;
+}
+
 export interface OrgListInput {
   /** `next_cursor` of the previous page. */
   cursor?: string;
@@ -16959,6 +17013,9 @@ export type OpName =
   | "org.create"
   | "org.delete"
   | "org.get"
+  | "org.issuers.delete"
+  | "org.issuers.get"
+  | "org.issuers.set"
   | "org.list"
   | "org.model_calls"
   | "org.retention"
@@ -17461,6 +17518,9 @@ export interface OpMap {
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.get": { input: OrgGetInput; output: Org };
+  "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
+  "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
+  "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
@@ -17963,6 +18023,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },

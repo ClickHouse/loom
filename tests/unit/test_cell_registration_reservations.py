@@ -77,11 +77,9 @@ class _ReservationConnection(_DirectoryConnection):
 
 def _scenario(kind):
     reg = _registration()
-    reg.current_fp["fields"].update(
-        bearer_issuers=["https://target.example"], end_user_orgs=["target-*"]
-    )
+    reg.current_fp["fields"].update(bearer_issuers=["https://target.example"])
     other = copy.deepcopy(reg.current_fp)
-    other["fields"].update(bearer_issuers=["https://other.example"], end_user_orgs=["other-*"])
+    other["fields"].update(bearer_issuers=["https://other.example"])
     rows = [
         {
             "cell": "other",
@@ -104,9 +102,9 @@ def _scenario(kind):
         reason = "shared bearer issuer reservation"
     elif kind == "current-next":
         pending = copy.deepcopy(other)
-        pending["fields"]["end_user_orgs"] = ["target-one*"]
+        pending["fields"]["bearer_issuers"] = ["https://target.example"]
         rows[0]["next_fp"] = pending
-        reason = "overlapping end-user org pattern reservation"
+        reason = "shared bearer issuer reservation"
     elif kind == "same-keys":
         rows[0]["keys_fp"] = reg.keys_fp
         reason = "same root-secret fingerprint"
@@ -216,14 +214,14 @@ async def test_later_registration_audits_its_root_secret_fingerprint(monkeypatch
     "placed,why",
     [
         ({"globex": "first"}, "org 'globex' is placed in cell 'first'"),
-        ({"partner": "first"}, "org 'partner' is placed in cell 'first'"),
         ({"Globex": "first"}, "configured org 'globex' is another spelling of org 'Globex'"),
     ],
 )
 @pytest.mark.asyncio
 async def test_later_registration_refuses_an_org_attach_would_refuse(monkeypatch, placed, why):
-    """Attach refuses a configured or exact end-user org placed in another cell, and
-    another spelling of a configured org, so the pair that names one never registers."""
+    """Attach refuses a configured org placed in another cell, and another spelling of
+    one, so the pair that names one never registers. The end-user orgs a value of the build
+    before this one lists are no reservation."""
     reg, rows, _ = _scenario("disjoint")
     reg.current_fp["fields"]["configured_orgs"] = ["acme", "globex"]
     reg.current_fp["fields"]["end_user_orgs"] = ["partner", "target-*"]
@@ -238,21 +236,5 @@ async def test_later_registration_refuses_an_org_attach_would_refuse(monkeypatch
     assert await directory.refusal_before_probe(reg) == why
     with pytest.raises(directory.OperatorRefused, match=why):
         await directory.register(reg)
-    assert conn.placement_reads == [(["acme", "globex", "partner"],)] * 2
+    assert conn.placement_reads == [(["acme", "globex"],)] * 2
     assert conn.writes == []
-
-
-@pytest.mark.asyncio
-async def test_later_registration_takes_another_spelling_of_an_end_user_org(monkeypatch):
-    """`place()` skips such an end-user org at its first sign-in, so it does not refuse."""
-    reg, rows, _ = _scenario("disjoint")
-    reg.current_fp["fields"]["end_user_orgs"] = ["partner"]
-    conn = _ReservationConnection(reg, rows)
-    conn.placed = {"Partner": "first"}
-
-    @contextlib.asynccontextmanager
-    async def connection(**_kwargs):
-        yield conn
-
-    monkeypatch.setattr(directory, "_connection", connection)
-    assert await directory.refusal_before_probe(reg) == ""

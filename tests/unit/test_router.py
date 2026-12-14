@@ -125,6 +125,14 @@ class _Directory:
         self.pings += 1
         self._check()
 
+    async def routing(self) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+        return [], []
+
+    async def org_feed(
+        self, after: int, limit: int, top: int | None = None
+    ) -> tuple[int, list[Any]]:
+        return 0, []
+
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> _Directory:
@@ -146,6 +154,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _Directory:
         "placement_read",
         "ping",
         "set_limit",
+        "routing",
+        "org_feed",
     ):
         monkeypatch.setattr(directory, name, getattr(d, name))
     return d

@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
@@ -85,6 +85,13 @@ SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 # A delivery still owed and not parked, on alias `d`: the predicate of the partial index
 # memory_deliveries_owed, which a read can use only when it spells this out.
 _OWED_DELIVERY = "NOT d.settled AND d.lease_until <> 'infinity'"
+# A parked delivery, on alias `d`: the predicate of memory_deliveries_parked.
+_PARKED_DELIVERY = "NOT d.settled AND d.lease_until = 'infinity'"
+# Which parked deliveries a search names (`barrier`, `parked_in`). "heads": those of a
+# revision still its key's live head, the rows a search of current memories misses; an
+# older revision's or a delete's rows are dropped by the head check anyway. "history":
+# any revision's, but one parked with PAYLOAD_CLEARED, which ClickHouse's history holds.
+Parked = Literal["heads", "history"]
 
 # The lease token a delivery is written with: the committing writer's own.
 COMMIT_TOKEN = 1
@@ -560,22 +567,49 @@ async def parked_heads(
 @dataclass(frozen=True)
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, and whether one it reads has a write
-    stamp within the read-your-writes window."""
+    ClickHouse a target, with its current generation, whether one it reads has a write
+    stamp within the read-your-writes window, and whether one holds a parked delivery."""
 
     behind: dict[str, int]
     fresh: bool
+    parked: bool = False
+
+
+def _parked_exists(kind: Parked, *, scoped: bool) -> str:
+    """EXISTS over the parked deliveries of org $1 owing one of the targets $2 (`kind` as
+    `Parked` says), in the namespaces $3 when `scoped`, read through
+    memory_deliveries_parked, which holds only parked rows."""
+    if kind == "heads":
+        joins = (
+            " JOIN loom.memory_revisions r USING (org, namespace, seq)"
+            " JOIN loom.memory_current c ON c.org = r.org AND c.memory_id = r.memory_id"
+            " AND c.namespace = r.namespace AND c.seq = r.seq"
+        )
+        which = " AND c.row->>'tombstoned_at' IS NULL"
+    else:
+        joins, which = "", f" AND d.last_error <> '{PAYLOAD_CLEARED}'"
+    in_namespaces = " AND d.namespace = ANY($3::text[])" if scoped else ""
+    return (
+        f"EXISTS (SELECT 1 FROM loom.memory_deliveries d{joins} WHERE d.org = $1"
+        f"{in_namespaces} AND {_PARKED_DELIVERY} AND d.targets & $2 <> 0{which})"
+    )
 
 
 async def barrier(
-    org: str, namespaces: Sequence[str] | None, owed: int, window_s: float
+    org: str,
+    namespaces: Sequence[str] | None,
+    owed: int,
+    window_s: float,
+    *,
+    parked: Parked | None = None,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
     generation (a later commit numbers its revision above it), and whether one of them has
     a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
     `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
-    stamps."""
+    stamps. With `parked`, also whether one of them holds a parked delivery owing one of
+    `owed` (`Parked`), which no watermark covers."""
     if pg.unstorable(org):
         return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
@@ -587,7 +621,7 @@ async def barrier(
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
-        "SELECT g.scope, g.generation FROM loom.scope_generations g "
+        "SELECT 'behind' AS kind, g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
         "  WHERE d.org = g.org AND d.namespace = g.scope "
@@ -596,13 +630,27 @@ async def barrier(
     if window_s > 0:
         args.append(float(window_s + write_stamps.SLACK_S))
         sql += (
-            " UNION ALL SELECT NULL, NULL WHERE EXISTS ("
+            " UNION ALL SELECT 'fresh', NULL, NULL WHERE EXISTS ("
             f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
             f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
         )
+    if parked is not None:
+        exists = _parked_exists(parked, scoped=namespaces is not None)
+        sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
     rows = await pg.fetch(sql, *args)
-    behind = {r["scope"]: int(r["generation"]) for r in rows if r["scope"] is not None}
-    return Barrier(behind, fresh=any(r["scope"] is None for r in rows))
+    behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
+    kinds = {r["kind"] for r in rows}
+    return Barrier(behind, fresh="fresh" in kinds, parked="parked" in kinds)
+
+
+async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
+    """Whether one of `namespaces` holds a parked delivery owing one of `owed` (`Parked`):
+    the barrier's probe again, for a wait that ended because what it waited for parked."""
+    held = [n for n in namespaces if not pg.unstorable(n)]
+    if pg.unstorable(org) or not held:
+        return False  # Postgres holds no such scope, so nothing of it is parked
+    exists = _parked_exists(kind, scoped=True)
+    return bool(await pg.fetchval(f"SELECT {exists}", org, owed, held))
 
 
 # Evidence expires by age, so a refusal never waits on the sweep, which only reclaims it.

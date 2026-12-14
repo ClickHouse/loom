@@ -332,10 +332,10 @@ replicas; past one ClickHouse service and one worker supervisor its next step is
 to the Postgres authority, which lands with `loom authority migrate --apply`, not available
 in this build ([authority migration](authority-migration.md#status)). Under the Postgres
 authority with a router, a deployment also grows by cells: each cell is a whole deployment
-with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
-end-user orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell
-with the most room among the first cell and the later cells that, like it, sign in with
-passwords, and stay on the first cell when it signs in through an IdP
+with its own Postgres and ClickHouse, and a later cell places its own configured and JIT
+orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell with the
+most room among the first cell and the later cells that, like it, sign in with passwords,
+and stay on the first cell when it signs in through an IdP
 ([where new orgs go](cells.md#where-new-orgs-go)).
 
 ### Web tier

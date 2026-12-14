@@ -855,12 +855,27 @@ ClickHouse retrieves and ranks; Postgres says what is current
   was owed or a stamp is within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` plus the second a stamp
   may trail its write, and every leg launched after the barrier inherits that. A read that
   goes sequentially anyway, such as `memory.list` or a search re-read under sequential
-  consistency, leaves the stamps out of the statement. A statement Postgres does not answer
-  fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in its place. A stamp
-  read in a statement of its own could miss a delivery cleared between the two, and a search
-  over several namespaces that read only the addressed one's stamp would miss a write to
-  another (`tests/unit/test_search_barrier.py`). A `memory.search` with
-  `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
+  consistency, leaves the stamps out of the statement. In the same statement a
+  `memory.search`, and a `memory.search_trace`, which explains one, looks for a parked
+  delivery in the namespaces it reads, through `memory_deliveries_parked`
+  (`041_memory_deliveries_parked.sql`). A parked delivery is in no watermark, so nothing
+  waits for it. Without a time field, one counts while it owes a searched target and its
+  revision is still its key's live head (`memory_current`): ClickHouse lacks that key's
+  current row. A superseded revision or a delete does not count, since the validation below
+  drops a hit its key's head replaced or deleted. With a time field, any revision owing its
+  memory row counts, except one parked with its payload cleared: a payload is cleared only
+  once ClickHouse's history holds the revision. The answer names such a write in `degraded`
+  as `memory.search: writes_parked`, where a 503 would refuse the whole namespace until an
+  operator retries the delivery or a restore reconcile releases its hold. The probe is
+  namespace-wide, so a search narrowed to one `user_id` or agent is flagged by another
+  identity's parked write. A delivery the barrier waits for can park during the wait, when a
+  claim finds it out of attempts, and the wait then ends without it: the namespaces waited
+  for are probed again once it ends, a statement only a wait sends. A statement Postgres
+  does not answer fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in
+  its place. A stamp read in a statement of its own could miss a delivery cleared between
+  the two, and a search over several namespaces that read only the addressed one's stamp
+  would miss a write to another (`tests/unit/test_search_barrier.py`). A `memory.search`
+  with `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
   taken-up namespace that is not yet published is not found, and a write stamp of one does
   not make the search read sequentially. A taken-up hit is judged by the validation rule
   below, and one that fails it is dropped with no refill and no count in `stale_dropped`.
@@ -2068,7 +2083,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | ClickHouse unreachable after a commit                | the write is durable; its delivery is published once ClickHouse answers; semantic admissions, searches and the reads that wait at the barrier in the namespace answer 503 `PROJECTION_BEHIND` until then                                                                                                                                                                                                                                                                                                                   |
 | A writer dies after its commit                       | its lease runs out within `LOOM_PG_REQUEST_LEASE_SECONDS`; the next admission in the namespace, or the worker, publishes the revision                                                                                                                                                                                                                                                                                                                                                                                      |
 | Two publishers of one delivery                       | both copies collapse; only the current token clears the target                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                  |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                  |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                     |

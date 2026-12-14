@@ -21,7 +21,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Final, TextIO
 
-from server.cli._client import jwt_claims, refused_for_agent, resolve_token
+from server.cli._client import NOT_SIGNED_IN, connect, jwt_claims, refused_for_agent
 from server.cli._ingest_http import (
     NamespacePolicy,
     OpReply,
@@ -98,11 +98,7 @@ _UNDO_ALONE: Final = (
     "title",
     "select",
 )
-NO_TOKEN = (
-    "ERROR: --token is required (or set LOOM_API_KEY, or save one to ~/.loom/token). "
-    "Mint one with `loom mint-token --subject you@x --org default "
-    "--namespaces my-ns --roles writer`."
-)
+NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
 EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
 
 
@@ -821,7 +817,7 @@ def run_sessions(
 ) -> int:
     """`--discover`, `--project`, `--client` or the current checkout: list what an
     import would send (the default), or import it with `--apply`."""
-    token, source = resolve_token(_arg(args, "token"))  # type: ignore[arg-type]
+    token, source = connect(args)
     # An agent gets no token: its dry run checks the local records only, as one without.
     if not args.dry_run and refused_for_agent(source):
         return 2
@@ -905,7 +901,7 @@ def _undo_failed(r: OpReply, total: int) -> int | None:
 def run_undo(args: argparse.Namespace) -> int:
     """`--undo imp_…`: count the batch's live turns (the default), or remove them page by
     page with `--apply`; a rerun after any failure continues with what is left."""
-    token, source = resolve_token(_arg(args, "token"))  # type: ignore[arg-type]
+    token, source = connect(args)
     if refused_for_agent(source):
         return 2
     if not token:

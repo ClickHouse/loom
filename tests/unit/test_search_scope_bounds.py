@@ -581,17 +581,16 @@ async def test_a_search_with_a_time_field_answers_429_before_embedding(
 ) -> None:
     """A time field takes memory.search, memory.ask and search.query to `search_at`, whose
     vector leg scans too: at a full share it is refused before the query is embedded."""
-    from server.memory.app import past_time as history
-    from server.memory.app.search import past_time
+    from server.memory.app.search import past_time, pg_validation
 
-    async def admitted(org: str, namespace: str) -> None:
-        return None
+    async def admitted(org: str, namespaces: list[str], **_: Any) -> bool:
+        return False
 
     async def embedded(*args: Any) -> Any:
         pytest.fail("the query was embedded")
 
     monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
-    monkeypatch.setattr(history, "_admit", admitted)
+    monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", embedded)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
     with tenant_slots.hold("o"), pytest.raises(RateLimitedError):
@@ -658,20 +657,19 @@ async def test_a_words_only_search_with_a_time_field_is_not_refused(
 ) -> None:
     """A lexical search with a time field scans no vector, so a full share does not refuse
     it."""
-    from server.memory.app import past_time as history
-    from server.memory.app.search import past_time
+    from server.memory.app.search import past_time, pg_validation
 
     class _Searched(Exception):
         pass
 
-    async def admitted(org: str, namespace: str) -> None:
-        return None
+    async def admitted(org: str, namespaces: list[str], **_: Any) -> bool:
+        return False
 
     async def no_vector(*args: Any) -> None:
         raise _Searched
 
     monkeypatch.setattr(past_time, "_settled", lambda inp: (inp, 100))
-    monkeypatch.setattr(history, "_admit", admitted)
+    monkeypatch.setattr(pg_validation, "admit", admitted)
     monkeypatch.setattr(past_time, "_query_vector", no_vector)
     monkeypatch.setitem(tenant_slots._VECTOR_SCANS, "o", 2)  # the org's share is in use
     inp = _input().model_copy(update={"search_mode": "lexical"})

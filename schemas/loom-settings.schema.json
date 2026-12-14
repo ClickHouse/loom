@@ -3395,7 +3395,7 @@
           "default": 10.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch, for the deployment's own sign-in and an org's sign-in connection."
+          "description": "Seconds one call to an identity provider may take: OIDC discovery, the token, revocation and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user issuer's JWKS fetch, for the deployment's own sign-in and issuers and an org's own."
         },
         "inference_customer_format": {
           "default": "{org}",
@@ -3544,7 +3544,7 @@
         "jwt_end_user_issuers_json": {
           "default": "",
           "type": "string",
-          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Empty: no end-user tokens. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
+          "description": "The services that sign a short-lived token per end user (a chat app in front of Loom): JSON (or base64 JSON) {issuer: {\"orgs\": [...], \"jwks_url\": \"https://…\", \"keys\": {kid: RS256 public PEM}}}. `orgs` lists the orgs its tokens may name (exact names, or `prefix*`); its keys come from `jwks_url` (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key here verifies only its own issuer's tokens, and only as an end user (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`), never any other token. Under the Postgres authority an org's admin also registers the org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched symmetric key, or RSA key under 2048 bits, is dropped."
         },
         "jwt_end_user_jwks_refresh_seconds": {
           "default": 300.0,
@@ -6655,14 +6655,14 @@
           "default": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "Orgs whose sign-in connection rows a process keeps at once, none included; also how many identity providers' discovery documents and signing key sets it keeps."
+          "description": "Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process keeps at once, none included; also how many identity providers' discovery documents and signing key sets it keeps."
         },
         "org_identity_cache_s": {
           "default": 30.0,
           "maximum": 120,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds a process keeps an org's sign-in connection rows, and the set of orgs that have an enabled one, before it reads them again (Postgres authority only)."
+          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the sets of orgs that have an enabled one, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,

@@ -65,8 +65,8 @@ $ uv tool install clickhouse-loom-server
 or `pipx install clickhouse-loom-server`, from a release that has
 `import-native-memory`. From a clone of the repository, `pip install -e .` installs the
 same command. Loom Lite's `clickhouse-loom-lite` puts no `loom` on `PATH`. The command
-reads the server URL and token as the plugin does
-([client commands](../reference/cli.md)).
+reads the server URL and token in the plugin hooks' order, with the session `loom login`
+stored put in ([client commands](../reference/cli.md)).
 
 ## Import the notes
 
@@ -119,7 +119,7 @@ $ loom import-native-memory --client claude-code --apply
 ...
 Total: 2 new, 1 skipped.
 Now served: 2 of 2 entries in coding.
-Undo this import: loom import-native-memory --client claude-code --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
+Undo this import: loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
 ```
 
 A run writes at most 500 notes; the next run carries on where it stopped. Each line
@@ -163,7 +163,7 @@ value back (or is deleted when that value was redacted), and a key changed in Lo
 is kept. Without `--apply` it only lists them; with `--apply` it removes them:
 
 ```console
-$ loom import-native-memory --client claude-code --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
+$ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
   removed    native/claude-code/acme-dafbd2a5/feedback-testing
   removed    native/claude-code/acme-dafbd2a5/project-layout
 Undo of imp_40de03264309814e: 2 removed, 0 withdrawn, 0 restored, 0 kept.

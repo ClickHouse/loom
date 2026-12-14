@@ -72,7 +72,6 @@ def test_the_server_reports_its_fingerprint_beside_its_instance_row(
         "scim",
         "bearer_issuers",
         "configured_orgs",
-        "end_user_orgs",
         "deployment_id",
         "bucket",
         "bucket_prefix",

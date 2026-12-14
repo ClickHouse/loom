@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -25,8 +26,8 @@ from typing import Any
 
 import pytest
 
+from server.cli import _client, native_memory
 from server.cli import import_native_memory as inm
-from server.cli import native_memory
 from server.cli._apply import APPLY_HINT, dry_run_hint
 from server.cli._client import DEFAULT_BASE_URL
 from server.cli._ingest_off_record import (
@@ -37,6 +38,7 @@ from server.cli._ingest_off_record import (
 from server.cli._ingest_sessions import StatusLine
 from server.cli.client_state import offhold_path, session_record_path
 from server.core.hashing import sha256_text, sha256_value
+from tests.unit.login_session import empty_home, sign_in
 from tests.unit.transcript_source_fixtures import clean_client_env, ms, write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -763,26 +765,45 @@ def test_interrupted_apply_names_its_undo(
     )
 
 
-@pytest.mark.parametrize("case", ["defaults", "named"])
+@pytest.mark.parametrize("case", ["defaults", "named", "profile"])
 def test_undo_command_names_where_the_rows_are(
     env: Env, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Fails when the printed undo, run from another shell, could resolve another agent,
-    org or server than the import wrote to."""
-    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL)
+    org or server than the import wrote to, or sign there with another credential than
+    the `--profile` the import was given."""
+    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", TOKEN)
     if case == "named":
         monkeypatch.setenv("LOOM_AGENT", "my agent")
-        argv = ("--server-url", "https://loom.example.com/", "--org", "other")
-    args = _args(*argv, "--namespace", NS, "--token", TOKEN, "--client", "codex")
+        argv = ("--server-url", "https://loom.example.com/", "--org", "other", "--token", TOKEN)
+    if case == "profile":
+        argv = ("--server-url", "https://loom.example.com/", "--profile", "staging")
+    args = _args(*argv, "--namespace", NS, "--client", "codex")
     got = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
-    where = (
-        "--server-url https://loom.example.com --org other --namespace acme --agent 'my agent'"
-        if case == "named"
-        else "--namespace acme --agent codex"
-    )
+    where = {
+        "defaults": "--server-url http://localhost:7777 --namespace acme --agent codex",
+        "named": "--server-url https://loom.example.com --org other --namespace acme "
+        "--agent 'my agent'",
+        "profile": "--server-url https://loom.example.com --profile staging --namespace acme "
+        "--agent codex",
+    }[case]
     assert got == (
         f"loom import-native-memory --client codex {where} --undo imp_0123456789abcdef --apply"
     )
+
+
+def test_the_printed_undo_names_its_server_whatever_the_shell_resolves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the undo of an import to the default server names no server: a shell
+    that has since signed in to another one would send the undo there."""
+    home = empty_home(monkeypatch, tmp_path)
+    args = _args("--server-url", DEFAULT_BASE_URL, "--namespace", NS, "--client", "codex")
+    undo = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    sign_in(home, default=("https://other.example", "T1"))
+    later = _args(*shlex.split(undo)[2:], "--token", TOKEN)
+    _client.connect(later)
+    assert later.server_url == DEFAULT_BASE_URL
 
 
 @pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
@@ -1690,7 +1711,7 @@ def test_key_gone_with_its_history_is_new(env: Env, capsys: pytest.CaptureFixtur
         ("undo_unknown_batch", 3, "ERROR: no rows of import imp_0000000000000000 in acme"),
         ("undo_with_project", 2, "ERROR: --undo takes no --project or --include-* flag"),
         ("undo_bad_batch", 2, "ERROR: --undo takes a batch id like imp_0123456789abcdef"),
-        ("no_token", 2, "ERROR: --token is required"),
+        ("no_token", 2, "ERROR: not signed in; run `loom login`, or pass --token"),
         ("agent", 2, "ERROR:"),
     ],
 )

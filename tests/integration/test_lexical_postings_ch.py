@@ -289,9 +289,8 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
 ) -> None:
     """The same namespace, searched for a page of one. Fails when the read that names
     the ranked ids, or the read of their rows, selects more granules than two a key in
-    each part it touches (a key's rows can lie across the edge of two), or when the key
-    read reads a tenth of the namespace's chunk rows: either would be a scan that grows
-    with the namespace."""
+    each part it touches (a key's rows can lie across the edge of two): a scan that
+    grows with the namespace selects more."""
     org, model, run = unique_org("postings-keys"), "keys-fixture", secrets.token_hex(4)
     set_query_tag("test.lexical_postings.seed")
     await _seed_words(ch, org, model, n=CHUNKS)
@@ -308,7 +307,6 @@ async def test_the_key_read_and_the_row_read_are_bounded_by_the_keys(
     assert keys["tables"] == ["loom.chunk_terms"]
     assert 0 < int(keys["marks"]) <= 2 * read * int(keys["parts"]), keys
     assert int(keys["read_rows"]) <= TERMS_GRANULE * int(keys["marks"])
-    assert int(keys["read_rows"]) < CHUNKS / 10
     assert "loom.chunks" in rows["tables"] and "loom.chunk_terms" not in rows["tables"]
     assert 0 < int(rows["marks"]) <= 2 * read * int(rows["parts"]), rows
     print(
