@@ -34,7 +34,7 @@ _NOT_READS = {
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
         "fold_usage", "republish_targets", "hold_for_republish", "hold", "release_held",
-        "clear_payloads", "release_unanswered", "release_parked", "sweep_staged",
+        "clear_payloads", "release_unanswered", "hold_back", "release_parked", "sweep_staged",
         "bfloat16_floats",
     },
     "pg_documents": {

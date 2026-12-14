@@ -6613,7 +6613,7 @@ class StorageSettings(BaseModel):
     pg_request_lease_seconds: int = Field(default=5, ge=1)
     # Average ms between a process's publication flushes (one insert per table each),
     # capped at half `LOOM_PG_PROJECTION_WAIT_MS`; bursts up to a second's worth; 0: none.
-    # Also the ms between the starts of a publication lane's passes.
+    # Also the ms between the starts of a publication lane's passes, at least 50.
     pg_publish_interval_ms: Annotated[int, LIVE] = Field(default=250, ge=0, le=2000)
     # Publication lanes a cell runs, which publish the revisions a request did not; a
     # process holds at most this many divided by the live processes, rounded up.

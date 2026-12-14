@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import ch_errors, pg, pg_lease, shielded
+from server.core import ch_errors, pg, pg_lease, shielded, write_stamps
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.core.pg_profile import durability_verdict
@@ -38,6 +38,22 @@ from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
 from tests.unit.memory_store import heads_from
 from tests.unit.test_memory_verify import _row as _memory_head
+
+
+def _stamped(monkeypatch: pytest.MonkeyPatch, age: float | None) -> None:
+    """The newest namespace write stamp is `age` seconds old, by Postgres's clock; None:
+    no stamp."""
+
+    async def newest_age() -> float | None:
+        return age
+
+    monkeypatch.setattr(write_stamps, "newest_age", newest_age)
+
+
+@pytest.fixture(autouse=True)
+def _no_write_stamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No stamp, so no send with no outcome counts, unless a test stamps one."""
+    _stamped(monkeypatch, None)
 
 
 @pytest.mark.parametrize(
@@ -664,7 +680,7 @@ async def test_an_unavailable_clickhouse_counts_no_delivery_attempt(
     monkeypatch.setattr(pg_memory, "release", _release)
     monkeypatch.setattr(pg_memory, "release_unanswered", _unanswered)
     monkeypatch.setattr(pg_delivery, "_publish", _publish)
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (0, 0)
     # Released: taken over again, neither counts an attempt.
     assert counted == [] and released == claims
 
@@ -2050,8 +2066,9 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     async def none(*a, **kw):
         return None
 
-    async def held(*a, **kw):
-        return {pg_publish.document_id(claims[0].row)}
+    async def held(keys, **kw):
+        assert keys == [pg_publish.document_key(c.row) for c in claims]  # one read
+        return {pg_publish.document_key(claims[0].row)}
 
     async def heads(owed, deadline):
         assert [c.seq for c in owed] == [2, 3, 4]
@@ -2072,7 +2089,7 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: object())
     monkeypatch.setattr(pg_publish, "publish_rows", none)
-    monkeypatch.setattr(pg_publish, "held_documents", held)
+    monkeypatch.setattr(pg_publish, "held_document_keys", held)
     monkeypatch.setattr(pg_publish, "retire_decision_records", none)
     monkeypatch.setattr(pg_delivery, "_still_heads", heads)
     monkeypatch.setattr(pg_delivery, "_search_documents", documents)
@@ -2162,7 +2179,7 @@ async def test_delivery_queues_the_rows_it_publishes_without_a_vector(
     monkeypatch.setattr("server.embedding.get_embedder", lambda: _Embedder())
     monkeypatch.setattr("server.memory.store.queue_for_embedding", queue)
     monkeypatch.setattr(pg_publish, "publish_rows", publish_rows)
-    monkeypatch.setattr(pg_publish, "held_documents", nothing_held)
+    monkeypatch.setattr(pg_publish, "held_document_keys", nothing_held)
     monkeypatch.setattr(pg_publish, "retire_decision_records", none)
     monkeypatch.setattr(pg_delivery, "_still_heads", no_documents)
     monkeypatch.setattr(pg_delivery, "_search_documents", no_documents)
@@ -2193,7 +2210,9 @@ async def test_a_delivery_withheld_by_admission_counts_no_success_or_failure(mon
     monkeypatch.setattr(pg_memory, "renew", renew)
     monkeypatch.setattr(pg_memory, "record_failure", unexpected)
     monkeypatch.setattr(pg_delivery, "_publish", withheld)
-    assert await pg_delivery.publish_claims([_claim(1, pg_memory.SEARCH_DOC)], refused=[]) == (0, 0)
+    assert await pg_delivery.publish_claims(
+        [_claim(1, pg_memory.SEARCH_DOC)], refused=[], worker=True
+    ) == (0, 0)
 
 
 @pytest.mark.parametrize("present", [False, True])
@@ -2255,7 +2274,7 @@ async def test_a_revision_clickhouse_keeps_refusing_holds_back_only_itself(
     monkeypatch.setattr(pg_memory, "renew", _renew)
     everything = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC
     claims = [_claim(1, everything), _claim(2, everything), _claim(5, everything, ns="m")]
-    assert (await pg_delivery.publish_claims(claims, refused=[]))[0] == 2
+    assert (await pg_delivery.publish_claims(claims, refused=[], worker=True))[0] == 2
     # n first (it holds the oldest claim), one by one; then namespace m
     assert published == [([1], False), ([5], False)]
     assert failed == [2]
@@ -2263,7 +2282,9 @@ async def test_a_revision_clickhouse_keeps_refusing_holds_back_only_itself(
     # On its last attempt a claim owing only its search document lands as a stub.
     published.clear()
     assert (
-        await pg_delivery.publish_claims([_claim(2, pg_memory.SEARCH_DOC, attempts=3)], refused=[])
+        await pg_delivery.publish_claims(
+            [_claim(2, pg_memory.SEARCH_DOC, attempts=3)], refused=[], worker=True
+        )
     )[0] == 1
     assert published == [([2], True)]
 
@@ -2277,7 +2298,7 @@ async def test_a_revision_clickhouse_keeps_refusing_holds_back_only_itself(
     monkeypatch.setattr(pg_delivery, "_publish", _refuse_2)
     published.clear()
     last = [_claim(2, pg_memory.SEARCH_DOC, attempts=3), _claim(7, everything, ns="z")]
-    assert (await pg_delivery.publish_claims(last, refused=[]))[0] == 1
+    assert (await pg_delivery.publish_claims(last, refused=[], worker=True))[0] == 1
     assert published == [([7], False)]
 
 
@@ -2904,7 +2925,7 @@ async def test_a_refused_statement_is_the_claims_attempt_and_the_rest_still_publ
     monkeypatch.setattr(pg_memory, "renew", _renew)
     owed_row = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC
     claims = [_claim(1, owed_row, attempts=2), _claim(2, owed_row, attempts=0)]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 1)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 1)
     assert recorded == [(1, True)] and published == [2]
 
 
@@ -2914,20 +2935,19 @@ async def test_a_failed_publish_counts_once_and_the_last_one_parks(
     monkeypatch: pytest.MonkeyPatch, evidence: bool
 ) -> None:
     """Attempts count refused publishes, and a publish alone its lease ran out on while
-    other inserts landed; the refusal reaching LOOM_PG_DELIVERY_MAX_ATTEMPTS parks the
-    delivery. With no insert landing meanwhile, the one with no outcome counts nothing."""
+    ClickHouse took other rows; the refusal reaching LOOM_PG_DELIVERY_MAX_ATTEMPTS parks
+    the delivery. With no stamp raised meanwhile, the one with no outcome counts nothing."""
     from server.memory.app import pg_delivery
-    from server.memory.store import pg_publish
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_delivery_max_attempts", 3)
     recorded: list[tuple[int, bool]] = []
     released: list[tuple[int, bool]] = []
+    # Raised just now by another process, or a minute before the send started.
+    _stamped(monkeypatch, 0.0 if evidence else 60.0)
 
     async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> None:
         if claims[0].seq == 2:
-            if evidence:
-                pg_publish.note_landed()  # another lane's send landed meanwhile
             raise pg_lease.PublicationPending()
         raise RuntimeError("refused")
 
@@ -2954,7 +2974,7 @@ async def test_a_failed_publish_counts_once_and_the_last_one_parks(
     owed_row = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC
     claims = [_claim(1, owed_row, attempts=2), _claim(2, owed_row, attempts=1)]
     counted = 2 if evidence else 1
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, counted)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (0, counted)
     assert recorded == [(1, True)] and released == [(2, evidence)]
 
 
@@ -2976,7 +2996,7 @@ async def test_a_namespace_whose_claims_are_all_gone_leaves_the_rest_of_the_pass
     monkeypatch.setattr(pg_delivery, "_publish", _publish)
     monkeypatch.setattr(pg_memory, "renew", _renew)
     claims = [_claim(1, pg_memory.MEMORY_ROW, ns="erased"), _claim(2, pg_memory.MEMORY_ROW)]
-    assert (await pg_delivery.publish_claims(claims, refused=[]))[0] == 1
+    assert (await pg_delivery.publish_claims(claims, refused=[], worker=True))[0] == 1
     assert published == ["n"]
 
 
@@ -2990,17 +3010,15 @@ async def test_a_last_attempt_its_lease_ran_out_on_publishes_its_stub_under_a_ne
     from dataclasses import replace
 
     from server.memory.app import pg_delivery
-    from server.memory.store import pg_publish
     from server.settings import settings
 
     monkeypatch.setattr(settings, "pg_delivery_max_attempts", 2)
     stubs: list[pg_memory.Claimed] = []
     renewals: list[int] = []
     counted: list[bool] = []
+    _stamped(monkeypatch, 0.0)  # another process's rows landed meanwhile
 
     async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
-        if not stub:
-            pg_publish.note_landed()  # another lane's send landed meanwhile
         pg_lease.check_lease(claims[0].deadline)
         if not stub:
             raise pg_lease.PublicationPending()  # the embedder outlasted the lease
@@ -3028,10 +3046,12 @@ async def test_a_last_attempt_its_lease_ran_out_on_publishes_its_stub_under_a_ne
     monkeypatch.setattr(pg_memory, "release_unanswered", _unanswered)
     owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC
     claim = replace(_claim(1, owed, attempts=1), isolate=True)
-    assert await pg_delivery.publish_claims([claim], refused=[]) == (0, 1)
+    assert await pg_delivery.publish_claims([claim], refused=[], worker=True) == (0, 1)
     assert counted == [True] and stubs == []
     # The next claim comes back past the limit, for its stub.
-    assert (await pg_delivery.publish_claims([replace(claim, attempts=2)], refused=[]))[0] == 1
+    assert (
+        await pg_delivery.publish_claims([replace(claim, attempts=2)], refused=[], worker=True)
+    )[0] == 1
     (stub,) = stubs
     assert stub.targets == pg_memory.SEARCH_DOC and stub.deadline > time.monotonic()
 
@@ -3127,8 +3147,8 @@ async def test_a_refused_audit_row_fails_the_attempt_after_the_search_document_i
         return 0
 
     monkeypatch.setattr(pg_publish, "publish_rows", _rows)
-    monkeypatch.setattr(pg_publish, "held_documents", _held)
-    monkeypatch.setattr(pg_publish, "document_id", lambda row: ("k",))
+    monkeypatch.setattr(pg_publish, "held_document_keys", _held)
+    monkeypatch.setattr(pg_publish, "document_key", lambda row: ("k",))
     monkeypatch.setattr(pg_delivery, "_search_documents", _docs)
     monkeypatch.setattr("server.memory.store.insert_embedding_rows", _insert)
     monkeypatch.setattr("server.memory.store.index_late_rows", _no_late_rows)
@@ -3214,7 +3234,12 @@ async def test_an_admission_publishes_at_most_its_help_rows_of_another_writers_b
     asked: list[tuple[int, object, object]] = []
 
     async def _claim(
-        limit: int, *, refused: object, scope: object = None, seqs: object = None
+        limit: int,
+        *,
+        refused: object,
+        scope: object = None,
+        seqs: object = None,
+        alone: bool = True,
     ) -> list[object]:
         asked.append((limit, scope, seqs))
         return []
@@ -4452,7 +4477,7 @@ def _delivery_pass(monkeypatch: pytest.MonkeyPatch, publish: Any) -> dict[str, l
         seen["counted"].extend(c.seq for c in batch)
         return len(batch)
 
-    async def _unanswered(batch: list[Any], *, sent: Any, isolate: Any, counted: Any) -> None:
+    async def _unanswered(batch: list[Any], *, isolate: Any, counted: Any) -> None:
         seen["released"].extend(c.seq for c in batch)
         seen["isolated"].extend(c.seq for c, i in zip(batch, isolate, strict=True) if i)
         seen["counted"].extend(c.seq for c, n in zip(batch, counted, strict=True) if n)
@@ -4495,7 +4520,7 @@ async def test_a_cancelled_pass_releases_what_it_had_not_started(
     suspect = SimpleNamespace(**{**vars(_pass_claim(3, ns="a")), "suspect": True})
     claims = [_pass_claim(1, ns="a"), _pass_claim(2, ns="b"), suspect]
     with pytest.raises(asyncio.CancelledError):
-        await pg_delivery.publish_claims(claims, refused=[])
+        await pg_delivery.publish_claims(claims, refused=[], worker=True)
     # One send over both namespaces, the suspect after it.
     assert seen["published"] == [[1, 2]]
     assert seen["released"] == [3] and seen["counted"] == []
@@ -4565,22 +4590,21 @@ def test_staged_vectors_are_read_as_bfloat16_and_only_under_the_rows_identity() 
 async def test_a_send_with_no_answer_counts_only_by_the_evidence_rule(
     monkeypatch: pytest.MonkeyPatch, evidence: bool
 ) -> None:
-    """A send ClickHouse leaves unanswered while others land: a suspect in it is isolated
-    from now on, and a claim sent alone counts an attempt. With no insert landing since
-    the send started, ClickHouse may be down for everyone: neither counts nor isolates,
-    and both are handed back uncounted."""
+    """A send ClickHouse leaves unanswered while it takes other rows, from any process (a
+    namespace write stamp raised since the send started): a suspect in it is isolated from
+    now on, and a claim sent alone counts an attempt, though no send of this process
+    landed. With no stamp raised since the send started, ClickHouse may be down for
+    everyone: neither counts nor isolates, and both are handed back uncounted."""
     from server.memory.app import pg_delivery
-    from server.memory.store import pg_publish
 
     async def _silent(batch: list[Any]) -> None:
-        if evidence:
-            pg_publish.note_landed()  # another lane's send landed meanwhile
         raise TimeoutError
 
+    _stamped(monkeypatch, 0.0 if evidence else 60.0)
     seen = _delivery_pass(monkeypatch, _silent)
     suspect = SimpleNamespace(**{**vars(_pass_claim(1)), "suspect": True})
     isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True})
-    assert await pg_delivery.publish_claims([suspect, isolated], refused=[]) == (
+    assert await pg_delivery.publish_claims([suspect, isolated], refused=[], worker=True) == (
         0,
         1 if evidence else 0,
     )
@@ -4596,16 +4620,160 @@ async def test_an_admission_helping_hands_back_a_send_with_no_answer_uncounted(
     """What a lane would not count, an admission helping does not either; nor does it
     isolate."""
     from server.memory.app import pg_delivery
-    from server.memory.store import pg_publish
 
     async def _silent(batch: list[Any]) -> None:
-        pg_publish.note_landed()
         raise TimeoutError
 
+    _stamped(monkeypatch, 0.0)
     seen = _delivery_pass(monkeypatch, _silent)
     isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True, "suspect": True})
     assert await pg_delivery.publish_claims([isolated], refused=[], worker=False) == (0, 0)
     assert seen["released"] == [2] and seen["counted"] == seen["isolated"] == []
+
+
+@pytest.mark.parametrize("cut", ["cancelled", "postgres down"])
+@pytest.mark.asyncio
+async def test_a_lane_pass_that_stops_leaves_the_claims_it_sent_beside_it_held(
+    monkeypatch: pytest.MonkeyPatch, cut: str
+) -> None:
+    """A claim handed to a send beside the pass is that send's: a pass that stops does not
+    release it, so the mark of a send alone that outlasts the pass still counts."""
+    from server.memory.app import pg_delivery
+
+    async def _stop(batch: list[Any]) -> None:
+        if cut == "cancelled":
+            raise asyncio.CancelledError
+        raise pg.PostgresUnavailableError("failover")
+
+    hang = asyncio.Event()
+    beside: list[int] = []
+
+    async def _beside(c: Any, refused: Any) -> None:
+        beside.append(c.seq)
+        await hang.wait()
+
+    async def _hold_back(claims: list[Any]) -> None:
+        assert claims == []
+
+    seen = _delivery_pass(monkeypatch, _stop)
+    monkeypatch.setattr(pg_delivery, "_beside", _beside)
+    monkeypatch.setattr(pg_memory, "hold_back", _hold_back)
+    isolated = SimpleNamespace(**{**vars(_pass_claim(2)), "isolate": True})
+    suspect = SimpleNamespace(**{**vars(_pass_claim(3)), "suspect": True})
+    with pytest.raises((asyncio.CancelledError, pg.PostgresUnavailableError)):
+        await pg_delivery._publish_pass(
+            [_pass_claim(1), isolated, suspect], refused=[], worker=True, beside=True
+        )
+    await asyncio.sleep(0)
+    assert beside == [2] and seen["published"] == [[1]]
+    # The publish that was running keeps its mark when cancelled; the rest are released.
+    assert seen["released"] == ([3] if cut == "cancelled" else [1, 3])
+    hang.set()
+    await pg_delivery.drain_alone(1)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_send_over_many_namespaces_goes_again_in_halves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An erasure holding one namespace of eight refuses the whole send: the others go in
+    halves, about 2 log2 n sends rather than one a namespace, and only the held
+    namespace's claim is released."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import refusals
+
+    async def _publish(batch: list[Any]) -> None:
+        if any(c.namespace == "n5" for c in batch):
+            raise refusals.RefusalLocked("an erasure holds n5")
+
+    seen = _delivery_pass(monkeypatch, _publish)
+    claims = [_pass_claim(i, ns=f"n{i}") for i in range(8)]
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (7, 0)
+    assert seen["published"] == [
+        list(range(8)),
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+        [4, 5],
+        [4],
+        [5],
+        [6, 7],
+    ]
+    assert seen["released"] == [5] and seen["counted"] == []
+
+
+@pytest.mark.asyncio
+async def test_an_admission_claims_no_delivery_to_send_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A send alone may run to its claim's deadline, far past the admission's wait: the
+    admission's claim leaves isolated and taken-over deliveries to the lanes."""
+    from server.memory.app import pg_delivery
+
+    claim_due = pg_memory.claim_due
+    asked: list[dict[str, Any]] = []
+    statements: list[str] = []
+
+    async def _claim_due(limit: int, **kw: Any) -> list[Any]:
+        asked.append(kw)
+        return []
+
+    async def _fetch(sql: str, *args: Any) -> list[Any]:
+        statements.append(sql)
+        return []
+
+    monkeypatch.setattr(pg_memory, "claim_due", _claim_due)
+    assert await pg_delivery.deliver_namespace("o", "n", [3]) == 0
+    assert asked[0]["alone"] is False and asked[0]["scope"] == ("o", "n")
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    await claim_due(5, refused=[], scope=("o", "n"), alone=False)
+    await claim_due(5, refused=[])
+    assert ["NOT d.isolate AND NOT d.held" in sql for sql in statements] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_send_reads_the_documents_clickhouse_holds_once_whatever_its_namespaces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held read a namespace would bring back the round trip a namespace that sending
+    across namespaces removes."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_publish
+
+    claims = [
+        replace(
+            _claim(i, pg_memory.SEARCH_DOC, ns=f"n{i}"),
+            deadline=time.monotonic() + 60,
+            row={
+                "org": "o",
+                "namespace": f"n{i}",
+                "agent": "a",
+                "user_id": "u",
+                "session_id": "s",
+                "memory_key": "k",
+                "version": i,
+            },
+        )
+        for i in range(3)
+    ]
+    reads: list[list[Any]] = []
+
+    async def _held(keys: list[Any], **kw: Any) -> set[Any]:
+        reads.append(keys)
+        return set(keys)
+
+    async def _none(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def _heads(owed: list[Any], deadline: float) -> list[Any]:
+        return owed
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(pg_publish, "publish_rows", _none)
+    monkeypatch.setattr(pg_publish, "held_document_keys", _held)
+    monkeypatch.setattr(pg_delivery, "_still_heads", _heads)
+    monkeypatch.setattr(pg_memory, "complete", _none)
+    assert await pg_delivery._publish(claims) == 3
+    assert reads == [[pg_publish.document_key(c.row) for c in claims]]
 
 
 @pytest.mark.asyncio
@@ -4628,7 +4796,7 @@ async def test_a_claim_taken_over_from_a_stopped_publish_goes_alone(
         _pass_claim(3),
         _pass_claim(4, attempts=limit),
     ]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (4, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (4, 0)
     assert seen["published"] == [[1, 3], [2]] and seen["stubbed"] == [4]
 
 
@@ -4655,7 +4823,7 @@ async def test_a_spent_claim_whose_stub_fails_is_parked(monkeypatch: pytest.Monk
     monkeypatch.setattr(pg_delivery, "_publish_stub", _refused_stub)
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     spent = _pass_claim(1, attempts=settings.pg_delivery_max_attempts)
-    assert await pg_delivery.publish_claims([spent], refused=[]) == (0, 1)
+    assert await pg_delivery.publish_claims([spent], refused=[], worker=True) == (0, 1)
     assert parked == [(1, True)] and seen["released"] == []
 
 
@@ -4714,7 +4882,7 @@ async def test_a_postgres_error_in_the_last_stub_ends_the_pass_uncounted(
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
     spent = _pass_claim(1, attempts=settings.pg_delivery_max_attempts)
     with pytest.raises(PostgresUnavailableError):
-        await pg_delivery.publish_claims([spent], refused=[])
+        await pg_delivery.publish_claims([spent], refused=[], worker=True)
     assert seen["counted"] == [] and seen["released"] == [1]
 
 
@@ -4759,7 +4927,7 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
         _pass_claim(2, ns="a", attempts=attempts),
         _pass_claim(3, ns="b"),
     ]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["released"] == [1, 2] and seen["counted"] == []
     # One send over both namespaces, then a namespace at a time.
     published = {
@@ -4798,7 +4966,7 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
         monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
         erased = _pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts)
     claims = [erased, _pass_claim(2, ns="a"), _pass_claim(3, ns="a")]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (2, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (2, 0)
     assert seen["released"] == [1] and seen["counted"] == []
     published = {"batch": [[1, 2, 3], [1], [2], [3]], "alone": [[2, 3], [1]], "stub": [[2, 3]]}
     assert seen["published"] == published[where]
@@ -4838,7 +5006,10 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
         _pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts - 1),
         _pass_claim(2, ns="a"),
     ]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0 if whole else 1, 1)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (
+        0 if whole else 1,
+        1,
+    )
     assert seen["counted"] == [1] and parked == [False]
     assert seen["released"] == ([1, 2] if whole else [])
     assert seen["published"] == [[1, 2], [1]] + ([] if whole else [[2]])
@@ -4857,7 +5028,7 @@ async def test_a_postgres_outage_ends_the_pass_and_releases_every_claim(
     seen = _delivery_pass(monkeypatch, _down)
     claims = [_pass_claim(1, ns="a"), _pass_claim(2, ns="a"), _pass_claim(3, ns="b")]
     with pytest.raises(PostgresUnavailableError):
-        await pg_delivery.publish_claims(claims, refused=[])
+        await pg_delivery.publish_claims(claims, refused=[], worker=True)
     assert seen["published"] == [[1, 2, 3]]
     assert seen["released"] == [1, 2, 3] and seen["counted"] == []
 
@@ -4970,15 +5141,23 @@ async def test_a_search_document_clickhouse_holds_is_not_built_again() -> None:
     """The held read's keys compare equal to the claim's, version as the driver reads it:
     otherwise every owed document is rebuilt over the writer's own."""
     from server.memory.store import pg_publish
-    from server.memory.store.pg_publish import document_id
+    from server.memory.store.pg_publish import document_id, document_key
+
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "k",
+        "version": 7,
+    }
 
     class _CH:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [
-                {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k", "version": 7}
-            ]
+            return [row]
 
-    row = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k", "version": 7}
+    assert document_key(row) in await pg_publish.held_document_keys([document_key(row)], ch=_CH())
     held = await pg_publish.held_documents("o", "n", [document_id(row)], ch=_CH())
     assert document_id(row) in held
     assert await pg_publish.held_documents("o", "n", [], ch=_CH()) == set()
@@ -5011,7 +5190,7 @@ async def test_a_lane_stops_between_sends_once_its_time_is_up(
     seen = _delivery_pass(monkeypatch, _land)
     suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
     claims = [_pass_claim(1, ns="a"), suspect]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[1]] and seen["released"] == [1, 2]
 
 
@@ -5032,7 +5211,7 @@ async def test_a_pass_whose_time_runs_out_inside_a_namespace_reports_what_landed
 
     seen = _delivery_pass(monkeypatch, _land)
     claims = [_pass_claim(seq, taken_over=True) for seq in (1, 2, 3)]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[1]] and seen["counted"] == []
     assert seen["released"] == [1, 2, 3]
 
@@ -8089,16 +8268,19 @@ async def test_the_documents_a_delivery_holds_are_read_a_field_at_a_time() -> No
     from server.memory.store import pg_publish
 
     sent: list[list[Any]] = []
+    scopes: list[tuple[list[str], list[str]]] = []
 
     class _CH:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
-            sent.append(params["ids"])
+            sent.append(params["keys"])
+            scopes.append((params["orgs"], params["nss"]))
             return []
 
-    ids = [("a", "-", "-", "k/" + "x" * 300 + f"/{i}", i) for i in range(500)]
-    assert await pg_publish.held_documents("o", "n", ids, ch=_CH()) == set()
-    assert len(sent) > 1 and [i for part in sent for i in part] == ids
+    keys = [("o", f"n{i % 2}", "a", "-", "-", "k/" + "x" * 300 + f"/{i}", i) for i in range(500)]
+    assert await pg_publish.held_document_keys(keys, ch=_CH()) == set()
+    assert len(sent) > 1 and [k for part in sent for k in part] == keys
     assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)
+    assert all(scope == (["o"], ["n0", "n1"]) for scope in scopes)
 
 
 def test_a_redacted_row_written_over_an_embedded_head_owes_its_vectors_retirement() -> None:
@@ -8942,7 +9124,7 @@ async def test_the_worker_stops_its_stubs_past_the_pass_deadline(monkeypatch, sp
     monkeypatch.setattr(pg_delivery.pg_memory, "release", _release)
     monkeypatch.setattr(pg_delivery.settings, "pg_delivery_max_attempts", 1)
     claims = [*(_claim(seq, 1) for seq in range(1, spent + 1)), _claim(9, 0)]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (0, 0)
     assert (stubbed, renewed) == ([1], []) and released == [c.seq for c in claims]
 
 
@@ -9626,7 +9808,7 @@ async def test_an_org_suspended_mid_pass_gets_nothing_more_from_it(
     monkeypatch.setattr(pg_memory, "renew", _renew)
     suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
     claims = [_pass_claim(1, ns="a"), suspect, _pass_claim(3, ns="b", taken_over=True)]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert await pg_delivery.publish_claims(claims, refused=[], worker=True) == (1, 0)
     assert seen["published"] == [[1]] and set(renewed) <= {"a"}
     assert seen["stubbed"] == seen["released"] == seen["counted"] == []
 
@@ -9651,7 +9833,7 @@ async def test_a_stopped_pass_releases_no_claim_of_a_refused_org(
     suspect = SimpleNamespace(**{**vars(_pass_claim(2, ns="b")), "suspect": True})
     claims = [_pass_claim(1, ns="a"), suspect, held]
     with pytest.raises(asyncio.CancelledError):
-        await pg_delivery.publish_claims(claims, refused=["hold"])
+        await pg_delivery.publish_claims(claims, refused=["hold"], worker=True)
     assert seen["published"] == [[1]] and seen["released"] == [2]
 
 

@@ -445,7 +445,7 @@ or search document (`targets` holds 1 or 2) and its revision is its key's live h
 a search with a time field does so for any revision that owes its memory row (`targets`
 holds 1) and whose payload is not cleared
 ([search](../architecture/storage-authority.md#search)). Once what refused them is fixed,
-`loom deliveries release --parked --apply` makes the parked deliveries due again with their
+`loom deliveries release --apply` makes the parked deliveries due again with their
 attempts at 0 (`--org`, and `--namespace` with it, narrow it; without `--apply` it counts
 them). It leaves out the deliveries `loom reconcile` holds, which it releases itself, and
 those whose payload was cleared (below).
@@ -456,9 +456,10 @@ parked, or, when all it still owes is its search document, gets a stub the embed
 fills.
 
 A send that ClickHouse does not answer by its deadline counts nothing unless the revision
-was sent alone and other inserts landed meanwhile (`last_error` `no answer to a send of this
-row alone while other inserts landed`), so a ClickHouse that is down or hangs every insert
-parks no revision ([delivery](../architecture/storage-authority.md#delivery)).
+was sent alone and ClickHouse took other rows meanwhile, from any process (a namespace write
+stamp raised since the send started; `last_error` `no answer to a send of this row alone
+while other inserts landed`), so a ClickHouse that is down or hangs every insert parks no
+revision ([delivery](../architecture/storage-authority.md#delivery)).
 
 One parked with `last_error` `payload cleared, nothing to send` is a version whose
 payload the [payload clearing](../architecture/storage-authority.md#payload-clearing)

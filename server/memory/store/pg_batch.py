@@ -649,7 +649,6 @@ async def _publish(group: list[_Entry]) -> None:
     _hold_back(held, failed)
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])
-    pg_publish.note_landed()  # the lanes' evidence that ClickHouse takes inserts
     await _publish_owed([e for e in group if e.error is None], ch=ch)
 
 

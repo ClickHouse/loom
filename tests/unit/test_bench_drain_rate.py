@@ -220,7 +220,7 @@ async def test_the_time_running_out_between_sends_is_a_cut_not_a_stop(
     claims = _claims(monkeypatch, publish)
     probes = drain.Probes()
     with probes.installed():
-        assert await app.publish_claims(claims, refused=[]) == (2, 0)
+        assert await app.publish_claims(claims, refused=[], worker=True) == (2, 0)
     assert (probes.sends, probes.cut, probes.voided) == (1, True, "")
     assert app._Pass.check_time.__name__ == "check_time"  # restored
 
@@ -232,7 +232,7 @@ async def test_the_probes_count_the_sends_a_pass_starts(monkeypatch: pytest.Monk
     claims = _claims(monkeypatch, publish)
     probes = drain.Probes()
     with probes.installed():
-        assert await app.publish_claims(claims, refused=[]) == (3, 0)
+        assert await app.publish_claims(claims, refused=[], worker=True) == (3, 0)
     # The claims of both namespaces together, then the suspect.
     assert (probes.sends, probes.cut) == (2, False) and probes.send_seconds >= 0
     assert app._try.__name__ == "_try"  # restored

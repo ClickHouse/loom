@@ -14453,7 +14453,6 @@
            "description": null,
            "dests": [
             "help",
-            "parked",
             "org",
             "namespace",
             "dry_run",
@@ -14485,21 +14484,6 @@
            "type": null,
            "required": false,
            "help": "show this help message and exit",
-           "metavar": null
-          },
-          {
-           "option_strings": [
-            "--parked"
-           ],
-           "dest": "parked",
-           "action": "_StoreTrueAction",
-           "default": false,
-           "const": true,
-           "choices": null,
-           "nargs": 0,
-           "type": null,
-           "required": true,
-           "help": "the parked deliveries",
            "metavar": null
           },
           {

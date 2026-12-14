@@ -1660,7 +1660,7 @@ def bfloat16_floats(raw: bytes) -> list[float]:
     """Little-endian BFloat16 values, as the stage stores them, as floats: each is the
     upper half of a float32."""
     halves = np.frombuffer(raw, dtype="<u2").astype("<u4") << 16
-    return [float(v) for v in halves.view("<f4")]
+    return list(halves.view("<f4").tolist())
 
 
 @dataclass(frozen=True)
@@ -1693,6 +1693,7 @@ async def claim_due(
     refused: Sequence[str],
     scope: tuple[str, str] | None = None,
     seqs: Sequence[int] | None = None,
+    alone: bool = True,
 ) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
     lease token each, skipping locked and parked ones and those of the `refused` orgs
@@ -1700,7 +1701,8 @@ async def claim_due(
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
-    journal order, and of `seqs` alone when given (`seqs` needs a `scope`)."""
+    journal order, and of `seqs` alone when given (`seqs` needs a `scope`). `alone`
+    False: none that is sent alone, isolated or taken over from a publish that stopped."""
     started = time.monotonic()
     args: list[Any] = [
         limit,
@@ -1726,6 +1728,8 @@ async def claim_due(
         if seqs is not None:
             args.append(list(seqs))
             where += f" AND d.seq = ANY(${len(args)}::bigint[])"
+    if not alone:
+        where += " AND NOT d.isolate AND NOT d.held"
     rows = await pg.fetch(
         f"""
         WITH due AS (
@@ -1792,41 +1796,41 @@ async def claim_due(
                 r["attempts"],
                 ", the last a publish that stopped the worker" if r["taken_over"] else "",
             )
-    return [
-        Claimed(
-            org=r["org"],
-            namespace=r["namespace"],
-            seq=int(r["seq"]),
-            targets=int(r["targets"]),
-            lease_token=int(r["lease_token"]),
-            attempts=int(r["attempts"]),
-            row=row,
-            audit=decode_audit(r["audit"]),
-            deadline=lease_deadline(settings.pg_delivery_lease_seconds, started),
-            taken_over=bool(r["taken_over"]),
-            replaced_lease_s=float(r["replaced_lease_s"]),
-            suspect=bool(r["suspect"]),
-            isolate=bool(r["isolate"]),
-            staged=_staged(r, row),
-        )
-        for r in rows
-        if not r["parked"]
-        # `_SENT_ROW`: the revision's stored row, or for a cleared one (`from_head`) its
-        # head's typed columns and row in one object; the head shares the memory's key
-        for row in [
-            decode_head({**r["row"], "content_key": r["content_key"]})
-            if r["from_head"]
-            else decode_row(r["row"], r["content_key"])
-        ]
-    ]
+    deadline = lease_deadline(settings.pg_delivery_lease_seconds, started)
+    return [_claimed(r, deadline) for r in rows if not r["parked"]]
+
+
+def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
+    """One claim of `claim_due` from its returned row."""
+    # `_SENT_ROW`: the revision's stored row, or for a cleared one (`from_head`) its head's
+    # typed columns and row in one object; the head shares the memory's key
+    if r["from_head"]:
+        row = decode_head({**r["row"], "content_key": r["content_key"]})
+    else:
+        row = decode_row(r["row"], r["content_key"])
+    return Claimed(
+        org=r["org"],
+        namespace=r["namespace"],
+        seq=int(r["seq"]),
+        targets=int(r["targets"]),
+        lease_token=int(r["lease_token"]),
+        attempts=int(r["attempts"]),
+        row=row,
+        audit=decode_audit(r["audit"]),
+        deadline=deadline,
+        taken_over=bool(r["taken_over"]),
+        replaced_lease_s=float(r["replaced_lease_s"]),
+        suspect=bool(r["suspect"]),
+        isolate=bool(r["isolate"]),
+        staged=_staged(r, row),
+    )
 
 
 # A claimed revision's staged vectors: the stage row of its version and content.
 _STAGED = (
     "SELECT v.agent, v.user_id, v.session_id, v.embedding_model, v.embedding, v.key_embedding "
     "FROM loom.memory_vector_stage v WHERE (v.org, v.namespace, v.memory_id, v.version) = "
-    "(r.org, r.namespace, r.memory_id, r.version) AND v.content_sha256 = r.content_sha256 "
-    "LIMIT 1"
+    "(r.org, r.namespace, r.memory_id, r.version) AND v.content_sha256 = r.content_sha256"
 )
 
 
@@ -1906,46 +1910,55 @@ async def release(claims: Sequence[Claimed]) -> None:
 UNANSWERED_ALONE = "no answer to a send of this row alone while other inserts landed"
 
 
+async def hold_back(claims: Sequence[Claimed]) -> None:
+    """Hand back claims a pass sent nothing for, due again in 0.2 s, uncounted. A settled or
+    taken-over one is left alone."""
+    if not claims:
+        return
+    await pg.execute(
+        _MINE.format(where="NOT d.settled") + "UPDATE loom.memory_deliveries d SET held = false, "
+        "lease_until = now() + make_interval(secs => 0.2) "
+        "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq)",
+        [c.org for c in claims],
+        [c.namespace for c in claims],
+        [c.seq for c in claims],
+        [c.lease_token for c in claims],
+    )
+
+
 async def release_unanswered(
-    claims: Sequence[Claimed],
-    *,
-    sent: Sequence[bool],
-    isolate: Sequence[bool],
-    counted: Sequence[bool],
+    claims: Sequence[Claimed], *, isolate: Sequence[bool], counted: Sequence[bool]
 ) -> None:
-    """Hand these claims back after a send with no outcome, each due again soon: one
-    `sent` may still land until its claim's lease ends, which becomes its fence
-    (`fenced_until`, what an erasure, a redaction and the next claim's audit deferral
-    wait out), and is due a quarter of its age later, 0.2 s to 5 s; one held back unsent,
-    or whose attempt is `counted`, is due in 0.2 s. `isolate`: sent alone from now on.
-    A settled or taken-over one is left alone."""
+    """Hand these claims back after a send with no outcome. Each may still land until its
+    claim's lease ends, which becomes its fence (`fenced_until`, what an erasure, a
+    redaction and the next claim's audit deferral wait out), and is due again a quarter
+    of its age later, 0.2 s to 5 s, or in 0.2 s when its attempt is `counted`. `isolate`:
+    sent alone from now on. A settled or taken-over one is left alone."""
     if not claims:
         return
     await pg.execute(
         "WITH mine AS ("
-        "  SELECT d.org, d.namespace, d.seq, k.sent, k.isolate, k.counted, "
+        "  SELECT d.org, d.namespace, d.seq, k.isolate, k.counted, "
         "    extract(epoch FROM now() - r.committed_at) AS age "
         "  FROM loom.memory_deliveries d "
         "  JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[], $5::bool[], "
-        "    $6::bool[], $7::bool[]) AS k(org, namespace, seq, token, sent, isolate, counted) "
+        "    $6::bool[]) AS k(org, namespace, seq, token, isolate, counted) "
         "    ON (d.org, d.namespace, d.seq, d.lease_token) = (k.org, k.namespace, k.seq, k.token) "
         "  JOIN loom.memory_revisions r "
         "    ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
         "  WHERE NOT d.settled "
         "  ORDER BY d.org, d.namespace, d.seq FOR UPDATE OF d) "
         "UPDATE loom.memory_deliveries d SET held = false, "
-        "fenced_until = CASE WHEN mine.sent THEN GREATEST(d.fenced_until, d.lease_until) "
-        "  ELSE d.fenced_until END, "
-        "lease_until = now() + make_interval(secs => CASE WHEN mine.counted OR NOT mine.sent "
+        "fenced_until = GREATEST(d.fenced_until, d.lease_until), "
+        "lease_until = now() + make_interval(secs => CASE WHEN mine.counted "
         "  THEN 0.2 ELSE LEAST(5, GREATEST(0.2, 0.25 * mine.age)) END), "
         "isolate = d.isolate OR mine.isolate, attempts = d.attempts + mine.counted::int, "
-        "last_error = CASE WHEN mine.counted THEN $8 ELSE d.last_error END "
+        "last_error = CASE WHEN mine.counted THEN $7 ELSE d.last_error END "
         "FROM mine WHERE (d.org, d.namespace, d.seq) = (mine.org, mine.namespace, mine.seq)",
         [c.org for c in claims],
         [c.namespace for c in claims],
         [c.seq for c in claims],
         [c.lease_token for c in claims],
-        list(sent),
         list(isolate),
         list(counted),
         UNANSWERED_ALONE,
@@ -2071,8 +2084,9 @@ async def settled_age(after: datetime | None = None) -> float:
     return float(age or 0)
 
 
-# Seconds a staged version stays once no delivery owes it, for the sweep (`sweep_staged`);
-# a completion deletes the stage rows of the deliveries it clears at once.
+# The sweep (`sweep_staged`) deletes a stage row staged at least this many seconds ago
+# and owed by no delivery; a completion deletes the stage rows of the deliveries it clears
+# at once.
 # not a setting: only bounds what a clear that did not delete them leaves behind
 STAGE_GRACE_S = 10.0
 # Stage rows `v` staged past the grace ($1) from the cursor ($2) whose version no delivery
@@ -4217,7 +4231,7 @@ async def parked_to_release(org: str | None = None, namespace: str | None = None
 
 async def release_parked(org: str | None = None, namespace: str | None = None) -> int:
     """Make the parked deliveries (of `org`, of its `namespace`) due now with their
-    attempts at 0, once what refused them is fixed (`loom deliveries release --parked`).
+    attempts at 0, once what refused them is fixed (`loom deliveries release`).
     Each keeps its fence, which covers its last send. Returns how many."""
     done = await pg.execute(
         "UPDATE loom.memory_deliveries SET lease_until = now(), attempts = 0, isolate = false, "

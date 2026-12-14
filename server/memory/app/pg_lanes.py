@@ -5,10 +5,10 @@ deliveries whose lease ran out and publish them, a pass at a time
 A lane is a slot, a row of `loom.leases` named `publish_lane/<i>`. Each serving process
 keeps a presence row, `publisher/<holder>`, and holds at most ceil(lanes / live presence
 rows) slots: each second it takes a free slot while it holds fewer and gives one back
-while it holds more, so no process keeps every slot while another holds none (model
-M11). Any lane claims any due delivery, so a dead lane strands only what it claimed, for
-its lease, and its slot frees at its TTL. A lane passes every
-`LOOM_PG_PUBLISH_INTERVAL_MS`; a pass that lands nothing and gets no outcome puts the lane
+while it holds more, so no process keeps every slot while another holds none. Any lane
+claims any due delivery, so a dead lane strands only what it claimed, for its lease, and
+its slot frees at its TTL. A lane passes every `LOOM_PG_PUBLISH_INTERVAL_MS`, but no more
+often than every `MIN_PAUSE_S`; a pass that lands nothing and gets no outcome puts the lane
 in outage mode, a tenth of the rows once a second, until a pass lands. Before the first
 pass the process reads each sent table's partition key once (`pg_publish.read_partitions`).
 Each check also reads `synchronous_standby_names`, and logs an error when the standbys a
@@ -41,6 +41,10 @@ TTL_S = 10.0
 CHECK_S = 1.0
 # not a setting: outage mode's pass interval; re-claims stay near lanes × a tenth of a batch
 OUTAGE_PAUSE_S = 1.0
+# A lane's shortest pause, so LOOM_PG_PUBLISH_INTERVAL_MS 0 (a request's flush at once)
+# does not send Postgres claim after claim.
+# not a setting: a floor under that setting, not a knob of its own
+MIN_PAUSE_S = 0.05
 # not a setting: how long a stop waits for the lanes' passes and sends alone to end
 STOP_WAIT_S = 5.0
 
@@ -126,7 +130,8 @@ class Lanes:
             began = time.monotonic()
             if slot.held:
                 outage = await _pass(i, outage)
-            pause = OUTAGE_PAUSE_S if outage else settings.pg_publish_interval_ms / 1000
+            interval = max(MIN_PAUSE_S, settings.pg_publish_interval_ms / 1000)
+            pause = OUTAGE_PAUSE_S if outage else interval
             await asyncio.sleep(max(0.0, pause - (time.monotonic() - began)))
 
     async def _check_standbys(self) -> None:

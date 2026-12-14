@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import re
 import time
 from collections.abc import Callable, Hashable, Mapping, Sequence
@@ -53,20 +52,6 @@ Partition = Callable[[Mapping[str, Any]], Hashable]
 SENT_TABLES = ("memory", "audit_log", "memory_embeddings")
 _MONTH = re.compile(r"toYYYYMM\(\s*(\w+)\s*\)")
 _COLUMN = re.compile(r"\b([A-Za-z_]\w*)\b(?!\s*\()")
-# When a send of publication rows last landed whole in this process (monotonic): the
-# evidence a send with no outcome is judged by (`landed_since`).
-_landed_at = -math.inf
-
-
-def note_landed() -> None:
-    """A send of publication rows landed whole: ClickHouse takes inserts now."""
-    global _landed_at
-    _landed_at = time.monotonic()
-
-
-def landed_since(started: float) -> bool:
-    """Whether a send landed whole in this process since `started` (monotonic)."""
-    return _landed_at > started
 
 
 def partition_of(key: str) -> Partition | None:
@@ -89,20 +74,16 @@ def partition_of(key: str) -> Partition | None:
     return partition
 
 
-async def read_partitions() -> dict[str, Partition | None]:
-    """Each sent table's partition, from its live partition key
-    (`table_rebuild.live_layout`): what a publication lane reads once at its start."""
-    from server.core.schema.migrate import client
-    from server.core.schema.table_rebuild import live_layout
-
-    def keys() -> dict[str, str]:
-        ch = client(connect_timeout_s=5, retries=False, session=False)
-        try:
-            return {t: getattr(live_layout(ch, t), "partition_key", "") for t in SENT_TABLES}
-        finally:
-            ch.close()
-
-    return {t: partition_of(k) for t, k in (await asyncio.to_thread(keys)).items()}
+async def read_partitions(ch: _CHClient | None = None) -> dict[str, Partition | None]:
+    """Each sent table's partition, from its live partition key (`system.tables`): what
+    the publication lanes read once at their start."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT name, partition_key FROM system.tables "
+        "WHERE database = currentDatabase() AND name IN {tables:Array(String)}",
+        {"tables": list(SENT_TABLES)},
+    )
+    keys = {str(r["name"]): str(r["partition_key"]) for r in rows}
+    return {t: partition_of(keys.get(t, "")) for t in SENT_TABLES}
 
 
 def blocks(rows: list[dict[str, Any]], partition: Partition | None) -> list[list[dict[str, Any]]]:
@@ -442,8 +423,7 @@ async def _queue_late_windows(rows: Sequence[Mapping[str, Any]], ch: _CHClient) 
 
 
 def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    """A search document's id as `held_documents` matches it: its row's writer, key and
-    version."""
+    """A search document's id within its namespace: its row's writer, key and version."""
     return (
         str(row["agent"]),
         str(row["user_id"]),
@@ -453,23 +433,44 @@ def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:
     )
 
 
-async def held_documents(
-    org: str, namespace: str, doc_ids: Sequence[tuple[Any, ...]], *, ch: _CHClient
+def document_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """A search document's id as `held_document_keys` matches it: its row's org and
+    namespace, then its `document_id`."""
+    return (str(row["org"]), str(row["namespace"]), *document_id(row))
+
+
+async def held_document_keys(
+    keys: Sequence[tuple[Any, ...]], *, ch: _CHClient
 ) -> set[tuple[Any, ...]]:
-    """Which of these search documents, each (agent, user_id, session_id, memory_key,
-    version), ClickHouse holds at that version: read from a replica that has them."""
-    if not doc_ids:
+    """Which of these search documents (`document_key`), of any namespaces, ClickHouse
+    holds at that version: one read a slice of keys at a time, from a replica that has
+    them."""
+    if not keys:
         return set()
     rows = await query_all_sliced(
         ch,
-        "SELECT agent, user_id, session_id, memory_key, version FROM loom.memory_embeddings "
-        "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND (agent, user_id, session_id, memory_key, version) IN "
-        "{ids:Array(Tuple(String, String, String, String, UInt64))} " + _SEQUENTIAL,
-        {"org": org, "ns": namespace, "ids": list(doc_ids)},
-        "ids",
+        "SELECT org, namespace, agent, user_id, session_id, memory_key, version "
+        "FROM loom.memory_embeddings "
+        "WHERE org IN {orgs:Array(String)} AND namespace IN {nss:Array(String)} "
+        "AND (org, namespace, agent, user_id, session_id, memory_key, version) IN "
+        "{keys:Array(Tuple(String, String, String, String, String, String, UInt64))} "
+        + _SEQUENTIAL,
+        {
+            "orgs": sorted({str(k[0]) for k in keys}),
+            "nss": sorted({str(k[1]) for k in keys}),
+            "keys": list(keys),
+        },
+        "keys",
     )
-    return {document_id(r) for r in rows}
+    return {document_key(r) for r in rows}
+
+
+async def held_documents(
+    org: str, namespace: str, doc_ids: Sequence[tuple[Any, ...]], *, ch: _CHClient
+) -> set[tuple[Any, ...]]:
+    """`held_document_keys` within one namespace, by `document_id`."""
+    held = await held_document_keys([(org, namespace, *i) for i in doc_ids], ch=ch)
+    return {k[2:] for k in held}
 
 
 async def commit_and_publish(

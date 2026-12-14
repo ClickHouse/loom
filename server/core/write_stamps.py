@@ -124,3 +124,15 @@ async def stamp_direct(table: str, rows: Sequence[Mapping[str, Any]]) -> None:
         return
     async with pg.transaction() as conn:
         await raise_stamps(conn, pairs)
+
+
+async def newest_age() -> float | None:
+    """Seconds since any namespace's stamp was last raised, on Postgres's clock: how long
+    ago ClickHouse last took rows, from any process, give or take `SLACK_S`. None before
+    the first stamp. It reads every row, one a namespace."""
+    from server.core import pg
+
+    age = await pg.fetchval(
+        f"SELECT extract(epoch FROM statement_timestamp() - max(stamp)) FROM {TABLE}"
+    )
+    return None if age is None else float(age)

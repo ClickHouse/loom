@@ -1,9 +1,11 @@
 """The publication lanes against Postgres, on a database of the test's own (LOOM_PG_DSN), and
 this process's ClickHouse client: a lane pass publishes what a writer left, with the
-vectors it staged; the delivery's completion drops its staged vectors and the retention
-sweep the ones no delivery owes; a send with no answer is handed back fenced, isolated or
-counted as the evidence rule says; parked deliveries are released with their attempts at
-0; and two processes share the lane slots (server/memory/app/pg_lanes.py)."""
+vectors it staged, and raises the write stamp the evidence rule reads; the delivery's
+completion drops its staged vectors and the retention sweep the ones no delivery owes; the
+statements that hand back a send with no answer (fenced, isolated, counted) or a claim held
+back unsent, and a claim that leaves out the deliveries sent alone; parked deliveries are
+released with their attempts at 0; and two processes share the lane slots
+(server/memory/app/pg_lanes.py)."""
 
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import numpy as np
 import pytest
 
 from bench import scale_drain as drain
-from server.core import leases, pg
+from server.core import leases, pg, write_stamps
 from server.memory.app import pg_delivery, pg_lanes
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -113,6 +115,8 @@ async def test_a_lane_pass_publishes_what_a_writer_left_with_the_vectors_it_stag
     assert drain.verify(ch_client, org, versions) == {
         "missing": {"memory": 0, "memory_embeddings": 0}
     }
+    age = await write_stamps.newest_age()
+    assert age is not None and 0 <= age < 60  # the evidence a silent send is judged by
     # The completion took the delivered version's staged vectors; the sweep takes the
     # rest once no delivery owes them.
     assert await _staged_versions(org) == [version + 1000]
@@ -139,23 +143,25 @@ async def _delivery(org: str) -> dict[str, Any]:
     return dict(row)
 
 
-async def test_a_send_with_no_answer_is_handed_back_fenced_and_counted_by_the_evidence_rule(
+async def test_an_unanswered_send_is_handed_back_fenced_and_a_held_back_claim_unfenced(
     stores: None,
 ) -> None:
     org = (await _stage(1))[0]["org"]
     claim = await _claim(org)
     assert not claim.suspect and not claim.isolate
     (held,) = await pg_memory.renew([claim])
-    await pg_memory.release_unanswered([held], sent=[True], isolate=[True], counted=[True])
+    await pg_memory.release_unanswered([held], isolate=[True], counted=[True])
     after = await _delivery(org)
     assert not after["held"] and after["attempts"] == 1 and after["isolate"]
     assert after["fenced_until"] is not None and after["last_error"] == pg_memory.UNANSWERED_ALONE
     assert 0 < after["due_in"] <= 0.2
     await asyncio.sleep(0.3)
+    # Isolated now: a claim that takes none to send alone leaves it.
+    assert await pg_memory.claim_due(10, refused=[], scope=(org, "ns0"), alone=False) == []
     again = await _claim(org)
     assert again.suspect and again.isolate and again.attempts == 1
     # Held back unsent: due in 0.2 s, nothing counted, no fence moved.
-    await pg_memory.release_unanswered([again], sent=[False], isolate=[False], counted=[False])
+    await pg_memory.hold_back([again])
     unsent = await _delivery(org)
     assert unsent["attempts"] == 1 and unsent["fenced_until"] == after["fenced_until"]
     assert 0 < unsent["due_in"] <= 0.2

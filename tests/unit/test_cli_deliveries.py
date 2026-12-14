@@ -1,4 +1,4 @@
-"""`loom deliveries release --parked`: a dry run counts what it would make due, `--apply`
+"""`loom deliveries release`: a dry run counts what it would make due, `--apply`
 makes it due, both scoped by `--org` and `--namespace`; ClickHouse-only mode refuses."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from server.memory.store import pg_memory
 def _args(*argv: str) -> argparse.Namespace:
     p = argparse.ArgumentParser()
     deliveries.register_deliveries_cli(p.add_subparsers(dest="cmd"))
-    return p.parse_args(["deliveries", "release", "--parked", *argv])
+    return p.parse_args(["deliveries", "release", *argv])
 
 
 @pytest.fixture

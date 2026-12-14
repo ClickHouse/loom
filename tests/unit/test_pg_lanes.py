@@ -127,6 +127,29 @@ async def test_a_held_lane_passes_and_a_lane_given_back_stops(
         await lanes.stop(timeout_s=1)
 
 
+async def test_a_lane_with_no_flush_interval_still_pauses_between_passes(
+    table: _Leases, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LOOM_PG_PUBLISH_INTERVAL_MS 0 sends a request's flush at once; a lane still waits
+    `MIN_PAUSE_S` between passes rather than claiming back to back."""
+    passes: list[bool] = []
+
+    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+        passes.append(outage)
+        return pg_delivery.LanePass()
+
+    monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)
+    monkeypatch.setattr(settings, "pg_publish_lanes", 1)
+    monkeypatch.setattr(settings, "pg_publish_interval_ms", 0)
+    lanes = pg_lanes.Lanes("a")
+    try:
+        await lanes.balance()
+        await asyncio.sleep(0.3)
+    finally:
+        await lanes.stop(timeout_s=1)
+    assert 1 <= len(passes) <= 0.3 / pg_lanes.MIN_PAUSE_S + 2
+
+
 @pytest.mark.parametrize(
     ("done", "outage", "after"),
     [
@@ -218,28 +241,34 @@ async def test_a_process_keeps_at_most_four_sends_alone_in_flight(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Each isolated claim goes in a task beside the pass; past four in flight the rest
-    are handed back unsent, due again soon, uncounted."""
+    are handed back unsent, due again soon, uncounted, and while four are in flight a pass
+    claims none to send alone."""
     hang = asyncio.Event()
     started: list[int] = []
-    held_back: list[tuple[int, bool, bool]] = []
+    held_back: list[int] = []
+    alone: list[bool] = []
 
     async def beside(c: Any, refused: Any) -> None:
         started.append(c.seq)
         await hang.wait()
 
-    async def release_unanswered(claims: list[Any], *, sent: Any, counted: Any, **_: Any) -> None:
-        held_back.extend((c.seq, s, n) for c, s, n in zip(claims, sent, counted, strict=True))
+    async def hold_back(claims: list[Any]) -> None:
+        held_back.extend(c.seq for c in claims)
 
-    async def claim_due(limit: int, **_: Any) -> list[Any]:
-        return [_claim(seq) for seq in range(6)]
+    async def claim_due(limit: int, **kw: Any) -> list[Any]:
+        alone.append(kw["alone"])
+        return [_claim(seq) for seq in range(6)] if kw["alone"] else []
 
     monkeypatch.setattr(pg_delivery, "_beside", beside)
-    monkeypatch.setattr(pg_memory, "release_unanswered", release_unanswered)
+    monkeypatch.setattr(pg_memory, "hold_back", hold_back)
     monkeypatch.setattr(pg_memory, "claim_due", claim_due)
     done = await pg_delivery.lane_pass()
     await asyncio.sleep(0)
     assert done.claimed == 6 and started == [0, 1, 2, 3]
-    assert held_back == [(4, False, False), (5, False, False)]
+    assert held_back == [4, 5]
+    # With four in flight, the next pass claims none to send alone.
+    assert (await pg_delivery.lane_pass()).claimed == 0
+    assert alone == [True, False]
     hang.set()
     await pg_delivery.drain_alone(1)
     assert not pg_delivery._alone

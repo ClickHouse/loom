@@ -1,6 +1,6 @@
-"""`loom deliveries release --parked`: in Postgres mode, make parked memory deliveries due
-again once what refused them is fixed, each with its attempts at 0, so the publication
-lanes send them again (docs/operations/postgres.md, "What the boot checks")."""
+"""`loom deliveries release`: in Postgres mode, make parked memory deliveries due again
+once what refused them is fixed, each with its attempts at 0, so the publication lanes
+send them again (docs/operations/postgres.md, "What the boot checks")."""
 
 from __future__ import annotations
 
@@ -49,7 +49,6 @@ def register_deliveries_cli(sub: Any) -> None:
         "them is fixed. Leaves out those loom reconcile holds and those whose payload was "
         "cleared. Dry run by default.",
     )
-    r.add_argument("--parked", action="store_true", required=True, help="the parked deliveries")
     r.add_argument("--org", help="only this org's")
     r.add_argument("--namespace", help="only this namespace's (with --org)")
     add_apply_flags(r, writes="make them due again")

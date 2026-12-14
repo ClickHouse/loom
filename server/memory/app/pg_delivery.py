@@ -7,8 +7,8 @@ A claim publishes from the committed revision: the memory row, its audit row and
 search document, with the vectors its writer staged, or embedded here from the
 revision's text when it staged none and ClickHouse lacks the writer's document. A pass
 sends its claims of every namespace together, the suspects apart and each isolated claim
-alone; a send ClickHouse refuses goes again a namespace at a time, then one by one, so a
-revision that keeps failing holds back only itself. A send with no outcome counts an
+alone; a send ClickHouse refuses goes again in halves by namespace, then one by one, so
+a revision that keeps failing holds back only itself. A send with no outcome counts an
 attempt only by the evidence rule (`_release_unanswered`). The attempts, stubs and parking
 rules are in docs/architecture/storage-authority.md, "Delivery".
 """
@@ -23,7 +23,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_errors, org_registry, pg, pg_lease
+from server.core import ch_errors, org_registry, pg, pg_lease, write_stamps
 from server.core.error_summary import error_summary
 from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import Claimed
@@ -210,15 +210,11 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     # no longer owes the memory row. Never raises.
     await queue_written(_rows_to_queue(claims), ch=ch)
     owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
-    held: set[tuple[str, str, tuple[Any, ...]]] = set()
-    for (org, namespace), group in _by_namespace(owed).items():
-        ids = [pg_publish.document_id(c.row) for c in group]
-        held |= {
-            (org, namespace, i) for i in await pg_publish.held_documents(org, namespace, ids, ch=ch)
-        }
+    held = await pg_publish.held_document_keys(
+        [pg_publish.document_key(c.row) for c in owed], ch=ch
+    )
     build = await _still_heads(
-        [c for c in owed if (c.org, c.namespace, pg_publish.document_id(c.row)) not in held],
-        deadline,
+        [c for c in owed if pg_publish.document_key(c.row) not in held], deadline
     )
     docs = await _search_documents(build, stub=stub)
     admitted: list[dict[str, Any]] = []
@@ -227,11 +223,11 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
             for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
                 admitted += await memory_repo.insert_embedding_rows(block, ch=ch)
         after_write.index_late_rows(admitted, ch=ch)
-    received = {(row["org"], row["namespace"], *pg_publish.document_id(row)) for row in admitted}
+    received = {pg_publish.document_key(row) for row in admitted}
     withheld = {
         _key(c)
         for c, row in zip(build, docs, strict=True)
-        if (row["org"], row["namespace"], *pg_publish.document_id(row)) not in received
+        if pg_publish.document_key(row) not in received
     }
     settled = [c for c in owed if _key(c) not in withheld]
     await pg_memory.complete(
@@ -393,10 +389,13 @@ class _Pass:
     worker: bool
     refused: Sequence[str] = ()  # `org_registry.work_refused` at the claim
     running: set[tuple[str, str, int]] = field(default_factory=set)
+    # Claims handed to sends beside the pass, which answer for them from then on.
+    handed: set[tuple[str, str, int]] = field(default_factory=set)
     landed: int = 0  # revisions published
     failed: int = 0  # failed attempts counted
-    unanswered: list[_Unanswered] = field(default_factory=list)
-    silent: int = 0  # claims sends left with no outcome
+    # Claims sends left with no outcome, until `_release_unanswered` hands them back.
+    to_release: list[_Unanswered] = field(default_factory=list)
+    unanswered: int = 0  # claims sends left with no outcome
     # The lane stops starting publishes a lease into its pass, well inside its claims'
     # deadline. What it did not start waits for the next pass, uncounted.
     stop_at: float = field(
@@ -409,10 +408,19 @@ class _Pass:
             log.info("pg_delivery: the pass's time is up; the rest wait for the next one")
             raise _Stopped
 
-    def takes(self, claims: list[Claimed]) -> list[Claimed]:
-        """The claims the pass may write to now: none of an org that is not active, checked
+    def serves(self, c: Claimed) -> bool:
+        """Whether the pass may write to `c` now: not when its org is not active, checked
         at each step, so an org suspended mid-pass gets nothing more."""
-        return [c for c in claims if org_registry.takes_work(c.org, self.refused)]
+        return org_registry.takes_work(c.org, self.refused)
+
+    def takes(self, claims: list[Claimed]) -> list[Claimed]:
+        """The claims the pass may write to now (`serves`)."""
+        return [c for c in claims if self.serves(c)]
+
+    def left(self, claims: list[Claimed]) -> list[Claimed]:
+        """The claims the pass still answers for when it stops: those it may write to,
+        less those handed to sends beside it."""
+        return [c for c in self.takes(claims) if _key(c) not in self.handed]
 
 
 @dataclass
@@ -430,21 +438,26 @@ class LanePass:
 async def lane_pass(*, outage: bool = False) -> LanePass:
     """One pass of a publication lane (`server.memory.app.pg_lanes`): up to
     LOOM_PG_DELIVERY_BATCH_ROWS due deliveries, a tenth of that in outage mode, claimed and
-    published (`publish_claims`). Nothing is taken while the cell gate is shut, nor from
-    an org that is not active."""
+    published (`_publish_pass`). Nothing is taken while the cell gate is shut, nor from
+    an org that is not active, nor a claim to send alone while this process has no room
+    for another send beside its passes."""
     refused = await org_registry.work_refused()
     if refused is None:
         return LanePass()
     rows = settings.pg_delivery_batch_rows
-    claims = await pg_memory.claim_due(max(1, rows // 10) if outage else rows, refused=refused)
+    claims = await pg_memory.claim_due(
+        max(1, rows // 10) if outage else rows,
+        refused=refused,
+        alone=len(_alone) < _ALONE_IN_FLIGHT,
+    )
     if not claims:
         return LanePass()
     run = await _publish_pass(claims, refused=refused, worker=True, beside=True)
-    return LanePass(len(claims), run.landed, run.failed, run.silent)
+    return LanePass(len(claims), run.landed, run.failed, run.unanswered)
 
 
 async def publish_claims(
-    claims: list[Claimed], *, refused: Sequence[str], worker: bool = True
+    claims: list[Claimed], *, refused: Sequence[str], worker: bool
 ) -> tuple[int, int]:
     """Publish claimed deliveries; how many landed, and how many failed attempts were
     counted (`_publish_pass`)."""
@@ -458,10 +471,11 @@ async def _publish_pass(
     """Publish claimed deliveries of any namespaces: the claims sent with no outcome
     before or counted (`Claimed.suspect`) in one send, the rest in another, each claim
     taken over from a publish that stopped its process or isolated alone. A send that
-    ClickHouse refuses is tried a namespace at a time, then claim by claim, and a claim
-    that fails on its last attempt, owing its search document and not its memory row,
-    publishes a stub of it. `beside`: a lane's claims to send alone go in tasks beside
-    the pass, at most four in flight a process; the rest are held back to a later pass.
+    ClickHouse refuses is tried in halves by namespace (`_send`), then claim by claim, and
+    a claim that fails on its last attempt, owing its search document and not its memory
+    row, publishes a stub of it. `beside`: a lane's claims to send alone go in tasks
+    beside the pass, at most four in flight a process, which answer for them from then
+    on; the rest are held back to a later pass.
 
     A send with no outcome refuses nothing: its claims are handed back uncounted
     (`_release_unanswered`). So is a pass that ends without an outcome for a claim (a
@@ -479,7 +493,7 @@ async def _publish_pass(
         held: set[tuple[str, str]] = set()  # namespaces an erasure holds
         for c in [c for c in claims if c.attempts >= limit]:
             run.check_time()
-            if not run.takes([c]):
+            if not run.serves(c):
                 continue
             if _ns(c) in held:
                 await pg_memory.release([c])
@@ -495,7 +509,9 @@ async def _publish_pass(
             live = [c for c in live if _ns(c) not in held]
         alone = [c for c in live if c.taken_over or c.isolate]
         if beside:
-            await _hold_back(_send_beside(alone, refused))
+            waiting = _send_beside(alone, refused)
+            run.handed = {_key(c) for c in alone} - {_key(c) for c in waiting}
+            await pg_memory.hold_back(waiting)
         together = [c for c in live if not (c.taken_over or c.isolate)]
         for group in ([c for c in together if not c.suspect], [c for c in together if c.suspect]):
             if group:
@@ -505,23 +521,25 @@ async def _publish_pass(
         await _release_unanswered(run)
     except _Stopped:
         await _release_unanswered(run)
-        await pg_memory.release(run.takes(claims))
+        await pg_memory.release(run.left(claims))
     except asyncio.CancelledError:
         # The publish running when the pass was cut keeps its mark: one that always
         # outlasts the pass counts and parks like any other. Shielded, so the rest are
         # forgotten however the cancellation lands.
-        rest = [c for c in run.takes(claims) if _key(c) not in run.running]
+        rest = [c for c in run.left(claims) if _key(c) not in run.running]
         await asyncio.shield(pg_memory.release(rest))
         raise
     except BaseException:
-        await asyncio.shield(pg_memory.release(run.takes(claims)))
+        await asyncio.shield(pg_memory.release(run.left(claims)))
         raise
     return run
 
 
 async def _send(group: list[Claimed], run: _Pass) -> None:
-    """These claims in one publish, under a full lease again; refused, a namespace at a
-    time (`_refused_namespace`)."""
+    """These claims in one publish, under a full lease again. Refused, a send of several
+    namespaces goes again as two sends of half the namespaces each, and so on down to one
+    namespace (`_refused_namespace`): one namespace refused among n costs about 2 log2 n
+    sends, not n."""
     run.check_time()
     batch = await pg_memory.renew(run.takes(group))
     if not batch:
@@ -534,15 +552,13 @@ async def _send(group: list[Claimed], run: _Pass) -> None:
         await _refused_namespace(batch, error, run)
         return
     log.warning(
-        "pg_delivery: a send over %d namespaces failed (%s); a namespace at a time",
+        "pg_delivery: a send over %d namespaces failed (%s); in halves",
         len(parts),
         error_summary(error),
     )
-    for part in parts:
-        run.check_time()
-        renewed = await pg_memory.renew(run.takes(part))
-        if renewed and (error := await _try(renewed, run)) is not None:
-            await _refused_namespace(renewed, error, run)
+    half = len(parts) // 2
+    for side in (parts[:half], parts[half:]):
+        await _send([c for part in side for c in part], run)
 
 
 def _holds_namespace(error: Exception) -> bool:
@@ -574,7 +590,7 @@ async def _each_alone(claims: list[Claimed], run: _Pass) -> None:
     held: set[tuple[str, str]] = set()
     for c in claims:
         run.check_time()
-        if not run.takes([c]):
+        if not run.serves(c):
             continue
         if _ns(c) in held:
             await pg_memory.release([c])
@@ -624,7 +640,6 @@ async def _try(batch: list[Claimed], run: _Pass, *, alone: bool = False) -> Exce
     try:
         async with asyncio.timeout(min(c.deadline for c in batch) - started):
             run.landed += await _publish_marked(batch, run)
-        pg_publish.note_landed()
         return None
     except (refusals.RefusalLocked, refusals.ErasureUnfinished) as e:
         return e
@@ -639,30 +654,36 @@ async def _try(batch: list[Claimed], run: _Pass, *, alone: bool = False) -> Exce
             len(batch),
             error_summary(e),
         )
-        run.unanswered += [_Unanswered(c, alone, started, e) for c in batch]
-        run.silent += len(batch)
+        run.to_release += [_Unanswered(c, alone=alone, started=started, error=e) for c in batch]
+        run.unanswered += len(batch)
         return None
 
 
 async def _release_unanswered(run: _Pass) -> None:
     """Hand back the claims sends left with no outcome, uncounted unless the evidence rule
-    says otherwise. A lane's: a send of others that landed since the claim's send started
-    is evidence that ClickHouse takes inserts, so a suspect silent again is isolated from
-    now on, and a claim sent alone counts an attempt: the claim after its last one parks
-    it or sends its stub (`pg_memory.claim_due`), and a stub past the limit parks here.
-    Without evidence (ClickHouse down or hung for every insert) none counts. An
-    admission's or a reconcile's are only released."""
-    unanswered = [u for u in run.unanswered if run.takes([u.claim])]
-    run.unanswered = []
+    says otherwise. A lane's: a namespace's write stamp raised since the claim's send
+    started (`write_stamps.newest_age`) shows that ClickHouse took rows from some process
+    meanwhile, so a suspect silent again is isolated from now on, and a claim sent alone
+    counts an attempt: the claim after its last one parks it or sends its stub
+    (`pg_memory.claim_due`), and a stub past the limit parks here. Without that evidence
+    (ClickHouse down or hung for every insert) none counts. An admission's or a reconcile's
+    are only released."""
+    unanswered = [u for u in run.to_release if run.serves(u.claim)]
+    run.to_release = []
     if not unanswered:
         return
     if not run.worker:
         await pg_memory.release([u.claim for u in unanswered])
         return
+    # Read only when it can count or isolate a claim; the clock read before it, so a stamp
+    # newer than the send's start by Postgres's clock is newer by this one too.
+    now, age = time.monotonic(), None
+    if any(u.alone or u.claim.suspect for u in unanswered):
+        age = await write_stamps.newest_age()
     limit = settings.pg_delivery_max_attempts
     rest: list[tuple[_Unanswered, bool]] = []
     for u in unanswered:
-        seen = pg_publish.landed_since(u.started)
+        seen = age is not None and age < now - u.started
         if u.alone and seen and u.claim.attempts >= limit:
             await _park(u.claim, u.error, run)
         else:
@@ -670,7 +691,6 @@ async def _release_unanswered(run: _Pass) -> None:
     counted = [u.alone and seen for u, seen in rest]
     await pg_memory.release_unanswered(
         [u.claim for u, _ in rest],
-        sent=[True] * len(rest),
         isolate=[u.claim.suspect and seen for u, seen in rest],
         counted=counted,
     )
@@ -679,7 +699,7 @@ async def _release_unanswered(run: _Pass) -> None:
 
 # A lane's claims sent alone (isolated, or taken over), each in a task of its own beside
 # the pass, so one that hangs holds up no pass.
-# not a setting: bounds what a ClickHouse hang costs it in sends alone (model M9)
+# not a setting: what a process spends at most on sends alone that hang to their deadline
 _ALONE_IN_FLIGHT = 4
 _alone: set[asyncio.Task[None]] = set()
 
@@ -705,15 +725,6 @@ async def _beside(c: Claimed, refused: Sequence[str]) -> None:
         await _publish_pass([c], refused=refused, worker=True)
     except Exception as e:  # noqa: BLE001 — nothing awaits this task; its claim was released
         log.warning("pg_delivery: %s seq %s not sent alone: %s", _ns(c), c.seq, error_summary(e))
-
-
-async def _hold_back(claims: list[Claimed]) -> None:
-    """Claims sent nothing this pass: due again in 0.2 s."""
-    if claims:
-        n = len(claims)
-        await pg_memory.release_unanswered(
-            claims, sent=[False] * n, isolate=[False] * n, counted=[False] * n
-        )
 
 
 async def drain_alone(timeout_s: float) -> None:
@@ -768,8 +779,8 @@ async def _last_attempt(c: Claimed, error: Exception | None, run: _Pass) -> None
         return
     except Exception as e:  # noqa: BLE001 — the stub's refusal is the attempt's, counted below
         if error is None and await _no_outcome(e):
-            run.unanswered.append(_Unanswered(c, True, started, e))
-            run.silent += 1
+            run.to_release.append(_Unanswered(c, alone=True, started=started, error=e))
+            run.unanswered += 1
             return
         error = e
     if error is not None:
@@ -810,8 +821,14 @@ async def deliver_namespace(org: str, namespace: str, seqs: Sequence[int] | None
     that fails is the delivery worker's to retry, and the admission keeps waiting."""
     try:
         # The request gate admitted this org, so its own namespace leaves none out.
+        # None to send alone: such a send may run to its claim's deadline, far past the
+        # admission's wait; the lanes send those beside their passes.
         claims = await pg_memory.claim_due(
-            settings.pg_admission_help_rows, refused=[], scope=(org, namespace), seqs=seqs
+            settings.pg_admission_help_rows,
+            refused=[],
+            scope=(org, namespace),
+            seqs=seqs,
+            alone=False,
         )
         landed, _ = await publish_claims(claims, refused=[], worker=False) if claims else (0, 0)
         return landed
