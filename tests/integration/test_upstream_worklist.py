@@ -2,7 +2,9 @@
 `memory.backlinks`' `dependents_total` against a live ClickHouse: the memories resting on
 a changed upstream are listed under that upstream, newest change first, one entry each
 row; writing their links again empties the kind; health counts them and backlinks counts
-the memories resting on a key.
+the links of the memories resting on a key. A deleted upstream lists `retired`, one whose
+expiry passed `expired`, and one set again after its expiry `revised`; a verification of
+an upstream lists no key, and a walk over many windows finds each note once.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -12,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -181,3 +184,96 @@ async def test_health_counts_the_notes_and_backlinks_the_dependents(ns: str) -> 
         MemoryDeleteInput(org=ORG, namespace=ns, agent=AGENT, memory_key="decisions/a")
     )
     assert await _dependents(ns, "assumption/pg") == 2
+
+
+async def test_a_deleted_upstream_lists_retired(ns: str) -> None:
+    from server.memory.api.models_crud import MemoryDeleteInput
+    from server.memory.app.handlers import handle_memory_delete
+
+    await _rest(ns, "policy/old", ["notes/refunds"])
+    await handle_memory_delete(
+        MemoryDeleteInput(org=ORG, namespace=ns, agent=AGENT, memory_key="policy/old")
+    )
+    kind, entries = await _worklist(ns)
+    assert (kind.total, [(e.target_key, e.state) for e in entries]) == (
+        1,
+        [("notes/refunds", "retired")],
+    )
+
+
+async def test_an_upstream_whose_expiry_passed_lists_expired(ns: str) -> None:
+    await _set(ns, "promo/q1", "The promo runs this quarter.", ttl_seconds=3)
+    await _set(ns, "pricing/page", "pricing/page rests on promo/q1.")
+    await _link(ns, "pricing/page", "promo/q1")
+    # No version is written when the expiry passes: the prefilter reads the time itself.
+    await asyncio.sleep(3.5)
+    kind, entries = await _worklist(ns)
+    assert (kind.total, [(e.target_key, e.state) for e in entries]) == (
+        1,
+        [("pricing/page", "expired")],
+    )
+
+
+async def test_an_upstream_set_again_after_its_expiry_lists_revised(ns: str) -> None:
+    first = await _set(ns, "promo/q1", "The promo runs this quarter.", ttl_seconds=1)
+    await asyncio.sleep(2.1)
+    # Linked once the upstream's expiry passed, before a sweep deleted it.
+    await _set(ns, "pricing/page", "pricing/page rests on promo/q1.")
+    await _link(ns, "pricing/page", "promo/q1")
+    await asyncio.sleep(1.1)
+    # The same text again serves the row again, under the same id and hash: only its
+    # expiry differs from the version before.
+    again = await _set(ns, "promo/q1", "The promo runs this quarter.")
+    assert (again.memory_id, again.content_sha256) == (first.memory_id, first.content_sha256)
+    kind, entries = await _worklist(ns)
+    assert (kind.total, [(e.target_key, e.state) for e in entries]) == (
+        1,
+        [("pricing/page", "revised")],
+    )
+
+
+async def test_a_verification_of_an_upstream_lists_no_key(ns: str) -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.api.models_crud import MemoryVerifyInput
+    from server.memory.app.verify import handle_memory_verify
+    from server.memory.store.upstream_reads import changed_upstreams
+
+    up = await _set(ns, "policy/a", "What policy/a says.")
+    await asyncio.sleep(1.1)
+    since = {"policy/a": datetime.now(UTC).replace(microsecond=0)}
+    await asyncio.sleep(1.1)
+    verified = await handle_memory_verify(
+        MemoryVerifyInput(org=ORG, memory_id=str(up.memory_id), actor="process:ada")
+    )
+    assert verified.changed
+    # A version whose claim equals the one before it lists nothing.
+    assert await changed_upstreams(ORG, ns, since, scope=WHOLE_NAMESPACE, limit=10) == []
+    await _set(ns, "policy/a", "What policy/a says now.")
+    changed = await changed_upstreams(ORG, ns, since, scope=WHOLE_NAMESPACE, limit=10)
+    assert [key for key, _ in changed] == ["policy/a"]
+
+
+async def test_a_walk_of_many_windows_finds_every_note_once(
+    ns: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import upstream_worklist
+    from server.memory.store import operator_edges
+
+    await _rest(ns, "up/a", ["a/0", "a/1", "a/2"])
+    await _rest(ns, "up/b", ["b/0", "b/1"])
+    for key in ("up/a", "up/b"):
+        await _set(ns, key, f"What {key} says now.")
+    ends: list[str | None] = []
+    window_end = operator_edges.window_end
+
+    async def counted_end(*args: Any, **kwargs: Any) -> str | None:
+        ends.append(end := await window_end(*args, **kwargs))
+        return end
+
+    monkeypatch.setattr(operator_edges, "window_end", counted_end)
+    monkeypatch.setattr(upstream_worklist, "SCAN_ROWS", 1)
+    kind, entries = await _worklist(ns, limit=100)
+    # Windows of two link rows each: ("", a/1], (a/1, b/0], then (b/0, the end).
+    assert ends == ["a/1", "b/0", None]
+    assert (kind.total, kind.capped, kind.groups_total) == (5, False, 2)
+    assert sorted(e.target_key for e in entries) == ["a/0", "a/1", "a/2", "b/0", "b/1"]

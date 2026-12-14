@@ -150,11 +150,14 @@ async def pg_head_versions(
     }
 
 
-# The keys whose rows changed state (hash, status, deleted) after the key's `since`, or
-# whose expiry or stated end passed since then; each with its newest such time, newest
-# first. A version whose state equals the one before it (a touch, a tag edit, a
-# verification) changes no claim, so it neither lists a key nor moves it up. `{keys}` and
-# `{sinces}` are parallel arrays.
+# The keys whose rows changed state (hash, status, deleted, or when the row stops being
+# served) after the key's `since`, or whose expiry or stated end passed since then; each
+# with its newest such time, newest first. A version whose state equals the one before it
+# (a touch, a tag edit, a verification) changes no claim, so it neither lists a key nor
+# moves it up. A new expiry or stated end is a new state: a row re-set after its expiry
+# passed is served again under the same id and hash. A tuple holding a NULL compares as
+# NULL, so the two times are read as 0 when unset. `{keys}` and `{sinces}` are parallel
+# arrays.
 _CHANGED_SQL = (
     """
         SELECT memory_key, max(ev) AS newest
@@ -170,7 +173,8 @@ _CHANGED_SQL = (
                                 ifNull(tombstoned_at, toDateTime(0)),
                                 ifNull(redacted_at, toDateTime(0))) AS ev,
                        tuple(toStringCutToZero(content_sha256), toString(status),
-                             isNull(tombstoned_at)) AS state
+                             isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
+                             ifNull(valid_to, toDateTime(0)), on_expire) AS state
                 FROM loom.memory_versions FINAL
                 PREWHERE org = {org:String} AND namespace = {ns:String}
                   AND """

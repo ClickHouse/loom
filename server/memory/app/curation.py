@@ -304,8 +304,8 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
 async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklinksOutput:
     """What points at one memory: version chain, digests whose lineage names it, typed links
-    in and out, the memories resting on it, evidence count, and the memories sharing its
-    entities. Eight indexed reads, no model call."""
+    in and out, the links of the memories resting on it, evidence count, and the memories
+    sharing its entities. Eight indexed reads, no model call."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()

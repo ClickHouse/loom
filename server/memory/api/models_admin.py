@@ -319,8 +319,9 @@ class MemoryHealthStaleness(BaseModel):
     # confirmed, one count a memory and edge, inside the caller's read scope; null when
     # the count could not be read.
     upstream_flagged: int | None = None
-    # True when `upstream_flagged` is a lower bound: the count stopped at its time or at
-    # 1,000.
+    # True when `upstream_flagged` is a lower bound: the count had no time left to start,
+    # stopped at its time or at 1,000 notes, or found 2,000 changed upstream keys in one
+    # window of links.
     upstream_flagged_lower_bound: bool = False
     # Whether the namespace may hold a `depends_on` or `derived_from` edge that raises
     # these notes: false means it holds none, so no memory of it can be counted; null

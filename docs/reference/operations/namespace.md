@@ -756,7 +756,7 @@ List what waits for a person's decision in one namespace, by kind.
 | `window_days` | `int` | `30` | Served reads are counted over this many UTC days, today included. |
 | `limit` | `int` | `10` | At most this many items or entries of each listed kind. |
 | `kinds` | `list[str] \| None` | `None` | The kinds whose items or entries are listed, by name: every kind when omitted, none for an empty list. |
-| `upstream_key` | `str \| None` | `None` | Lists only the `upstream_changed` entries of the rows resting on this upstream key, with the whole count of its notes in each entry. |
+| `upstream_key` | `str \| None` | `None` | With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting on this upstream key, each with the whole count of the key's notes. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

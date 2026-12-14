@@ -81,12 +81,17 @@ def _mappings(value: object) -> list[Mapping[str, Any]]:
     return [v for v in value if isinstance(v, Mapping)] if isinstance(value, list) else []
 
 
+def _upstreams(count: object) -> str:
+    """`count` changed upstream keys, in words."""
+    return f"{_line(count)} changed upstream{'' if count == 1 else 's'}"
+
+
 def _kind_lines(kind: Mapping[str, Any]) -> list[str]:
     """One kind: its name, its total, who settles it with which operation, then why."""
     floor = "at least " if kind.get("capped") else ""
     total = f"{floor}{_line(kind.get('total', 0))} waiting"
     if kind.get("groups_total") is not None:
-        total += f" on {floor}{_line(kind['groups_total'])} changed upstreams"
+        total += f" on {floor}{_upstreams(kind['groups_total'])}"
     return [
         f"{_line(kind.get('kind'))}: {total},"
         f" settled by {_line(kind.get('settle_role') or '-')}"
@@ -162,12 +167,10 @@ def _upstream_lines(
     under a memory whose upstream left or expired."""
     groups: dict[str, list[Mapping[str, Any]]] = {}
     for e in entries:
-        groups.setdefault(str((e.get("upstream") or {}).get("key")), []).append(e)
+        groups.setdefault(str(e["upstream"]["key"]), []).append(e)
+    # A capped read's counts are floors.
     floor = "at least " if read.get("capped") else ""
-    lines = [
-        f"{UPSTREAM}: {len(groups)} of {floor}{_line(read.get('groups_total') or 0)}"
-        " changed upstreams"
-    ]
+    lines = [f"{UPSTREAM}: {len(groups)} of {floor}{_upstreams(read.get('groups_total') or 0)}"]
     for key, members in groups.items():
         first = members[0]
         up = max((e["upstream"] for e in members), key=lambda u: str(u.get("changed_at")))
@@ -175,7 +178,9 @@ def _upstream_lines(
         # A retired or expired upstream names no writer.
         if up.get("changed_by"):
             head += f" by {_line(up['changed_by'])}"
-        head += f": {_line(first.get('upstream_dependents_flagged'))} memories rest on it"
+        resting = first.get("upstream_dependents_flagged")
+        rest = "memory rests" if resting == 1 else "memories rest"
+        head += f": {floor}{_line(resting)} {rest} on it"
         if successor := up.get("successor"):
             head += f"; replaced by {_line(successor.get('key'))}"
         lines.append(head)

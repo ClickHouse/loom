@@ -29,9 +29,8 @@ class NamespaceWorklistInput(BaseModel):
     # for an empty list. Every kind is counted either way. A name the server does not
     # know is skipped and returned in `unknown_kinds`.
     kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
-    # Lists only the `upstream_changed` entries of the rows resting on this upstream key,
-    # with the whole count of its notes in each entry. Taken only with `kinds` set to
-    # `["upstream_changed"]`.
+    # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
+    # on this upstream key, each with the whole count of the key's notes.
     upstream_key: str | None = None
 
 

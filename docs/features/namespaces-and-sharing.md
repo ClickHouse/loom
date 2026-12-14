@@ -1173,16 +1173,22 @@ counts the changed upstream keys. `upstream_key` lists the memories resting on o
 it is taken only with `kinds: ["upstream_changed"]` and refused with any other `kinds`
 (422 `VALIDATION_FAILED`, reason `field_not_allowed`).
 
-The read walks the namespace's counted links in windows of 100,000 link rows, keeps the
-upstream keys whose rows changed after the first link into them (at most 2,000 a
-window), and judges the rows resting on those, inside the reader's scope on both sides.
-It stops at the namespace's end or after 2.5 seconds; one that stopped early, or whose
-2,000 filled, is `capped`, and its `total` and `groups_total` are floors. A row whose
-history cannot be read whole is neither listed nor counted, and `degraded` names
-`upstream_unavailable`. A call that lists the kind reads with sequential consistency, so
-a list read after a settle answered shows it settled on any replica; one that only
-counts it reads plainly. Since `also_settles_other_writers` is the caller's own count,
-the read is shared only by the calls of one caller.
+The read walks the namespace's links in key order, in windows of 100,000 link rows of
+any relation. Of each window's counted links it keeps the upstream keys whose rows
+changed after the first link into them (at most 2,000 a window), and judges the rows
+resting on those, inside the reader's scope on both sides. A namespace with no counted
+link answers after one statement. The read stops at the namespace's end, after 2.5
+seconds or what is left of the call's 3-second budget if less, and, when it only counts
+the kind (the all-kinds page, or a listing of another kind), at 1,000 notes. One that
+stopped early, or whose 2,000 filled, is `capped`, and its `total` and `groups_total`
+are floors, so a count can be lower than a listing's. A row whose history cannot be read
+whole is neither listed nor counted, and `degraded` names `upstream_unavailable`. Under
+the Postgres memory authority the read finds a change once ClickHouse's copy of the
+history holds it: a change the projection has not delivered yet is neither listed nor
+counted until a later read. A call that lists the kind reads with sequential
+consistency, so a list read after a settle answered shows it settled on any replica;
+one that only counts it reads plainly. Since `also_settles_other_writers` is the
+caller's own count, the read is shared only by the calls of one caller.
 
 A writer settles a note by writing the link again (`memory.link` with the same
 `from_key`, `to_key` and `relation`), which settles it for every row at the resting key;
@@ -1194,9 +1200,11 @@ instead. Revising the resting memory (`memory.update_by_id`) or verifying it
 the namespace holds a counted link (`staleness.upstream_edges`); with none the count is 0
 after that one statement. Otherwise it counts plainly for what is left of the op's
 budget, at most 120 milliseconds, and a count cut short is a floor
-(`upstream_flagged_lower_bound`). A count that failed is null, and so is
-`upstream_edges` when its read failed. `memory.backlinks` answers `dependents_total`: the
-counted links into its key whose source key holds a live memory the reader can see.
+(`upstream_flagged_lower_bound`): out of time, at 1,000 notes, or at 2,000 changed
+upstream keys in one window. A count that failed is null, and so is `upstream_edges`
+when its read failed. `memory.backlinks` answers `dependents_total`: the counted links
+into its key whose source key holds a live memory the reader can see, one per resting
+key and relation.
 
 #### Stale document sections in the worklist
 

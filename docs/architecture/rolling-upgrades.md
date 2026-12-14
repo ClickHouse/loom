@@ -5307,12 +5307,13 @@ full stop covers it.
      and `upstream_edges` of `memory.health`, `dependents_total` of `memory.backlinks`):
      nothing is gated, nothing is stored and no migration runs; every answer is read from
      the edges and versions both builds write. N-1 does not know the kind: it names it
-     in `unknown_kinds` and answers no total for it, and `loom worklist --kind
-     upstream_changed` exits 1 on that answer. It names `upstream_key` in `ignored_args`,
-     and `APPLIED_FIELDS` names the field, so the Python and TypeScript SDKs raise
-     `NotAppliedError`. The three staleness fields and `dependents_total` are absent
-     from N-1's answers, and a client reads an absent field as not served. A rollback
-     leaves nothing behind; the mixed-version gate does not check this rule.
+     in `unknown_kinds` and answers no total for it, and
+     `loom worklist --kind upstream_changed` exits 1 on that answer. It names
+     `upstream_key` in `ignored_args`, and `APPLIED_FIELDS` names the field, so the
+     Python and TypeScript SDKs raise `NotAppliedError`. The three staleness fields and
+     `dependents_total` are absent from N-1's answers, and a client reads an absent field
+     as not served. A rollback leaves nothing behind; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

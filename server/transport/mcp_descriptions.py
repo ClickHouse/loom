@@ -1478,7 +1478,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.backlinks": (
         "What points at one memory: its version chain, the digests whose lineage "
-        "names it, typed links in and out, how many memories rest on it "
+        "names it, typed links in and out, how many links of a live memory rest on it "
         "(`dependents_total`), how many evidence turns support it, and "
         "the memories that share its entities. The inverse read; use it before "
         "superseding or deleting a key."

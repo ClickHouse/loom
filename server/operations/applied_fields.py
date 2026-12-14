@@ -54,6 +54,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.for_file": {"include_documents": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
-    # An upstream key's entries are those of one kind, which an older server lists too.
+    # No answer field proves it was applied: `ignored_args` alone tells.
     "namespace.worklist": {"upstream_key": ""},
 }

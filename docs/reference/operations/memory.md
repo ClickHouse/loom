@@ -390,7 +390,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
-| `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: the memories resting on it, which a change here raises an upstream note on. |
+| `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 

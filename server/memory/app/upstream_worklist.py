@@ -1,28 +1,32 @@
 """The worklist's `upstream_changed` kind and the count `memory.health` reports: the rows
 that rest on a memory that changed after they were written or last confirmed
 (`server.memory.domain.upstream`), found by a walk over the namespace's counted edges;
-and the memories that rest on one key, which `memory.backlinks` counts.
+and the counted edges of live memories into one key, which `memory.backlinks` counts.
 
-`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows, in key order from
-the namespace's first key: where a window ends, then its counted edges. Of the upstream
-keys a window's edges point at, it keeps those whose rows changed state after the first
-edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest first), and
-judges the rows resting on them `BATCH` keys at a time with the reads every upstream note
-makes (`upstream.edge_notes`), inside the reader's scope on both sides. Given an upstream
-key it reads only the edges into that key. The walk stops at the namespace's end, at its
-slice or, counting, at `COUNT_STOP` notes; one that stopped early, or whose prefilter
-filled, is `capped`, and its counts are floors. A row whose history cannot be read whole
-is neither listed nor counted, and the answer's `degraded` names it.
+`evaluate` walks the edges in windows of at most `SCAN_ROWS` edge rows of any relation, in
+key order from the namespace's first key: where a window ends, then its counted edges. Of
+the upstream keys a window's edges point at, it keeps those whose rows changed state after
+the first edge into them (`changed_upstreams`, at most `SCAN_UPSTREAMS` a window, newest
+first), and judges the rows resting on them `BATCH` keys at a time with the reads every
+upstream note makes (`upstream.edge_notes`), inside the reader's scope on both sides. Given
+an upstream key it reads only the edges into that key. The walk stops at the namespace's
+end, at its slice or, counting, at `COUNT_STOP` notes; one that stopped early, or whose
+prefilter filled, is `capped`, and its counts are floors. A row whose history cannot be
+read whole is neither listed nor counted, and the answer's `degraded` names it. A
+namespace with no counted edge answers after one statement (`any_counted_edge`).
 
 The lister reads with sequential consistency, so a list read after a settle answered shows
 it settled on any replica; the count `memory.health` reports, and the all-kinds page's,
-read plainly. Nothing is kept: every call reads again.
+read plainly. Nothing is kept: every call reads again. Under the Postgres authority the
+prefilter reads ClickHouse's history, so a change the projection has not delivered yet is
+found by a read after it lands.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Literal, NamedTuple
@@ -46,8 +50,10 @@ SCAN_ROWS: Final = 100_000
 SCAN_UPSTREAMS: Final = 2_000
 # not a setting: the upstream keys one evaluation round reads
 BATCH: Final = 200
-# not a setting: the lister's slice, inside namespace.worklist's 3 s budget
+# not a setting: the lister's longest slice, inside namespace.worklist's 3 s budget, and
+# what it leaves of that budget for the kinds read after it
 SLICE_S: Final = 2.5
+MARGIN_S: Final = 0.3
 # not a setting: the notes a count stops at
 COUNT_STOP: Final = 1_000
 # not a setting: the longest memory.health's count runs, and what it leaves of the op's
@@ -87,6 +93,11 @@ def _out_of_time(e: BaseException) -> bool:
     )
 
 
+def _reads(mode: Mode) -> AbstractContextManager[None]:
+    """A list reads with sequential consistency, a count plainly."""
+    return sequential_reads() if mode == "list" else plain_reads()
+
+
 async def evaluate(
     org: str,
     namespace: str,
@@ -112,7 +123,7 @@ async def evaluate(
     progress = upstream.Progress()
     capped = False
     try:
-        with sequential_reads() if mode == "list" else plain_reads(), stops_when_cut():
+        with _reads(mode), stops_when_cut():
             async with asyncio.timeout(slice_s):
                 capped = await _walk(
                     org, namespace, scope, mode, upstream_key, left, flagged, progress
@@ -243,20 +254,31 @@ async def list_upstream_changed(
 ) -> UpstreamRead:
     """The notes of the namespace's rows, each an entry, spread across the upstream keys:
     their count, whether the walk was capped, and at most `limit` entries; a `limit` of 0
-    counts only, reading plainly. `also_settles_other_writers` counts the rows the caller
-    did not write, so the read is the caller's own."""
-    found = await evaluate(
-        org,
-        namespace,
-        scope=request_scope(),
-        slice_s=SLICE_S,
-        mode="list" if limit else "count",
-        op="namespace.worklist",
-        upstream_key=upstream_key,
-    )
+    counts only, reading plainly. The walk runs for what is left of the op's budget, at
+    most `SLICE_S`. `also_settles_other_writers` counts the rows the caller did not write,
+    so the read is the caller's own."""
+    mode: Mode = "list" if limit else "count"
+    found = Evaluation([], False)
+    if upstream_key is not None or await _holds_counted_edge(org, namespace, mode):
+        found = await evaluate(
+            org,
+            namespace,
+            scope=request_scope(),
+            slice_s=min(SLICE_S, request_time_left_s("namespace.worklist") - MARGIN_S),
+            mode=mode,
+            op="namespace.worklist",
+            upstream_key=upstream_key,
+        )
     answer = UpstreamRead((len(found.flagged), found.capped, _spread(found.flagged, limit)))
     answer.groups = found.groups
     return answer
+
+
+async def _holds_counted_edge(org: str, namespace: str, mode: Mode) -> bool:
+    """Whether the namespace may hold a counted edge, read as the walk reads: a false is
+    exact, so the walk is skipped."""
+    with _reads(mode):
+        return await operator_edges.any_counted_edge(org, namespace)
 
 
 class UpstreamCount(NamedTuple):

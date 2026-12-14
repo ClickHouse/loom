@@ -421,12 +421,13 @@ def test_upstream_changes_print_under_their_upstream_with_a_command_that_removes
     )
     assert lines[-10:] == [
         "upstream_changed: 2 of at least 2 changed upstreams",
-        "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
+        # The walk was capped, so each upstream's count is a floor too.
+        "  runbooks/deploy revised 2027-01-12 by human:ana: at least 2 memories rest on it",
         "    decisions/db  depends_on  by sre-agent",
         "    decisions/cache  depends_on  by sre-agent user ada"
         "  (+1 rows of other writers at this key)",
         # A retired upstream names no writer, and names what replaced it.
-        "  policy/old retired 2027-01-12: 2 memories rest on it; replaced by policy/new",
+        "  policy/old retired 2027-01-12: at least 2 memories rest on it; replaced by policy/new",
         "    ops/deploy $env  derived_from  by sre-agent",
         "      remove: " + remove.format("'from_key=ops/deploy $env'", "derived_from"),
         "    @inbox/triage  depends_on  by sre-agent",
@@ -477,7 +478,7 @@ def test_an_upstream_key_lists_its_kind_alone(
         }
     ]
     assert out.split("\n")[-5:] == [
-        "upstream_changed: 1 of 1 changed upstreams",
+        "upstream_changed: 1 of 1 changed upstream",
         "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
         "    decisions/db  depends_on  by sre-agent",
         "    decisions/cache  depends_on  by sre-agent user ada"

@@ -4,9 +4,10 @@ versions held in memory.
 
 These tests fail when a page lists one upstream's rows before another's first, when an
 entry names the upstream in place of the row that rests on it, when a walk that stopped
-early is not capped, when the health count reads past its slice or answers 0 for a count
-it could not make, when the count of other writers' rows is not the caller's, and when
-`upstream_key` is taken beside another kind.
+early is not capped, when a walk outruns what is left of its op's budget, when a namespace
+with no counted edge is walked, when the health count reads past its slice or answers 0
+for a count it could not make, when the count of other writers' rows is not the caller's,
+and when `upstream_key` is taken beside another kind.
 """
 
 from __future__ import annotations
@@ -219,6 +220,24 @@ async def test_a_walk_that_stops_early_is_capped(
     monkeypatch.setattr(upstream_worklist, "SCAN_ROWS", 1)
     answer = await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
     assert (answer[0], answer[1]) == (3, False)
+
+
+async def test_a_namespace_with_no_counted_edge_lists_after_one_read(store: Store) -> None:
+    store.edges.append(Edge("notes/a", "notes/b", "related_to", T0))
+    answer = await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    assert (answer, answer.groups, store.reads) == ((0, False, []), 0, ["any_counted_edge"])
+
+
+async def test_the_list_runs_for_what_is_left_of_the_op_budget(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.rests("dep/0", "up/0", 1)
+    store.delay = 0.2
+    monkeypatch.setattr(
+        upstream_worklist, "request_time_left_s", lambda op: upstream_worklist.MARGIN_S + 0.02
+    )
+    answer = await upstream_worklist.list_upstream_changed("o", "n", 10, CALLER)
+    assert (answer[0], answer[1]) == (0, True)
 
 
 async def test_a_walk_out_of_time_answers_what_it_found_as_a_floor(store: Store) -> None:
