@@ -581,18 +581,19 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   server fills the template. **Fix in …** opens where the text is owned: the repository
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
-  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each missing anchor offers **Update or remove
-  the anchor** with its declaration. A link with `?doc=<source_uri>&mark=<mark_id>`
-  opens the document with focus on that mark's callout.
+  ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each
+  missing anchor offers **Update or remove the anchor** with its declaration. A link with
+  `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that mark's callout.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
   with `confirm` at the mark's `latest_commit`, the revision read and
   `client_channel: "dashboard"`. When the section's code changed again, the dialog shows
   the server's note and **Reload the document**; when the document was written after the
-  revision read, it says what is live now and offers **Reload**, as a Library write does. When every open part is missing or unresolved, **Ignore the missing
-  anchors** takes its place and lists the anchors it mutes. A caller who cannot read the
-  change sees the mark's `cannot_check_note` instead. A known viewer of the namespace sees
-  these controls disabled with the writer role they need.
+  revision read, it says what is live now and offers **Reload**, as a Library write does.
+  When every open part is missing or unresolved, **Ignore the missing anchors** takes its
+  place and lists the anchors it mutes. A caller who cannot read the change sees the
+  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
+  disabled with the writer role they need.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
@@ -603,9 +604,10 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   the namespace) turns automatic anchors off, it starts with **Automatic anchors for this
   document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
   read and reads the outline again; a document written since says what is live now and
-  offers **Reload**. A known viewer sees it disabled with the writer role they need. **Stale history** lists every episode: when it opened and closed, how, and
-  who closed it ("Dana (person, via CLI)"); only an open episode carries a trust word. A
-  history the server did not serve is said to be unread, never shown as empty.
+  offers **Reload**. A known viewer sees it disabled with the writer role they need.
+  **Stale history** lists every episode: when it opened and closed, how, and who closed it
+  ("Dana (person, via CLI)"); only an open episode carries a trust word. A history the
+  server did not serve is said to be unread, never shown as empty.
 - **Writes.** After a text write through **Add document**, the anchor warnings the write
   answered are shown as served.
 
