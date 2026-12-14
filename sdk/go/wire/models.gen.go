@@ -1225,6 +1225,8 @@ type CodeCalibrateOutput struct {
 	EmbedderModel    string             `json:"embedder_model"`
 	Positives        int64              `json:"positives"`
 	Distractors      int64              `json:"distractors"`
+	ProbeSource      Optional[string]   `json:"probe_source,omitempty"`
+	Strata           Optional[int64]    `json:"strata,omitempty"`
 }
 
 // CodeCalleesInput is the request to code.callees.
@@ -6343,10 +6345,12 @@ type FindingEvidence struct {
 
 // FindingSection is a model used by Loom operations.
 type FindingSection struct {
-	SourceURI string  `json:"source_uri"`
-	Section   string  `json:"section"`
-	Detail    *string `json:"detail,omitempty"`
-	Line      *int64  `json:"line,omitempty"`
+	SourceURI   string  `json:"source_uri"`
+	Section     string  `json:"section"`
+	Detail      *string `json:"detail,omitempty"`
+	Line        *int64  `json:"line,omitempty"`
+	Group       *int64  `json:"group,omitempty"`
+	Boilerplate *bool   `json:"boilerplate,omitempty"`
 }
 
 // Gap is a model used by Loom operations.
@@ -8108,12 +8112,14 @@ type KnowledgeIngestStatusOutput struct {
 
 // KnowledgeInspectInput is the request to knowledge.inspect.
 type KnowledgeInspectInput struct {
-	Org          string           `json:"org"`
-	Namespace    string           `json:"namespace"`
-	SampleLimit  *int64           `json:"sample_limit,omitempty"`
-	SourceURI    *string          `json:"source_uri,omitempty"`
-	Finding      *string          `json:"finding,omitempty"`
-	SampleCursor Optional[string] `json:"sample_cursor,omitempty"`
+	Org                 string           `json:"org"`
+	Namespace           string           `json:"namespace"`
+	SampleLimit         *int64           `json:"sample_limit,omitempty"`
+	SourceURI           *string          `json:"source_uri,omitempty"`
+	Finding             *string          `json:"finding,omitempty"`
+	SampleCursor        Optional[string] `json:"sample_cursor,omitempty"`
+	DocumentBudgetBytes *int64           `json:"document_budget_bytes,omitempty"`
+	SectionBudgetBytes  *int64           `json:"section_budget_bytes,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -9637,6 +9643,7 @@ type KnowledgeUpdateMetadataInput struct {
 	Tags             Optional[[]string]    `json:"tags,omitempty"`
 	AutoAnchors      Optional[bool]        `json:"auto_anchors,omitempty"`
 	Replaces         Optional[[]string]    `json:"replaces,omitempty"`
+	Check            Optional[bool]        `json:"check,omitempty"`
 	Reindex          *bool                 `json:"reindex,omitempty"`
 	ExpectedRevision Optional[int64]       `json:"expected_revision,omitempty"`
 	Confirm          Optional[[]ConfirmIn] `json:"confirm,omitempty"`
@@ -9663,6 +9670,7 @@ type KnowledgeUpdateMetadataOutput struct {
 	Description     *string                   `json:"description,omitempty"`
 	Tags            *[]string                 `json:"tags,omitempty"`
 	AutoAnchors     *bool                     `json:"auto_anchors,omitempty"`
+	Check           *bool                     `json:"check,omitempty"`
 	ChunksReindexed *int64                    `json:"chunks_reindexed,omitempty"`
 	ConfirmResults  *[]ConfirmResultOut       `json:"confirm_results,omitempty"`
 	Note            *string                   `json:"note,omitempty"`
@@ -16420,6 +16428,12 @@ type RunBeginInput struct {
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
 	Requirements    *[]Requirement              `json:"requirements,omitempty"`
+	Repo            *string                     `json:"repo,omitempty"`
+	Branch          *string                     `json:"branch,omitempty"`
+	HeadSHA         *string                     `json:"head_sha,omitempty"`
+	BaseCommit      *string                     `json:"base_commit,omitempty"`
+	TaskID          *string                     `json:"task_id,omitempty"`
+	Presence        Optional[string]            `json:"presence,omitempty"`
 }
 
 // RunBeginOutput is the response from run.begin.
@@ -16610,24 +16624,26 @@ type RunGetInput struct {
 
 // RunGetOutput is the response from run.get.
 type RunGetOutput struct {
-	IgnoredArgs     *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored        *bool                `json:"mirrored,omitempty"`
-	Degraded        *[]string            `json:"degraded,omitempty"`
-	Found           bool                 `json:"found"`
-	Run             Optional[RunRow]     `json:"run,omitempty"`
-	Recalled        *int64               `json:"recalled,omitempty"`
-	RecalledKeys    *[]string            `json:"recalled_keys,omitempty"`
-	MemoriesWritten *[]string            `json:"memories_written,omitempty"`
-	Observations    *int64               `json:"observations,omitempty"`
-	Turns           *int64               `json:"turns,omitempty"`
-	UnpricedTurns   *int64               `json:"unpriced_turns,omitempty"`
-	CostUsd         *float64             `json:"cost_usd,omitempty"`
-	ElapsedSeconds  *int64               `json:"elapsed_seconds,omitempty"`
-	OverBudget      *[]string            `json:"over_budget,omitempty"`
-	Summary         Optional[RunSummary] `json:"summary,omitempty"`
-	Requirements    *[]RequirementView   `json:"requirements,omitempty"`
-	Decisions       *[]DecisionRow       `json:"decisions,omitempty"`
+	IgnoredArgs     *[]string              `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string     `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                  `json:"mirrored,omitempty"`
+	Degraded        *[]string              `json:"degraded,omitempty"`
+	Found           bool                   `json:"found"`
+	Run             Optional[RunRow]       `json:"run,omitempty"`
+	Recalled        *int64                 `json:"recalled,omitempty"`
+	RecalledKeys    *[]string              `json:"recalled_keys,omitempty"`
+	MemoriesWritten *[]string              `json:"memories_written,omitempty"`
+	Observations    *int64                 `json:"observations,omitempty"`
+	Turns           *int64                 `json:"turns,omitempty"`
+	UnpricedTurns   *int64                 `json:"unpriced_turns,omitempty"`
+	CostUsd         *float64               `json:"cost_usd,omitempty"`
+	ElapsedSeconds  *int64                 `json:"elapsed_seconds,omitempty"`
+	OverBudget      *[]string              `json:"over_budget,omitempty"`
+	Summary         Optional[RunSummary]   `json:"summary,omitempty"`
+	Requirements    *[]RequirementView     `json:"requirements,omitempty"`
+	Decisions       *[]DecisionRow         `json:"decisions,omitempty"`
+	State           Optional[RunStateView] `json:"state,omitempty"`
+	Own             *bool                  `json:"own,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -16691,6 +16707,37 @@ type RunListOutput struct {
 	Runs        []RunRow           `json:"runs"`
 	Total       Optional[int64]    `json:"total,omitempty"`
 	Coverage    Optional[Coverage] `json:"coverage,omitempty"`
+}
+
+// RunProgressInput is the request to run.progress.
+type RunProgressInput struct {
+	Org        string           `json:"org"`
+	Namespace  string           `json:"namespace"`
+	UserID     *string          `json:"user_id,omitempty"`
+	SessionID  *string          `json:"session_id,omitempty"`
+	RunID      string           `json:"run_id"`
+	Doing      Optional[string] `json:"doing,omitempty"`
+	TurnOpen   Optional[bool]   `json:"turn_open,omitempty"`
+	Waiting    Optional[string] `json:"waiting,omitempty"`
+	SignalSeq  Optional[int64]  `json:"signal_seq,omitempty"`
+	LastAction Optional[string] `json:"last_action,omitempty"`
+	Repo       Optional[string] `json:"repo,omitempty"`
+	Branch     Optional[string] `json:"branch,omitempty"`
+	HeadSHA    Optional[string] `json:"head_sha,omitempty"`
+	BaseCommit Optional[string] `json:"base_commit,omitempty"`
+	TaskID     Optional[string] `json:"task_id,omitempty"`
+}
+
+// RunProgressOutput is the response from run.progress.
+type RunProgressOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	RunID         string             `json:"run_id"`
+	StateRecorded *bool              `json:"state_recorded,omitempty"`
+	LiveSignalAt  *string            `json:"live_signal_at,omitempty"`
+	Skipped       *[]string          `json:"skipped,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.
@@ -16931,6 +16978,29 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+}
+
+// RunStateView is a model used by Loom operations.
+type RunStateView struct {
+	State          string         `json:"state"`
+	Reason         *string        `json:"reason,omitempty"`
+	StateSince     *string        `json:"state_since,omitempty"`
+	Repo           *string        `json:"repo,omitempty"`
+	RepoID         *string        `json:"repo_id,omitempty"`
+	Branch         *string        `json:"branch,omitempty"`
+	HeadSHA        *string        `json:"head_sha,omitempty"`
+	BaseCommit     *string        `json:"base_commit,omitempty"`
+	TaskID         *string        `json:"task_id,omitempty"`
+	TurnOpen       Optional[bool] `json:"turn_open,omitempty"`
+	Waiting        *string        `json:"waiting,omitempty"`
+	WaitingSince   *string        `json:"waiting_since,omitempty"`
+	LiveSignalAt   *string        `json:"live_signal_at,omitempty"`
+	LastActivityAt *string        `json:"last_activity_at,omitempty"`
+	Doing          *string        `json:"doing,omitempty"`
+	LastAction     *string        `json:"last_action,omitempty"`
+	Presence       *string        `json:"presence,omitempty"`
+	Client         *string        `json:"client,omitempty"`
+	Actor          *string        `json:"actor,omitempty"`
 }
 
 // RunSummary is a model used by Loom operations.

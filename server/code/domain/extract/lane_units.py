@@ -26,13 +26,19 @@ from __future__ import annotations
 
 import functools
 import heapq
+import importlib
 import io
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
+from server.code.domain.extract.chunker import (
+    Chunk,
+    _assign_ordinals,
+    _doc_rows,
+    _split_oversized,
+)
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
 from server.code.domain.extract.lang_python import module_scope
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
@@ -146,11 +152,57 @@ def _comment_run_above(
     return max(i + 1, floor)
 
 
+DEFAULT_COMMENT_LEADERS: tuple[str, ...] = ("//", "/*", "*")
+
+
+def lane_leader(comment_leaders: Sequence[str]) -> str:
+    """The leader a lane's continuation pieces are written with: its first comment leader."""
+    return comment_leaders[0] if comment_leaders else "//"
+
+
+# The lanes cut on their symbol spans and bound by their reference sites, by their module
+# under `server.code.domain.extract`: those without a grammar, and the grammar lanes that
+# stay out of the stamped chunker and edge walker (Ruby, C#, Kotlin, Swift, PHP)
+_LANE_MODULES: dict[str, str] = {
+    "csharp": "lang_csharp",
+    "gotemplate": "lang_gotemplate",
+    "graphql": "lang_graphql",
+    "hcl": "lang_hcl",
+    "jsonnet": "lang_jsonnet",
+    "k8s": "lang_k8s",
+    "kotlin": "lang_kotlin",
+    "lua": "lang_lua",
+    "php": "lang_php",
+    "proto": "lang_proto",
+    "ruby": "lang_ruby",
+    "swift": "lang_swift",
+    "thrift": "lang_thrift",
+}
+LANE_UNIT_LANGS: frozenset[str] = frozenset(_LANE_MODULES)
+
+
+def lane_module(lang: str) -> Any:
+    """The lane module of a `LANE_UNIT_LANGS` lane: `parse_*`, `reference_sites`,
+    `SITE_RULES`, `CHUNK_OPTIONS`, `TOP_LEVEL_UNIT` for a lane whose top-level code binds
+    from the file, `wanted_paths` / `resolve_imports` for a lane with imports, and `facets`
+    for one with facet rows. A language outside `LANE_UNIT_LANGS` raises `KeyError`; every
+    caller checks `lang in LANE_UNIT_LANGS` first."""
+    return importlib.import_module(f"server.code.domain.extract.{_LANE_MODULES[lang]}")
+
+
+def lane_leaders() -> frozenset[str]:
+    """The continuation leader of every `LANE_UNIT_LANGS` lane, from its `CHUNK_OPTIONS`."""
+    return frozenset(
+        lane_leader(lane_module(lang).CHUNK_OPTIONS.get("comment_leaders", DEFAULT_COMMENT_LEADERS))
+        for lang in LANE_UNIT_LANGS
+    )
+
+
 def span_chunks(
     pf: ParsedFile,
     max_chars: int = 6000,
     *,
-    comment_leaders: tuple[str, ...] = ("//", "/*", "*"),
+    comment_leaders: tuple[str, ...] = DEFAULT_COMMENT_LEADERS,
     comment_blocks: tuple[tuple[str, str], ...] = (("/*", "*/"),),
     header_prefixes: tuple[str, ...] = (),
     unit_kinds: frozenset[str] | None = None,
@@ -174,7 +226,7 @@ def span_chunks(
     text = pf.source.decode("utf-8", "replace")
     src_lines = list(io.StringIO(text, newline="\n"))  # Parser coordinates count LF.
     covered = [False] * (len(src_lines) + 2)
-    leader = comment_leaders[0] if comment_leaders else "//"
+    leader = lane_leader(comment_leaders)
     chunks = _unit_chunks(
         pf,
         src_lines,
@@ -270,7 +322,10 @@ def _unit_chunks(
             if len(content) <= max_chars
             else _split_oversized(content, header, start, max_chars, leader=leader)
         )
-        for piece, s_ln, e_ln in pieces:
+        # the comment run this chunk attached above the unit is the unit's doc: the record
+        # a calibration probe reads, so it never has to guess a comment from the text
+        run = (start, top.start_line - 1) if top.doc_comment.strip() else (0, 0)
+        for index, (piece, s_ln, e_ln) in enumerate(pieces):
             # a held symbol rides the first piece its start line is in, so the pieces of a
             # unit list each of its symbols once between them, a line cut mid-way included
             cut = bisect_right(starts, e_ln, lo, hi)
@@ -285,6 +340,7 @@ def _unit_chunks(
                     end_line=e_ln,
                     content=piece,
                     symbol_ids=[top_id, *dict.fromkeys(inner)],
+                    doc_lines=_doc_rows("", s_ln, e_ln, span=run, continuation=index > 0),
                 )
             )
     return chunks
