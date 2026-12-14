@@ -525,12 +525,15 @@ test("an off-record line no prompt hook recorded leaves no note, whatever sits b
     assert.deepEqual(await notesAtStop(transcript(off)), [], `${what}: the switch opens the session`);
     assert.deepEqual(await notesAtStop(transcript([...before, ...off])), [], `${what}: the switch follows a turn`);
   }
-  // The turn journal of a client that names no transcript.
+  // The turn journal of a client that names no transcript, as loom-run writes
+  // it: the switch line alone, never the text typed with it; the Stop payload
+  // carries the reply.
+  const reply = "OFF-SECRET in the reply to the switch";
   const journaled = await notesAtStop(
-    () => ({ session_id: "wm-off" }),
+    () => ({ session_id: "wm-off", last_assistant_message: reply }),
     (dir) => {
-      appendTurn("wm-off", "user", "loom: off-record\nOFF-SECRET typed with the switch", { dir, at });
-      appendTurn("wm-off", "assistant", "OFF-SECRET in the reply to the switch", { dir, at });
+      appendTurn("wm-off", "user", "loom: off-record", { dir, at });
+      appendTurn("wm-off", "assistant", reply, { dir, at });
     },
   );
   assert.deepEqual(journaled, [], "journal");
