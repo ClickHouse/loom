@@ -9571,11 +9571,681 @@
                "metavar": null
               }
              ]
+            },
+            "show": {
+             "prog": "loom knowledge schema-checks show",
+             "usage": null,
+             "description": "Print one target's schema check: its state, who declared it and when, the declared columns and a page of its results, newest first, each with its id and findings (knowledge.schema_checks.get). With --json the answer prints whole.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_schema_checks:_cmd_show"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "target_key"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "kind",
+                "agent",
+                "before",
+                "limit",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace that holds the target",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "target_key",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The memory key or the document's source_uri",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind"
+               ],
+               "dest": "kind",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The target's kind: memory or document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--agent"
+               ],
+               "dest": "agent",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The agent of a memory target, as list prints it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--before"
+               ],
+               "dest": "before",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Only results checked before this time: the time the `older` line of the page before prints",
+               "metavar": "TIME"
+              },
+              {
+               "option_strings": [
+                "--limit"
+               ],
+               "dest": "limit",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "The results in one page, 1 to 100 (default: 20)",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "set": {
+             "prog": "loom knowledge schema-checks set",
+             "usage": null,
+             "description": "Attach a schema check to a shared memory or a document, or replace the one attached (knowledge.schema_checks.set, namespace admin). The command reads the hash of the content as it is now (memory.get or knowledge.get) and binds the check to it. Without --apply it is a dry run: it prints what the declaration adds, removes and changes and writes nothing; the server checks the declaration only when it is written.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "dry_run": true,
+              "apply_gated": true,
+              "func": "server.cli.knowledge_schema_checks:_cmd_set"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "target_key"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "kind",
+                "agent",
+                "from_file",
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace that holds the target",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "target_key",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The memory key or the document's source_uri",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind"
+               ],
+               "dest": "kind",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The target's kind: memory or document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--agent"
+               ],
+               "dest": "agent",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The agent of a memory target, as list prints it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--from"
+               ],
+               "dest": "from_file",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "A JSON file that holds `source`, the name of a source registered for the namespace, and `objects`, a list of {database, table, column, type}; the answer of `show --json` is read too; - reads standard input",
+               "metavar": "FILE"
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreFalseAction",
+               "default": true,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "attach the check (default: dry run)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": true,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "report what --apply would write, write nothing (the default)",
+               "metavar": null
+              }
+             ]
+            },
+            "detach": {
+             "prog": "loom knowledge schema-checks detach",
+             "usage": null,
+             "description": "Detach the schema check of one target (knowledge.schema_checks.set with no objects, namespace admin). Results already recorded are kept. Without --apply it is a dry run: it prints the check and writes nothing.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "dry_run": true,
+              "apply_gated": true,
+              "func": "server.cli.knowledge_schema_checks:_cmd_detach"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "target_key"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "kind",
+                "agent",
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace that holds the target",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "target_key",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The memory key or the document's source_uri",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind"
+               ],
+               "dest": "kind",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The target's kind: memory or document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--agent"
+               ],
+               "dest": "agent",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The agent of a memory target, as list prints it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreFalseAction",
+               "default": true,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "detach the check (default: dry run)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": true,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "report what --apply would write, write nothing (the default)",
+               "metavar": null
+              }
+             ]
             }
            },
            "aliases_of": {
             "list": "loom knowledge schema-checks list",
-            "run": "loom knowledge schema-checks run"
+            "run": "loom knowledge schema-checks run",
+            "show": "loom knowledge schema-checks show",
+            "set": "loom knowledge schema-checks set",
+            "detach": "loom knowledge schema-checks detach"
            },
            "choices_help": [
             {
@@ -9587,6 +10257,21 @@
              "dest": "run",
              "help": "Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). Exit codes, the highest any check gave: 0 every check passed, or none is attached; 1 the command stopped before the end; 2 a wrong command line or no token; 3 a check answered unable; 4 a check was not run; 5 a check answered drift.",
              "metavar": "run"
+            },
+            {
+             "dest": "show",
+             "help": "Print one target's schema check: its state, who declared it and when, the declared columns and a page of its results, newest first, each with its id and findings (knowledge.schema_checks.get). With --json the answer prints whole.",
+             "metavar": "show"
+            },
+            {
+             "dest": "set",
+             "help": "Attach a schema check to a shared memory or a document, or replace the one attached (knowledge.schema_checks.set, namespace admin). The command reads the hash of the content as it is now (memory.get or knowledge.get) and binds the check to it. Without --apply it is a dry run: it prints what the declaration adds, removes and changes and writes nothing; the server checks the declaration only when it is written.",
+             "metavar": "set"
+            },
+            {
+             "dest": "detach",
+             "help": "Detach the schema check of one target (knowledge.schema_checks.set with no objects, namespace admin). Results already recorded are kept. Without --apply it is a dry run: it prints the check and writes nothing.",
+             "metavar": "detach"
             }
            ]
           }
