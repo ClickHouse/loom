@@ -62,7 +62,7 @@ const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
 // at the prompt and its output, a notice of an ended background task, subagent
 // or turn, Codex's environment and instructions. The skill's command echo
 // (`<command-name>`, `<command-args>`) is not stripped: SKILL_ECHO_RE reads it.
-const INJECTED_TAGS = [
+const PROMPT_BLOCK_TAGS = [
   "system-reminder",
   "environment_context",
   "local-command-stdout",
@@ -81,8 +81,8 @@ const INJECTED_TAGS = [
 ];
 // One such block at the start of a text, and the space after it. A block ends
 // at the first closing tag of its name, even one inside its own content.
-const LEAD_BLOCK_RE = new RegExp(`^<(${INJECTED_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>\\s*`, "i");
-const BLOCK_CLOSE_RE = new RegExp(`</(?:${INJECTED_TAGS.join("|")})\\s*>`, "i");
+const LEAD_BLOCK_RE = new RegExp(`^<(${PROMPT_BLOCK_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>\\s*`, "i");
+const BLOCK_CLOSE_RE = new RegExp(`</(?:${PROMPT_BLOCK_TAGS.join("|")})\\s*>`, "i");
 
 // --- the words the person and the agent read ----------------------------------
 

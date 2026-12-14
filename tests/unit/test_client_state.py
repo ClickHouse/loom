@@ -413,7 +413,7 @@ def test_prompt_blocks_match_the_importer() -> None:
     it reads a switch, the skill's command echo (`command-*`) aside: the plugin's
     `isSwitchRow` reads that echo, so a switch behind a block is seen by both or neither."""
     src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
-    body = re.search(r"const INJECTED_TAGS = \[(.*?)\];", src, re.S)
+    body = re.search(r"const PROMPT_BLOCK_TAGS = \[(.*?)\];", src, re.S)
     assert body is not None
     assert set(re.findall(r'"([^"]+)"', body.group(1))) == set(_PROMPT_BLOCK_NAMES.split("|"))
 
