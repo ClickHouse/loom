@@ -119,6 +119,9 @@ and releases it with one delete. A wave with a key another holder keeps live is 
 after that read, as that key alone would be, and admission retries it; a wave whose held
 key is stale is taken key by key, which takes that key over. The names are the same
 either way, so an eraser or an older build taking one key sees the wave.
+A write's refusal stripes are not taken in waves: it reads its first wave of key fences and
+the gate and all 32 stripes of each of its scopes in one statement, and inserts the free key
+fences and one free stripe of each scope in one; its further key fences follow in waves.
 A deletion takes the gates of its scopes, then their stripes in waves in sorted order,
 keeping the free run of each wave and waiting for a held key alone while it holds the rest.
 Holder release uses bounded waves too, so a batch does not exhaust its own connection
@@ -774,28 +777,31 @@ its lease. A flush with no document refused makes neither that read nor that sen
 
 A send treats any error after it passed its refusal fences (a timeout, a late start, a
 ClickHouse refusal, even a refusal known to precede the send) as one that may have started
-the insert, so it leaves its fences to expire, about 142 s at the defaults, and every send
-on those stripes meets them busy. A deletion of those scopes that meets one waits for it
-as for a write in flight until the stripe has gone unrenewed past its holder's block
-deadline, about a minute at the defaults. From then the deletion releases what it holds,
-so writes are not held back meanwhile; when the stripe expires within its wait it waits
-for that and takes everything again, and otherwise a forget answers 503 with
-`retry_after_s` and an erasure step fails without spending one of the saga's attempts. A
-flush that meets one waits at it up to the 60 s write limit, and its process, which sends
-one flush at a time, holds every later commit in its queue meanwhile; a commit whose lease
-runs out there is left to the delivery worker. Under load this is how flushes leave
-writes to the worker. The wait is not cut to the flush's
-lease: a group's lease is its oldest commit's, often under a second away, and a stripe held
-by a live sender would then fail the whole group. Each commit a flush leaves to the worker
-is logged with the stage and the cause that left it, and each send that leaves its fences to
-expire with the error that left it uncertain. The runs are in
+the insert, so it leaves its fences to expire, about 142 s at the defaults. A write that
+meets a stripe left to expire takes another stripe of that scope. A deletion of that scope
+that meets one waits for it as for a write in flight until the stripe has gone unrenewed
+past its holder's block deadline, about a minute at the defaults. From then the deletion
+releases what it holds, so writes are not held back meanwhile; when the stripe expires
+within its wait it waits for that and takes everything again, and otherwise a forget
+answers 503 with `retry_after_s` and an erasure step fails without spending one of the
+saga's attempts. A flush waits only on a live gate, while a deletion of its scope waits for
+the writes in flight there, or on a scope with every stripe held. It waits with growing
+pauses up to the 60 s write limit, and its process, which sends one flush at a time, holds
+every later commit in its queue meanwhile; a commit whose lease runs out there is left to
+the delivery worker, and the `pg_batch: left to the delivery worker` line names a
+deletion's gate as `ahead_fence=<8 hex>/gate`. The wait is not cut to the flush's lease: a
+group's lease is its oldest commit's, often under a second away, and a deletion that holds
+the gate for one write in flight would then fail the whole group. Each commit a flush
+leaves to the worker is logged with the stage and the cause that left it, and each send
+that leaves its fences to expire with the error that left it uncertain. The runs are in
 [results](../benchmarks/results.md#memory-at-scale).
 
-The server logs one warning for each memory deletion that these fences refused,
-`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=delete
-passes=<n> slept_s=<s> restarts=<cause>:<id>,…`, and one for each deletion that released
-what it held and took it again, `lease_writes: deletion waited again: passes=<n>
-slept_s=<s> waited_s=<s> restarts=<cause>:<id>,…`. An erasure whose drain failed logs
+The server logs one warning for each memory write or deletion that these fences refused,
+`lease_writes: admission refused: kind=<kind> fence=<id> waited_s=<s> side=publish` for a
+write and the same with `side=delete passes=<n> slept_s=<s> restarts=<cause>:<id>,…` for a
+deletion, and one for each deletion that released what it held and took it again,
+`lease_writes: deletion waited again: passes=<n> slept_s=<s> waited_s=<s>
+restarts=<cause>:<id>,…`. An erasure whose drain failed logs
 `erasure <id> failed at step memory.refusals (transient, will retry, attempt not
 counted)`, or `attempt counted`, followed by the fence's kind and id and, for a fence left
 to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
@@ -803,8 +809,11 @@ to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
 compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
 `["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
 `printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
-organization `acme`'s user `'-'` scope. `kind=left_to_expire` names the fence that an
-earlier send's `lease_writes: fences left to expire: … ids=` line left.
+organization `acme`'s user `'-'` scope. On `side=publish`, `kind=admission_deadline` with a
+`/gate` id is a write that waited out a deletion, and with a stripe of the organization's
+or user `'-'` scope it is a scope whose 32 stripes were all held. `kind=left_to_expire`
+names the fence that an earlier send's `lease_writes: fences left to expire: … ids=` line
+left.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
@@ -2442,8 +2451,8 @@ could miss, and the refusal binds only the writes of its own namespace and user 
 of which takes one stripe of its namespace's and of its user's `memory_refusal/` fence. Under the ClickHouse
 authority a forget therefore takes every stripe of one of the two (`refusals.forget_fence`):
 its user's, or its namespace's at user id `'-'`, the default agents share across namespaces.
-Writers take what they took before, so a forget of build N-1 or N still waits for the writes
-of either. This helps an organization whose `'-'` writes spread over several namespaces, as
+Every write of either build holds a stripe of each of its scopes, so a forget of build N-1 or N
+waits for the writes of either. This helps an organization whose `'-'` writes spread over several namespaces, as
 the `'-'` runs' `memory.delete` p99 shows; it does not change a fleet that writes to one
 namespace at `'-'`, where the refusal binds every write in that namespace and a forget waits
 for all of them in flight. It costs a namespace that mixes named user ids with `'-'`: a
