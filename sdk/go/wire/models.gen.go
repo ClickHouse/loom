@@ -131,6 +131,7 @@ type AnchorWarningOut struct {
 	Channel  json.RawMessage `json:"channel,omitempty"`
 	Section  *string         `json:"section,omitempty"`
 	Detail   *string         `json:"detail,omitempty"`
+	Text     *string         `json:"text,omitempty"`
 }
 
 // AppendBatchEntry is a model used by Loom operations.
@@ -811,6 +812,7 @@ type CitedChunk struct {
 	ChunkIdx  int64                                `json:"chunk_idx"`
 	Revision  *int64                               `json:"revision,omitempty"`
 	Locator   Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
+	CodeState *string                              `json:"code_state,omitempty"`
 }
 
 // CitedDocument is a model used by Loom operations.
@@ -821,6 +823,19 @@ type CitedDocument struct {
 	Verdict   string  `json:"verdict"`
 	Reason    *string `json:"reason,omitempty"`
 	Missed    *int64  `json:"missed,omitempty"`
+}
+
+// CloseOut is a model used by Loom operations.
+type CloseOut struct {
+	At           string  `json:"at"`
+	How          string  `json:"how"`
+	By           string  `json:"by"`
+	ByKind       string  `json:"by_kind"`
+	ByChannel    *string `json:"by_channel,omitempty"`
+	Note         *string `json:"note,omitempty"`
+	Revision     *int64  `json:"revision,omitempty"`
+	Commit       *string `json:"commit,omitempty"`
+	CommitAuthor *string `json:"commit_author,omitempty"`
 }
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
@@ -7536,6 +7551,9 @@ type KnowledgeGetOutput struct {
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
 	SourceModifiedAt Optional[string]                     `json:"source_modified_at,omitempty"`
 	Properties       Optional[map[string]string]          `json:"properties,omitempty"`
+	TextOwner        Optional[TextOwner]                  `json:"text_owner,omitempty"`
+	WriteNote        Optional[string]                     `json:"write_note,omitempty"`
+	StaleSections    Optional[[]MarkOut]                  `json:"stale_sections,omitempty"`
 	AsRecorded       *string                              `json:"as_recorded,omitempty"`
 	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
@@ -8207,6 +8225,7 @@ type KnowledgeSearchOutput struct {
 	NextCursor         Optional[string]               `json:"next_cursor,omitempty"`
 	Live               Optional[KnowledgeLiveResults] `json:"live,omitempty"`
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
+	CodeNote           *string                        `json:"code_note,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -9425,6 +9444,30 @@ type MCPUse struct {
 	Followed          *int64 `json:"followed,omitempty"`
 	FellBack          *int64 `json:"fell_back,omitempty"`
 	UnattributedCalls *int64 `json:"unattributed_calls,omitempty"`
+}
+
+// MarkOut is a model used by Loom operations.
+type MarkOut struct {
+	MarkID             string     `json:"mark_id"`
+	Cause              string     `json:"cause"`
+	Section            string     `json:"section"`
+	SectionPath        *[]string  `json:"section_path,omitempty"`
+	State              string     `json:"state"`
+	Demotes            bool       `json:"demotes"`
+	SortsLast          bool       `json:"sorts_last"`
+	Repos              *[]string  `json:"repos,omitempty"`
+	ChangeReadable     bool       `json:"change_readable"`
+	FirstCommit        *string    `json:"first_commit,omitempty"`
+	LatestCommit       *string    `json:"latest_commit,omitempty"`
+	LatestCommitAuthor *string    `json:"latest_commit_author,omitempty"`
+	Since              string     `json:"since"`
+	ChangedAt          string     `json:"changed_at"`
+	SectionSHA256      *string    `json:"section_sha256,omitempty"`
+	Parts              *[]PartOut `json:"parts,omitempty"`
+	Note               *string    `json:"note,omitempty"`
+	Trust              *string    `json:"trust,omitempty"`
+	CannotCheckNote    *string    `json:"cannot_check_note,omitempty"`
+	Line               *int64     `json:"line,omitempty"`
 }
 
 // MemoryAgentsListInput is the request to memory.agents_list.
@@ -14534,6 +14577,28 @@ type OwnerUsageRow struct {
 	LastRecalled Optional[string] `json:"last_recalled,omitempty"`
 }
 
+// PartOut is a model used by Loom operations.
+type PartOut struct {
+	Key            string             `json:"key"`
+	Kind           string             `json:"kind"`
+	Channel        *string            `json:"channel,omitempty"`
+	Declared       *string            `json:"declared,omitempty"`
+	DeclaredIn     *string            `json:"declared_in,omitempty"`
+	State          string             `json:"state"`
+	Repo           *string            `json:"repo,omitempty"`
+	ChangeReadable *bool              `json:"change_readable,omitempty"`
+	ChangeKind     *string            `json:"change_kind,omitempty"`
+	AnchoredCommit *string            `json:"anchored_commit,omitempty"`
+	FirstCommit    *string            `json:"first_commit,omitempty"`
+	LatestCommit   *string            `json:"latest_commit,omitempty"`
+	LatestAuthor   *string            `json:"latest_author,omitempty"`
+	Place          Optional[PlaceOut] `json:"place,omitempty"`
+	Was            Optional[PlaceOut] `json:"was,omitempty"`
+	OpenedAt       string             `json:"opened_at"`
+	ReturnedAt     Optional[string]   `json:"returned_at,omitempty"`
+	Closed         Optional[CloseOut] `json:"closed,omitempty"`
+}
+
 // PathEdge is a model used by Loom operations.
 type PathEdge struct {
 	EntityA   string           `json:"entity_a"`
@@ -14554,6 +14619,14 @@ type PendingForMeEntry struct {
 	RequestedRole string           `json:"requested_role"`
 	PendingSince  Optional[string] `json:"pending_since,omitempty"`
 	HasAdmin      *bool            `json:"has_admin,omitempty"`
+}
+
+// PlaceOut is a model used by Loom operations.
+type PlaceOut struct {
+	Path      string  `json:"path"`
+	Name      *string `json:"name,omitempty"`
+	StartLine *int64  `json:"start_line,omitempty"`
+	EndLine   *int64  `json:"end_line,omitempty"`
 }
 
 // PolicyCheckInput is the request to policy.check.
@@ -16435,6 +16508,13 @@ type SearchHit struct {
 	KeysMatched      *[]string                            `json:"keys_matched,omitempty"`
 	Noise            *bool                                `json:"noise,omitempty"`
 	SyncedFrom       Optional[SyncedFrom]                 `json:"synced_from,omitempty"`
+	CodeState        *string                              `json:"code_state,omitempty"`
+	CodeChangedSince *string                              `json:"code_changed_since,omitempty"`
+	CodeRev          *string                              `json:"code_rev,omitempty"`
+	CodeMoved        *[]CodeLink                          `json:"code_moved,omitempty"`
+	StaleAnchors     *[]PartOut                           `json:"stale_anchors,omitempty"`
+	TextOwner        Optional[TextOwner]                  `json:"text_owner,omitempty"`
+	StaleNote        *string                              `json:"stale_note,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
 	RecordedAt       Optional[string]                     `json:"recorded_at,omitempty"`
 	Since            Optional[string]                     `json:"since,omitempty"`
@@ -17946,6 +18026,17 @@ type TaxonomyCommunity struct {
 type TaxonomyEntry struct {
 	Value string `json:"value"`
 	Count int64  `json:"count"`
+}
+
+// TextOwner is a model used by Loom operations.
+type TextOwner struct {
+	Kind       string  `json:"kind"`
+	Repo       *string `json:"repo,omitempty"`
+	RepoName   *string `json:"repo_name,omitempty"`
+	RepoPath   *string `json:"repo_path,omitempty"`
+	Link       *string `json:"link,omitempty"`
+	SourceName *string `json:"source_name,omitempty"`
+	SourceLink *string `json:"source_link,omitempty"`
 }
 
 // TimelineStep is a model used by Loom operations.

@@ -41,7 +41,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
 | `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
-| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the content was split into and embedded. |
 | `embedding_model` | `str` | Embedding model that produced the chunk vectors. |
@@ -445,6 +445,9 @@ Fetch a single document by source_uri.
 | `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
 | `source_modified_at` | `str \| None` | When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds it under `source_modified_at`; None when it holds none, or no such time. |
 | `properties` | `dict[str, str] \| None` | The scalar values of the document's YAML frontmatter, as text, by key: up to 32 keys of 64 characters, values of up to 256. |
+| `text_owner` | `TextOwner \| None` | Where the document's text is changed. |
+| `write_note` | `str \| None` | One line on how to change this document: the revision to send as expected_revision, or where its text is owned. |
+| `stale_sections` | `list[MarkOut] \| None` | Every open mark of the document, the document level first, then by section order: empty when it has none, null when its marks could not be read (`degraded` names `marks_unread`). |
 | `as_recorded` | `Literal['', 'exact', 'identified']` | With `known_as_of` or `revision`: `exact` when the answer is the document's current row, unchanged since the time asked; `identified` when it is an earlier ingestion's passages, with today's title, description, tags and metadata; else ''. |
 | `passages` | `list[DocumentPassage] \| None` | On an `identified` answer: the passages in document order. |
 | `doc_version` | `int \| None` | With `known_as_of` or `revision`: the stamp of the newest ingestion answered. |
@@ -1068,6 +1071,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
 | `live` | `KnowledgeLiveResults \| None` | What the request's `live_sources` returned and one outcome per source; absent when the request named none. |
 | `coverage` | `Coverage \| None` | What an answer for a past record time covers and what it may leave out; only on an answer to a request that sent `known_as_of`. |
+| `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 
 ## `knowledge.source.add`
 
@@ -2097,7 +2101,7 @@ Same fields as knowledge.add.
 | `written` | `bool \| None` | True when the call stored something (outcome `published`, `deleted` or `updated`), as skill.save's. |
 | `conflict` | `bool` | True when the live revision was not `expected_revision`: nothing was stored and `current` names the live revision, as skill.save's. |
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
-| `note` | `str` | One sentence for the agent when the call stored nothing because of a conflict: why, and what to do; '' otherwise. |
+| `note` | `str` | One sentence for the agent: when the call stored nothing because of a conflict, why and what to do; when it stored the text with anchors it could not track, how many and the first; '' otherwise. |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |
 | `chunks_superseded` | `int` | How many live chunks of the prior version were superseded; 0 on a first write. |

@@ -73,7 +73,9 @@ async def load(world, uris=None):
 async def test_admitted_chunks_keep_public_uri_structure_and_recorded_serving_pair(world):
     result = await load(world)
     assert result.documents == 1 and result.proofs.mirrored
-    assert result.chunks == [CorpusChunk(URI, 3, "Checked chunk", ("Notes",), 0, {"page": 2})]
+    assert result.chunks == [
+        CorpusChunk(URI, 3, "Checked chunk", ("Notes",), 0, {"page": 2}, (NS, URI + "#source"))
+    ]
     source_documents.chunks.assert_awaited_once_with(world[0], world[2], model="fixture")
 
 

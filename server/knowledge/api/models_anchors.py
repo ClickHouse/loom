@@ -1,14 +1,16 @@
 """The anchors of a document as writes and reads answer them: the code its sections
-describe, and what is wrong with the anchors it could not track."""
+describe, what is wrong with the anchors it could not track, and the marks on the
+sections whose code changed."""
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server.knowledge.domain.anchor_grammar import AnchorKind, AutoOffBy, Channel, WarningCode
+from server.knowledge.domain.marks import CloseHow, PartState
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
 CoverageOnly = Literal["", "glob", "file_no_names", "auto_off"]
@@ -27,6 +29,8 @@ class AnchorWarningOut(BaseModel):
     section: str = ""
     # A machine detail: the bad rule, the limit, the reference that named no repository.
     detail: str = ""
+    # What is wrong, in one sentence.
+    text: str = ""
 
 
 class AnchorOut(BaseModel):
@@ -102,3 +106,118 @@ class DocumentRulesOut(BaseModel):
     # Who last changed the rules, and when (UTC).
     updated_by: str = ""
     updated_at: datetime | None = None
+
+
+class PlaceOut(BaseModel):
+    """Where the code is (or was): the file's path from the repository root, the
+    definition's qualified name ('' for a file anchor), and its first and last line (0
+    when not known)."""
+
+    path: str
+    name: str = ""
+    start_line: int = 0
+    end_line: int = 0
+
+
+class CloseOut(BaseModel):
+    """How a mark or one of its parts closed."""
+
+    # When it closed, how (text_changed, anchor_changed, auto_anchors_off, confirmed,
+    # replaced, section_removed, document_deleted, source_dropped, rebuilt, moved,
+    # scope_changed: the document stopped naming the repository), who (an actor), their
+    # kind (person, agent, worker), the channel they stated (dashboard, cli,
+    # cli_unattended, http, mcp, worker) and their note.
+    at: datetime
+    how: CloseHow
+    by: str
+    by_kind: Literal["person", "agent", "worker"]
+    by_channel: str = ""
+    note: str = ""
+    # The revision that closed it (a text change or a rebuild); 0 otherwise.
+    revision: int = 0
+    # For a repository document's text change: the commit and its author; '' otherwise and
+    # for a caller who cannot read the repository.
+    commit: str = ""
+    commit_author: str = ""
+
+
+class PartOut(BaseModel):
+    """One anchor of a code mark. `key` is opaque: it matches a part across reads."""
+
+    key: str
+    kind: Literal["symbol", "file", "glob", "derived_from"]
+    # How the anchor was declared and the declaration as the text writes it.
+    channel: Literal["frontmatter", "inline", "automatic", ""] = ""
+    declared: str = ""
+    # For a frontmatter anchor, the key that declared it (paths, globs, applyTo,
+    # fileMatchPattern, covers); '' otherwise.
+    declared_in: str = ""
+    state: PartState
+    # The part's repository, and whether you can read the change behind this part.
+    repo: str = ""
+    change_readable: bool = True
+    # For a changed anchor: signature (parameters, return type or declaration head) or body.
+    change_kind: Literal["", "signature", "body"] = ""
+    # The commit the anchor was anchored at, the first and latest commit that changed its
+    # code, and that commit's author; '' for a caller who cannot read the repository.
+    anchored_commit: str = ""
+    first_commit: str = ""
+    latest_commit: str = ""
+    latest_author: str = ""
+    # Where the code is now and where it was anchored; null for a caller who cannot read
+    # the repository.
+    place: PlaceOut | None = None
+    was: PlaceOut | None = None
+    opened_at: datetime
+    # When the code went back to its anchored text while the mark stays open; null
+    # otherwise.
+    returned_at: datetime | None = None
+    # How this anchor's part closed, while the mark itself may stay open; null when open.
+    closed: CloseOut | None = None
+
+
+class MarkOut(BaseModel):
+    """One stale episode of one section for one cause."""
+
+    mark_id: str
+    cause: Literal["code", "source"]
+    # The section's address (its heading, or the heading path joined with " > ", with [n]
+    # for a repeated sibling); '' for the document level. `section_path` is the heading
+    # path.
+    section: str
+    section_path: list[str] = Field(default_factory=list)
+    # The worst state of its open parts.
+    state: PartState
+    # Whether it ranks hits on the section lower, and whether it sorts after the other
+    # marks of a stale list (every open part moved, or a body change a repository labels).
+    demotes: bool
+    sorts_last: bool
+    # The repositories of a code mark's open parts, and whether you can read the change
+    # behind every part.
+    repos: list[str] = Field(default_factory=list)
+    change_readable: bool
+    # The commit that first marked it, the latest one and that commit's author; '' for a
+    # caller who cannot read every repository of the mark.
+    first_commit: str = ""
+    latest_commit: str = ""
+    latest_commit_author: str = ""
+    # When it opened and when it last changed.
+    since: datetime
+    changed_at: datetime
+    # The section's body hash on trunk when the mark opened (as knowledge.outline serves
+    # it).
+    section_sha256: str = ""
+    parts: list[PartOut] = Field(default_factory=list)
+    # What changed, where to fix the text and what to check, worded for you.
+    note: str = ""
+    # How a list counts it: possibly_stale (it ranks the section lower: a signature or
+    # demoted body change, a missing or unresolved anchor), code_changed_body (a body
+    # change the repository labels instead of demoting), code_moved (code moved, names to
+    # update), back (the code is back to the text it was written against; not counted).
+    trust: Literal["possibly_stale", "code_changed_body", "code_moved", "back"] = "possibly_stale"
+    # When you cannot read the change behind it: who can check it, worded for people; ''
+    # otherwise.
+    cannot_check_note: str = ""
+    # knowledge.get only: the first line of the section's heading in the text this answer
+    # serves; 0 for the document level and on other reads.
+    line: int = 0

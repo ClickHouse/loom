@@ -32,6 +32,7 @@ from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _Outli
 from server.knowledge.app.anchoring import decode_warnings, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.anchor_grammar import (
     PARSE_VERSION,
     AnchorWarning,
@@ -141,11 +142,17 @@ def served(
     ]
 
 
+def warning_out(w: AnchorWarning) -> AnchorWarningOut:
+    """`w` on the wire, with its sentence."""
+    return AnchorWarningOut.model_validate(w.as_json() | {"text": mark_notes.warning_text(w)})
+
+
 def _warning_served(w: AnchorWarning, *, reads_scope: bool) -> AnchorWarningOut:
-    out = AnchorWarningOut.model_validate(w.as_json())
     if reads_scope or w.code not in _CODE_STATE_DETAILS:
-        return out
-    return out.model_copy(update={"detail": ""})
+        return warning_out(w)
+    # The sentence keeps the reason, which the anchor serves every reader, without the commit
+    text = mark_notes.warning_text(w, with_commit=False)
+    return AnchorWarningOut.model_validate(replace(w, detail="").as_json() | {"text": text})
 
 
 def warnings_served(

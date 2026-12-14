@@ -1,0 +1,530 @@
+"""What a page of documents' marks reads as to its reader.
+
+`marks_for` reads in two dependent rounds of concurrent statements: the open marks and
+the parse records first, then, from the repositories and code namespaces those name, the
+sections that track code, whether the caller reads each repository, and each
+repository's check state. `served` turns what it read into the reader's view: it is the
+one place that leaves out a repository's code details (places, names, lines, commits,
+authors, check commits, lag, errors) for a caller who cannot read that repository, and it
+runs no statement. `section_view` is what one search hit's section reads as.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, cast
+
+from server.knowledge.api.models_anchors import CloseOut, MarkOut, PartOut, PlaceOut
+from server.knowledge.app import check_state
+from server.knowledge.app.code_readers import CodeReaders, repo_display_names
+from server.knowledge.domain import mark_notes, marks
+from server.knowledge.domain.anchor_check import CheckState
+from server.knowledge.domain.mark_notes import (
+    CheckView,
+    ServedClose,
+    ServedMark,
+    ServedPart,
+    ServedPlace,
+    WriteMode,
+)
+from server.knowledge.domain.marks import Mark, Part, Place, parsed_at
+from server.knowledge.domain.section_split import SEPARATOR, heading_start
+from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, from_record
+from server.knowledge.domain.text_owner import TextOwner
+from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store.document_marks import OpenRead
+from server.knowledge.store.document_parses import SectionIndexRow
+from server.memory.domain.use_guidance import CodeState
+
+Key = tuple[str, str]  # (namespace, source_uri) of the stored row
+
+
+@dataclass(frozen=True)
+class SectionIndex:
+    """A document's parse record as a read of marks needs it."""
+
+    stamp: document_parses.TextStamp  # whether the record is current for the live row
+    repo_ids: tuple[str, ...]
+    # how the document names its repository (`frontmatter`, `tag`, `default`, `trunk`,
+    # `none`) and the reference as written
+    scope_via: str
+    scope_ref: str
+    sections: tuple[DocSection, ...]
+    keys_by_path: Mapping[tuple[str, ...], frozenset[str]]
+    # path -> the keys of its ancestor sections whose own body is empty: their marks
+    # apply to every hit below them, as no hit is ever on them
+    empty_ancestors_by_path: Mapping[tuple[str, ...], frozenset[str]]
+
+    @classmethod
+    def of(cls, row: SectionIndexRow) -> SectionIndex:
+        sections = tuple(from_record(row["sections"]))
+        by_path: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        empty_above: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        open_heads: list[DocSection] = []  # the ancestors of the section being read
+        for sec in sections:
+            by_path[sec.path].add(sec.key)
+            if not sec.path:  # the preamble is no heading's descendant
+                continue
+            while open_heads and open_heads[-1].depth >= sec.depth:
+                open_heads.pop()
+            empty_above[sec.path].update(a.key for a in open_heads if a.subtree_sha256)
+            open_heads.append(sec)
+        return cls(
+            # `section_index` reads live records only
+            stamp=document_parses.TextStamp(
+                content_sha256=row["content_sha256"],
+                doc_version=row["doc_version"],
+                tombstoned_at=None,
+            ),
+            repo_ids=tuple(row["repo_ids"]),
+            scope_via=row["scope_via"],
+            scope_ref=row["scope_ref"],
+            sections=sections,
+            keys_by_path={p: frozenset(k) for p, k in by_path.items()},
+            empty_ancestors_by_path={p: frozenset(k) for p, k in empty_above.items() if k},
+        )
+
+
+@dataclass(frozen=True)
+class AnchorView:
+    """One section that tracks code: every tracking anchor of the section, aggregated."""
+
+    section_key: str
+    section_path: tuple[str, ...]
+    repo_ids: tuple[str, ...]
+    code_namespaces: tuple[str, ...]
+    # what `marks.code_state_of` reads of an anchor: one row stands for the section's
+    kind: str = "symbol"
+    state: str = "fresh"
+    tracks: int = 1
+    muted_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class DocumentMarks:
+    """What `marks_for` read of one document, before it is served."""
+
+    key: Key
+    index: SectionIndex | None  # None: no parse record yet
+    marks: tuple[OpenRead, ...]
+    tracking: tuple[AnchorView, ...]
+
+
+@dataclass(frozen=True)
+class PageMarks:
+    """Everything `marks_for` read for a page; `served` reads nothing more."""
+
+    org: str
+    docs: dict[Key, DocumentMarks]
+    code_reads: Mapping[str, bool]  # code namespace -> the caller reads it
+    checks: Mapping[str, CheckState]  # repo id -> its check state
+    names: Mapping[str, str]  # repo id -> its display name (trunk code namespace)
+
+
+@dataclass(frozen=True)
+class SectionView:
+    """What one hit's section reads as."""
+
+    code_state: CodeState
+    marks: tuple[ServedMark, ...]  # the open marks that apply, the section's first
+    checks: tuple[CheckView, ...]  # the repositories of its tracking anchors and code marks
+    demotes: bool
+
+
+EMPTY_VIEW = SectionView("not_applicable", (), (), False)
+
+
+@dataclass(frozen=True)
+class ServedDocumentMarks:
+    """One document's marks as one reader is told them."""
+
+    key: Key
+    index: SectionIndex | None
+    marks: tuple[ServedMark, ...]  # text order: the document level, then sections
+    tracking: tuple[AnchorView, ...]
+    checks: Mapping[str, CheckView]  # by repo id
+
+    def trusted(self, live_sha256: str, live_version: int) -> SectionIndex | None:
+        """`index` when it is current for the live row, else None."""
+        idx = self.index
+        if idx is None or not document_parses.is_current(
+            idx.stamp, content_sha256=live_sha256, version=live_version
+        ):
+            return None
+        return idx
+
+
+async def marks_for(org: str, docs: Sequence[Key], *, tracking: bool = True) -> PageMarks:
+    """The open marks, parse records, tracking sections, readability and check states of
+    `docs`, in two dependent rounds of concurrent statements. Without `tracking` (a get,
+    whose answer names no tracking section) round two reads only for the repositories the
+    open code marks name; a page where nothing names a repository has no round two."""
+    keys = sorted(set(docs))
+    names = repo_display_names(org)
+    if not keys:
+        return PageMarks(org, {}, {}, {}, names)
+    rows_m, rows_p = await asyncio.gather(
+        document_marks.open_reads(org, keys), document_parses.section_index(org, keys)
+    )
+    index = {k: SectionIndex.of(r) for k, r in rows_p.items()}
+    scoped = [k for k in keys if k in index and index[k].repo_ids] if tracking else []
+    code = [r.mark for rs in rows_m.values() for r in rs if r.mark.cause == "code"]
+    repo_ids = {rid for k in scoped for rid in index[k].repo_ids}
+    repo_ids.update(rid for m in code for rid in m.repo_ids)
+    trunks = {names[rid] for rid in repo_ids if rid in names}
+    marked = {cns for m in code for cns in m.code_namespaces if cns}
+    tracked: Mapping[Key, Sequence[Mapping[str, object]]] = {}
+    code_reads: Mapping[str, bool] = {}
+    checks: Mapping[str, CheckState] = {}
+    if repo_ids:  # each code namespace a mark names comes with its repository
+        tracked, code_reads, checks = await asyncio.gather(
+            document_anchors.tracking_of(org, sorted(trunks), scoped),
+            CodeReaders(org).reads_many(trunks | marked),
+            check_state.check_states(org, sorted(repo_ids)),
+        )
+    return PageMarks(
+        org=org,
+        docs={
+            k: DocumentMarks(
+                k,
+                index.get(k),
+                tuple(rows_m.get(k, ())),
+                tuple(_anchor_view(r) for r in tracked.get(k, ())),
+            )
+            for k in keys
+        },
+        code_reads=code_reads,
+        checks=checks,
+        names=names,
+    )
+
+
+def _anchor_view(row: Mapping[str, object]) -> AnchorView:
+    return AnchorView(
+        section_key=str(row["section_key"]),
+        section_path=tuple(cast(Sequence[str], row["section_path"])),
+        repo_ids=tuple(r for r in cast(Sequence[str], row["repo_ids"]) if r),
+        code_namespaces=tuple(c for c in cast(Sequence[str], row["code_namespaces"]) if c),
+    )
+
+
+def declared_label(index: SectionIndex | None, repo_id: str) -> str:
+    """How a caller who cannot read `repo_id` is told of it: as the document names it (its
+    `loom-repo:` value as written, its own `repo:<id>` tag, the namespace's default as the
+    administrator wrote it); never the stored id of a repository the document does not
+    name."""
+    if index is None or repo_id not in index.repo_ids:
+        return mark_notes.UNREADABLE_REPOSITORY
+    if index.scope_via == "frontmatter" and index.scope_ref:
+        return index.scope_ref
+    if index.scope_via == "tag":
+        return f"repo:{repo_id}"
+    if index.scope_via == "default":
+        return index.scope_ref or mark_notes.DEFAULT_REPOSITORY
+    return mark_notes.UNREADABLE_REPOSITORY
+
+
+def served(page: PageMarks) -> dict[Key, ServedDocumentMarks]:
+    """Each document of `page` as its reader is told it. Runs no statement."""
+    return {k: _served_document(page, d) for k, d in page.docs.items()}
+
+
+def _reads(page: PageMarks, code_namespace: str) -> bool:
+    return page.code_reads.get(code_namespace, False)  # a namespace not asked reads no
+
+
+def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks:
+    lookup = SectionLookup(doc.index.sections) if doc.index is not None else None
+    order = {s.key: i for i, s in enumerate(doc.index.sections)} if doc.index else {}
+    served_marks = sorted(
+        (_served_mark(page, doc.index, lookup, r) for r in doc.marks),
+        key=lambda m: _text_order(order, m),
+    )
+    named = {r for m in doc.marks if m.mark.cause == "code" for r in m.mark.repo_ids}
+    named.update(r for a in doc.tracking for r in a.repo_ids)
+    checks: dict[str, CheckView] = {}
+    for rid, state in page.checks.items():
+        readable = _reads(page, state.code_namespace)
+        if readable:
+            checks[rid] = _check_view(state, page.names.get(rid, rid), readable=True)
+        elif rid in named:  # never one only the document's scope names
+            label = declared_label(doc.index, rid)
+            checks[rid] = _check_view(state, label, readable=False)
+    return ServedDocumentMarks(doc.key, doc.index, tuple(served_marks), doc.tracking, checks)
+
+
+def _text_order(order: Mapping[str, int], m: ServedMark) -> tuple[int, int, str]:
+    """The document level first, then sections in text order, then those the record does
+    not hold, by path."""
+    if m.section_key == DOCUMENT_KEY:
+        return (0, 0, m.cause)
+    if m.section_key in order:
+        return (1, order[m.section_key], m.cause)
+    return (2, 0, SEPARATOR.join(m.section_path))
+
+
+def _check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
+    return CheckView(
+        repo_label=label,
+        state=state.state,
+        reason=state.reason,
+        checked_commit=state.checked_commit if readable else "",
+        lag_s=int(state.lag_s) if readable else 0,
+        error=state.error if readable else "",
+        documents_off=bool(state.documents_off) if readable else False,
+        anchored=bool(state.anchored) if readable else False,
+        repo_id=state.repo_id,
+        readable=readable,
+    )
+
+
+def _place(p: Place | None) -> ServedPlace | None:
+    if p is None:
+        return None
+    return ServedPlace(p["path"], p["name"], int(p["start_line"]), int(p["end_line"]))
+
+
+def _close_of(p: Part, readable: bool) -> ServedClose | None:
+    if p["closed_at"] is None:
+        return None
+    return ServedClose(
+        at=parsed_at(p["closed_at"]),
+        how=p["how"],
+        by=p["by"],
+        by_kind=p["by_kind"],
+        by_channel=p["by_channel"],
+        note=p["note"],
+        revision=int(p["revision"]),
+        commit=p["commit"] if readable else "",
+        commit_author=p["commit_author"] if readable else "",
+    )
+
+
+def _served_part(page: PageMarks, p: Part, cause: str) -> ServedPart:
+    # a source part's reader is decided by its edge's target, which no read takes yet:
+    # it reads as unreadable (closed)
+    readable = cause == "code" and _reads(page, p["code_namespace"])
+    return ServedPart(
+        key=p["key"],
+        kind=p["kind"],
+        channel=p["channel"],
+        declared=p["declared"],
+        declared_in=p["declared_in"],
+        repo_id=p["repo_id"],
+        code_namespace=p["code_namespace"] if readable else "",
+        change_readable=readable,
+        state=p["state"],
+        change_kind=p["change_kind"],
+        open=p["closed_at"] is None,
+        anchored_commit=p["anchored_commit"] if readable else "",
+        first_commit=p["first_commit"] if readable else "",
+        latest_commit=p["latest_commit"] if readable else "",
+        latest_author=p["latest_author"] if readable else "",
+        place=_place(p["place"]) if readable else None,
+        was=_place(p["was"]) if readable else None,
+        opened_at=parsed_at(p["opened_at"]),
+        returned_at=parsed_at(p["returned_at"]) if p["returned_at"] else None,
+        closed=_close_of(p, readable),
+    )
+
+
+def _served_mark(
+    page: PageMarks, index: SectionIndex | None, lookup: SectionLookup | None, r: OpenRead
+) -> ServedMark:
+    m: Mark = r.mark
+    parts = tuple(_served_part(page, p, m.cause) for p in m.parts)
+    readable = all(p.change_readable for p in parts)
+    labels = tuple(
+        page.names[rid]
+        if rid in page.names and _reads(page, page.names[rid])
+        else declared_label(index, rid)
+        for rid in m.repo_ids
+    )
+    open_changed = [p for p in parts if p.open and p.state == "changed"]
+    if m.section_key == DOCUMENT_KEY:
+        section = ""
+    elif lookup is not None and (address := lookup.address(m.section_key)):
+        section = address
+    else:
+        section = SEPARATOR.join(m.section_path)
+    return ServedMark(
+        mark_id=m.mark_id,
+        cause=m.cause,
+        section_key=m.section_key,
+        section=section,
+        section_path=m.section_path,
+        repo_ids=m.repo_ids,
+        code_namespaces=m.code_namespaces,
+        repo_labels=labels,
+        worst_state=r.worst_state,
+        demotes=r.demotes,
+        sorts_last=r.sorts_last,
+        change_readable=readable,
+        first_commit=m.first_commit if readable else "",
+        latest_commit=m.latest_commit if readable else "",
+        latest_commit_author=m.latest_commit_author if readable else "",
+        section_sha256=m.section_sha256,
+        opened_at=m.opened_at,
+        changed_at=m.changed_at,
+        parts=parts,
+        body_label=(
+            not r.demotes
+            and bool(open_changed)
+            and all(p.change_kind == "body" for p in open_changed)
+        ),
+    )
+
+
+def section_view(
+    doc: ServedDocumentMarks, section_path: Sequence[str], *, live_sha256: str, live_version: int
+) -> SectionView:
+    """What a hit on `section_path` of `doc` reads as: the open marks that apply to it
+    (its section's code mark, those of empty-bodied ancestors, the document level's), the
+    check states of the repositories its tracking anchors and code marks name, its code
+    state and whether it ranks lower. The parse record decides which sections are the
+    hit's only while it is current; otherwise the marks' stored paths do."""
+    path = tuple(section_path)
+    idx = doc.trusted(live_sha256, live_version)
+    here = idx.keys_by_path.get(path, frozenset()) if idx else frozenset()
+    up = idx.empty_ancestors_by_path.get(path, frozenset()) if idx else frozenset()
+
+    def mine(key: str, stored_path: tuple[str, ...]) -> bool:
+        if idx is None:
+            return stored_path == path
+        return key in here or key in up
+
+    sec_marks = [
+        m
+        for m in doc.marks
+        if m.cause == "code"
+        and m.section_key != DOCUMENT_KEY
+        and mine(m.section_key, m.section_path)
+    ]
+    doc_marks = [m for m in doc.marks if m.section_key == DOCUMENT_KEY]
+    applying = sec_marks + doc_marks
+    anchors = [
+        a
+        for a in doc.tracking
+        if a.section_key == DOCUMENT_KEY or mine(a.section_key, a.section_path)
+    ]
+    repos = {r for a in anchors for r in a.repo_ids}
+    repos.update(r for m in applying if m.cause == "code" for r in m.repo_ids)
+    checks = tuple(doc.checks[r] for r in sorted(repos) if r in doc.checks)
+    states = [p.state for m in applying if m.cause == "code" for p in m.open_parts]
+    code = marks.code_state_of(anchors, states, checked=all(c.state == "checked" for c in checks))
+    return SectionView(code, tuple(applying), checks, any(m.demotes for m in applying))
+
+
+def place_out(p: ServedPlace | None) -> PlaceOut | None:
+    if p is None:
+        return None
+    return PlaceOut(path=p.path, name=p.name, start_line=p.start_line, end_line=p.end_line)
+
+
+def _close_out(c: ServedClose | None) -> CloseOut | None:
+    if c is None:
+        return None
+    return CloseOut(
+        at=c.at,
+        how=cast(marks.CloseHow, c.how),
+        by=c.by,
+        by_kind=cast(Literal["person", "agent", "worker"], c.by_kind),
+        by_channel=c.by_channel,
+        note=c.note,
+        revision=c.revision,
+        commit=c.commit,
+        commit_author=c.commit_author,
+    )
+
+
+def part_out(p: ServedPart) -> PartOut:
+    """A served part on the wire."""
+    return PartOut(
+        key=p.key,
+        kind=cast(Literal["symbol", "file", "glob", "derived_from"], p.kind),
+        channel=cast(Literal["frontmatter", "inline", "automatic", ""], p.channel),
+        declared=p.declared,
+        declared_in=p.declared_in,
+        state=cast(marks.PartState, p.state),
+        repo=p.repo_id,
+        change_readable=p.change_readable,
+        change_kind=cast(Literal["", "signature", "body"], p.change_kind),
+        anchored_commit=p.anchored_commit,
+        first_commit=p.first_commit,
+        latest_commit=p.latest_commit,
+        latest_author=p.latest_author,
+        place=place_out(p.place),
+        was=place_out(p.was),
+        opened_at=p.opened_at,
+        returned_at=p.returned_at,
+        closed=_close_out(p.closed),
+    )
+
+
+def _check_of(doc: ServedDocumentMarks, m: ServedMark) -> CheckView | None:
+    """The first repository of the mark that is not checked; None when all are."""
+    views = [doc.checks[r] for r in m.repo_ids if r in doc.checks]
+    return next((v for v in views if v.state != "checked"), None)
+
+
+def mark_outs(
+    doc: ServedDocumentMarks,
+    *,
+    owner: TextOwner,
+    mode: WriteMode,
+    draft_clears: Callable[[ServedMark], bool] = lambda _m: False,
+    lines: Mapping[str, int] | None = None,
+) -> list[MarkOut]:
+    """The open marks of `doc` on the wire, in text order, each with its note, trust class
+    and, for a caller who cannot read its change, who can check it. `lines` (knowledge.get
+    only): section key -> its heading's line in the served text."""
+    return [
+        MarkOut(
+            mark_id=m.mark_id,
+            cause=m.cause,
+            section=m.section,
+            section_path=list(m.section_path),
+            state=cast(marks.PartState, m.worst_state),
+            demotes=m.demotes,
+            sorts_last=m.sorts_last,
+            repos=sorted({p.repo_id for p in m.open_parts if p.repo_id}),
+            change_readable=m.change_readable,
+            first_commit=m.first_commit,
+            latest_commit=m.latest_commit,
+            latest_commit_author=m.latest_commit_author,
+            since=m.opened_at,
+            changed_at=m.changed_at,
+            section_sha256=m.section_sha256,
+            parts=[part_out(p) for p in m.parts],
+            note=mark_notes.mark_note(
+                m, _check_of(doc, m), owner=owner, mode=mode, draft_clears=draft_clears(m)
+            ),
+            trust=mark_notes.trust_class(m),
+            cannot_check_note=mark_notes.cannot_check_note(m),
+            line=lines.get(m.section_key, 0) if lines is not None else 0,
+        )
+        for m in doc.marks
+    ]
+
+
+def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:
+    """section key -> the line its heading starts on in `text`, from the record `index`
+    when it is current for `text` (`ServedDocumentMarks.trusted`); {} for None. The
+    preamble's is line 1. One pass over `text`: the sections are in document order."""
+    if index is None:
+        return {}
+    out: dict[str, int] = {}
+    line, counted = 1, 0
+    for sec in index.sections:
+        if not sec.path:  # the preamble
+            out[sec.key] = 1
+            continue
+        at = heading_start(text, sec.start)
+        line += text.count("\n", counted, at)
+        counted = at
+        out[sec.key] = line
+    return out

@@ -14481,6 +14481,7 @@ class AnchorWarningOut(TypedDict, total=False):
     channel: NotRequired[Union[Literal["frontmatter", "inline", "automatic"], Literal[""]]]
     section: NotRequired[str]
     detail: NotRequired[str]
+    text: NotRequired[str]
 
 
 class KnowledgeBulkAddInput(TypedDict, total=False):
@@ -15417,6 +15418,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
     properties: NotRequired[Optional[dict[str, str]]]
+    text_owner: NotRequired[Optional["TextOwner"]]
+    write_note: NotRequired[Optional[str]]
+    stale_sections: NotRequired[Optional[list["MarkOut"]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15425,6 +15429,111 @@ class KnowledgeGetOutput(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     history_coverage: NotRequired[Optional["Coverage"]]
+
+
+class TextOwner(TypedDict, total=False):
+    "Where the document's text is changed."
+
+    kind: Required[Literal["loom", "repository", "source", "file"]]
+    repo: NotRequired[str]
+    repo_name: NotRequired[str]
+    repo_path: NotRequired[str]
+    link: NotRequired[str]
+    source_name: NotRequired[str]
+    source_link: NotRequired[str]
+
+
+class MarkOut(TypedDict, total=False):
+    "One stale episode of one section for one cause."
+
+    mark_id: Required[str]
+    cause: Required[Literal["code", "source"]]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    state: Required[
+        Literal[
+            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
+        ]
+    ]
+    demotes: Required[bool]
+    sorts_last: Required[bool]
+    repos: NotRequired[list[str]]
+    change_readable: Required[bool]
+    first_commit: NotRequired[str]
+    latest_commit: NotRequired[str]
+    latest_commit_author: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    section_sha256: NotRequired[str]
+    parts: NotRequired[list["PartOut"]]
+    note: NotRequired[str]
+    trust: NotRequired[Literal["possibly_stale", "code_changed_body", "code_moved", "back"]]
+    cannot_check_note: NotRequired[str]
+    line: NotRequired[int]
+
+
+class PartOut(TypedDict, total=False):
+    "One anchor of a code mark. `key` is opaque: it matches a part across reads."
+
+    key: Required[str]
+    kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
+    channel: NotRequired[Literal["frontmatter", "inline", "automatic", ""]]
+    declared: NotRequired[str]
+    declared_in: NotRequired[str]
+    state: Required[
+        Literal[
+            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
+        ]
+    ]
+    repo: NotRequired[str]
+    change_readable: NotRequired[bool]
+    change_kind: NotRequired[Literal["", "signature", "body"]]
+    anchored_commit: NotRequired[str]
+    first_commit: NotRequired[str]
+    latest_commit: NotRequired[str]
+    latest_author: NotRequired[str]
+    place: NotRequired[Optional["PlaceOut"]]
+    was: NotRequired[Optional["PlaceOut"]]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    returned_at: NotRequired[Optional[str]]
+    closed: NotRequired[Optional["CloseOut"]]
+
+
+class PlaceOut(TypedDict, total=False):
+    "Where the code is (or was): the file's path from the repository root, the"
+
+    path: Required[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+
+
+class CloseOut(TypedDict, total=False):
+    "How a mark or one of its parts closed."
+
+    at: Required[str]  # date-time as ISO-8601 text
+    how: Required[
+        Literal[
+            "text_changed",
+            "anchor_changed",
+            "auto_anchors_off",
+            "confirmed",
+            "replaced",
+            "section_removed",
+            "document_deleted",
+            "source_dropped",
+            "rebuilt",
+            "moved",
+            "scope_changed",
+        ]
+    ]
+    by: Required[str]
+    by_kind: Required[Literal["person", "agent", "worker"]]
+    by_channel: NotRequired[str]
+    note: NotRequired[str]
+    revision: NotRequired[int]
+    commit: NotRequired[str]
+    commit_author: NotRequired[str]
 
 
 class DocumentPassage(TypedDict, total=False):
@@ -16946,6 +17055,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     next_cursor: NotRequired[Optional[str]]
     live: NotRequired[Optional["KnowledgeLiveResults"]]
     coverage: NotRequired[Optional["Coverage"]]
+    code_note: NotRequired[str]
 
 
 class SearchHit(TypedDict, total=False):
@@ -16981,6 +17091,15 @@ class SearchHit(TypedDict, total=False):
     keys_matched: NotRequired[list[str]]
     noise: NotRequired[bool]
     synced_from: NotRequired[Optional["SyncedFrom"]]
+    code_state: NotRequired[
+        Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
+    ]
+    code_changed_since: NotRequired[str]
+    code_rev: NotRequired[str]
+    code_moved: NotRequired[list["CodeLink"]]
+    stale_anchors: NotRequired[list["PartOut"]]
+    text_owner: NotRequired[Optional["TextOwner"]]
+    stale_note: NotRequired[str]
     doc_version: NotRequired[Optional[int]]
     recorded_at: NotRequired[Optional[str]]
     since: NotRequired[Optional[Literal["current", "changed"]]]
@@ -16995,6 +17114,21 @@ class SyncedFrom(TypedDict, total=False):
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
+
+
+class CodeLink(TypedDict, total=False):
+    "A memory's link to code."
+
+    code_namespace: Required[str]
+    path: Required[str]
+    symbol: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    state: Required[Literal["fresh", "moved", "changed", "unresolved", "missing"]]
+    changed_since: NotRequired[str]
+    suggestion: NotRequired[str]
+    was_path: NotRequired[str]
+    was_symbol: NotRequired[str]
 
 
 class VectorIndexSkip(TypedDict, total=False):
@@ -18607,6 +18741,9 @@ class CitedChunk(TypedDict, total=False):
     chunk_idx: Required[int]
     revision: NotRequired[int]
     locator: NotRequired[Optional[dict[str, Any]]]
+    code_state: NotRequired[
+        Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
+    ]
 
 
 class SynthesizeCalculation(TypedDict, total=False):
@@ -19628,21 +19765,6 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
-
-
-class CodeLink(TypedDict, total=False):
-    "A memory's link to code."
-
-    code_namespace: Required[str]
-    path: Required[str]
-    symbol: NotRequired[str]
-    start_line: NotRequired[int]
-    end_line: NotRequired[int]
-    state: Required[Literal["fresh", "moved", "changed", "unresolved", "missing"]]
-    changed_since: NotRequired[str]
-    suggestion: NotRequired[str]
-    was_path: NotRequired[str]
-    was_symbol: NotRequired[str]
 
 
 class MemoryAssignCategoryInput(TypedDict, total=False):

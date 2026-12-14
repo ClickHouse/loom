@@ -36,16 +36,18 @@ from server.knowledge.api.models_live_search import (
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import (
     hit_documents,
+    hit_marks,
     lexical_leg,
     live_search,
     source_publication,
     vector_index_read,
 )
+from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
-from server.knowledge.domain import search_cursor
+from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.search_cursor import PageEdge, Position
@@ -56,6 +58,7 @@ from server.knowledge.domain.search_order import (
     copy_position,
     newest_first,
 )
+from server.knowledge.store.documents import PageDocument
 from server.memory.app.log_once import LogOnce
 from server.memory.app.read_receipts import note_document
 from server.memory.domain.use_guidance import document_guidance
@@ -141,18 +144,28 @@ class _SearchRenderer:
         top, next_cursor = _page(self.input, noise_last(all_hits), edge)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
+        found: dict[Key, PageDocument] = {}
+        marked: hit_marks.ServedPage | None = None
         if self.document_fields:
-            await hit_documents.fill(self.input.org, top)
+            # Both reads go to the stored addresses: a hit `fill` drops is not applied.
+            found, marked = await asyncio.gather(
+                hit_documents.fill(self.input.org, top),
+                hit_marks.read(self.input.org, top, op="knowledge.search"),
+            )
         elif self.source_states:
             states = await hit_documents.source_states(self.input.org, top)
             for hit in top:
-                stored = hit._stored_at or (hit.namespace, hit.source_uri)
-                hit._source_state = states.get(stored, "")
+                hit._source_state = states.get(hit_documents.stored_at(hit), "")
         if proofs is not None:
             await proofs.check()
-        for hit in top:
-            # Publication checks establish access to this revision, independent of factual review.
-            hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
+        if marked is not None:
+            top = hit_marks.apply(top, found, marked, order=self.input.order)
+            hit_marks.note_lowered(top)
+        else:
+            for hit in top:
+                # Publication checks establish access to this revision, independent of
+                # factual review.
+                hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
         if _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped)):
             gaps_app.record_miss(
                 op="knowledge.search",
@@ -162,6 +175,7 @@ class _SearchRenderer:
             )
         output = KnowledgeSearchOutput(
             results=top,
+            code_note=mark_notes.once_per_reply(top),
             embedding_model=self.embedder.model_name,
             namespaces_skipped=self.skipped,
             reranked_by=reranked_by,
@@ -281,10 +295,14 @@ async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearc
 
         return await past_time.search_past(input)
     if input.live_sources:
-        return await _search_with_live_sources(input)
-    checked = await checked_knowledge_search(input)
-    source_publication.retain(checked.proofs)
-    return checked.output
+        output = await _search_with_live_sources(input)
+    else:
+        checked = await checked_knowledge_search(input)
+        source_publication.retain(checked.proofs)
+        output = checked.output
+    # on the reply, not the render: a checked search can render again
+    request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)
+    return output
 
 
 def _check_live_request(input: KnowledgeSearchInput) -> None:

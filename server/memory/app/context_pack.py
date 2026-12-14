@@ -1708,6 +1708,8 @@ async def _pack_knowledge(
 def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
     input, default_section_tokens = st.input, st.default_section_tokens
     if results:
+        # The passages come in served order, a stale one already moved below its fresh
+        # peers: the pack sorts by score, so each scores by its place, not its rank score.
         evidence = [
             EvidenceItem(
                 # Cite the section, not just the document, when the chunk
@@ -1716,13 +1718,16 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                     f"knowledge:{h.namespace or input.namespace}/{h.source_uri}"
                     + (f"#{h.section}" if getattr(h, "section", "") else "")
                 ),
-                text=h.content,
+                # a section an open mark ranks lower is led by the note a hit carries
+                text=f"{h.stale_note.strip()}\n{h.content}"
+                if h._lowered_by is not None
+                else h.content,
                 source="knowledge",
                 group=h.source_uri,
-                score=float(getattr(h, "score", 0.0) or 0.0),
+                score=float(len(results) - place),
                 use_guidance=getattr(h, "use_guidance", None),
             )
-            for h in results
+            for place, h in enumerate(results)
         ]
         packed = pack_evidence(
             evidence,
@@ -2197,6 +2202,13 @@ class CheckedPack:
             proofs.extend(self._stack.publication_proofs())
         return tuple(proofs)
 
+    async def _marked(self, hits: list[_SearchHit]) -> list[_SearchHit]:
+        """The passages with what their sections' marks say: use guidance by the code each
+        section describes, and those a mark ranks lower led by its note and moved down."""
+        from server.knowledge.app import hit_marks
+
+        return await hit_marks.mark_passages(self._prefix.input.org, hits, op="context.pack")
+
     def fresh(self) -> bool:
         if self._failed:
             return False
@@ -2219,7 +2231,7 @@ class CheckedPack:
             direct, stack = None, None
             if self._direct is not None:
                 try:
-                    direct = await self._direct.ordinary()
+                    direct = await self._marked(await self._direct.ordinary())
                 except Exception as exc:  # noqa: BLE001 — a failed ordinary section is omitted without retry
                     degradations.partial("context.pack", "knowledge_dropped", exc)
                     self._direct.discard()
@@ -2256,7 +2268,7 @@ class CheckedPack:
                     direct, stack, failed = None, None, False
                     if self._direct is not None:
                         try:
-                            direct = await self._direct.current()
+                            direct = await self._marked(await self._direct.current())
                         except Exception as exc:  # noqa: BLE001 — a failed optional section cannot expose a partial mixed pack
                             degradations.partial("context.pack", "knowledge_dropped", exc)
                             self._direct.discard()

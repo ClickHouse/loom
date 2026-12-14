@@ -16,7 +16,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast, get_args
+from typing import Any, Literal, Protocol, TypedDict, cast, get_args
 
 from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
 from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
@@ -24,6 +24,7 @@ from server.knowledge.domain.section_split import EMPTY_BODY_SHA256
 from server.knowledge.domain.sections import DocSection
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 from server.memory.domain.review_policy import is_person
+from server.memory.domain.use_guidance import CodeState
 
 Cause = Literal["code", "source"]
 PartState = Literal[
@@ -558,6 +559,35 @@ def oldest_alarm_at(mark: Mark) -> datetime | None:
     """The earliest opening of an open part that is not `returned`."""
     times = [p["opened_at"] for p in open_parts(mark) if p["state"] != "returned"]
     return parsed_at(min(times)) if times else None
+
+
+class AnchorView(Protocol):
+    """What a section's code state reads of an anchor row."""
+
+    @property
+    def kind(self) -> str: ...
+    @property
+    def tracks(self) -> int: ...
+    @property
+    def state(self) -> str: ...
+    @property
+    def muted_at(self) -> datetime | None: ...
+
+
+def code_state_of(
+    anchors: Sequence[AnchorView], states: Sequence[str], *, checked: bool
+) -> CodeState:
+    """A section's code state: `unknown` when the repository is not checked; else the
+    worst of `states` (the open code parts that apply to the section), a `returned`
+    part reading `fresh`; else `fresh` when a tracking anchor exists; else
+    `not_applicable`."""
+    if not checked:
+        return "unknown"
+    if states:
+        worst = max(states, key=lambda s: CODE_ORDER.index(s) if s in CODE_ORDER else 0)
+        return "fresh" if worst == "returned" else cast(CodeState, worst)
+    tracking = any((a.kind == "symbol" or a.tracks) and a.muted_at is None for a in anchors)
+    return "fresh" if tracking else "not_applicable"
 
 
 # a part's keys left out of its JSON while they hold these (`decode_parts` restores them)

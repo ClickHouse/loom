@@ -286,6 +286,36 @@ class PreconditionFailed(LoomError):
         self.current_sha256 = current_sha256
 
 
+class Locked(LoomError):
+    """423 LOCKED: nothing was stored because what the call changes is locked. A memory
+    under a lock names `.refused_action`; only its user unlocks it. A document mirrored
+    from a repository file names `.repo` and `.repo_path`, the file to edit and commit
+    instead. Each attribute is the error's `detail` field of that name, '' when it has
+    none: `.reason`, `.protected_by`, `.protected_at`, `.refused_action`, `.prefix`,
+    `.repo`, `.repo_path`."""
+
+    code = "LOCKED"
+    reason: str = ""
+    protected_by: str = ""
+    protected_at: str = ""
+    refused_action: str = ""
+    prefix: str = ""
+    repo: str = ""
+    repo_path: str = ""
+
+
+#: The `detail` fields a `Locked` error carries as attributes.
+_LOCKED_FIELDS = (
+    "reason",
+    "protected_by",
+    "protected_at",
+    "refused_action",
+    "prefix",
+    "repo",
+    "repo_path",
+)
+
+
 class WrongCell(PreconditionFailed):
     """The org the call acts in lives in another cell of this deployment: nothing was
     written. `.cell` names that cell when the server knows it ('' otherwise), `.org` the
@@ -310,6 +340,7 @@ ERROR_CODES: dict[str, type[LoomError]] = {
     "IDEMPOTENT_CONFLICT": IdempotentConflict,
     "IDEMPOTENT_IN_PROGRESS": IdempotentInProgress,
     "PRECONDITION_FAILED": PreconditionFailed,
+    "LOCKED": Locked,
     "WRONG_CELL": WrongCell,
     # ClickHouse refused to store an override: no precondition, and not retried.
     "OVERRIDE_NOT_STORED": LoomError,
@@ -327,6 +358,7 @@ _STATUS_CLASSES: dict[int, type[LoomError]] = {
     409: PreconditionFailed,
     412: PreconditionFailed,
     422: ValidationError,
+    423: Locked,
 }
 
 
@@ -375,4 +407,7 @@ def from_response(
     if isinstance(err, WrongCell):
         err.org = str(err.detail.get("org") or "")
         err.cell = str(err.detail.get("cell") or "")
+    if isinstance(err, Locked):
+        for name in _LOCKED_FIELDS:
+            setattr(err, name, str(err.detail.get(name) or ""))
     return err

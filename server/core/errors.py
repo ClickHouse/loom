@@ -246,6 +246,17 @@ class UnknownBranchError(LoomServerError):
         super().__init__(message, repository=repository, branch=branch, branches=branches or [])
 
 
+class DocumentLockedError(LoomServerError):
+    """423 — nothing was stored because what the call changes is locked: a memory under a
+    lock (only its user unlocks it), or a document mirrored from a repository file (edit
+    that file and commit). This class raises the document's refusal, with `reason:
+    mirrored_from_repository`, `repo` and `repo_path`; `server.memory.domain.lock` raises
+    the memory's."""
+
+    code = "LOCKED"
+    status_code = 423
+
+
 class PreconditionFailedError(LoomServerError):
     """409 — `if_match_sha256` mismatch, a stale `approved_sha256`, an erasure during a
     `namespace.restore`, or a copy rule refused for its source, its ceiling of 100 or

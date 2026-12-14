@@ -251,6 +251,9 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// CloseOut is a model used by Loom operations.
+type CloseOut = wire.CloseOut
+
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
 
@@ -2429,6 +2432,9 @@ type LostName = wire.LostName
 // MCPUse is a model used by Loom operations.
 type MCPUse = wire.MCPUse
 
+// MarkOut is a model used by Loom operations.
+type MarkOut = wire.MarkOut
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -3596,11 +3602,17 @@ type OwnerRowsRow = wire.OwnerRowsRow
 // OwnerUsageRow is a model used by Loom operations.
 type OwnerUsageRow = wire.OwnerUsageRow
 
+// PartOut is a model used by Loom operations.
+type PartOut = wire.PartOut
+
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
+
+// PlaceOut is a model used by Loom operations.
+type PlaceOut = wire.PlaceOut
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
@@ -4516,6 +4528,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
+
+// TextOwner is a model used by Loom operations.
+type TextOwner = wire.TextOwner
 
 // TimelineStep is a model used by Loom operations.
 type TimelineStep = wire.TimelineStep

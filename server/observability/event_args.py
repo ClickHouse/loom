@@ -614,10 +614,11 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_provider_wait_ms`, its waits on model providers, which its Loom time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
-    and, when the handler marked stages of its own and the result carries no
-    `retrieval_work` partition (memory.ask), the `out_stage_ms` stage columns from the bag's
-    partition. Pure; anything odd yields nothing; a bag that recorded nothing yields
-    nothing."""
+    `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
+    their section, a JSON array of `namespace|source_uri#section_key`; and, when the
+    handler marked stages of its own and the result carries no `retrieval_work` partition
+    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure;
+    anything odd yields nothing; a bag that recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -656,6 +657,13 @@ def request_work_columns(work: Any) -> dict[str, str]:
         skipped = getattr(work, "schema_skipped", None)
         if isinstance(skipped, list) and skipped:
             out["schema_skipped"] = _clip(",".join(str(t) for t in skipped[:_MAX_LIST_ITEMS]))
+        marked = getattr(work, "marked_sections", None)
+        if isinstance(marked, list) and marked:
+            # JSON, as a source URI may hold a comma; bounded where it is noted (ten
+            # entries, each URI cut at 160 characters)
+            out[RESULT_PREFIX + "marked_sections"] = json.dumps(
+                [str(m) for m in marked], ensure_ascii=False, separators=(",", ":")
+            )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out

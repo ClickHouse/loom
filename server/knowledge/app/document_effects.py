@@ -25,7 +25,7 @@ from server.auth.context import current_auth
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import AnchorWarningOut
-from server.knowledge.app import anchoring
+from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.anchoring import AnchorOutcome, RevisionPlan, WaveReads, WriterReads
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.app.source_claims import ClaimNested
@@ -69,8 +69,8 @@ class WriteContext:
 
 
 def warnings_out(outcome: AnchorOutcome) -> list[AnchorWarningOut]:
-    """A write's anchor warnings as its answer carries them."""
-    return [AnchorWarningOut.model_validate(w.as_json()) for w in outcome.warnings]
+    """A write's anchor warnings as its answer carries them, each with its sentence."""
+    return [anchor_views.warning_out(w) for w in outcome.warnings]
 
 
 def _writer_reads(org: str) -> WriterReads | None:

@@ -1938,6 +1938,7 @@ async def write_document(
                 else None
             ),
             duplicate_hints=False,  # no caller reads a sync write's answer
+            review_route="internal:source-sync",
         )
     return True
 

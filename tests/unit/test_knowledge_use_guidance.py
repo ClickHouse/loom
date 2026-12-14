@@ -27,7 +27,7 @@ from server.knowledge.domain.mcp_identity import resource_digest, resource_uri
 from server.knowledge.store.sources import AssignedRow
 from server.memory.api.models_context import ContextPackInput
 from server.memory.app import context_pack, stack, stack_knowledge
-from server.memory.domain.use_guidance import UseGuidance
+from server.memory.domain.use_guidance import UseGuidance, document_guidance
 from server.observability import degradations
 from tests.unit.test_knowledge_search_synced_from import (
     MIRROR,
@@ -496,3 +496,21 @@ async def test_knowledge_search_makes_the_same_statements_as_before(
     plain = _Store([], states)
     await _search(monkeypatch, plain, [_chunk("team", "docs/handbook.md", "asserted")])
     assert len(plain.document_reads) == 1 and plain.state_reads == []
+
+
+def test_changed_section_rechecks_source() -> None:
+    for state in ("changed", "unresolved", "missing"):
+        g = document_guidance("asserted", code_state=state)
+        assert (g.next_step, g.freshness.code) == ("recheck_source", state)
+        assert "code_recheck_needed" in g.reasons
+
+
+def test_fresh_section_is_code_unchanged() -> None:
+    for state in ("fresh", "moved"):
+        g = document_guidance("asserted", code_state=state)
+        assert g.freshness.code == state and "code_unchanged" in g.reasons
+
+
+def test_unknown_section_is_freshness_unknown() -> None:
+    g = document_guidance("asserted", code_state="unknown")
+    assert g.freshness.code == "unknown" and "freshness_unknown" in g.reasons

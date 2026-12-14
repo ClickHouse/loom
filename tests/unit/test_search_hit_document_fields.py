@@ -166,7 +166,9 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql
     assert "org = {org:String}" in sql and "superseded_at IS NULL" in sql
-    selected = sql.split(" FROM ")[0]
+    selected = {c.strip() for c in sql.split(" FROM ")[0].removeprefix("SELECT ").split(",")}
+    # the text's hash decides whether the parse record is current; the text is not read
+    assert "content_sha256" in selected
     assert "content" not in selected and "embedding" not in selected
     by_uri = {h.source_uri: h for h in out.results}
     assert by_uri[COPY].title == "Page one"

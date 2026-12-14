@@ -43,6 +43,7 @@ export {
   IdempotentConflict,
   IdempotentInProgress,
   INVALID_RESPONSE_CODE,
+  Locked,
   LoomError,
   NETWORK_ERROR_CODE,
   NotAppliedError,

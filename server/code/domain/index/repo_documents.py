@@ -139,13 +139,19 @@ def _text(held: Mapping[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
-    """The path in its repository of a repository's own document (tagged KIND_TAG, at an
-    address `repo-doc:<id>:<path>`); '' for any other document."""
+def repo_document_of(source_uri: str, tags: Sequence[str]) -> tuple[str, str] | None:
+    """(repository id, path in it) of a repository's own document (tagged KIND_TAG, at an
+    address `repo-doc:<id>:<path>`); None for any other document."""
     if KIND_TAG not in tags or not source_uri.startswith("repo-doc:"):
-        return ""
-    _, _, path = source_uri.removeprefix("repo-doc:").partition(":")
-    return path
+        return None
+    rid, _, path = source_uri.removeprefix("repo-doc:").partition(":")
+    return rid, path
+
+
+def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
+    """The path in its repository of a repository's own document; '' for any other."""
+    found = repo_document_of(source_uri, tags)
+    return found[1] if found else ""
 
 
 @dataclass(frozen=True)

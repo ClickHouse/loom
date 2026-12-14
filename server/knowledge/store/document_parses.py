@@ -232,6 +232,51 @@ async def sections_of_many(
     }
 
 
+class SectionIndexRow(TypedDict):
+    """What a read of marks needs of one live record: what decides its currency, its
+    repository scope and how the document names it, and its sections."""
+
+    content_sha256: str
+    doc_version: int
+    repo_ids: list[str]
+    scope_via: str
+    scope_ref: str
+    sections: list[SectionCol]
+
+
+async def section_index(
+    org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], SectionIndexRow]:
+    """(namespace, source_uri) -> the live record of each of `docs` that has one, in one
+    statement of point reads; no properties, warnings or links are read."""
+    wanted = sorted(set(docs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, source_uri, content_sha256, doc_version, repo_ids, scope_via,
+               scope_ref, sections
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}}
+          AND (namespace, source_uri) IN {{docs:Array(Tuple(String, String))}}
+          AND tombstoned_at IS NULL
+        LIMIT {{n:UInt32}}
+        """,
+        {"org": org, "docs": wanted, "n": len(wanted)},
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"])): SectionIndexRow(
+            content_sha256=str(r["content_sha256"]),
+            doc_version=int(r["doc_version"]),
+            repo_ids=list(r["repo_ids"]),
+            scope_via=str(r["scope_via"]),
+            scope_ref=str(r["scope_ref"]),
+            sections=[SectionCol(**c) for c in r["sections"]],
+        )
+        for r in rows
+    }
+
+
 class Currency(TypedDict):
     """What decides whether a record is behind its document, read narrowly."""
 

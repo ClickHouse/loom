@@ -34,6 +34,7 @@ how its frontmatter's values are served and filtered.
 | Property     | A scalar value of the document's frontmatter, served by key as text and filtered on exactly.                                             |
 | Mark         | One episode of a section that may be stale: it opens when code its anchors name changes and closes when that is handled.                 |
 | Part         | One anchor's change inside a mark, with its state (`moved`, `changed`, `unresolved`, `missing`, `returned`).                             |
+| Check state  | Whether the anchor worker has followed a repository's trunk to its indexed head: `checked`, `behind`, `failing`, and so on.              |
 
 ## Sections and section keys
 
@@ -425,6 +426,13 @@ stops them. Rows a write anchored at a fetched tip the index has not reached ("a
 rows) wait for the index; rows whose baseline print is still owed wait for the baselines
 step.
 
+**Check state.** A reader is told, per repository, whether its marks are current
+(`check_state.check_states`, cached a minute): `not_checked` (worker off, repository not
+indexed, unknown, or `no_mirror` on this replica), `failing` (two failed passes in a
+row), `backfilling` (the org's first reconcile cycle has not finished), `behind` (the
+checked commit trailed the indexed head for over 30 minutes) or `checked`. A section in
+a repository that is not checked reads `unknown`, never `fresh`.
+
 ## The anchor worker
 
 Two registry rows run one module, `server/knowledge/workers/doc_anchors.py`, so a
@@ -710,6 +718,94 @@ prints them), which the budgets of `knowledge.add`, `knowledge.upsert` and
 `knowledge.delete` include. The embedding, which the claim does not cover, takes longer
 than all of it.
 
+## Reads: notes, ranking and privacy
+
+A read serves a section's marks where the reader meets the section: on a
+`knowledge.search` hit, in the knowledge section of `loom_search`, in a `context.pack`
+passage, in a `knowledge.synthesize` citation and in `knowledge.get`.
+
+**Two read rounds per page.** `marks_read.marks_for` reads a page of documents in at most
+two dependent rounds. The first reads the documents' open marks (`document_marks.open_reads`,
+point ranges of the open table's key) beside their parse records
+(`document_parses.section_index`, no properties, warnings or links). The second reads the
+sections that track code (`document_anchors.tracking_of`, aggregated per section in
+ClickHouse and bounded by the code namespaces round one named), whether the caller reads
+each of those code namespaces (`CodeReaders.reads_many`, one authorization check per
+code namespace) and the repositories' check states (`check_state.check_states`, cached a
+minute). Search runs both rounds beside its own document read (`hit_documents.fill`),
+and `knowledge.get` starts the first beside its row read. A page with no open mark and
+no anchored document reads nothing past round one. A get's answer names no tracking
+section, so its read (`tracking=False`) skips the tracking read, a FINAL read of the
+anchors table, and its round two reads only for the repositories its open code marks
+name: a document with none has no round two.
+`tests/integration/test_hit_marks_latency.py` holds a get of a marked document to the
+get's 30 ms p99 budget. A failed read degrades (`knowledge.search marks_unread`) and
+serves every hit's code as `unknown`, never fresh.
+
+**One redaction point.** `marks_read.served` turns the reads into what this caller may
+see, with no statement and no await. Each part is redacted by its own repository: for a
+caller who cannot read a part's trunk code namespace, its commits, author, place and
+former place are emptied and `change_readable` is false. A mark's first and latest
+commit and author are served only when the caller reads every repository of its parts,
+since they may name either one. A repository is named to such a caller as the document
+declares it (its `loom-repo:` value or tag), else as "a repository you cannot read",
+never by its stored id (`declared_label`). A non-reader's check views are built only for
+the repositories the document's open code marks or tracking sections name, so a
+repository named only by the parse record's scope is not disclosed
+(`test_non_reader_check_views_only_for_marked_or_tracked_repositories`). Every note and
+field below reads the served view, so no surface composes text from unredacted rows.
+
+**Which marks apply to a hit.** A hit names a section by its heading path.
+`marks_read.section_view` maps that path to section keys through the parse record while
+the record is current for the document's stored text (same `content_sha256`, else same
+version), so a renamed heading keeps its mark; otherwise it matches the marks' stored
+paths. A document-level mark applies to every hit of the document, and an empty-bodied
+ancestor's mark applies to the hits of its subsections. The section's code state is the
+worst open code part (`marks.code_state_of`): `unknown` when any repository the section
+names is not `checked`, `fresh` when only `returned` parts are open or a tracking anchor
+exists, else `not_applicable`, which a hit serves as an empty `code_state`.
+
+**Notes.** `mark_notes` holds every sentence a reader is told, from one catalogue
+(`TEMPLATES`, `REFUSALS`): the hit's `stale_note`, the mark's `note` and
+`cannot_check_note`, the get line, the once-per-reply lines (`once_per_reply`) and the
+423 refusal. A note says what changed, from which commit, where to fix the text and
+what to check. Where to fix it comes from the document's text owner
+(`text_owner.text_owner`): `loom` (write it with `knowledge.upsert`), `repository` (edit
+the file and commit), `source` (fix it at the source; an edit here lasts until the next
+sync) or `file` (upload a new revision). `stale_note` and `code_note` are fields, not
+only text, because a client that reads only an MCP tool's structured content never sees
+the rendered text.
+
+**Ranking.** In relevance order, `hit_marks.apply` moves each hit whose applying marks
+demote it below the next `LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` fresh hits, by the
+memory rule (`code_change.rank_down`): never past a noise row, never one an exact key
+placed, scores kept. Both hits stay in the answer. An order by date moves nothing.
+`context.pack` leads a demoted hit's passage with its note and keeps the served order: its
+passages score by their place, as the pack sorts by score. A render hands the request
+what it ranked lower (`request_work.note_lowered_hit`), and the reply names the hits it
+serves (`note_served_hits`): `knowledge.search` as rendered, `loom_search` after its
+section's trims, where it also sets `code_note`. Its `loom.agent_events` row names up to
+ten of them in `out_marked_sections`, a JSON array of `namespace|source_uri#section_key`
+(a source URI past 160 characters is cut, its section key kept); a render that is
+discarded or a hit that is trimmed names nothing.
+
+**Repository documents refuse new text.** A repository's own Markdown file is mirrored
+as a document; its text is changed in the file. Every route that writes or removes a
+document is classified in `document_review.ROUTES`
+(`tests/unit/test_document_review_routes.py` keeps every `knowledge.*` write op in it or
+in `NO_DOCUMENT_CHANGE`). `document_rules.judge` refuses a text write to a repository's
+document by anyone but the mirror with `DocumentLockedError` (423 `LOCKED`, reason
+`mirrored_from_repository`, with `repo` and `repo_path`), before anything is stored.
+Each text route judges twice: from the row it read before embedding, to refuse early,
+and inside the source's claim, where the verdict decides. Both come before the write
+settles, so a guarded write is refused whatever revision it names, an unchanged resend
+too. `knowledge.bulk_add` answers a refused entry `refused` and stores the others.
+`knowledge.ingest` judges at submit and answers the 423 without queueing a job; a job
+queued earlier (or by the previous build) is judged again before it is parsed and under
+the claim at publish, and fails `mirrored_from_repository`. A change without new text
+(metadata, delete, move, restore) is allowed: the next mirror pass writes the file's
+text again.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -877,6 +973,10 @@ text says, and no model reads it.
 - Marks are written only under the document's claim, episodes before open marks, and an
   "open" read touches `loom.document_open_marks` alone.
 - A re-parse of unchanged text raises no mark: the reconcile can run at any time.
+- A mark reaches a reader only through `marks_read.served`, and a note only from the
+  served view.
+- A page's marks cost at most two dependent read rounds, and one authorization check per
+  code namespace.
 - `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
   is the only definition of a line.
 - Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
@@ -903,7 +1003,8 @@ text says, and no model reads it.
 - `server/code/domain/anchor_rows.py`: `FollowRow`, `Move`, `FileRead`.
 - `server/memory/app/code_link_recheck.py`: `MEMORY_LINKS`, the memory link recheck.
 - `server/knowledge/domain/marks.py`: `raise_parts`, `close_parts`, `episode_id`;
-  `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`.
+  `server/knowledge/domain/anchor_check.py`: `gate`, `PassDetail`, `check_state`;
+  `server/knowledge/app/check_state.py`: `check_states`.
 - `server/knowledge/app/mark_writes.py`: `for_each_claimed_wave`, `claimed_wave`;
   `server/knowledge/store/document_marks.py`.
 - `server/knowledge/workers/doc_anchors.py`: `run_pass`, `run_reconcile_pass`;
@@ -911,6 +1012,12 @@ text says, and no model reads it.
   `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
   `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
   `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
+- `server/knowledge/app/marks_read.py`: `marks_for`, `served`, `section_view`;
+  `server/knowledge/app/hit_marks.py`: `read`, `apply`, `mark_passages`;
+  `server/knowledge/domain/mark_notes.py`: `TEMPLATES`, `hit_note`, `get_line`,
+  `once_per_reply`; `server/knowledge/domain/text_owner.py`: `text_owner`.
+- `server/knowledge/domain/document_review.py`: `ROUTES`, `decide`;
+  `server/knowledge/app/document_rules.py`: `judge`, `refusal`.
 - `server/core/tombstone_purge.py`: `purge_tombstones`; `server/core/key_range.py`:
   `key_range_where`.
 - `server/knowledge/app/source_claims.py`: `claim_source`, `claim_sources`,
