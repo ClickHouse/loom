@@ -135,9 +135,10 @@ when an admitted send may have landed, and its holders stay until sends expire.
 A busy fence or an unavailable
 Keeper refuses the write with a retryable 503. A forget that meets a fence another write
 left to expire, which frees later than its wait allows, answers 503 `BACKEND_UNAVAILABLE`,
-"another write in this scope may still land; the deletion waits for its hold to expire",
-with `retry_after_s` the seconds until that fence frees (1 to 60). The forget has not run,
-so resending it after that wait is safe. The check covers version inserts, not
+"another write in this scope may still land, so the deletion did not run this time; it is
+safe to retry once that write's hold expires", with `retry_after_s` the seconds until that
+fence frees (1 to 60). An erasure step that meets such a fence fails with the same text in
+its `failure_reason`, and the saga runs the step again. The check covers version inserts, not
 in-place counter updates or redaction mutations. A serving build without these fences
 does not participate; during a rolling upgrade, the guarantee requires every writer to
 run a build that takes them and every older writer's admitted send to have settled.
@@ -843,11 +844,46 @@ to expire, `frees_in_s`. A fence id is `<8 hex>/<n>` for stripe n of a scope and
 compact JSON, with non-ASCII characters escaped as `\uXXXX`: `["org","<org>",""]`,
 `["namespace","<org>","<namespace>"]` or `["user_id","<org>","<user id>"]`. For example,
 `printf '%s' '["user_id","acme","-"]' | sha256sum | cut -c1-8` gives the id of
-organization `acme`'s user `'-'` scope. On `side=publish`, `kind=admission_deadline` with a
-`/gate` id is a write that waited out a deletion, and with a stripe of the organization's
-or user `'-'` scope it is a scope whose 32 stripes were all held. `kind=left_to_expire`
-names the fence that an earlier send's `lease_writes: fences left to expire: … ids=` line
-left.
+organization `acme`'s user `'-'` scope. A `side=publish` line always reads
+`kind=admission_deadline`: the write waited the whole write limit, 60 s at the defaults,
+and sent nothing. What the rest of a line tells:
+
+- A `/gate` id on `side=publish` is a write that waited out a deletion of that scope.
+  Resending it once the deletion ends is safe.
+- A stripe of the organization's or user `'-'` scope on `side=publish` is a scope whose
+  32 stripes were all held, by writes in flight or by stripes that earlier sends left to
+  expire, whose `fences left to expire` lines name ids with the same 8 hex characters. A
+  full scope is always named by its stripe 0. The organization's write rate, or those
+  sends' `cause=`, is what to look at.
+- A stripe of a namespace's or a named user's scope on `side=publish` is usually a forget
+  whose send was left uncertain. A forget holds all 32 stripes of the scope its refusal
+  binds (its namespace's at user `'-'`, its user's otherwise), and an uncertain send leaves
+  them all to expire, so every write of that scope is refused until they do, about 142 s
+  after the forget took them at the defaults. The forget's `fences left to expire` line
+  lists those stripes, and its `cause=` says why the send was uncertain. Writes of the
+  scope go through again once the stripes expire, and nothing needs repair. With no such
+  line, the scope's own writes in flight filled it, as for the organization's scope.
+- `fence=-` names no stripe or gate. The fence was a memory key's
+  (`memory_insert/<sha256>`), whose id no line prints, held by another write of the same
+  key or left to expire by an earlier send of it; that send's `fences left to expire`
+  line counts it in `fences=` and leaves it out of `ids=`. Or the admission's last refusal
+  named no fence: that take raced another taker, or no take had answered when the wait
+  ended. Writes of one key sent at once, or a slow lease store, are what to look at.
+- `kind=left_to_expire` names the fence that an earlier send left, which its
+  `lease_writes: fences left to expire: … ids=` line lists, and that line's `cause=` says
+  why. The deletion did not run: a forget is safe to resend after `retry_after_s`, and an
+  erasure runs the step again.
+- `restarts=` lists each time a deletion released what it held and took it again, in
+  order, as `<cause>:<id>`, with `-` for a memory key's fence. `restarts=none`, on a
+  refused line only, is a deletion refused in its first pass.
+- A `cap` restart is a pass that had reached `<id>` when the first lease it took had used
+  half its work time, about 28 s at the defaults: it released everything and took it again
+  at once. On a `deletion waited again` line nothing needs doing; on a refused line, writes
+  of the scope kept the deletion out for its whole wait, so their rate, or slow sends, is
+  what to look at.
+- A `left_to_expire` restart is a fence left to expire that expired within the wait: the
+  deletion released everything, slept until it expired, which `slept_s` counts, and took
+  everything again. An earlier send's `fences left to expire` line names `<id>` and why.
 
 Only a first write of a key that states no relations and is not `high` answers before
 its flush: it has no head of its own to revise and no relations to state, and its entity
