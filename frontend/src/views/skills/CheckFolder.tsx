@@ -13,7 +13,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { hiddenFolder } from "../../lib/folderUpload";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { IN_TOOLSETS, needsRole, NOT_OVER_MCP } from "../../lib/skillWords";
+import { IN_TOOLSETS, NOT_OVER_MCP, roleNeeded } from "../../lib/skillWords";
 import { useIdentity, useStore } from "../../lib/state";
 import { NotServed } from "./NotServed";
 
@@ -321,7 +321,7 @@ export function Operations({ operations, level = 4 }: { operations: SkillOperati
           {operations.map((o) => (
             <li key={`${o.kind}:${o.name}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <span className="font-mono break-all">{o.name}</span>
-              {o.required_role && <span className="text-xs text-text-muted">{needsRole(o.required_role)}</span>}
+              {o.required_role && <span className="text-xs text-text-muted">{roleNeeded(o.required_role)}</span>}
               {o.mcp === "none" && <Badge text={NOT_OVER_MCP} state="warning" size="sm" />}
               {(o.toolsets ?? []).length > 0 && (
                 <span className="text-xs text-text-muted">

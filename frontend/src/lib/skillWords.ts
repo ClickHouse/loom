@@ -37,7 +37,7 @@ export const citeRefused = (kind: string) =>
 
 /** The least role a call of an operation needs, from the server's name: `ORG_ADMIN` reads
  *  "needs org admin". */
-export const needsRole = (role: string) => `needs ${role.toLowerCase().replaceAll("_", " ")}`;
+export const roleNeeded = (role: string) => `needs ${role.toLowerCase().replaceAll("_", " ")}`;
 export const NOT_OVER_MCP = "Not served over MCP";
 /** Before the names of the toolsets that list an operation. */
 export const IN_TOOLSETS = "in toolsets: ";
