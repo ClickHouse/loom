@@ -5302,7 +5302,15 @@ full stop covers it.
      `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
      gate does not check this rule.
 
-271. **A recheck time on a memory** (migration `230_memory_recheck.sql`: `recheck_at` and
+271. **Reading order is served by N only** (no migration): nothing is stored. N-1 names
+     `order` in `ignored_args` and answers `code.review_brief` in the stored order, with no
+     `steps` in its symbols section and no `order` field; the Python and TypeScript SDKs
+     raise `NotAppliedError` on such an answer, and a client that calls the op directly
+     checks `ignored_args` before it reads the steps. N answers a request without `order`
+     as N-1 does. A rollback changes no data; the mixed-version gate does not check this
+     rule.
+
+272. **A recheck time on a memory** (migration `230_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5377,7 +5385,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 271);
+  recheck columns (rule 272);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

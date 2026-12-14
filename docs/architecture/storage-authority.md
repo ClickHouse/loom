@@ -1282,11 +1282,13 @@ its own wait covers every row its transaction read.
 - `decision.record` checks its writers this way after its record lands, and a delete of a
   decision retires its record this way in its flush, so each waits for one more standby
   round trip.
-- Two checks before a ClickHouse write read the heads this way: whether a row a write left
+- Checks before a ClickHouse write read the heads this way: whether a row a write left
   `high` still is, before its links to entities it no longer declares are deleted (after the
-  response), and whether a copied vector's key is `high` or deleted, before the copy is
-  tombstoned. The vector check also runs inside requests, `memory.touch` and a proposal
-  decision among them, which then hold a pooled connection through one standby round trip.
+  response), whether a copied vector's key is `high` or deleted, before the copy is
+  tombstoned, and whether one writer still holds the two texts an allowed pair records,
+  before `conflicts.resolve` writes the pair again. The vector check also runs inside
+  requests, `memory.touch` and a proposal decision among them, and the pair check inside the
+  resolve; each then holds a pooled connection through one standby round trip.
 - A knowledge job version ClickHouse lacks is projected again by the ingest run only when
   `pg_jobs.get(..., durable=True)` returns the same version: one only the primary holds
   would come back through `pg_jobs.adopt` after a failover lost it.
@@ -2289,7 +2291,7 @@ upgrades](rolling-upgrades.md#the-rules), rule 42).
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                     |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                     |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 271) |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 272) |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 ## No impact between modes

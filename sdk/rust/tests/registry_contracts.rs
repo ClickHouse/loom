@@ -13741,6 +13741,11 @@ fn code_review_brief() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "code.review_brief:trace_run_id"
     );
+    assert_eq!(
+        encoded["order"],
+        serde_json::from_str::<serde_json::Value>("\"stored\"").unwrap(),
+        "code.review_brief:order"
+    );
 }
 #[test]
 fn code_grep() {

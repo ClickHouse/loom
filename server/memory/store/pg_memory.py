@@ -2437,6 +2437,31 @@ async def heads_by_keys(
     return {identity_key(r): _counted(r) for r in rows}
 
 
+# Only a head holding one of the two texts can answer, so no other head's row is read.
+_PAIR_HELD = (
+    "SELECT 1 FROM loom.memory_current "
+    "WHERE org = $1 AND namespace = $2 AND memory_key IN ($3, $4) "
+    "AND content_sha256 IN ($5, $6) "
+    "AND row->>'tombstoned_at' IS NULL "
+    "AND coalesce(row->>'status', 'active') IN ('active', 'conflicted') "
+    "GROUP BY agent, user_id, session_id "
+    "HAVING bool_or(memory_key = $3 AND content_sha256 = $5) "
+    "AND bool_or(memory_key = $4 AND content_sha256 = $6) LIMIT 1"
+)
+
+
+async def pair_still_held(
+    org: str, namespace: str, key_a: str, sha256_a: str, key_b: str, sha256_b: str
+) -> bool:
+    """`conflicts.pair_still_held` from the authority: whether one writer identity's live
+    heads under the two keys hold these two content hashes. Read durably, since the answer
+    decides the hashes `conflicts.resolve` writes to ClickHouse."""
+    if pg.unstorable([org, namespace, key_a, key_b, sha256_a, sha256_b]):
+        return False  # Postgres holds no such text, so no head holds it
+    args = (org, namespace, key_a, key_b, sha256_a, sha256_b)
+    return bool(await _read(_PAIR_HELD, *args, durable=True))
+
+
 async def guidance_heads(
     keys: Sequence[IdentityKey], columns: tuple[str, ...]
 ) -> dict[IdentityKey, dict[str, Any]]:

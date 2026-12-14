@@ -5,7 +5,7 @@ and the serializer helpers that keep a disclosure off the wire until it fired.
 from __future__ import annotations
 
 import re
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -119,6 +119,22 @@ class _LessonsOut(BaseModel):
     # How many rows about those files the lessons' token cap or a cut left out, with
     # the rows another row read for the answer supersedes.
     lessons_left_out: int = 0
+
+
+class CodeDecisionRef(BaseModel):
+    """One decision or constraint a code answer cites: a row `memory.for_file` lists for a
+    path (`via: path`), or a decision a linked run recorded (`via: run`)."""
+
+    memory_key: str
+    # The namespace that holds the row: the repository's trunk code namespace for a
+    # path-linked row.
+    namespace: str
+    kind: Literal["decision", "constraint"] = "decision"
+    # The row as `memory.for_file` prints it (at most 300 characters).
+    line: str = Field(default="", max_length=300)
+    via: Literal["path", "run"] = "path"
+    # The run that recorded it; '' for a path-linked row.
+    run_id: str = ""
 
 
 class _PrPostImage(BaseModel):
