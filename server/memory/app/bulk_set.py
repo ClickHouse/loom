@@ -913,6 +913,7 @@ async def _commit_batch(
                 entries=entries,
                 peer_ids=state.peer_ids,
                 user_id=writer,
+                deadline=state.retry.deadline,
             )
             if clear is None:
                 raise

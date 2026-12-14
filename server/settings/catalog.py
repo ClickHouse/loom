@@ -6522,6 +6522,8 @@ class StorageSettings(BaseModel):
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
+    # Its wait for those writes to reach search, to measure them, ends there too (503
+    # PROJECTION_BEHIND).
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.

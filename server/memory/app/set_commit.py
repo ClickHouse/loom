@@ -293,6 +293,9 @@ class _SetWrite:
     # or access change after its check sends it back to the check, whatever round it is in.
     policy: dict[tuple[str, str], int] = field(default_factory=dict)
     peer_rows: list[dict[str, Any]] | None = None
+    # time.monotonic() past which its verdict rounds stop (LOOM_PG_ADMISSION_DEADLINE_MS
+    # from the first): a commit's wait for the gap rows it measures ends there too.
+    admission_deadline: float | None = None
     # A committed write's publication or receipt failure, raised after its follow-ups.
     pending: pg_lease.PublicationPending | BackendUnavailableError | None = None
     max_distance: float = 0.0
@@ -372,6 +375,7 @@ async def commit_set_rows(
                 peers=w.peer_rows,
                 user_id=w.input.user_id,
                 write_scope=_write_scope(w.input),
+                deadline=w.admission_deadline,
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None

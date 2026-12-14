@@ -299,16 +299,18 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     verdict's peer starts the batch over unmeasured."""
     from server.memory.store import embeddings
 
-    deleted = _row("deleted", version=2, tombstoned_at=datetime(2026, 1, 1))
-    new = _row("new")  # committed by another process: no vector on this one
+    deleted = _row("deleted", version=2, tombstoned_at=datetime(2026, 1, 1), seq=11)
+    new = _row("new", seq=12)  # committed by another process: no vector on this one
     measured: list[list[str]] = []
-    waited: list[int] = []
+    waited: list[tuple[int, list[int], float | None]] = []
 
     async def _since(org: str, ns: str, after: int, through: int) -> list[dict[str, Any]]:
         return gap
 
-    async def _searchable(org: str, ns: str, through: int) -> None:
-        waited.append(through)
+    async def _searchable(
+        org: str, ns: str, through: int, *, seqs: list[int], deadline: float | None
+    ) -> None:
+        waited.append((through, seqs, deadline))
 
     async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
         measured.append(sorted(key for *_, key in idents))
@@ -330,6 +332,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
             entries=[entry],
             peer_ids=peer_ids,
             user_id="-",
+            deadline=1234.5,
         )
 
     gap, vector = [deleted], [1.0, 0.0]
@@ -341,6 +344,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
     vector = [0.0, 1.0]
     assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
     assert measured == [["new"], ["new"]]
+    assert waited == [(12, [12], 1234.5)] * 2  # the measured row alone, by the batch's deadline
 
 
 def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
@@ -5397,7 +5401,7 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
         asked.append(model)
         return {}
 
-    async def _searchable(*_: Any) -> None:
+    async def _searchable(*_: Any, **__: Any) -> None:
         return None
 
     monkeypatch.setattr(embeddings, "live_vectors", _vectors)
@@ -5412,8 +5416,9 @@ async def test_a_gap_is_measured_by_the_embedders_own_model(
         "user_id": "u",
         "session_id": "-",
         "memory_key": "k",
+        "seq": 1,
     }
-    assert await pg_admission._measure("o", "n", 1, [row]) == [None]
+    assert await pg_admission._measure("o", "n", 1, [row], deadline=None) == [None]
     assert asked == ["model-now"]
 
 
@@ -8482,8 +8487,9 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The batch's commit hands the gap rule the ids its verdicts read and the writer
-    they were judged for, in the transaction's check and in the measured one after it:
-    a change to a peer is refused there, a delete of another memory clears."""
+    they were judged for, in the transaction's check and in the measured one after it,
+    which waits no longer than the batch's deadline: a change to a peer is refused
+    there, a delete of another memory clears."""
     from server.memory.app import bulk_set
     from server.memory.store import pg_publish
 
@@ -8494,7 +8500,7 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
     alices = _row("alice_near", user_id="alice")
     pg_admission.remember(identity_key(alices), 1, [1.0, 0.1])
     judged: list[bool] = []
-    asked: list[tuple[set[str], str]] = []
+    asked: list[tuple[set[str], str, float]] = []
 
     async def _commit(rows: Any, *, admission: Any, **_k: Any) -> Any:
         judged.extend(admission.gap_check([row]) for row in (peer, gone, alices))
@@ -8503,7 +8509,7 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         return SimpleNamespace()
 
     async def _gap_is_clear(**kw: Any) -> dict[tuple[str, str], int]:
-        asked.append((kw["peer_ids"], kw["user_id"]))
+        asked.append((kw["peer_ids"], kw["user_id"], kw["deadline"]))
         return {("o", "n"): 12}
 
     async def _reach(_state: Any) -> list[Any]:
@@ -8521,11 +8527,11 @@ async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_write
         deleted_heads={},
         generations={("o", "n"): 10},
         peer_ids={str(peer["memory_id"])},
-        retry=SimpleNamespace(start=lambda: None, passed=lambda: False),
+        retry=SimpleNamespace(start=lambda: None, passed=lambda: False, deadline=1234.5),
     )
     await bulk_set._commit_batch(state, {})
     assert judged == [False, True, True] * 2
-    assert asked == [({str(peer["memory_id"])}, "bob")]
+    assert asked == [({str(peer["memory_id"])}, "bob", 1234.5)]
 
 
 @pytest.mark.asyncio
@@ -8696,7 +8702,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
         return 7, [alices]
 
-    async def measure(*_a: object) -> list[list[float] | None]:
+    async def measure(*_a: object, **_k: object) -> list[list[float] | None]:
         return [[1.0, 0.0]]
 
     monkeypatch.setattr(pg_admission, "_gap", gap)
@@ -8715,6 +8721,7 @@ async def test_absorb_rejoins_a_gap_row_only_for_a_write_it_could_be_a_peer_of(
             peers=[],
             user_id=user,
             write_scope=EVERYWHERE_KEY,
+            deadline=None,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -8736,7 +8743,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
     async def gap(*_a: object) -> tuple[int, list[dict[str, object]]]:
         return 7, [old]
 
-    async def measure(*_a: object) -> list[list[float] | None]:
+    async def measure(*_a: object, **_k: object) -> list[list[float] | None]:
         return [[1.0, 0.0]]
 
     monkeypatch.setattr(pg_admission, "_gap", gap)
@@ -8755,6 +8762,7 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
             peers=[],
             user_id="-",
             write_scope=EVERYWHERE_KEY,
+            deadline=None,
         )
         assert out is not None
         return [str(r["memory_key"]) for r in out[1]]
@@ -8762,6 +8770,115 @@ async def test_absorb_leaves_out_a_commit_to_the_key_a_move_renames(
     with conflicts.renaming("old"):
         assert await peers() == []
     assert await peers() == ["old"]
+
+
+async def test_an_absorb_waits_for_the_rows_it_measures_until_the_writes_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An absorb waits for the gap rows it measures alone, while another writer's row of
+    the gap stays unpublished, and until the write's admission deadline rather than
+    LOOM_PG_PROJECTION_WAIT_MS: a measured row published inside it joins the peers, one
+    still unpublished at the deadline answers PROJECTION_BEHIND."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import embeddings
+    from server.settings import settings
+
+    # Committed by another process: no vector on this one, so it is measured.
+    near = _row("near", value="Prefers aisle seats", run_id="-", valid_at=None, tags=[], seq=12)
+    # Another type, so it is not measured; its writer has not published it yet.
+    other = _row("other", mt="procedural", seq=11)
+    unpublished: set[int] = set()
+    helped: list[object] = []
+    lands_on_help = 0
+
+    async def _since(*_a: object) -> list[dict[str, object]]:
+        return [other, near]
+
+    async def _backlog(org: str, ns: str, through: int, owed: int, *, seqs: Any = None) -> bool:
+        return any(s <= through and (seqs is None or s in seqs) for s in unpublished)
+
+    async def _deliver(org: str, ns: str, seqs: Any = None) -> int:
+        helped.append(seqs)
+        if len(helped) == lands_on_help:
+            unpublished.discard(12)
+        return 0
+
+    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
+        return {ident: [1.0, 0.0] for ident in idents}
+
+    monkeypatch.setattr(pg_memory, "revisions_since", _since)
+    monkeypatch.setattr(pg_memory, "search_backlog", _backlog)
+    monkeypatch.setattr(pg_delivery, "deliver_namespace", _deliver)
+    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
+
+    async def absorb(deadline: float) -> Any:
+        return await pg_admission.absorb(
+            captured={("o", "n"): 10},
+            moved={("o", "n"): 12},
+            org="o",
+            namespace="n",
+            memory_type="semantic",
+            memory_key="mine",
+            embedding=[1.0, 0.0],
+            max_distance=0.3,
+            peers=[],
+            user_id="-",
+            write_scope=EVERYWHERE_KEY,
+            deadline=deadline,
+        )
+
+    # Published on the second help, past a projection wait of 0, inside the deadline.
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 0)
+    unpublished, lands_on_help = {11, 12}, 2
+    out = await absorb(time.monotonic() + 30)
+    assert out is not None
+    generations, peers = out
+    assert generations == {("o", "n"): 12}
+    assert [r["memory_key"] for r in peers] == ["near"]
+    assert helped == [[12], [12]]
+
+    # Never published: the wait ends at the write's deadline, well inside the projection
+    # wait.
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 600_000)
+    unpublished, lands_on_help = {11, 12}, 0
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await asyncio.wait_for(absorb(time.monotonic() + 0.05), 30)
+
+
+async def test_a_set_commit_hands_its_admission_deadline_to_the_absorb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A semantic memory.set whose generations moved measures the gap within the deadline
+    its verdict rounds share."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import set_commit
+
+    asked: list[float | None] = []
+
+    async def _commit(*_a: object, **_k: object) -> None:
+        raise pg_memory.AdmissionMoved({("o", "ns"): 12})
+
+    async def _absorb(**kw: Any) -> None:
+        asked.append(kw["deadline"])
+
+    monkeypatch.setattr(set_commit.pg_publish, "commit", _commit)
+    monkeypatch.setattr(pg_admission, "absorb", _absorb)
+    row = _version_row(version=8)
+    w = set_commit._SetWrite(
+        input=MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value="v"),
+        version=8,
+        retyped_from="",
+        existing=None,
+        expires_at=None,
+        memory_row=row,
+        generations={("o", "ns"): 10},
+        peer_rows=[],
+        admission_deadline=1234.5,
+    )
+    with pytest.raises(set_commit.VerdictStale):
+        await set_commit.commit_set_rows(w, [row], 0, semantic=True)
+    assert asked == [1234.5]
 
 
 def test_the_publisher_wait_timeout_outlasts_two_waits_under_the_default_settings() -> None:

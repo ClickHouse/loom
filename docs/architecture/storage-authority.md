@@ -895,12 +895,16 @@ is refused at commit and reached again on peers read anew, whatever the gap:
 
 A cleared gap commits at the new generation. A gap that does not clear on the local
 vectors sends the write back to its verdict outside the transaction: `memory.set` waits
-for the gap's rows to be published, measures them on ClickHouse's copy, adds the ones
-within reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on
-them, without reading its peers anew; `memory.bulk_set` starts over at once when the gap
-changed one of its verdicts' peers, else measures the rows that could be an entry's peer
-the same way and starts over if one is within that entry's reach or holds no live vector
-of the embedder's model to measure (deleted since, or not embedded yet under it).
+for the gap's rows it measures to be published, measures them on ClickHouse's copy, adds
+the ones within reach to its peer rows (`pg_admission.absorb`) and reaches its verdict
+again on them, without reading its peers anew; `memory.bulk_set` starts over at once
+when the gap changed one of its verdicts' peers, else measures the rows that could be an
+entry's peer the same way and starts over if one is within that entry's reach or holds
+no live vector of the embedder's model to measure (deleted since, or not embedded yet
+under it). Only those rows are waited for, so another writer's unpublished revision does
+not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
+deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's
+first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
