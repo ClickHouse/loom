@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks | git-hook | runs | guardrails`:
+instructions | repo-group | docs | agent-use | rename-plan | suites | definitions |
+learnings | stewardship | tasks | git-hook | runs | guardrails`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -84,6 +84,10 @@ enable` turns a repository's Markdown files into documents (`loom docs --help`).
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository
 (`loom agent-use --help`).
+
+`loom rename-plan NAME NEW_NAME` prints the code index's plan to rename a definition, a
+page at a time, and with `--patch` the whole diff for `git apply`, made without the files
+the checkout changed (`loom rename-plan --help`).
 
 `loom suites list` prints a namespace's regression suites and `loom suites show` one
 with its cases and waiting drafts, or with `--out` the file `loom suites publish`
@@ -197,6 +201,7 @@ from loom import (
     cli_namespace,
     cli_output,
     cli_proposals,
+    cli_rename,
     cli_repo_groups,
     cli_reports,
     cli_runs,
@@ -248,6 +253,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("repo-group", cli_repo_groups),
     ("docs", cli_docs),
     ("agent-use", cli_agent_use),
+    ("rename-plan", cli_rename),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
