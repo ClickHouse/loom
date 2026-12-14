@@ -22,8 +22,9 @@ def _function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
 
 # Under the Postgres authority: every statement that writes or deletes a memory or
 # knowledge head runs in a function that applies its change to the org's usage counters
-# (`usage_counts.apply`, or `usage_counts.settle` on the answer of a statement that
-# carries the counters' CTEs), or is listed here with why it needs none.
+# (`usage_counts.apply`), or carries the counters' CTEs itself (`usage_counts.apply_ctes`)
+# in a function that settles its answer (`usage_counts.settle`), or is listed here with
+# why it needs none.
 _PG_HEAD_WRITE = re.compile(
     r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+loom\.(?:(?:memory_current|knowledge_heads)\b|\{table\})"
 )
@@ -46,14 +47,14 @@ PG_SITES: dict[tuple[str, str], str] = {
 
 def pg_head_writes(root: Path = SERVER) -> dict[tuple[str, str], bool]:
     """(file, function) of every head statement, its text or the module constant that
-    holds it → whether the function applies a usage change."""
+    holds it → whether the function applies the usage change of each one."""
     found: dict[tuple[str, str], bool] = {}
     for path in sorted(root.rglob("*.py")):
         source = path.read_text()
         tree = ast.parse(source)
         parents = _parents(tree)
         constants = {
-            t.id
+            t.id: ast.unparse(node.value)
             for node in tree.body
             if isinstance(node, ast.Assign) and _PG_HEAD_WRITE.search(ast.unparse(node.value))
             for t in node.targets
@@ -61,23 +62,25 @@ def pg_head_writes(root: Path = SERVER) -> dict[tuple[str, str], bool]:
         }
         for node in ast.walk(tree):
             if isinstance(node, ast.JoinedStr):
-                hit = bool(_PG_HEAD_WRITE.search(ast.unparse(node)))
+                statement = ast.unparse(node)
             elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-                hit = not isinstance(parents.get(node), ast.JoinedStr) and bool(
-                    _PG_HEAD_WRITE.search(node.value)
-                )
+                inside = isinstance(parents.get(node), ast.JoinedStr)
+                statement = "" if inside else node.value
+            elif isinstance(node, ast.Name):
+                statement = constants.get(node.id, "")
             else:
-                hit = isinstance(node, ast.Name) and node.id in constants
+                continue
             fn = _function(node, parents)
-            if not hit or fn == "<module>":
+            if not _PG_HEAD_WRITE.search(statement) or fn == "<module>":
                 continue
             outer = node
             while not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 outer = parents[outer]
             body = ast.get_source_segment(source, outer) or ""
-            found[(str(path.relative_to(root)), fn)] = any(
-                f"usage_counts.{applies}(" in body for applies in ("apply", "settle")
-            )
+            settled = "usage_counts.apply_ctes(" in statement and "usage_counts.settle(" in body
+            applied = "usage_counts.apply(" in body or settled
+            site = (str(path.relative_to(root)), fn)
+            found[site] = found.get(site, True) and applied
     return found
 
 
@@ -105,9 +108,16 @@ def test_the_postgres_census_finds_an_unapplied_head_write(tmp_path: Path) -> No
         "async def flip(conn):\n"
         "    await conn.execute('UPDATE loom.knowledge_heads SET deleted = true')\n"
         "    await usage_counts.apply(conn, 'o', 'documents', -1, key='k')\n"
+        "_CARRIED = f'WITH {usage_counts.apply_ctes(2)} UPDATE loom.memory_current SET seq = $1'\n"
+        "async def carried(conn):\n"
+        "    usage_counts.settle('memories', await conn.fetch(_CARRIED, 1))\n"
+        "async def settled(conn):\n"
+        "    usage_counts.settle('memories', await conn.fetch(_ADD, 'o'))\n"
     )
     assert pg_head_writes(tmp_path) == {
         ("w.py", "add"): False,
         ("w.py", "drop"): False,
         ("w.py", "flip"): True,
+        ("w.py", "carried"): True,
+        ("w.py", "settled"): False,
     }

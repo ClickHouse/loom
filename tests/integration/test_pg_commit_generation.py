@@ -1,8 +1,8 @@
 """Under the Postgres authority a commit judges with no generation lock and takes its
 namespace's generation row only in its one write statement, while the row still holds
-the generation the commit judged (`pg_memory._JUDGE`, `pg_memory._WRITE`); a redaction
-locks the key's head before it advances the row. On a Postgres database of the test's
-own (LOOM_PG_DSN)."""
+the generation the commit judged (`pg_memory._JUDGE`, `pg_memory._WRITE`), and a write
+that misses rolls back to before the judgement; a redaction locks the key's head before
+it advances the row. On a Postgres database of the test's own (LOOM_PG_DSN)."""
 
 from __future__ import annotations
 
@@ -71,11 +71,21 @@ def _row(key: str, **over: Any) -> dict[str, Any]:
     return build_first_version_row(new, now=now)
 
 
-async def _commit(key: str, **over: Any) -> pg_memory.Committed:
-    row = _row(key, **over)
-    audits = [audit_row_for(row, request_id="", writer="")]
+async def _commit(
+    *keys: str, request: str = "", admission: pg_memory.Admission | None = None, **over: Any
+) -> pg_memory.Committed:
+    """Commit a new version of each of `keys` together, as request `request` (the first
+    key when empty)."""
+    rows = [_row(key, **over) for key in keys]
+    audits = [audit_row_for(row, request_id="", writer="") for row in rows]
     return await pg_memory.commit_versions(
-        [row], audits, writer="human:test", rules={}, publisher_lease=False
+        rows,
+        audits,
+        writer="human:test",
+        rules={},
+        admission=admission,
+        request_id=request or keys[0],
+        publisher_lease=False,
     )
 
 
@@ -84,8 +94,9 @@ def _around_writes(
     before: Callable[[str], Awaitable[None]],
     after: Callable[[str], Awaitable[None]] | None = None,
 ) -> None:
-    """Await `before(key)` ahead of each commit's write statement and `after(key)` once it
-    answered, inside the commit's transaction; `key` is the commit's first key."""
+    """Await `before(request)` ahead of each commit's write statement and `after(request)`
+    once it answered, inside the commit's transaction; `request` is the commit's request
+    id."""
     transaction = pg.transaction
 
     class Held:
@@ -98,11 +109,12 @@ def _around_writes(
         async def fetch(self, sql: str, *args: Any) -> Any:
             if sql != pg_memory._WRITE:
                 return await self.conn.fetch(sql, *args)
-            key = args[9][0]  # $10: the heads' memory keys
-            await before(key)
+            fields = len(pg_memory._WriteArgs._fields)
+            request = pg_memory._WriteArgs(*args[:fields]).request_ids[0]
+            await before(request)
             answer = await self.conn.fetch(sql, *args)
             if after is not None:
-                await after(key)
+                await after(request)
             return answer
 
     @contextlib.asynccontextmanager
@@ -114,13 +126,14 @@ def _around_writes(
 
 
 async def _seqs() -> dict[str, int]:
+    """Each request's last revision seq."""
     rows = await pg.fetch(
-        f"SELECT {pg_memory._meta('memory_key')} AS key, seq FROM loom.memory_revisions "
-        "WHERE org = $1 AND namespace = $2",
+        "SELECT request_id, max(seq) AS seq FROM loom.memory_revisions "
+        "WHERE org = $1 AND namespace = $2 GROUP BY request_id",
         ORG,
         NS,
     )
-    return {r["key"]: int(r["seq"]) for r in rows}
+    return {r["request_id"]: int(r["seq"]) for r in rows}
 
 
 async def _waiting_on(table: str) -> bool:
@@ -155,48 +168,81 @@ async def test_a_commit_another_lands_beside_writes_at_the_next_generation(
     assert await pg_memory.generation(ORG, NS) == 3
 
 
-async def test_a_commit_whose_write_waited_on_anothers_keeps_the_row_and_lands_next(
+async def test_three_writers_of_a_new_key_land_in_turn(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """This commit judged generation 1 and sends its write while another holds the
-    generation row, written but not committed. The write waits, finds the row moved and
-    writes nothing, but keeps it locked: a third commit then waits for this one, whose
-    next write cannot miss. Had the write not compared the row again after its wait, its
-    revision would take the seq the other committed."""
+    """`late` judges key k, which has no head, at generation 1. `holder` then writes k,
+    holding the generation row and k's new head uncommitted, and late's write waits on
+    the row. Once holder commits, late's write finds the row moved and writes nothing,
+    but keeps it locked until it rolls back; meanwhile `third` judges k, locking the head
+    holder created, and its write waits on that row. late rolls back to before its
+    judgement, so third lands. late's next judgement waited on the head third held and
+    read the generation from before third's commit, so late judges once more and lands
+    after third. Had late kept the row, its new judgement would wait on the head third
+    holds while third waits on the row: a deadlock, and a 503 for one of them."""
     await _commit("first")
     writes: list[str] = []
     late_judged, holder_wrote, holder_ends = asyncio.Event(), asyncio.Event(), asyncio.Event()
     third: list[asyncio.Task[Any]] = []
 
-    async def before(key: str) -> None:
-        writes.append(key)
+    async def before(request: str) -> None:
+        writes.append(request)
         if writes == ["late"]:
             late_judged.set()
             await holder_wrote.wait()
-        elif key == "late":
-            # The first write missed after its wait: a third commit now waits for this one.
-            third.append(asyncio.create_task(_commit("third")))
-            await eventually(lambda: _waiting_on("scope_generations"), description="a wait")
 
-    async def after(key: str) -> None:
-        if key == "holder":
+    async def after(request: str) -> None:
+        if request == "holder":
             holder_wrote.set()
             await holder_ends.wait()
+        elif request == "late" and not third:
+            # late's write missed after its wait and still holds the row.
+            third.append(asyncio.create_task(_commit("k", request="third")))
+            await eventually(lambda: _waiting_on("scope_generations"), description="a wait")
 
     _around_writes(monkeypatch, before, after)
-    late = asyncio.create_task(_commit("late"))
+    late = asyncio.create_task(_commit("k", request="late"))
     try:
         await asyncio.wait_for(late_judged.wait(), 30)
-        holder = asyncio.create_task(_commit("holder"))
+        holder = asyncio.create_task(_commit("k", request="holder"))
         await asyncio.wait_for(holder_wrote.wait(), 30)
         await eventually(lambda: _waiting_on("scope_generations"), description="late waits")
     finally:
         holder_ends.set()
     await asyncio.wait_for(asyncio.gather(late, holder), 60)
     await asyncio.wait_for(third[0], 60)
-    assert writes == ["late", "holder", "late", "third", "third"]
-    assert await _seqs() == {"first": 1, "holder": 2, "late": 3, "third": 4}
+    assert writes == ["late", "holder", "third", "late", "late"]
+    assert await _seqs() == {"first": 1, "holder": 2, "third": 3, "late": 4}
     assert await pg_memory.generation(ORG, NS) == 4
+
+
+async def test_a_commit_that_misses_lets_go_of_its_heads_before_it_judges_again(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`batch` writes k2, which has no head, and k3, which has one, and its judgement
+    locks k3. `new` creates k2 and lands before batch's write, which then misses; and
+    `other`, judging k2 and k3, locks the head new created and waits on k3. batch rolls
+    back to before its judgement, letting go of k3, so other lands; batch's next
+    judgement waited on other's heads and read the generation from before other's
+    commit, so batch judges once more and lands after it. Had batch kept k3, its new
+    judgement would wait on k2, which other holds while it waits on k3."""
+    await _commit("k3")
+    writes: list[str] = []
+    other: list[asyncio.Task[Any]] = []
+
+    async def before(request: str) -> None:
+        writes.append(request)
+        if writes == ["batch"]:
+            await _commit("k2", request="new")
+            other.append(asyncio.create_task(_commit("k2", "k3", request="other")))
+            await eventually(lambda: _waiting_on("memory_current"), description="other waits")
+
+    _around_writes(monkeypatch, before)
+    await asyncio.wait_for(_commit("k2", "k3", request="batch"), 60)
+    await asyncio.wait_for(other[0], 60)
+    assert writes == ["batch", "new", "other", "batch", "batch"]
+    assert await _seqs() == {"k3": 1, "new": 2, "other": 4, "batch": 6}
+    assert await pg_memory.generation(ORG, NS) == 6
 
 
 async def test_a_redaction_waits_on_the_head_a_commit_judged_and_the_commit_lands(
@@ -267,3 +313,34 @@ async def test_a_commit_that_judged_before_a_redaction_judges_again(
     assert other.seqs == [(ORG, NS, 3)]
     assert await _seqs() == {"k": 1, "other": 3}
     assert await pg_memory.generation(ORG, NS) == 3
+
+
+async def test_a_copy_whose_source_a_redaction_scrubs_before_its_write_is_refused(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A copy of k's revision judges, and a redaction of that revision lands before the
+    copy's write. The redaction advanced the namespace's generation, so the write misses,
+    and the copy's new judgement finds its source scrubbed and refuses it (HeadMoved),
+    with nothing written."""
+    first = await _commit("k")
+    memory_id, version = str(first.rows[0]["memory_id"]), int(first.rows[0]["version"])
+    writes: list[str] = []
+
+    async def before(request: str) -> None:
+        writes.append(request)
+        await pg_memory.redact(
+            (ORG, NS, "a", "-", "-", "k"),
+            memory_id,
+            version,
+            when=datetime.now(UTC),
+            reason_blob="",
+            head=(memory_id, version),
+        )
+
+    _around_writes(monkeypatch, before)
+    admission = pg_memory.Admission(sources=[(memory_id, version)])
+    with pytest.raises(pg_memory.HeadMoved):
+        await _commit("copy", admission=admission)
+    assert writes == ["copy"]
+    assert await _seqs() == {"k": 1}
+    assert await pg_memory.generation(ORG, NS) == 2

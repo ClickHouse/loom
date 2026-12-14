@@ -7297,11 +7297,14 @@ class _JudgedConn:
         if sql == pg_memory._WRITE:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
         if "FROM loom.memory_revisions" in sql:
-            return [{"row": {"memory_id": f"m{args[3]}"}}]
+            return [{"row": {"memory_id": f"m{args[3]}"}, "content_key": None}]
         return []
 
-    def writes(self) -> list[tuple[Any, ...]]:
-        return [args for sql, args in self.sent if sql == pg_memory._WRITE]
+    def writes(self) -> list[pg_memory._WriteArgs]:
+        fields = len(pg_memory._WriteArgs._fields)
+        return [
+            pg_memory._WriteArgs(*a[:fields]) for sql, a in self.sent if sql == pg_memory._WRITE
+        ]
 
 
 async def _commit_on(
@@ -7341,7 +7344,7 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     assert [sql for sql in sent if writes.search(sql)] == [pg_memory._WRITE]
     assert {m[1] for m in writes.findall(pg_memory._WRITE)} == set(tables.split("|"))
     [args] = conn.writes()
-    assert (args[2], args[17]) == ([5], [6])  # the generation judged; the row's seq
+    assert (args.judged, args.seqs) == ([5], [6])
 
 
 @pytest.mark.asyncio
@@ -7349,10 +7352,11 @@ async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The commit judged generation 5, the one its admission captured, and another commit
-    took 6 before its write, which wrote nothing. The commit judges again in the same
-    transaction, its heads still locked, checks the gap through 6 and writes its row as
-    revision 7. Fails when a write that missed is taken as done, or when the commit
-    writes again at the generation it judged first."""
+    took 6 before its write, which wrote nothing. The commit rolls back to the savepoint
+    it took before its judgement, letting go of what it locked, judges again in the same
+    transaction, checks the gap through 6 and writes its row as revision 7. Fails when a
+    write that missed is taken as done or not rolled back, or when the commit writes
+    again at the generation it judged first."""
     gaps: list[list[str]] = []
 
     def gap_check(rows: list[dict[str, Any]]) -> bool:
@@ -7362,7 +7366,17 @@ async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
     conn = _JudgedConn([5, 6], [False, True])
     admission = pg_memory.Admission(generations={("o", "n"): 5}, gap_check=gap_check)
     committed = await _commit_on(monkeypatch, conn, admission=admission)
-    assert [(args[2], args[17]) for args in conn.writes()] == [([5], [6]), ([6], [7])]
+    assert [(args.judged, args.seqs) for args in conn.writes()] == [([5], [6]), ([6], [7])]
+    sent = [sql for sql, _ in conn.sent]
+    judge, write, retry = pg_memory._JUDGE, pg_memory._WRITE, pg_memory._RETRY
+    assert [sql for sql in sent if sql in (judge, write, retry)] == [
+        judge,
+        write,
+        retry,
+        judge,
+        write,
+    ]
+    assert sent.index(pg_memory._SAVEPOINT) < sent.index(judge)
     assert gaps == [["m6"]]
     assert committed.seqs == [("o", "n", 7)]
 
@@ -7382,7 +7396,7 @@ async def test_a_commit_whose_write_keeps_missing_answers_contended_past_the_dea
     with pytest.raises(pg_memory.AdmissionContendedError):
         await _commit_on(monkeypatch, conn)
     assert time.monotonic() - started >= 0.1
-    judged = [args[2] for args in conn.writes()]
+    judged = [args.judged for args in conn.writes()]
     assert len(judged) >= 2 and judged == [[5 + i] for i in range(len(judged))]
 
 

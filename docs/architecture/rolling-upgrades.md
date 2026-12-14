@@ -5289,14 +5289,16 @@ full stop covers it.
 270. **A commit takes its namespace's generation row last** (no migration, no setting):
      under the Postgres authority N's commit locks its heads first and the namespace's
      generation row in its one write statement, only while the row holds the generation
-     the commit judged, and N's redaction and erasure page lock their heads before the
-     row. N-1's commit, redaction and erasure page take the row before the heads, so an
-     N-1 and an N transaction of one namespace can each hold what the other waits for;
-     Postgres then aborts one (`40P01`), which answers 503 `POSTGRES_UNAVAILABLE` with
-     nothing of it committed. N is the first release after 1.4, whose upgrade is a full
-     stop, so no N-1 process commits beside it, and N retries no deadlock. Under the
-     ClickHouse authority nothing changes. A rollback is the full stop's restore: the
-     rows are the same, and N-1 reads the generations N advanced.
+     the commit judged; a write that misses rolls back to before the judgement, so every
+     try takes the heads before the row. N's redaction and erasure page lock their heads
+     before the row too. N-1's commit, redaction and erasure page take the row before
+     the heads, so an N-1 and an N transaction of one namespace can each hold what the
+     other waits for; Postgres then aborts one (`40P01`), which answers 503
+     `POSTGRES_UNAVAILABLE` with nothing of it committed. N is the first release after
+     1.4, whose upgrade is a full stop, so no N-1 process commits beside it, and N
+     retries no deadlock. Under the ClickHouse authority nothing changes. A rollback is
+     the full stop's restore: the rows are the same, and N-1 reads the generations N
+     advanced.
      `tests/integration/test_pg_commit_generation.py` checks N's order; the mixed-version
      gate does not check this rule.
 

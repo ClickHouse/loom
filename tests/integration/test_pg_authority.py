@@ -429,10 +429,10 @@ async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits: a judgement and one write statement, which also applies the org's usage
-    count when the write creates the key and marks the Idempotency-Key committed. A
-    revision that projects entities adds the head read of each of its two graph fences,
-    its probe for rows that restated the replaced value reads the new head
+    then commits: a savepoint, a judgement and one write statement, which also applies the
+    org's usage count when the write creates the key and marks the Idempotency-Key
+    committed. A revision that projects entities adds the head read of each of its two
+    graph fences, its probe for rows that restated the replaced value reads the new head
     (`restates.flag_restaters`), and an Idempotency-Key adds its claim. Each counted write
     waits for the last one's publication, so its commit finds no gap to read. A
     connection's first run of a statement can add the driver's type lookups, and the
@@ -454,9 +454,9 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         counts[keyed].append(_pg_statements(r))
     # Write 0 creates the key and every later one revises it.
     created, *revised = counts[False]
-    assert created == 15, counts
-    assert min(revised) == 18, counts
-    assert min(counts[True]) == 23, counts
+    assert created == 16, counts
+    assert min(revised) == 19, counts
+    assert min(counts[True]) == 24, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text

@@ -27,13 +27,17 @@ GATE_MIGRATION = 182
 USAGE_SHARDS = 16
 
 
-# The usage changes of one statement, as its CTEs: each org's sum and whether it is
-# counted, read from the same rows, and its delta applied unless it would take a counted
-# org past its limit (`cap`, NULL for none) net of the heads the op retires next
-# (`retiring`). `gate` is the statement's own condition: no delta is applied unless it
-# holds. A pair's first delta goes to shard 0, so every pair has the row `_DUE` reads.
-# `$p`..`$p+5`: `apply_args`. `USAGE_ANSWER` reads what they did, an org a row.
 def apply_ctes(p: int, gate: str = "true") -> str:
+    """The usage changes of one statement, as the CTEs of its `WITH`, without the word
+    itself: `usage_delta`, each org's delta, shard, cap (NULL for none) and the heads the
+    op retires next; `usage_sum`, each org's sum and whether it is counted, read from the
+    same rows; `usage_applied`, the orgs whose delta was added, which is every one unless
+    it would take a counted org past its cap net of what it retires. A pair's first delta
+    goes to shard 0, so every pair has the row `_DUE` reads.
+
+    They read parameters `$p` to `$p+5`, `apply_args`' six values in order. `gate` is a
+    boolean SQL expression of the statement's own, holding no caller's value: no delta
+    is added unless it is true. `USAGE_ANSWER` reads what the CTEs did, an org a row."""
     return f"""
 usage_delta AS (
     SELECT d.*, ${p + 4}::bigint AS retiring

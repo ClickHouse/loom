@@ -582,8 +582,10 @@ sequenceDiagram
    shared; then heads by key; then generation rows by `(org, scope)`; then deliveries by
    seq; then the idempotency key's row; then the orgs' `loom.org_usage_counts` rows by
    org). The generation rows and every lock after them are taken by the commit's one
-   write statement (below), so the COMMIT is the only round trip a commit makes holding
-   them. The namespace and `user_erasure` locks are not waited for: only an erasure page
+   write statement (below) and held only through the COMMIT after it, or, when that
+   statement misses, through the rollback that lets go of them; a namespace's first
+   commit inserts its generation row one statement earlier. The namespace and
+   `user_erasure` locks are not waited for: only an erasure page
    takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
@@ -649,10 +651,12 @@ sequenceDiagram
      marks the idempotency key, if any, `committed` with the revisions under its lease
      token, and adds each org's change in live heads to `loom.org_usage_counts`
      ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since
-     the judgement, the statement writes nothing and the commit judges again in the same
-     transaction, its heads still locked; a generation row the statement found moved
-     after waiting on it stays locked, so the next write cannot miss. A commit still
-     missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503 `ADMISSION_CONTENDED`.
+     the judgement, the statement writes nothing and the commit rolls back to a
+     savepoint taken before its judgement, letting go of the heads and of the generation
+     rows it locked (Postgres keeps the lock on a row that fails its recheck after a
+     wait), and judges again in the same transaction, so every try takes heads before
+     generation rows. A commit still missing after `LOOM_PG_ADMISSION_DEADLINE_MS`
+     answers 503 `ADMISSION_CONTENDED`.
 
    Four writers of what those reads see take no refusal lock: registering an erasure, its
    ClickHouse capture (`erasure.store.refusals._capture_source`), the copy back from the
@@ -2467,12 +2471,13 @@ pass ([how it is measured](../benchmarks/results.md#namespace-write-contention))
 control runs the same profile under the ClickHouse authority, judged without the lock-wait
 bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
 over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
-generation row or heads: a commit takes its namespace's generation row in its last
-statement, so a wait on it lasts one statement and a COMMIT, and one on a head lasts the
-commit holding it. One on `org_usage_counts` is a commit queued behind another's counter
-row: the row is one of its organization's 16 and is held to the end of the commit, so the
-commits of every namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
-refused under load that a caller has to retry.
+generation row or heads: a commit takes its namespace's generation row in its write
+statement, so a wait on it lasts that statement and the COMMIT or the rollback after it,
+and one on a head lasts the commit holding it. One on `org_usage_counts` is a commit
+queued behind another's counter row: the row is one of its organization's 16 and is held
+to the end of the commit, so the commits of every namespace of the organization can wait
+on it. A 503 or an `ADMISSION_CONTENDED` is a write refused under load that a caller has
+to retry.
 
 The write-contention gate bars no latency. A forget keeps out every write its refusal
 could miss, and the refusal binds only the writes of its own namespace and user id, each
