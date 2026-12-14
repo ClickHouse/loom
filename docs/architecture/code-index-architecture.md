@@ -722,7 +722,9 @@ batch finds it, so when the `symbol` stage moved, a caller that sorts before a d
 the walk adds or removes resolves against the table from before that change. A walk that
 re-derived symbols is therefore followed by a second walk of the `edge` and `guard`
 stages over the same files, which re-resolves their call sites and declined sites,
-writing no chunks and embedding nothing. The stamp and every stage key move only when the
+writing no chunks and embedding nothing for a file unchanged since its last ingest (one
+whose bytes at head differ runs every stage, as in any heal). A walk with no files in its
+families completes at once. The stamp and every stage key move only when the
 second walk completes, so a stamp that moves again re-plans from the stamps the namespace
 last converged on; during the second walk `code.impact` reads the symbols as current,
 because the walk's stages no longer name `symbol`. An empty recorded stamp is recorded,

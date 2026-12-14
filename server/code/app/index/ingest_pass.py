@@ -1175,7 +1175,7 @@ async def _end_walk(
     completes the stamp and the keys."""
     import json
 
-    if "symbol" in progress["stages"]:
+    if "symbol" in progress["stages"] and total:
         walk = {**progress, "stages": sorted(_EDGE_WALK), "identical": 0}
         walk.update(target=current, cursor=0, total=total, through="")
         await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", value, json.dumps(walk))

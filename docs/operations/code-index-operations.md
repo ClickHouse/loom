@@ -1532,7 +1532,8 @@ every namespace in the language families the change touches,
 `LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` files per pass, and runs only the stages (chunk,
 symbol, edge, guard) whose stamp moved. A move of the symbol stage takes a second walk
 over the same files for the edge and guard stages, which re-resolves their calls without
-writing chunks or embedding, before the stamp completes. `code.index_status` shows progress
+writing chunks or embedding for a file unchanged since its last ingest, before the stamp
+completes. `code.index_status` shows progress
 in its `extractor_stamp*` state keys. On a large index this takes hours.
 
 **After a change outside the stamp** (a language lane, a facet, a new file type),

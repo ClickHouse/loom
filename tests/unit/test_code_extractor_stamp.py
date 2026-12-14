@@ -839,6 +839,18 @@ def test_a_stamp_that_moves_back_during_the_edge_walk_heals_every_stage() -> Non
     assert batches == [(paths, frozenset(STAGES))]
 
 
+def test_a_symbol_move_with_no_files_in_its_families_completes_in_one_pass() -> None:
+    """A heal of the Python family in a namespace of C++ files walks no path, so it has no
+    edges to walk again: the stamp completes on the pass that finds the walk empty."""
+    old = {"chunk": "c0", "symbol": "s0", "edge": "e0", "guard": "g0"}
+    walk = {"target": "s2", "stages": sorted(STAGES), "languages": ["python"], "through": ""}
+    repo = _Repo(["src/a.cpp", "src/b.cpp"], _state("s1", walk, stages=old))
+    batches, _ = _run(repo, stamp="s2")
+    assert batches == []
+    assert repo.state["extractor_stamp"]["value"] == "s2"
+    assert repo.stage_values() == CUR
+
+
 def test_a_move_that_leaves_the_symbols_completes_in_one_walk() -> None:
     repo = _Repo(
         ["src/a.cpp"],
