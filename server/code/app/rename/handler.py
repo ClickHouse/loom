@@ -9,7 +9,6 @@ whose stamp moved under it, or that met a degradation, is served and not kept.""
 from __future__ import annotations
 
 import hashlib
-import logging
 import re
 import time
 from collections.abc import Sequence
@@ -26,7 +25,7 @@ from server.code.app.common import (
     schedule_code_trace,
 )
 from server.code.app.rename import reply as replies
-from server.code.app.rename.build import Request, Target, build, cheap_refusal, fold, resolve_target
+from server.code.app.rename.build import Request, build, cheap_refusal, fold, resolve_target
 from server.code.app.spans import current_stage_ms, start_stage_wall
 from server.code.app.stable_head import at_stable_head
 from server.code.domain.index.graph_stamp import graph_stamp
@@ -34,11 +33,9 @@ from server.code.domain.rename import assemble
 from server.code.domain.rename.causes import DIFF_VERDICTS
 from server.code.domain.rename.plan import Plan
 from server.code.store.index import CodeRepo
-from server.core.errors import LoomServerError, ValidationError
+from server.core.errors import ValidationError
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations, invocation
-
-logger = logging.getLogger(__name__)
 
 _PLAN_L1: TtlCache[tuple[str, str, str, str], str] = TtlCache(
     900, name="code.commit.rename_plan", maxsize=256, weigh=len, maxweight=32 << 20
@@ -123,7 +120,7 @@ async def _plan_at(req: Request, input: CodeRenamePlanInput, head: str) -> _Plan
     read: dict[str, bytes] = {}
 
     async def fill() -> dict[str, Any]:
-        plan, sources = await _build(req, found, head)
+        plan, sources = await build(req, found, head)
         read.update(sources)
         if graph_stamp(await req.repo.all_state(req.org, req.ns)) != stamp:
             degradations.unkeepable()  # served, not kept: the graph moved under the build
@@ -134,18 +131,10 @@ async def _plan_at(req: Request, input: CodeRenamePlanInput, head: str) -> _Plan
         plan = Plan.from_payload(payload)
     except ValueError:  # a stored plan this build cannot read: build it here, keep nothing
         degradations.unkeepable()
-        plan, sources = await _build(req, found, head)
+        plan, sources = await build(req, found, head)
         read.update(sources)
         built = True
     return plan, "rename_plan" if built else "rename_plan_cached", read
-
-
-async def _build(req: Request, t: Target, head: str) -> tuple[Plan, dict[str, bytes]]:
-    try:
-        return await build(req, t, head)
-    except ValueError as e:  # an edit that does not cover the old name: facts and blob disagree
-        logger.warning("rename plan of %s at %s: %s", t.info.site, head, e)
-        raise LoomServerError("the rename plan's edits do not match the files at as_of") from None
 
 
 def _trace(

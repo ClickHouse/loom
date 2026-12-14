@@ -26,11 +26,12 @@ from server.code.domain.rename import assemble, limits
 from server.code.domain.rename.index_facts import Def, Family
 from server.code.domain.rename.plan import Edit, FilePlan, Plan, TargetInfo
 from server.code.domain.units import MCP_REPLY_MAX_CHARS, reply_chars
-from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.core.errors import LoomServerError, NotFoundError, OverloadedError, ValidationError
 from server.observability import invocation
 
-# the real census read over `FakeRepo.symbols_by_name`; the `world` fixture fakes it
+# the real census and family reads over `FakeRepo`; the `world` fixture fakes them
 _DEFS_NAMED = index_reads.defs_named
+_FAMILY = index_reads.family
 _ENV = {
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@t",
@@ -215,9 +216,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     async def defs_named(repo: Any, org: str, ns: str, name: str) -> tuple[tuple[Def, ...], bool]:
         return tuple(index_reads.def_of(r) for r in w.rows.get(name, [])), False
 
-    async def owner_defs(repo: Any, org: str, ns: str, qualified: str) -> tuple[Def, ...]:
-        rows = [r for rs in w.rows.values() for r in rs if r["qualified_name"] == qualified]
-        return tuple(map(index_reads.def_of, rows))
+    async def qualified_rows(repo: Any, org: str, ns: str, qualified: str) -> list[dict[str, Any]]:
+        rows = (r for rs in w.rows.values() for r in rs if r["qualified_name"] == qualified)
+        return list({r["symbol_id"]: r for r in rows}.values())
 
     async def use_edges(*args: Any, **kwargs: Any) -> tuple[dict[Any, Any], tuple[str, ...]]:
         return {}, ()
@@ -244,7 +245,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(build_mod, "_target_rows", target_rows)
     monkeypatch.setattr(build_mod.gitrepo, "grep_paths", grep_paths)
     monkeypatch.setattr(index_reads, "defs_named", defs_named)
-    monkeypatch.setattr(index_reads, "owner_defs", owner_defs)
+    monkeypatch.setattr(index_reads, "qualified_rows", qualified_rows)
     monkeypatch.setattr(index_reads, "use_edges", use_edges)
     monkeypatch.setattr(index_reads, "family", family)
     monkeypatch.setattr(index_reads, "includes", includes)
@@ -403,6 +404,81 @@ def test_a_member_rename_reads_the_bases_of_subclasses_that_do_not_name_it(
     assert out.verdict == "complete", (out.causes, out.unresolved)
     assert [f.path for f in out.files] == ["pkg/models.py"]
     _apply(world, out.diff)
+
+
+STUB = b"class Foo:\n    def save(self) -> None: ...\n    def size(self) -> int: ...\n"
+OVERRIDE = b"from .models import Foo\n\n\nclass Sub(Foo):\n    def size(self):\n        return 2\n"
+
+
+def _stub_twin(world: World, monkeypatch: pytest.MonkeyPatch, *, in_module: bool = True) -> None:
+    """pkg/models.pyi declares Foo.size on line 3, pkg/models.py defines it on line 5 when
+    `in_module`, and pkg/sub.py overrides it in Sub, which an inherits edge joins to the
+    module's Foo alone: nothing imports a stub. The family is the real read."""
+    if not in_module:
+        _add(world, {"pkg/models.py": b"class Foo:\n    def save(self):\n        return 1\n"})
+    _add(world, {"pkg/models.pyi": STUB, "pkg/sub.py": OVERRIDE})
+    world.includes["pkg/sub.py"] = frozenset({"pkg/models.py"})
+    stub_class = _row("pkg.models.__stub__::Foo", "class", "pkg/models.pyi", 1, 3)
+    world.rows["Foo"] = [*ROWS["Foo"], stub_class]
+    stub = _row("pkg.models.__stub__::Foo::size", "method", "pkg/models.pyi", 3, 3)
+    world.rows["Foo.size"] = [*ROWS["size"], stub] if in_module else [stub]
+    override = _row("pkg.sub::Sub::size", "method", "pkg/sub.py", 5, 6)
+    world.rows["size"] = [*world.rows["Foo.size"], override]
+    world.rows["Sub"] = [_row("pkg.sub::Sub", "class", "pkg/sub.py", 4, 6)]
+
+    async def edges_for_symbols(
+        repo: Any,
+        org: str,
+        ns: str,
+        ids: list[str],
+        *,
+        direction: str,
+        edge_kinds: list[str],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        parent = "id:pkg.models::Foo"
+        if (direction, edge_kinds) != ("callers", ["inherits"]) or parent not in ids:
+            return []
+        return [{"from_symbol_id": "id:pkg.sub::Sub", "to_symbol_id": parent}]
+
+    async def symbols_by_ids(repo: Any, org: str, ns: str, ids: list[str]) -> list[dict[str, Any]]:
+        return [r for r in world.rows["Sub"] if r["symbol_id"] in ids]
+
+    monkeypatch.setattr(FakeRepo, "edges_for_symbols", edges_for_symbols, raising=False)
+    monkeypatch.setattr(FakeRepo, "symbols_by_ids", symbols_by_ids, raising=False)
+    monkeypatch.setattr(index_reads, "family", _FAMILY)
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"name": "pkg/models.pyi:3"},
+        {"symbol_id": "id:pkg.models.__stub__::Foo::size"},
+        {"name": "Foo.size"},
+    ],
+)
+def test_a_member_named_through_its_stub_gets_the_plan_its_name_gets(
+    world: World, monkeypatch: pytest.MonkeyPatch, named: dict[str, str]
+) -> None:
+    _stub_twin(world, monkeypatch)
+    out = _call(**named, new_name="length")
+    # the module's own definition heads the target, so its family holds Sub's override
+    assert out.target is not None and out.target.site == "pkg/models.py:5"
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    sites = [(u.site, u.cause) for u in out.unresolved]
+    assert ("pkg/sub.py:5:def size(self):", "override_family") in sites
+    by_name = _call(name="Foo.size", new_name="length")  # the plan the first call kept
+    assert by_name == out.model_copy(update={"trace_run_id": by_name.trace_run_id})
+
+
+def test_a_member_only_a_stub_declares_takes_the_family_of_the_modules_class(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stub_twin(world, monkeypatch, in_module=False)
+    out = _call(name="pkg/models.pyi:3", new_name="length")
+    assert out.target is not None and out.target.site == "pkg/models.pyi:3"
+    sites = [(u.site, u.cause) for u in out.unresolved]
+    assert ("pkg/sub.py:5:def size(self):", "override_family") in sites
 
 
 def test_a_site_in_a_subclass_file_read_for_its_bases_carries_its_line_text(
@@ -874,6 +950,27 @@ def test_a_nested_targets_other_file_parsed_late_caps_the_mentions_and_is_kept(
     assert len(handler_mod._PLAN_L1) == 1
 
 
+@pytest.mark.parametrize("held", ["over_the_size_limit", "outside_the_index"])
+def test_a_nested_targets_other_file_the_index_lacks_gives_mentions_or_caps_them(
+    world: World, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    _nested_with_others(world)
+    loose = b"# helper is named here\nhelper = 3\n"
+    if held == "over_the_size_limit":
+        monkeypatch.setattr(build_mod.settings, "code_ingest_max_file_bytes", len(NEST))
+        _add(world, {"app/loose.py": loose + b"#" * len(NEST) + b"\n"})
+    else:
+        _add(world, {"app/loose.py": loose}, indexed=False)
+    out = _call(name="helper", new_name="assist", include_mentions=True)
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+    assert [f.path for f in out.files] == ["pkg/nest.py"]
+    loose_mentions = [m for m in out.mentions if m.startswith("app/loose.py")]
+    if held == "over_the_size_limit":  # left unread: the mentions are capped
+        assert out.causes == ["mentions_capped"] and loose_mentions == []
+    else:  # parsed for its mentions as an indexed file is: its code names another helper
+        assert out.causes == [] and loose_mentions == ["app/loose.py:1:# helper is named here"]
+
+
 def test_a_nested_target_the_parse_places_in_a_class_is_refused(world: World) -> None:
     _add(world, {"pkg/odd.py": b"class Outer:\n    def helper(self):\n        return 1\n"})
     # no row for Outer: the index reads the method as nested, and its other files as
@@ -1072,6 +1169,24 @@ def test_a_page_blob_that_does_not_match_answers_503(
 
     monkeypatch.setattr(reply_mod.gitrepo, "read_blobs", wrong)
     with pytest.raises(OverloadedError, match="retry shortly"):
+        _call(name="Foo")
+
+
+def test_only_an_edit_its_blob_does_not_hold_is_reported_as_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disagree(*args: Any, **kwargs: Any) -> bytes:
+        raise ValueError("app/use.py: the edit is not Foo")
+
+    monkeypatch.setattr(assemble, "apply_edits", disagree)
+    with pytest.raises(LoomServerError, match="edits do not match the files at as_of"):
+        _call(name="Foo")
+
+    async def unreadable(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("an edge row this build cannot read")
+
+    monkeypatch.setattr(index_reads, "use_edges", unreadable)
+    with pytest.raises(ValueError, match="an edge row this build cannot read"):
         _call(name="Foo")
 
 

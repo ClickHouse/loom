@@ -1011,7 +1011,7 @@ edits no file answers an empty `patch_command`: fix its `unresolved` sites. Over
 A plan is cached per indexed commit, so a second call for the same rename, and each later
 page, runs no search and no parse: it reads only the blobs of its page's files. A call
 that runs out of parse time answers `review_unresolved` with `parse_deadline` sites and
-caches what it parsed; the next call completes.
+caches what it parsed; the next call parses only the files that are left.
 
 ### Find the tests a change obliges
 

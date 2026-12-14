@@ -10,7 +10,7 @@ and no table stores columns. The index answers what the parse cross-checks again
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import logging
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -58,10 +58,12 @@ from server.code.domain.rename.limits import (
 from server.code.domain.rename.modules import ModuleSet, Resolver, module_set, resolver
 from server.code.domain.rename.plan import Plan, TargetInfo
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError, OverloadedError
+from server.core.errors import LoomServerError, NotFoundError, OverloadedError
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
+
+logger = logging.getLogger(__name__)
 
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
@@ -113,8 +115,10 @@ def fold(qualified: str) -> str:
 
 async def resolve_target(req: Request, *, name: str, symbol_id: str) -> Target | Plan:
     """The target a call names, or an `ambiguous` plan with one candidate per definition.
-    A `path:line` names the definition whose own line it is. NotFoundError when nothing
-    resolves."""
+    A `path:line` names the definition whose own line it is. A target with a `.pyi` stub
+    is headed by its module's own definition, first in its rows, however the call names
+    it, a stub's id or line too: its owner, its family and the plan its key caches are
+    those a call by name gets. NotFoundError when nothing resolves."""
     with code_span("rename.resolve"):
         rows = await _target_rows(req, name=name.strip(), symbol_id=symbol_id.strip())
         groups: dict[str, list[dict[str, Any]]] = {}
@@ -126,10 +130,14 @@ async def resolve_target(req: Request, *, name: str, symbol_id: str) -> Target |
                 causes=(),
                 as_of="",
                 target=None,
-                candidates=_candidates(groups),
+                candidates=_ambiguous_candidates(groups),
             )
+        (key,) = groups
+        if all(str(r["qualified_name"]) != key for r in rows):  # named through its stub
+            rows = [*rows, *await index_reads.qualified_rows(req.repo, req.org, req.ns, key)]
         defs = tuple(dict.fromkeys(map(index_reads.def_of, rows)))
-        head = next((d for d in defs if STUB_SCOPE not in d.qualified_name), defs[0])
+        head = next((d for d in defs if d.qualified_name == key), defs[0])
+        defs = tuple(dict.fromkeys((head, *defs)))
         row = next(r for r in rows if str(r["symbol_id"]) == head.ids[0])
         owner = await _owner(req, head)
     scope = "module" if "::" not in head.parent else "member" if owner else "nested"
@@ -171,7 +179,7 @@ async def _target_rows(req: Request, *, name: str, symbol_id: str) -> list[dict[
     return rows
 
 
-def _candidates(
+def _ambiguous_candidates(
     groups: Mapping[str, list[dict[str, Any]]],
 ) -> tuple[tuple[str, str, str, str], ...]:
     """One candidate per definition, in the resolver's order."""
@@ -187,11 +195,16 @@ def _candidates(
 
 
 async def _owner(req: Request, head: Def) -> Def | None:
-    """The class a member is defined in; None for a module or nested definition."""
+    """The class a member is defined in, the module's before its stub's, which no class
+    inherits from; None for a module or nested definition."""
     if "::" not in head.parent:
         return None
-    rows = await index_reads.owner_defs(req.repo, req.org, req.ns, head.parent)
-    return next((d for d in rows if d.kind in OWNER_KINDS), None)
+    for parent in dict.fromkeys((fold(head.parent), head.parent)):
+        rows = await index_reads.qualified_rows(req.repo, req.org, req.ns, parent)
+        defs = map(index_reads.def_of, rows)
+        if (owner := next((d for d in defs if d.kind in OWNER_KINDS), None)) is not None:
+            return owner
+    return None
 
 
 def cheap_refusal(t: Target) -> str:
@@ -200,7 +213,7 @@ def cheap_refusal(t: Target) -> str:
         return "language_unsupported"
     if t.info.kind not in RENAME_KINDS or not is_valid_identifier(t.info.old_name, t.grammar):
         return "kind_unsupported"
-    if importlib.util.find_spec("tree_sitter") is None or not _parser_loads(t.grammar):
+    if not _parser_loads(t.grammar):
         return "parser_unavailable"
     return invalid_reason(
         t.info.new_name, t.grammar, kind=t.info.kind, old=t.info.old_name, scope=t.info.scope
@@ -208,6 +221,7 @@ def cheap_refusal(t: Target) -> str:
 
 
 def _parser_loads(grammar: str) -> bool:
+    """Whether tree-sitter and the grammar's package load: `parser_for` imports both."""
     try:
         declaration.parser_for(grammar)
     except (ImportError, OSError, ValueError):
@@ -343,7 +357,13 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         causes=tuple(b.causes),
     )
     with code_span("rename.bind") as span:
-        plan = await parse_pool.run(assemble.plan_from_facts, reads)
+        try:
+            plan = await parse_pool.run(assemble.plan_from_facts, reads)
+        except ValueError as e:  # an edit does not cover the old name: facts and blob disagree
+            logger.warning("rename plan of %s at %s: %s", info.site, b.head, e)
+            raise LoomServerError(
+                "the rename plan's edits do not match the files at as_of"
+            ) from None
         span_attrs(
             span,
             edits=plan.edits_count,
@@ -538,11 +558,12 @@ async def _file_states(
 ) -> _States | None:
     """Each code candidate's blob at as_of and its state, its content read; None when
     `code` holds more than MAX_READ_BYTES. `mention_only` is read within what `code`
-    leaves, and one left unread is `mentions_capped`. A file with no blob at as_of is
-    dropped; a code file over the index's size limit is a failed file before any other
-    state, so a path the caller changed is not read either. A file that is no UTF-8 is a
-    failed file; one the index does not hold is outside it, or a mention when its
-    denylist refuses it.
+    leaves and the index's size limit, and one left unread is `mentions_capped`. A file
+    with no blob at as_of is dropped; a code file over the size limit is a failed file
+    before any other state, so a path the caller changed is not read either. A file that
+    is no UTF-8 is a failed file; one the index does not hold is outside it, or a mention
+    when its denylist refuses it, and a `mention_only` one is parsed for its mentions as
+    the others are.
     The blobs of `later`, the text and unsupported candidates, are only looked up here
     (`_read_last`)."""
     req = b.req
@@ -566,7 +587,10 @@ async def _file_states(
             continue
         oid, size = meta[path]
         if size > settings.code_ingest_max_file_bytes:
-            b.facts[path] = failed_facts(path, oid, b.t.grammar, b.names, "too_large")
+            if path in b.mention_only:  # it gives mentions at most
+                b.causes.append("mentions_capped")
+            else:
+                b.facts[path] = failed_facts(path, oid, b.t.grammar, b.names, "too_large")
             continue
         if path in req.changed:
             states[path] = "changed"
@@ -585,9 +609,6 @@ async def _file_states(
     if len(oids) < len(wanted):  # a file that gives mentions at most
         b.causes.append("mentions_capped")
     blobs = await _read(b, oids)
-    for path in paths:
-        if path in blobs and path not in outside:
-            _take_code(b, path, meta[path][0], blobs[path])
     denylist = await load_denylist(b.cfg, b.head, gitrepo.show_file) if outside else None
     unparsed: dict[str, tuple[str, bytes]] = {}
     denied: dict[str, tuple[str, bytes]] = {}
@@ -596,8 +617,11 @@ async def _file_states(
         reason = denylist.refusal(path, data) if denylist and path in blobs else ""
         if reason:
             denied[path] = (reason, data)
-        else:
+        elif path not in b.mention_only:
             unparsed[path] = ("outside_index", data)
+    for path in paths:
+        if path in blobs and path not in unparsed and path not in denied:
+            _take_code(b, path, meta[path][0], blobs[path])
     return _States(states, unparsed, denied)
 
 

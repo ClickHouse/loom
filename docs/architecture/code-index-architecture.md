@@ -1173,8 +1173,10 @@ nothing but its cache rows; the agent applies the diff.
 - **Pass B** classifies each occurrence as an edit, an unresolved site with a cause, or a
   mention (a comment, a string, another file). A target nested in a function is named in
   its definition file alone, so no other file adds a site, parsed or not, and only its
-  definition files count against the caps; a parse that places it in a class the index
-  does not hold refuses the plan. Shadowing is checked on the edited files: a new name
+  definition files count against the caps. Its other files give mentions at most: one
+  outside the index is parsed for them as the rest are, and one left unread caps them
+  (`mentions_capped`). A parse that places it in a class the index does not hold refuses
+  the plan. Shadowing is checked on the edited files: a new name
   that would capture another binding, or be captured, refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
@@ -1187,7 +1189,9 @@ nothing but its cache rows; the agent applies the diff.
 - **Caching and `plan_id`.** The plan is compact: per file its blob ids and its edits as
   `(line, start column, end column, replacement)`. It is cached through `CommitCache`
   (kind `rename_plan`) under the target's qualified name, the new name, a digest of
-  `changed_paths` and the graph stamp, at the indexed commit. A plan with `parse_deadline`
+  `changed_paths` and the graph stamp, at the indexed commit. A `.pyi` stub and its
+  module's definition are one target: the module's definition heads it, and the module's
+  class is a member's owner, however the call names it. A plan with `parse_deadline`
   sites, a degraded read or a stamp that moved under the build is served and not kept.
   Pages hold whole files in path order and are rendered from the old blobs read by blob
   id; a rendered file whose blob id is not the plan's answers 503. Every page of one plan

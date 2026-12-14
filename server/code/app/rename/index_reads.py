@@ -51,10 +51,10 @@ async def defs_named(repo: CodeRepo, org: str, ns: str, name: str) -> tuple[tupl
     return defs[:MAX_SAME_NAME_DEFS], len(rows) > MAX_SAME_NAME_DEFS
 
 
-async def owner_defs(repo: CodeRepo, org: str, ns: str, qualified: str) -> tuple[Def, ...]:
+async def qualified_rows(repo: CodeRepo, org: str, ns: str, qualified: str) -> list[dict[str, Any]]:
     """The rows of the definition whose qualified name is `qualified`."""
     rows = await repo.symbols_by_name(org, ns, qualified)
-    return tuple(d for d in map(def_of, rows) if d.qualified_name == qualified)
+    return [r for r in rows if str(r["qualified_name"]) == qualified]
 
 
 async def _edge_rows(
