@@ -306,7 +306,8 @@ change to the channels, the window or the contact. **Add** stays off until the b
 ticked. A refused check lists one line per channel that cannot be read, with the
 `/invite` command for a channel the app is not in. **Edit items** on a Slack source lists
 its channels to remove, and channel links to add go through the same check, notice and
-box. The source's details list its channels with the time each is read from, the
+box; a link to a channel the source already reads is named, to be removed, before the
+check. The source's details list its channels with the time each is read from, the
 earlier threads it reads, and its notice. See
 [read Slack channels into a namespace](../guides/slack-channels.md).
 

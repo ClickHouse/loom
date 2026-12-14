@@ -28,6 +28,7 @@ import {
   sourceLinkProblems,
   sourceLinks,
   type KnowledgeSource,
+  type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
 import { notApplied } from "../lib/notApplied";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
@@ -54,6 +55,16 @@ function refused(e: unknown): boolean {
 /** A slack update's check answered with the notice: the channels it adds are readable. */
 function noticeAsked(e: unknown): e is ApiError {
   return e instanceof ApiError && e.code === "BAD_CONFIG" && e.detail.reason === "members_not_notified";
+}
+
+/** A link to a channel the source holds adds nothing, and the update's check would answer
+ *  the notice for no channel: the person removes it before the check. */
+function heldLinkProblems(parsed: KnowledgeSourceParsedLink[], channels: KnowledgeSourceChannel[]): string[] {
+  const held = new Map(channels.map((c) => [c.id, c]));
+  return parsed.flatMap((row) => {
+    const c = held.get(String(row.item.id ?? ""));
+    return c ? [`${row.link}: ${channelName(c)} is already a channel of this source; remove this link.`] : [];
+  });
 }
 
 export function EditSourceItemsDialog(props: Props) {
@@ -142,6 +153,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           : [];
         if (!current()) return;
         const { matches, problems: failures } = validateSourceLinkPreview(parsed, source.kind, links);
+        if (slack && matches) failures.push(...heldLinkProblems(parsed, channels));
         setReview(matches ? { stamp, links: parsed, valid: failures.length === 0 } : null);
         if (failures.length) {
           setError(failures.join(" "));

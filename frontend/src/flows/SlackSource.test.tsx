@@ -2,9 +2,10 @@
  * A slack source on the dashboard: Add checks the channels and shows the notice before
  * the person says each channel's members were told, and sends the statement only for the
  * form that passed; a refused check names each channel; a stored source's check lists each
- * channel's status; Edit items removes a channel by its id and checks added links, with a
- * changed mining switch, through the update's own check; Source details list the channels
- * and the notice. The notice itself is SlackNotice.test.tsx's.
+ * channel's status; Edit items removes a channel by its id, names a link to a held channel,
+ * and checks added links, with a changed mining switch, through the update's own check;
+ * Source details list the channels and the notice. The notice itself is
+ * SlackNotice.test.tsx's.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -424,6 +425,24 @@ describe("editing a slack source's channels", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
     fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members of #ops/ }));
     await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    expect(screen.queryByRole("checkbox", { name: /I've told the members/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
+  });
+
+  it("names a link to a channel the source holds and sends no check for it", async () => {
+    const held = `https://acme.slack.com/archives/${DESIGN}`;
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
+      links: [{ link: held, kind: "slack", item: { type: "channel", id: DESIGN }, unreadable: "" }],
+    });
+    editSlack();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), held);
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    expect(
+      await screen.findByText(`${held}: #design is already a channel of this source; remove this link.`),
+    ).toBeInTheDocument();
+    expect(updateKnowledgeSource).not.toHaveBeenCalled();
     expect(screen.queryByRole("checkbox", { name: /I've told the members/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });

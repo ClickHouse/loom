@@ -456,6 +456,17 @@ def test_the_add_audit_row_records_the_attestation_and_the_notice_s_hash(world: 
     assert TOKEN not in json.dumps(subject) and _notice() not in json.dumps(subject)
 
 
+def test_a_dry_run_with_no_notice_records_no_notice_hash(world: _World) -> None:
+    """Fails when the add audit row hashes the '' notice of a dry run whose namespace title
+    was not read: a recorded hash must name a text the caller was shown."""
+    world.titles.clear()
+    body = _add(dry_run=True)
+    out = asyncio.run(app.handle_knowledge_source_add(body))
+    assert out.notice == ""
+    subject = app.source_add_audit_subject(body, out.model_dump())
+    assert subject["members_notified"] is True and "notice_sha256" not in subject
+
+
 # ---- update -----------------------------------------------------------------------------
 
 
@@ -547,6 +558,23 @@ def test_an_update_of_the_repo_alone_probes_nothing_and_starts_no_turn(
     assert world.store.states == before
     out = asyncio.run(app.handle_knowledge_source_update(_update(repo="")))
     assert out.repo == "" and _stored(world).repo == ""
+
+
+def test_an_update_to_the_repo_the_source_has_writes_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {"acme/api": "r-api"})
+    src = _added(world, repo="acme/api")
+    before = dict(world.store.states)
+    inserted: list[KnowledgeSource] = []
+
+    async def _insert(row: KnowledgeSource) -> None:
+        inserted.append(row)
+
+    monkeypatch.setattr(world.store, "insert_source", _insert)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(repo="acme/api")))
+    assert out.repo == "r-api" and inserted == []
+    assert _stored(world) == src and world.store.states == before
 
 
 def test_an_update_naming_an_unknown_repo_asks_slack_nothing(
@@ -681,7 +709,7 @@ def test_a_config_an_older_build_lost_is_read_from_the_sync_state(world: _World)
     assert _stored(world).config == {"backfill_days": 90, "team_id": TEAM}
 
 
-def test_a_config_lost_from_row_and_state_reads_nothing_before_read_from(
+def test_a_config_lost_from_row_and_state_reads_nothing_before_read_from_and_is_written_back(
     world: _World, caplog: pytest.LogCaptureFixture
 ) -> None:
     src = _added(world)
@@ -697,6 +725,9 @@ def test_a_config_lost_from_row_and_state_reads_nothing_before_read_from(
         app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
     )
     assert (listed.sources[0].backfill_days, listed.sources[0].notice) == (0, _notice(0))
+    out = asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=False)))
+    assert _stored(world).config == {"backfill_days": 0}
+    assert out.notice == _notice(backfill_days=0, mining=False)
 
 
 def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> None:
