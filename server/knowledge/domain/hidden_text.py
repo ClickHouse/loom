@@ -347,6 +347,18 @@ def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
     return Served(text, len(cuts), kept, False, cuts)
 
 
+def labelled(s: Served) -> str:
+    """`s.text` with each passage it lists led by its label on a line of its own, as a
+    chunk with a label is led by it."""
+    parts: list[str] = []
+    pos = 0
+    for p in s.passages:
+        parts += (s.text[pos : p.start], p.label, "\n")
+        pos = p.start
+    parts.append(s.text[pos:])
+    return "".join(parts)
+
+
 def without_hidden(content: str, spans: Sequence[HiddenSpan]) -> tuple[str, int]:
     """`content` without the excluded `spans` (already verified), and how many."""
     text, cuts, _ = _without(content, spans)

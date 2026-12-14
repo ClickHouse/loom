@@ -1154,7 +1154,8 @@ text says, and no model reads it.
   anchors, a plan's earlier switched-off sections, the names a container anchor's section cites) reads the same
   blanked text (`hidden_text.row_shape`). Bodies and their hashes still come from the stored text. A document's spans
   are a parse input (`row_inputs`, only when it holds some), and the grammar's `PARSE_VERSION` is 3, so the reconcile
-  leg parses again.
+  leg parses again. Until it does, a record an older build parsed with the passages in is trusted
+  ([one section, not the document](#the-file-hooks-documents)).
 
 ### Exclusion
 
@@ -1170,7 +1171,7 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
   (`hidden_omitted`, `hidden_note`); `lines` and grep number lines in that text. The outline and synthesis leave hidden
   chunks out and count them; a chunk with a label is led by it. A citation is checked against the served text, and a
   list preview is cut at the first hidden passage. The file hook's section text leaves them out after its hash check
-  ([one section, not the document](#the-file-hooks-documents)).
+  and leads a hidden slide or sheet with its label ([one section, not the document](#the-file-hooks-documents)).
 - **Download.** Anyone but a person downloads the text without the passages (`X-Loom-Hidden-Omitted`) and is refused
   the original file of a document that holds them (403 `include_hidden_person_only`); a hidden slide or sheet, served
   anyway, refuses no original (`hidden_text.holds_hidden_text`).
@@ -1309,20 +1310,23 @@ branch sentence follows the same marks.
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
 code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
-Postgres authority slices the head's text. A source copy withheld since the page read it
-(`copy_freshness.hidden`) is not read, and the pointer prints. For a heading whose own
-body is empty the slice runs to the end of its subtree, the subsections that are its
-text. The slice must hash to the row's `section_sha256`; otherwise the document changed
-between the reads and the pointer prints instead. Only then are the passages the
-original hid removed (`hidden_text.served_slice`): the section's hash covers the stored
-text, theirs included. Each span over the slice must verify by position and hash. A
-record parsed with the spans blanked puts no section's edge inside a passage, but during a
-rolling upgrade the hook trusts a record an older build parsed from the text with its
-passages in until the reconcile parses the document again, and there a heading a passage
-holds opens a section ([rolling upgrades](rolling-upgrades.md)). Spans that do not
-verify, a span crossing the slice's edge among them, print the pointer instead, counted in
-`loom.knowledge.hidden_spans_stale`. The hook never asks for hidden text. Marker lines are
-blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
+Postgres authority slices the head's text. For a heading whose own body is empty the
+slice runs to the end of its subtree, the subsections that are its text. The slice must
+hash to the row's `section_sha256`; otherwise the document changed between the reads and
+the pointer prints instead. Only then are the passages the original hid removed
+(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
+A hidden slide or sheet stays, led by its label (`hidden_text.labelled`). Each span over
+the slice must verify by position and hash. A record parsed with the spans blanked puts no
+section's edge inside a passage, but during a rolling upgrade the hook trusts a record an
+older build parsed from the text with its passages in until the reconcile parses the
+document again, and there a heading a passage holds opens a section
+([rolling upgrades](rolling-upgrades.md)). Spans that do not verify, a span crossing the
+slice's edge among them, print the pointer instead, counted in
+`loom.knowledge.hidden_spans_stale`. Until that parse, the passage's heading line names
+such a section in the row's line, its pointer and `knowledge.covering`, and the anchors
+the older build found in passages place rows: that build serves the passages themselves
+while both serve. The hook never asks for hidden text. Marker lines are blanked, blank
+runs collapsed and each line indented (`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit

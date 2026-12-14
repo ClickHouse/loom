@@ -53,17 +53,11 @@ from server.knowledge.api.models_covering import (
     KnowledgeCoveringOutput,
     RepositoryDocumentsOut,
 )
-from server.knowledge.app import (
-    check_state,
-    code_readers,
-    copy_freshness,
-    hidden_reads,
-    marks_read,
-)
+from server.knowledge.app import check_state, code_readers, hidden_reads, marks_read
 from server.knowledge.app.hit_documents import page_rows
 from server.knowledge.app.marks_read import Key, ServedDocumentMarks
 from server.knowledge.app.readable import readable_namespaces
-from server.knowledge.domain import mark_notes, source_fields
+from server.knowledge.domain import hidden_text, mark_notes, source_fields
 from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.anchor_check import CheckState
 from server.knowledge.domain.anchor_grammar import AnchorKind, Channel
@@ -688,22 +682,19 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
 
 async def _section_text(org: str, v: CoveringRowView) -> str:
     """The row's section text as the hook prints it, without the passages its original
-    hid; '' when the document changed between the reads (its hash no longer the row's),
-    its copy is withheld now or its hidden spans do not verify over the section, so the
-    pointer prints instead. The passages leave after the check: the section's hash
-    covers the stored text, theirs included."""
+    hid and with each hidden slide or sheet it holds led by its label; '' when the
+    document changed between the reads (its hash no longer the row's) or its hidden spans
+    do not verify over the section, so the pointer prints instead. The passages leave
+    after the check: the section's hash covers the stored text, theirs included."""
     # served: hidden_text.served_slice
     start, end = v.body_span
-    ns, uri = v.out.namespace, v.out.source_uri
-    if await copy_freshness.hidden(org, ns, uri):
-        return ""
-    got = await documents.section_slice(org, ns, uri, start, end)
+    got = await documents.section_slice(org, v.out.namespace, v.out.source_uri, start, end)
     if got is None or body_sha256(got.body) != v.out.section_sha256:
         return ""
     s = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
     # A stale slice may hold a passage: a record an older build parsed with the passages
     # in can open a section inside one.
-    return "" if s.stale else escape_invisible(hook_text(s.text))
+    return "" if s.stale else escape_invisible(hook_text(hidden_text.labelled(s)))
 
 
 def _local_path(v: CoveringRowView, repo: Repository) -> str:

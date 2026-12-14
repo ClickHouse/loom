@@ -187,6 +187,16 @@ def test_served_slice_verifies_the_spans_wholly_inside_it() -> None:
     assert hidden_text.served_slice("text", "{", offset=0).stale
 
 
+def test_labelled_leads_each_kept_passage_with_its_label() -> None:
+    """Fails when a hidden slide a slice keeps is not led by its label on a line of its
+    own, or when a label stands anywhere else."""
+    content, spans = _joined(
+        Part("# A"), Part("Slide.", "hidden_slide"), Part("Hidden.", "vanish"), Part("A.")
+    )
+    s = hidden_text.served_slice(content, spans, offset=0)
+    assert hidden_text.labelled(s) == "# A\n\n[hidden in the original: hidden slide]\nSlide.\n\nA."
+
+
 def test_spans_json_round_trips_and_says_whether_the_text_was_checked() -> None:
     r = join_parts([Part("A."), Part("Hidden.", "vanish", "p 2")])
     assert hidden_text.spans_of(spans_json(r.spans, checked=True)) == list(r.spans)
