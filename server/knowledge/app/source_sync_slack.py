@@ -41,6 +41,8 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result = sync.TurnResult()
     entries = _entries(detail, src)
     result.kind_state["slack_channels"] = entries
+    config = slack_sources.config_of(src, detail)
+    result.kind_state["slack_config"] = _config_copy(config)
     now = utc_now()
     due = _stored_time(detail.get("next_due_at"))
     if due is not None and due > now:
@@ -53,8 +55,6 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         # Fail closed: a credential that no longer opens is never read as "no auth".
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
         return result
-    config = slack_sources.config_of(src, detail)
-    result.kind_state["slack_config"] = _config_copy(config)
     try:
         token = slack.parse_credential(credential)
         auth = await slack.auth_test(token)

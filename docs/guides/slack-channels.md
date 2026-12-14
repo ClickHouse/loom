@@ -97,8 +97,8 @@ The notice follows the source's options:
 
 A contact typed in the dashboard's form ("Contact for removal requests") is added to the
 end of the text and not stored. Post the notice in every channel before you confirm.
-When the notice changes, for example once decision mining is switched on, the new text
-is shown again for posting.
+Switching decision mining on or off changes the notice: the update's answer, `list` and
+Source details give the new text, so post it again in each channel.
 
 Where the notice is shown:
 
@@ -189,6 +189,7 @@ prints the notice and the command to run once it is posted, ending in
 | Answer                                           | Why                                                                                                                                                         |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `BAD_CONFIG`, `reason` `members_not_notified`    | `members_notified` is missing: post `detail.notice` in each channel, then send it as `true`.                                                                |
+| `BACKEND_UNAVAILABLE`                            | The namespace's title could not be read, so the notice could not be built and the confirmed call wrote nothing: retry.                                      |
 | `CREDENTIAL_REFUSED`, `reason` `scope_refused`   | The token holds a scope Loom does not allow (`detail.scope`).                                                                                               |
 | `CREDENTIAL_REFUSED`, `reason` `scope_missing`   | The token lacks `channels:history` or `channels:read` (`detail.scope`).                                                                                     |
 | `CREDENTIAL_REFUSED`, `reason` `scopes_unknown`  | Slack did not say which scopes the token holds.                                                                                                             |

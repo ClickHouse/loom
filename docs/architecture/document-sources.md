@@ -2636,12 +2636,15 @@ body. Every channel id, message time and email is checked before it is sent.
 A probe reads no message: it answers each channel's name and status
 (`conversations.info`) and whether the token holds the scopes that name people
 (`participants`, `missing_scope`). `add` refuses every channel that is not readable,
-naming each, and an update refuses each added one. A real `add`, and an update that adds
-channels, needs `members_notified: true`, the caller's statement that the notice
+naming each, and an update refuses each added one. A real `add`, and an update that names
+channels to add, needs `members_notified: true`, the caller's statement that the notice
 `notice_text` builds was posted in each channel; without it the call answers the notice
-(`detail.notice`) and writes nothing. MCP refuses `members_notified: true` before any
-handler runs (`Operation.person_fields`), so every recorded statement came over HTTP; the
-audit row records it with the SHA-256 of the notice, never the text.
+(`detail.notice`) and writes nothing, even when every channel it names is already held,
+so the dashboard's check can carry the mining switch the notice describes. MCP refuses
+`members_notified: true` before any handler runs (`Operation.person_fields`), so every
+recorded statement came over HTTP; the audit row records it with the SHA-256 of the
+notice, never the text. A confirmed call whose notice cannot be built, because the
+namespace's title was not read, answers 503 `BACKEND_UNAVAILABLE` before it writes.
 
 The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token and
 each channel and reads no message. A channel's status moves as follows:
@@ -3190,7 +3193,9 @@ Each implementing pull request lists its own; these pin the model:
     - `add` refusing before any Slack request without the attestation, below the gate
       migration and for an option of another kind; every unreadable channel named.
     - An update adding a channel probing it and answering the notice without the
-      attestation, writing nothing; a channel removed as `list` answers it.
+      attestation, writing nothing, and one naming only held channels with a switch
+      writing nothing either; a channel removed as `list` answers it; `repo` on add and
+      update; a lost config written back.
     - The turn's status table, its `next_due_at`, and the workspace check after an older
       build's rewrite of the row.
     - MCP refusing `members_notified: true` before the handler

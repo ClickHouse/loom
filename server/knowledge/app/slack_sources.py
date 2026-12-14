@@ -25,6 +25,7 @@ from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
+    BackendUnavailableError,
     BadConfigError,
     OverloadedError,
     SourceReplacedError,
@@ -141,6 +142,19 @@ async def notice_for(org: str, namespace: str, *, backfill_days: int, mining: bo
     return _notice(await _title(org, namespace), backfill_days=backfill_days, mining=mining)
 
 
+async def _attested_title(org: str, namespace: str, attested: bool) -> str | None:
+    """The namespace title a notice names. A write the caller attests is refused, before
+    it writes, when the title was not read: its audit row records which notice the
+    members were shown, and an empty one names none."""
+    title = await _title(org, namespace)
+    if title is None and attested:
+        raise BackendUnavailableError(
+            "the namespace title was not read, so the notice to channel members could not be "
+            "built and nothing was written; retry"
+        )
+    return title
+
+
 def _label(channel: str, name: str) -> str:
     return f"#{name}" if name else channel
 
@@ -193,9 +207,9 @@ async def add_answer(
     (a dry run's as probed), `backfill_days` and the notice; {} for another kind."""
     if src.kind != "slack":
         return {}
-    notice = await notice_for(
-        input.org, input.namespace, backfill_days=backfill_days, mining=input.mine_decisions
-    )
+    # A real add carries the attestation: `require_attested` refused one without it.
+    title = await _attested_title(input.org, input.namespace, not input.dry_run)
+    notice = _notice(title, backfill_days=backfill_days, mining=input.mine_decisions)
     return {
         "channels": probe.channels if input.dry_run else channels_answer(src, initial),
         "backfill_days": backfill_days,
@@ -331,6 +345,9 @@ class _Change(NamedTuple):
     the lease."""
 
     new: list[dict[str, Any]]
+    # Whether it names a channel to add, held or not: without the attestation it is the
+    # update's check, which writes nothing.
+    adds: bool
     removed: list[dict[str, Any]]
     kept: list[dict[str, Any]]
     repo: str | None
@@ -368,24 +385,25 @@ async def _change(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> _C
         raise BadConfigError(f"at most {MAX_SLACK_CHANNELS} channels for a slack source")
     read = await source_ops._read_state(src)
     config = config_of(src, domain.json_object(read.get("detail", "")))
+    dropped = [held[i["id"]] for i in removed]
     if not new:
-        return _Change(
-            new, [held[i["id"]] for i in removed], kept, repo, config, None, KnowledgeSourceProbe()
-        )
+        return _Change(new, bool(added), dropped, kept, repo, config, None, KnowledgeSourceProbe())
     credential = source_ops._stored_credential(src)
     with source_ops._store_refusals():
         found = await source_probes.probe("slack", config, credential, items=new)
     require_channels_readable(found, [i["id"] for i in new])
     probe = source_ops._probe_answer(found, len(new), len(new))
-    return _Change(new, [held[i["id"]] for i in removed], kept, repo, config, found, probe)
+    return _Change(new, True, dropped, kept, repo, config, found, probe)
 
 
 async def _require_attested_update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, change: _Change
 ) -> None:
-    """An update adding channels needs `members_notified` true: without it, BAD_CONFIG
-    `members_not_notified` with the notice to post and each channel as probed."""
-    if not change.new or input.members_notified is True:
+    """An update naming channels to add needs `members_notified` true: without it,
+    BAD_CONFIG `members_not_notified` with the notice to post and each new channel as
+    probed. One whose channels are all held is refused alike, so the check never writes
+    the removals or switches sent with it."""
+    if not change.adds or input.members_notified is True:
         return
     mining = domain.mines(src) if input.mine_decisions is None else input.mine_decisions
     notice = await notice_for(
@@ -454,18 +472,16 @@ async def update(
 ) -> KnowledgeSourceUpdateOutput:
     """Add and remove a slack source's channels, and set its switches. Every refusal
     runs and every added channel is found readable before the attestation is asked:
-    without `members_notified` true, an update adding channels answers the notice and
-    writes nothing."""
+    without `members_notified` true, an update naming channels to add answers the notice
+    and writes nothing."""
     await require_fleet()
     change = await _change(src, input)
     await _require_attested_update(src, input, change)
+    title = await _attested_title(src.org, src.namespace, input.members_notified is True)
     stamped = stamp(change.new, utc_now())
     updated, detail = await _write(src, input, change, stamped)
-    notice = await notice_for(
-        updated.org,
-        updated.namespace,
-        backfill_days=change.config["backfill_days"],
-        mining=domain.mines(updated),
+    notice = _notice(
+        title, backfill_days=change.config["backfill_days"], mining=domain.mines(updated)
     )
     return KnowledgeSourceUpdateOutput(
         name=updated.name,

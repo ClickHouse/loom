@@ -142,6 +142,15 @@ def _notice(backfill_days: int = 30, mining: bool = True) -> str:
     )
 
 
+def _repos(monkeypatch: pytest.MonkeyPatch, known: dict[str, str]) -> None:
+    """The repositories the caller can read, by the reference given: their ids."""
+
+    async def _readable(org: str, ref: str) -> SimpleNamespace | None:
+        return SimpleNamespace(repo_id=known[ref]) if ref in known else None
+
+    monkeypatch.setattr(app, "readable_repo", _readable)
+
+
 # ---- the gate, items, links ---------------------------------------------------------
 
 
@@ -285,6 +294,30 @@ def test_an_unread_title_answers_no_notice(world: _World) -> None:
     world.titles.clear()
     detail = _refusal(app.handle_knowledge_source_add(_add(members_notified=False)))
     assert detail["reason"] == "members_not_notified" and detail["notice"] == ""
+
+
+def test_an_attested_add_whose_notice_cannot_be_built_writes_nothing(world: _World) -> None:
+    world.titles.clear()
+    detail = _refusal(app.handle_knowledge_source_add(_add()))
+    assert detail["code"] == "BACKEND_UNAVAILABLE" and "namespace title" in detail["message"]
+    assert world.store.rows == {} and world.store.states == {}
+
+
+def test_an_add_stores_and_answers_a_readable_repo(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {"acme/api": "r-api"})
+    out = asyncio.run(app.handle_knowledge_source_add(_add(repo="acme/api")))
+    assert out.repo == "r-api" and _stored(world).repo == "r-api"
+
+
+def test_an_add_naming_an_unknown_repo_asks_slack_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {})
+    detail = _refusal(app.handle_knowledge_source_add(_add(repo="acme/private")))
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "repository_unknown")
+    assert world.slack.requests == [] and world.store.rows == {}
 
 
 def test_an_add_waits_for_every_process_to_know_the_kind(world: _World) -> None:
@@ -443,6 +476,20 @@ def test_an_update_adding_a_channel_without_the_attestation_answers_the_notice(
     assert len(_stored(world).items) == 1 and world.store.states == before
 
 
+def test_an_update_naming_only_held_channels_without_the_attestation_writes_nothing(
+    world: _World,
+) -> None:
+    """Fails when the update's check, sent with a switch, writes the switch because every
+    channel it names is one the source holds."""
+    src = _added(world)
+    before = dict(world.store.states)
+    body = _update(add_links=[LINK], mine_decisions=False)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert (detail["reason"], detail["notice"]) == ("members_not_notified", _notice(mining=False))
+    assert detail["channels"] == [] and world.slack.requests == []
+    assert _stored(world) == src and world.store.states == before
+
+
 def test_an_update_adding_a_private_channel_names_it_first(world: _World) -> None:
     _added(world)
     world.slack.channel(LEADERSHIP, "leadership", private=True)
@@ -475,6 +522,65 @@ def test_an_attested_update_probes_the_new_channel_only_and_keeps_the_held_one(
     )
     assert subject["members_notified"] is True
     assert subject["notice_sha256"] == sha256_text(_notice())
+
+
+def test_an_attested_update_whose_notice_cannot_be_built_writes_nothing(world: _World) -> None:
+    src = _added(world)
+    before = dict(world.store.states)
+    world.titles.clear()
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], members_notified=True)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert detail["code"] == "BACKEND_UNAVAILABLE"
+    assert _stored(world) == src and world.store.states == before
+
+
+def test_an_update_of_the_repo_alone_probes_nothing_and_starts_no_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {"acme/api": "r-api"})
+    src = _added(world)
+    before = dict(world.store.states)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(repo="acme/api")))
+    assert out.repo == "r-api" and _stored(world).repo == "r-api"
+    assert _stored(world).items == src.items and world.slack.requests == []
+    assert world.store.states == before
+    out = asyncio.run(app.handle_knowledge_source_update(_update(repo="")))
+    assert out.repo == "" and _stored(world).repo == ""
+
+
+def test_an_update_naming_an_unknown_repo_asks_slack_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {})
+    src = _added(world)
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], repo="acme/private", members_notified=True)
+    detail = _refusal(app.handle_knowledge_source_update(body))
+    assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "repository_unknown")
+    assert world.slack.requests == [] and _stored(world) == src
+
+
+def test_an_update_of_the_repo_and_a_channel_makes_both(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repos(monkeypatch, {"acme/api": "r-api"})
+    _added(world)
+    link = f"https://acme.slack.com/archives/{LEADERSHIP}"
+    body = _update(add_links=[link], repo="acme/api", members_notified=True)
+    out = asyncio.run(app.handle_knowledge_source_update(body))
+    assert out.repo == "r-api" and [i["id"] for i in out.items] == [DESIGN, LEADERSHIP]
+    assert _stored(world).repo == "r-api" and _detail(world)["requested_at"]
+
+
+def test_an_update_writes_back_a_config_an_older_build_lost(world: _World) -> None:
+    src = _added(world)
+    world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(src, config={})
+    detail = _detail(world) | {"slack_config": {"team_id": TEAM, "backfill_days": 90}}
+    world.store.states["eng-slack"]["detail"] = json.dumps(detail)
+    out = asyncio.run(app.handle_knowledge_source_update(_update(mine_decisions=False)))
+    assert _stored(world).config == {"backfill_days": 90, "team_id": TEAM}
+    assert out.notice == _notice(backfill_days=90, mining=False)
 
 
 def test_a_channel_is_removed_as_list_answers_it(world: _World) -> None:
@@ -584,6 +690,13 @@ def test_a_config_lost_from_row_and_state_reads_nothing_before_read_from(
     assert slack_sources.config_of(lost, {}) == {"backfill_days": 0}
     assert slack_sources.config_of(lost, {}) == {"backfill_days": 0}
     assert sum("backfill_days unknown" in r.getMessage() for r in caplog.records) == 1
+    world.store.rows[(ORG, NS, "eng-slack")] = lost
+    detail = {k: v for k, v in _detail(world).items() if k != "slack_config"}
+    world.store.states["eng-slack"]["detail"] = json.dumps(detail)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert (listed.sources[0].backfill_days, listed.sources[0].notice) == (0, _notice(0))
 
 
 def test_list_and_inspect_answer_channels_backfill_and_notice(world: _World) -> None:
@@ -669,6 +782,7 @@ def test_a_retry_after_ends_the_turn_and_holds_the_next_until_it_passes(
     world.advance(119)
     again = _turn(world, src, monkeypatch)
     assert again.status == "rate_limited" and world.slack.requests == []
+    assert again.kind_state["slack_config"] == {"team_id": TEAM, "backfill_days": 30}
     world.advance(2)
     assert _turn(world, src, monkeypatch).status == "failed"  # not_in_channel, asked again
 

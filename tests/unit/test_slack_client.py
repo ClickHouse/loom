@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from server.clients import slack
+from server.knowledge.domain import sources as domain
 from tests.unit.slack_fake import OTHER_TOKEN, TOKEN, FakeSlack, refused
 
 CHANNEL = "C0123ABCD"
@@ -72,6 +73,11 @@ async def test_a_token_without_its_scopes_or_installed_for_an_org_is_refused(
     with pytest.raises(slack.TokenRefused) as refused_:
         await slack.auth_test(TOKEN)
     assert (refused_.value.reason, refused_.value.scope) == (reason, scope)
+
+
+def test_the_client_checks_a_channel_id_as_the_source_reads_it() -> None:
+    # The client may not import the knowledge plane, so it keeps its own copy.
+    assert slack.CHANNEL_ID_RE.pattern == domain.SLACK_CHANNEL_ID_RE.pattern
 
 
 @pytest.mark.parametrize("credential", [f"  {TOKEN}\n", json.dumps({"bot_token": TOKEN})])

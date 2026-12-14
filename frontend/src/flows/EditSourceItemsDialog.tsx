@@ -92,6 +92,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
   const [mining, setMining] = useState(storedMining);
   const miningChanged = mining !== storedMining;
+  const switched = miningChanged && mining !== null ? { mine_decisions: mining } : {};
   const [review, setReview] = useState<{ stamp: string; links: KnowledgeSourceParsedLink[]; valid: boolean } | null>(
     null,
   );
@@ -155,7 +156,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           ...(selectedChannels.length
             ? { remove_items: selectedChannels.map((c) => ({ type: "channel", id: c.id })) }
             : {}),
-          ...(miningChanged && mining !== null ? { mine_decisions: mining } : {}),
+          ...switched,
           ...(slack && links.length ? { members_notified: true } : {}),
         });
         if (!current()) return;
@@ -188,16 +189,14 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     }
   };
 
-  /** The update's check of the channels a slack source adds: sent without the statement,
-   *  it writes nothing and answers the notice once every channel is readable. Only the
-   *  links are sent, so a check can never save a removal. */
+  /** The update's check of the channels a slack source adds: an update naming channels to
+   *  add without the statement writes nothing, and answers the notice once every channel is
+   *  readable. The switch goes with the links, so the notice says whether a language model
+   *  reads the channels after the save; removals are left out, as the notice does not
+   *  depend on them. */
   const checkChannels = async (signal: AbortSignal) => {
     try {
-      await updateKnowledgeSource({ org, namespace }, source.name, { add_links: links }, { signal });
-      // A server that wrote the channels without the statement: nothing is left to save.
-      if (!current()) return;
-      onUpdated();
-      onClose();
+      await updateKnowledgeSource({ org, namespace }, source.name, { add_links: links, ...switched }, { signal });
     } catch (e) {
       if (!current()) return;
       if (!noticeAsked(e)) throw e;

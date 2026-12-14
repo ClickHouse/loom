@@ -955,6 +955,55 @@ def test_a_slack_dry_run_prints_the_answer_the_notice_and_the_command(
     assert "--members-notified" in shlex.split(lines[-1]) and "--dry-run" not in lines[-1]
 
 
+def test_an_attested_slack_dry_run_still_prints_the_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    args = _slack_args(tmp_path, extra=["--dry-run", "--members-notified"])
+    assert cli._cmd_add(args) == 0
+    assert sent[0]["dry_run"] is True and sent[0]["members_notified"] is True
+    lines = capsys.readouterr().err.strip().split("\n")
+    assert lines[0] == "Post this notice in each channel:" and NOTICE in lines
+
+
+def _resolving(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """`connect` setting `args.server_url` to `url`, as one resolved from the environment."""
+
+    def _connect(args: argparse.Namespace) -> tuple[str, str]:
+        args.server_url = url
+        return "tok", "env"
+
+    monkeypatch.setattr(cli, "connect", _connect)
+
+
+def test_the_add_command_printed_again_names_no_server_it_resolved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _slack_server(monkeypatch, 200, {"notice": NOTICE, "backfill_days": 30})
+    _resolving(monkeypatch, "https://user:secret@loom.example")
+    assert cli._cmd_add(_slack_args(tmp_path)) == 2
+    err = capsys.readouterr().err
+    command = shlex.split(err.strip().split("\n")[-1])
+    assert "secret" not in err and "--server-url" not in command
+    assert command[-1] == "--members-notified"
+
+
+def test_the_update_command_printed_again_keeps_a_typed_server_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refusal = {"code": "BAD_CONFIG", "reason": "members_not_notified", "notice": NOTICE}
+    _slack_server(monkeypatch, 422, {"detail": refusal | {"message": "members_notified: …"}})
+    _resolving(monkeypatch, "https://user:secret@loom.example")
+    argv = ["knowledge", "source", "update", "--namespace", "eng", "--org", "acme", "--name", "eng"]
+    assert cli._cmd_update(_command([*argv, "--link", SLACK_LINK])) == 1
+    err = capsys.readouterr().err
+    assert "secret" not in err and "--server-url" not in err
+    typed = [*argv, "--server-url", "https://loom.example", "--link", SLACK_LINK]
+    assert cli._cmd_update(_command(typed)) == 1
+    command = shlex.split(capsys.readouterr().err.strip().split("\n")[-1])
+    assert _command(command[1:]).server_url == "https://loom.example"
+
+
 def test_a_dry_run_without_a_notice_says_so_and_offers_no_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

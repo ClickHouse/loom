@@ -2153,14 +2153,16 @@ every channel that is not `ok` with `SOURCE_UNREACHABLE`, naming each in
 `detail.channels` with the app's `bot_name`, so the caller knows whom to invite.
 
 Before a channel is read its members are told. `add` without `dry_run`, and an update
-that adds channels, need `members_notified: true`: the caller's statement that they
-posted the notice Loom wrote in each channel. Without it the call checks the channels,
-answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
+that names channels to add, need `members_notified: true`: the caller's statement that
+they posted the notice Loom wrote in each channel. Without it the call checks the
+channels, answers `BAD_CONFIG` with `reason` `members_not_notified` and the notice in
 `detail.notice`, and writes nothing. A dry run, `add`, `update` and `list` answer the
 notice as `notice`. It names the namespace's title and the window, and says whether a
 language model reads the messages. The audit row records the statement and the notice's
-SHA-256, never its text. MCP refuses `members_notified: true` with `OP_NOT_ON_MCP`, so
-an agent can check a Slack source and never confirm for a person.
+SHA-256, never its text. When the namespace's title cannot be read the notice is empty,
+and a confirmed call answers 503 `BACKEND_UNAVAILABLE` without writing. MCP refuses
+`members_notified: true` with `OP_NOT_ON_MCP`, so an agent can check a Slack source and
+never confirm for a person.
 
 `add` and `update` of a `slack` source answer 503 `OVERLOADED` (`retry_after_s` 30)
 until every live Loom process runs the build that knows the kind. A sync turn checks the

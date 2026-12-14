@@ -2389,7 +2389,10 @@ def source_add_audit_subject(input: KnowledgeSourceAddInput, response: Any) -> d
         # options, by its hash. Never the text or a person's name.
         subject["members_notified"] = input.members_notified
         subject["backfill_days"] = response["backfill_days"]
-        subject["notice_sha256"] = sha256_text(response["notice"])
+        # A dry run's notice is '' when the namespace title was not read: no hash then,
+        # so a recorded one always names a text the caller was shown.
+        if response["notice"]:
+            subject["notice_sha256"] = sha256_text(response["notice"])
     return subject
 
 

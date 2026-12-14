@@ -2,9 +2,9 @@
  * A slack source on the dashboard: Add checks the channels and shows the notice before
  * the person says each channel's members were told, and sends the statement only for the
  * form that passed; a refused check names each channel; a stored source's check lists each
- * channel's status; Edit items removes a channel by its id and checks added links through
- * the update's own check; Source details list the channels and the notice. The notice
- * itself is SlackNotice.test.tsx's.
+ * channel's status; Edit items removes a channel by its id and checks added links, with a
+ * changed mining switch, through the update's own check; Source details list the channels
+ * and the notice. The notice itself is SlackNotice.test.tsx's.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -304,10 +304,10 @@ const SOURCE: KnowledgeSource = {
   sync: SYNC,
 };
 
-function editSlack() {
+function editSlack(source: KnowledgeSource = SOURCE) {
   const onClose = vi.fn();
   const onUpdated = vi.fn();
-  render(<EditSourceItemsDialog {...NS} source={SOURCE} canManage onClose={onClose} onUpdated={onUpdated} />);
+  render(<EditSourceItemsDialog {...NS} source={source} canManage onClose={onClose} onUpdated={onUpdated} />);
   return { onClose, onUpdated };
 }
 
@@ -369,6 +369,63 @@ describe("editing a slack source's channels", () => {
       add_links: [NEW_LINK],
       members_notified: true,
     });
+  });
+
+  it("checks added links with a changed switch, so the notice is the one the save makes true", async () => {
+    const mined = `${NOTICE} A language model reads them to find decisions.`;
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
+      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
+    });
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "BAD_CONFIG",
+          message: "members_notified: true is required",
+          detail: { reason: "members_not_notified", notice: mined, channels: [channel("C0789IJKL", "ops")] },
+        }),
+      )
+      .mockResolvedValueOnce(UPDATED);
+    const { onUpdated } = editSlack({ ...SOURCE, mine_decisions: false });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members of #ops/ }));
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+      add_links: [NEW_LINK],
+      mine_decisions: true,
+    });
+    expect(screen.getByText(mined)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    expect(vi.mocked(updateKnowledgeSource).mock.calls[1]?.[2]).toEqual({
+      add_links: [NEW_LINK],
+      mine_decisions: true,
+      members_notified: true,
+    });
+  });
+
+  it("asks for the notice again when the switch moves after the check", async () => {
+    vi.mocked(parseKnowledgeSourceLinks).mockResolvedValue({
+      links: [{ link: NEW_LINK, kind: "slack", item: { type: "channel", id: "C0789IJKL" }, unreadable: "" }],
+    });
+    vi.mocked(updateKnowledgeSource).mockRejectedValue(
+      new ApiError({
+        status: 422,
+        code: "BAD_CONFIG",
+        message: "members_notified: true is required",
+        detail: { reason: "members_not_notified", notice: NOTICE, channels: [channel("C0789IJKL", "ops")] },
+      }),
+    );
+    editSlack();
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("textbox", { name: "Channel links to add, one per line" }), NEW_LINK);
+    fireEvent.click(screen.getByRole("button", { name: "Review changes" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: /I've told the members of #ops/ }));
+    await user.click(screen.getByRole("switch", { name: "Mine decisions from these documents" }));
+    expect(screen.queryByRole("checkbox", { name: /I've told the members/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
 
   it("names each channel a refused check could not read, with no statement", async () => {

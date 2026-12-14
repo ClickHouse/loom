@@ -831,7 +831,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
         body["backfill_days"] = args.backfill_days
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
-    elif args.kind.strip().lower() == "slack":
+    if args.kind.strip().lower() == "slack" and (args.dry_run or "members_notified" not in body):
         return _slack_dry_run(args, body)
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.add", body, show=check))
@@ -851,14 +851,22 @@ _NOT_APPLIED = (
 _CHECKED_FIELDS = ("members_notified", "backfill_days")
 
 
-def _again(args: argparse.Namespace, verb: str, flags: list[str]) -> str:
-    """The command that runs `verb` again with `--members-notified`: the server, profile,
-    org and namespace given, then `flags`, each value quoted. Never the token."""
-    words = ["loom", "knowledge", "source", verb]
+def _typed(args: argparse.Namespace) -> list[str]:
+    """The server, profile and org flags as the command was given them. Read before
+    `connect`, which sets `args.server_url` to the server it resolved: one from the
+    environment, a session or the config file can carry a credential nobody typed."""
+    words: list[str] = []
     for flag, key in (("--server-url", "server_url"), ("--profile", "profile"), ("--org", "org")):
         if value := getattr(args, key, None):
             words += [flag, str(value)]
-    return shlex.join([*words, "--namespace", args.namespace, *flags, "--members-notified"])
+    return words
+
+
+def _again(args: argparse.Namespace, typed: list[str], verb: str, flags: list[str]) -> str:
+    """The command that runs `verb` again with `--members-notified`: the `typed` flags,
+    the namespace, then `flags`, each value quoted. Never the token."""
+    words = ["loom", "knowledge", "source", verb, *typed, "--namespace", args.namespace]
+    return shlex.join([*words, *flags, "--members-notified"])
 
 
 def _item_flags(args: argparse.Namespace, prefix: str = "") -> list[str]:
@@ -881,11 +889,13 @@ def _notice_lines(notice: str, first: str, command: str) -> list[str]:
 
 
 def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
-    """A Slack add without `--members-notified`: the dry run, then the notice to post and
-    the command that adds the source, with the window the notice describes. Exit 0 for
-    an asked dry run, 2 for an add that wrote nothing, 1 when the notice was not built."""
+    """A Slack dry run, or an add without `--members-notified`: the dry run, then the
+    notice to post and the command that adds the source, with the window the notice
+    describes. Exit 0 for an asked dry run, 2 for an add that wrote nothing, 1 when the
+    notice was not built."""
     asked = bool(args.dry_run)
     notice = ""
+    typed = _typed(args)
 
     def show(out: dict[str, Any]) -> None:
         nonlocal notice
@@ -899,7 +909,7 @@ def _slack_dry_run(args: argparse.Namespace, body: dict[str, Any]) -> int:
         if args.no_mining:
             flags.append("--no-mining")
         first = "Post this notice in each channel:" if asked else _TELL_MEMBERS
-        lines = _notice_lines(notice, first, _again(args, "add", flags))
+        lines = _notice_lines(notice, first, _again(args, typed, "add", flags))
         if asked and notice:
             lines[-1:] = ["Then add the source:", lines[-1]]
         print("\n".join(lines), file=sys.stderr)
@@ -1151,20 +1161,28 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if getattr(args, "members_notified", False):
         body["members_notified"] = True
     check = _AppliedCheck(body)
-    code = _call(args, "knowledge.source.update", body, show=check, refused=_update_refusal)
+    typed = _typed(args)
+
+    def refused(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
+        return _update_refusal(args, line, detail, typed)
+
+    code = _call(args, "knowledge.source.update", body, show=check, refused=refused)
     return check.exit_code(code)
 
 
-def _update_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
-    """A Slack update that adds channels without `--members-notified` is answered with the
-    notice to post: it, and the command that confirms it. Any other refusal as it is."""
+def _update_refusal(
+    args: argparse.Namespace, line: str, detail: dict[str, Any], typed: list[str]
+) -> list[str]:
+    """A Slack update that names channels to add without `--members-notified` is answered
+    with the notice to post: it, and the command that confirms it, from the `typed`
+    flags. Any other refusal as it is."""
     if detail.get("reason") != "members_not_notified":
         return [line]
     flags = ["--name", args.name, *_item_flags(args), *_item_flags(args, "remove-")]
     if args.mining is not None:
         flags.append("--mining" if args.mining else "--no-mining")
     notice = str(detail.get("notice") or "")
-    return _notice_lines(notice, _TELL_MEMBERS, _again(args, "update", flags))
+    return _notice_lines(notice, _TELL_MEMBERS, _again(args, typed, "update", flags))
 
 
 def _page_body(args: argparse.Namespace) -> dict[str, Any] | None:
