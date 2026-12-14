@@ -352,11 +352,12 @@ class CodeRepoBase:
         `updated_at` stamps a watermark with the time its reads hold to instead of the
         write's: `scip_stale_paths` reads a file row newer than it stale. `past`, the
         version of the row the caller read (0 for none), puts the row one version past it
-        instead: a row any build wrote since then holds a later version on ClickHouse's
-        clock and stays the key's row (a watermark a batch moved while a pass built,
-        `restamp_current`)."""
+        instead, and every other write lands one past `next_version`, so two past the
+        key's newest row when ClickHouse's clock is not past it: a row this build wrote
+        since then holds a later version and stays the key's row, whichever insert lands
+        last (a watermark a batch moved while a pass built, `restamp_current`)."""
         if past is None:
-            version = await next_version(
+            version = 1 + await next_version(
                 self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
             )
         else:

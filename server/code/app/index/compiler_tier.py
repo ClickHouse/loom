@@ -631,9 +631,11 @@ class Watermark(NamedTuple):
 
 async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Watermark:
     """The `watermark` row a pass's move replaces, read as the newest any replica holds
-    (`own_write_reads`). The move writes one version past it (`set_state`'s `past`), so a
-    batch of either build that publishes while the pass builds keeps the watermark, and
-    the next pass builds from the batch's."""
+    (`own_write_reads`). The move writes one version past it (`set_state`'s `past`), and
+    a batch that publishes while the pass builds writes past that, so it keeps the
+    watermark and the next pass builds from the batch's (the previous build's batch takes
+    the move's version when ClickHouse's clock is not past the row: rolling-upgrades rule
+    282)."""
     from server.core.ch import own_write_reads
 
     with own_write_reads():
@@ -669,8 +671,8 @@ async def restamp_current(
     caller took and gave up the file-rows fence after it chose `stamp`
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
     them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
-    writes one version past the entry it read (`set_state`'s `past`): a batch of either
-    build that publishes after the read keeps its commit and its batch id."""
+    writes one version past the entry it read (`set_state`'s `past`): a batch that
+    publishes after the read writes past that and keeps its commit and its batch id."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace

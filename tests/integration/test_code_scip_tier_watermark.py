@@ -77,6 +77,20 @@ async def _tiers_ran(
             await repo.set_state(org, ns, key, commit)
 
 
+def _ahead_of_the_clock(ch_client: Any, org: str, ns: str, key: str) -> None:
+    """The `key` row again at a version an hour past ClickHouse's clock, as a write on a
+    replica whose clock runs ahead leaves it: the key's next write at its next version
+    takes the floor, one past the row (`next_version`)."""
+    ch_client.command(
+        "INSERT INTO loom.code_index_state (org, namespace, state_key, state_value, detail,"
+        " updated_at, version) SELECT org, namespace, state_key, state_value, detail,"
+        " updated_at, toUInt64(toUnixTimestamp64Nano(now64(9))) + 3600000000000"
+        " FROM loom.code_index_state FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND state_key = {key:String}",
+        parameters={"org": org, "ns": ns, "key": key},
+    )
+
+
 async def _repo() -> CodeRepo:
     await get_client().connect()
     return CodeRepo()
@@ -699,9 +713,20 @@ async def _publish_batch(
     )
 
 
+# Who publishes the batch that meets a native pass's write, and whether the watermark row
+# that pass read is ahead of ClickHouse's clock, so the batch's write takes the version
+# floor (`_ahead_of_the_clock`). The previous build's floor is the row's version plus one,
+# the one the pass writes too (rolling-upgrades rule 282).
+_PUBLISHERS = pytest.mark.parametrize(
+    ("build", "floor"),
+    [("this", False), ("previous", False), ("this", True)],
+    ids=["this-build", "previous-build", "this-build-at-the-floor"],
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("at", ["reads", "write"], ids=["during-its-reads", "at-its-write"])
-@pytest.mark.parametrize("build", ["this", "previous"], ids=["this-build", "previous-build"])
+@_PUBLISHERS
 @pytest.mark.parametrize(
     ("tier", "commit"), [("go", C2), ("typescript", C3)], ids=["go-at-target", "ts-later"]
 )
@@ -711,6 +736,7 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     tier: str,
     commit: str,
     build: str,
+    floor: bool,
     at: str,
 ) -> None:
     """A pass finds its tier current at `2` and moves the watermark's stamp forward
@@ -718,9 +744,10 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     TypeScript batch at `3`, publishes: after the restamp's first read of the rows, or
     between its last read and its write, through this build's `code_scip_apply` or the
     previous build's, which writes the watermark with no fence. The batch's watermark
-    stands, its batch id with it: a Go watermark a batch wrote vouches only for the
-    modules it holds, so the next native pass runs every module, and the TypeScript
-    batch's edges are those of `3`."""
+    stands, its batch id with it, also when it took the version floor and the restamp's
+    write lands after it: a Go watermark a batch wrote vouches only for the modules it
+    holds, so the next native pass runs every module, and the TypeScript batch's edges
+    are those of `3`."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 
@@ -729,6 +756,8 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     org, ns = unique_org(f"scip-{tier}-restamp-publish"), f"code-{tier}-restamp-publish"
     repo = await _repo()
     await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C2)
+    if floor:
+        _ahead_of_the_clock(ch_client, org, ns, worker.WATERMARK)
     _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C2)  # the restamp moves past it
     cfg = repo_config(org=org, namespace=ns, scip_producer=tier)
     read, write = CodeRepo.paths_written_after, CodeRepo.set_state
@@ -764,16 +793,22 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("build", ["this", "previous"], ids=["this-build", "previous-build"])
+@_PUBLISHERS
 @pytest.mark.parametrize("tier", ["go", "typescript", "python"])
 async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_watermark(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, build: str
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    tier: str,
+    build: str,
+    floor: bool,
 ) -> None:
     """A native pass reads the watermark at `1` and builds `2`, and while it builds an
     uploaded batch of `3` publishes, through this build's `code_scip_apply` or the
-    previous build's. The pass's move lands one version past the watermark it read, so
-    the batch's watermark stands, its batch id with it: the next Go pass runs every module
-    from it, and the next TypeScript or Python pass builds from `3`."""
+    previous build's. The pass's move lands one version past the watermark it read, and
+    the batch's past that, also when it took the version floor, so the batch's watermark
+    stands, its batch id with it: the next Go pass runs every module from it, and the
+    next TypeScript or Python pass builds from `3`."""
     from server.code.app.index import gitrepo
     from server.code.workers import scip_py_delta as py_worker
     from server.code.workers import scip_ts_delta as ts_worker
@@ -788,6 +823,8 @@ async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_water
     delta = ScipDelta(commit=C1, files=[_go_file(path), _go_file(other)])
     await apply_delta(repo, org, ns, delta, tier=tier)
     await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C1)
+    if floor:
+        _ahead_of_the_clock(ch_client, org, ns, worker.WATERMARK)
     await repo.set_state(org, ns, "git_head", C2)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=C2))
     monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
