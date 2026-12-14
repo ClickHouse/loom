@@ -25,6 +25,7 @@ from server.code.store.index.rows import build_row
 from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
+from server.core.versions import next_version
 from tests.integration._resources import unique_org
 from tests.unit.code_fixtures import repo_config
 
@@ -701,13 +702,17 @@ async def _publish_batch(
 ) -> None:
     """The batch staged as `batch` publishes: this build's `code_scip_apply` applies it, or
     the previous build's moves its watermark as it does, a write at the key's next version
-    with no fence and the write's own stamp (`set_state` before `updated_at`), and records
-    it applied."""
+    (`next_version`, which this build's `set_state` writes one past) with no fence and the
+    write's own stamp, and records it applied."""
     if build == "this":
         await _apply_uploads(org, monkeypatch, None)
         return
     watermark = scip_apply.watermark_key_for(producer)
-    await store_base.CodeRepoBase.set_state(repo, org, ns, watermark, commit, str(uuid.UUID(batch)))
+    key = {"org": org, "namespace": ns, "state_key": watermark}
+    version = await next_version(get_client(), "loom.code_index_state", key)
+    await store_base.CodeRepoBase.set_state(  # `past` one below: the row lands at `version`
+        repo, org, ns, watermark, commit, str(uuid.UUID(batch)), past=version - 1
+    )
     await repo.upsert_scip_batch(
         org, ns, batch, commit_sha=commit, total_parts=1, status="applied", producer=producer
     )
