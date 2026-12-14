@@ -27838,6 +27838,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "rename-plan": {
+     "prog": "loom rename-plan",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "suites": {
      "prog": "loom suites",
      "usage": null,
@@ -28127,6 +28151,7 @@
     "repo-group": "loom repo-group",
     "docs": "loom docs",
     "agent-use": "loom agent-use",
+    "rename-plan": "loom rename-plan",
     "suites": "loom suites",
     "definitions": "loom definitions",
     "learnings": "loom learnings",
@@ -28611,6 +28636,11 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "rename-plan",
+     "help": "Print the code index's plan to rename a definition, or with `--patch` the whole diff for `git apply` (`loom rename-plan --help`).",
+     "metavar": "rename-plan"
     },
     {
      "dest": "suites",

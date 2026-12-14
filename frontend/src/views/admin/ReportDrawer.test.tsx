@@ -408,6 +408,23 @@ describe("one problem report", () => {
     expect(listReports).toHaveBeenCalledTimes(1);
   });
 
+  // Fails when closing a report that no row opened leaves the focus on the body.
+  it("gives the focus to the page's heading when a report opened from the address is closed", async () => {
+    window.history.replaceState(null, "", `${TAB}&report=rep-2`);
+    // In <main> under the page's heading, as App draws the tab.
+    render(
+      <main id="main">
+        <h1>Review queue</h1>
+        <ReportsPanel />
+      </main>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+    await within(dialog).findByText("rep-2");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Review queue" })).toHaveFocus());
+  });
+
   // Fails when the revision is read from the number, which JSON parsing rounds: the answer
   // here carries a number that is not the version.
   it("shows a memory revision as its written time", async () => {
