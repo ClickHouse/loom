@@ -130,6 +130,21 @@ export function dueNotice(
   return byPriority.find((notice) => noticeDue(notice, where)) || null;
 }
 
+/** A notice a hook other than the session start shows (a `once` notice keeps
+ *  its durable marker per scope and key on this machine), marked shown as it
+ *  is returned: {systemMessage: text} where the host shows the person a hook's
+ *  systemMessage, else {line: "Tell the user once: <text>"} for the agent to
+ *  relay; null when it is not due. */
+export function onceNotice(
+  notice,
+  { systemMessage = false, scopeKey = "", now = Date.now(), tmp = os.tmpdir(), durable = durableStateDir() } = {},
+) {
+  const where = { scopeKey, now, tmp, durable };
+  if (!notice?.text || !noticeDue(notice, where)) return null;
+  markNoticeShown(notice, where);
+  return systemMessage ? { systemMessage: notice.text } : { line: noticeLineOf(notice) };
+}
+
 /** An X3 line for a feature the server cannot serve, naming who fixes it. */
 export function gapLine(feature, cause, fix) {
   return `unavailable: ${feature} — ${cause}; ${fix}`;

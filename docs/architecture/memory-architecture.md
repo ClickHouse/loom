@@ -2712,7 +2712,13 @@ through `guidance_heads`, which reads Postgres heads there.
   the per-org probe; a sync drops its replica's cache at once, and another replica serves
   the old answer for at most a minute. A failed read serves every memory and notes a
   partial answer. The dashboard, the SDKs and a plain MCP client send no header and see
-  every memory.
+  every memory. `memory.for_file`'s documents (`include_documents`) read the same
+  `X-Loom-Client`: no section of a repository file the client loads by itself is offered,
+  by the table of those files in `server/memory/domain/instruction_lines.py`
+  (`HOST_LOADED`), which the plugins copy in `lib/doc-context.mjs` with the same cases
+  checked on both sides. A request with no `X-Loom-Client` offers none that either client
+  loads, so a plugin asks for documents only as a client the table names (Claude Code,
+  Codex).
 - **Planning an edit.** `memory.instructions_plan` (`server/memory/app/instructions_plan.py`,
   [repository instruction files](../features/memory/repo-instructions.md)) reads the refs and
   writes nothing: it returns line edits of the instruction file the client sent, which the

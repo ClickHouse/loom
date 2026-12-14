@@ -489,8 +489,8 @@ bench-clickgap-replay:
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
 # typecheck). Every generated file with a --check (SDK tables, Codex plugin
 # copies, the served skills, the configuration and docs/reference tables, the reach
-# manifest, the plugin eval's tool definitions) must match its source; regenerate
-# with the script named in the failure.
+# manifest, the plugin eval's tool definitions, the invisible-character fixture) must
+# match its source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -512,6 +512,7 @@ lint:
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
+	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(BIOME) lint frontend/src
 
 # Formatting: ruff (Python), Biome (JS/TS/JSON/CSS), Prettier (Markdown/YAML),

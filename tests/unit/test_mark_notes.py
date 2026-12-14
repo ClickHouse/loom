@@ -8,6 +8,7 @@ or dropped without the catalogue."""
 
 from __future__ import annotations
 
+import re
 import string
 from datetime import datetime
 from typing import Any
@@ -478,6 +479,23 @@ _CATALOGUE = frozenset(
         "edit.frontmatter_path",
         "edit.frontmatter_symbol",
         "edit.inline",
+        "edit.renamed",
+        "edit.head",
+        "edit.short",
+        *(f"edit.{m}" for m in _FIXES),
+        "checkout.changes",
+        "checkout.still_names",
+        "checkout.predates",
+        "documents_off_notice",
+        "documents_off.can_enable",
+        "documents_off.ask_admin",
+        "documents_off.agent",
+        "overflow.one",
+        "overflow.many",
+        "overflow.edit_one",
+        "overflow.edit_many",
+        "overflow.marks_one",
+        "overflow.marks_many",
         *(f"fix.{m}" for m in _FIXES),
         *(f"get.{m}" for m in _GETS),
         "get.unnumbered",
@@ -494,6 +512,18 @@ _CATALOGUE = frozenset(
         "hit.unresolved",
         "hook.location",
         "hook.location_repository",
+        "hook.anchor_symbol",
+        "hook.anchor_file",
+        "hook.anchor_glob",
+        "hook.line",
+        "hook.short_line",
+        "hook.pointer_repository",
+        "hook.pointer",
+        "hook.note",
+        "hook.substituted",
+        "hook.documents_header",
+        "hook.marks_header",
+        "hook.mark_line",
         "once.indexed",
         "reason.backfilling",
         "reason.behind",
@@ -519,6 +549,11 @@ _CATALOGUE = frozenset(
         "warnings_note",
         "written_when",
         # REFUSALS
+        "cannot_read_change",
+        "confirm_moved_on",
+        "confirm_note_required",
+        "confirm_section_unknown",
+        "confirm_seen_commit_required",
         "conflict",
         "conflict_create_only",
         "conflict_no_actor",
@@ -527,6 +562,9 @@ _CATALOGUE = frozenset(
         "mirrored_from_repository",
     }
 )
+
+
+_CALL = re.compile(r"loom_op [\w.]+ \{[^{}]*\}")
 
 
 def _filled(template: str) -> str:
@@ -541,7 +579,8 @@ def test_catalogue_keys() -> None:
     assert set(mark_notes.TEMPLATES) | set(mark_notes.REFUSALS) == _CATALOGUE
     assert not set(mark_notes.TEMPLATES) & set(mark_notes.REFUSALS)
     for template in [*mark_notes.TEMPLATES.values(), *mark_notes.REFUSALS.values()]:
-        assert "{" not in _filled(template)
+        # a ready-to-run call writes its arguments in braces
+        assert "{" not in _CALL.sub("", _filled(template))
 
 
 def test_location_names_a_section_by_its_file_or_its_address() -> None:
@@ -586,6 +625,24 @@ def test_mirrored_refusal_is_prd_text() -> None:
         "that file and commit (if you are not working in that repository, tell the user). The "
         "mark clears when the commit reaches trunk; never confirm a section you changed in an "
         "unmerged branch."
+    )
+
+
+def test_confirm_refusals_are_appendix_text() -> None:
+    moved_on = mark_notes.refusal_text("confirm_moved_on", section="Refunds", commit="a1b2c3d4e5f6")
+    assert (
+        moved_on == "Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first."
+    )
+    unknown = mark_notes.refusal_text(
+        "confirm_section_unknown", index=1, uri="doc://guide.md", section="Setup"
+    )
+    assert unknown == (
+        'confirm[1]: no single section of doc://guide.md is addressed as "Setup"; use the '
+        'heading path joined with " > ".'
+    )
+    assert mark_notes.refusal_text("cannot_read_change") == (
+        "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
+        "who can read it must check the section."
     )
 
 

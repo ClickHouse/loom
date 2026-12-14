@@ -626,6 +626,38 @@ def test_a_concept_merged_into_another_key_is_counted_apart(
     assert "0 written, 0 unchanged, 0 failed, 1 merged into another key" in capsys.readouterr().out
 
 
+def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
+    tmp_path: Path,
+    loom: _FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a write the namespace's review rule stored as a proposal counts as
+    written, when its key is not named, when the summary is not the last line, or when
+    the run exits 1: the server took the write, and nobody is served it yet."""
+    from server.memory.domain.review_policy import SET_ADVISORY
+
+    serve = loom.post
+
+    async def reviewed(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        answer = await serve(op, body)
+        if op == "memory.set" and body["memory_key"] != "b":
+            return {**answer, "status": "proposed", "advisories": [SET_ADVISORY]}
+        return answer
+
+    monkeypatch.setattr(loom, "post", reviewed)
+    assert _run(_bundle(tmp_path / "b", [_entry("a"), _entry("b"), _entry("c")])) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[-4:-1] == [
+        "2 writes are stored as proposals and are served after an admin accepts them "
+        "(loom proposals list --namespace dst):",
+        "  a",
+        "  c",
+    ]
+    summary = "3 rows from the bundle into acme/dst: 1 written, 2 stored as proposals, "
+    assert out[-1].startswith(summary + "0 unchanged, 0 failed (")
+
+
 def test_prune_refuses_an_export_into_a_reused_directory(tmp_path: Path, loom: _FakeLoom):
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("gone")])
     _bundle(root, [_entry("a")])  # the file of `gone` stays behind

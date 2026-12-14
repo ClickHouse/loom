@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 
 from server.auth.context import current_auth
-from server.core import tenant_slots
+from server.core import scan_slots, tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
@@ -202,6 +202,13 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
+    # Under the Postgres authority every ClickHouse read below, its side legs' and nested
+    # passes' included, counts on one of the org's scan slots.
+    with scan_slots.counting(input.org):
+        return await _memory_search(input)
+
+
+async def _memory_search(input: MemorySearchInput) -> MemorySearchOutput:
     review_filter.refuse_combinations(input)
     # A time field reads the version history by its own short path: nothing below
     # serves a request that carries one.

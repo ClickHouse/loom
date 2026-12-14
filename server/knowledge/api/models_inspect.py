@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_findings import FindingContract, ReportCoverage
+from server.knowledge.api.models_anchors import MarkOut
 
 InspectSeverity = Literal["info", "warning"]
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
@@ -279,6 +280,13 @@ class InspectDocument(BaseModel):
     # On a report of one document (`source_uri`): when it was deleted; null while it is
     # live.
     deleted_at: datetime | None = None
+    # On a report of one document (`source_uri`): every episode of its stale marks, open
+    # and closed, newest first, each closed one with `closed` (when, how, by whom, through
+    # which client); null on a report of a namespace or when the read failed (`skipped`
+    # says why).
+    stale_history: list[MarkOut] | None = None
+    # True when the document has more episodes than `stale_history` lists.
+    stale_history_more: bool = False
 
 
 class IngestJob(BaseModel):

@@ -18,6 +18,9 @@ from server.cli._transcripts.model import (
     ts_bounds,
 )
 
+# The repository's AGENTS.md, which Codex sends as a user message of its own.
+_AGENTS_MD_PREFIX = "# AGENTS.md instructions for"
+
 
 def _extract_codex_text(content: Any) -> str:
     if isinstance(content, str):
@@ -57,6 +60,8 @@ def parse_codex_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | Non
             text = _extract_codex_text(payload.get("content"))
             if role == "user":
                 text = _strip_injected_tags(text)
+                if text.startswith(_AGENTS_MD_PREFIX):
+                    continue
             if text:
                 turns.append(SessionTurn(role=role, content=text, timestamp=ts))
     if not turns:

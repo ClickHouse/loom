@@ -155,7 +155,7 @@ async def test_main_leg_carries_the_codes_flag_only_on_a_patch_free_table() -> N
 async def test_exact_scan_opens_its_own_settings_block_before_the_thread_pin(monkeypatch) -> None:
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "memory_search_fact_leg_max_threads", 4)
+    monkeypatch.setattr(settings, "memory_search_scan_max_threads", 4)
     ch = _CH(5)
     await vector_search(_q(execution_planes=["fact"]), ch=ch)
     sql = _fact_sql(ch)

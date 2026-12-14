@@ -1160,7 +1160,8 @@ def _anchor_switches(
     """`options` with the switches the call names, keeping each one it passes as None; a
     changed switch or exclusion list records who changed it, when and through which
     client, as the closes it causes are theirs."""
-    from server.knowledge.domain.marks import iso, write_channel
+    from server.knowledge.app import client_channel
+    from server.knowledge.domain.marks import iso
     from server.memory.app.provenance import setter_actor
 
     wanted = replace(
@@ -1177,7 +1178,7 @@ def _anchor_switches(
         wanted,
         auto_anchors_set_by=actor,
         auto_anchors_set_at=iso(datetime.now(UTC)),
-        auto_anchors_channel=write_channel(actor),
+        auto_anchors_channel=client_channel.resolve(None, actor=actor),
     )
 
 
