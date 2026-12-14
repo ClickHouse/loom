@@ -1448,8 +1448,8 @@ describe("a batch of proposals", () => {
   });
 
   it("leaves out of the rejection a row whose hash another listed proposal of its key lists", async () => {
-    // Fails when a rejection sends a listed hash that another row of the key lists too: for a
-    // writer the server rejects that row, and for anyone else neither.
+    // Fails when a rejection sends a listed hash that another row of the key lists too: the
+    // server may decide that row instead, or neither.
     await show([P, { ...TWIN, content_sha256: P.content_sha256 }, SECOND]);
     await userEvent.click(siblings()[0]);
     await pick("standup_time");

@@ -148,7 +148,7 @@ interface Batch {
   rows: MemoryProposal[];
 }
 
-/** Why a decision sent with `sha`, the hash of the full read of `proposal`, cannot name it
+/** Why a decision sent with `sha`, the hash it would send for `proposal`, cannot name it
  *  while another row of `rows` holds its key; null where it can. Among several pending rows
  *  of a key the server names one by the hash the list serves: a hash another row lists
  *  names that row, or neither, and a hash no row lists names none. */
@@ -1424,10 +1424,13 @@ function BatchDialog({
     };
   }, [plan, org, namespace]);
 
-  // Why a rejection leaves a row out: another listed row of its key lists the same hash,
-  // which names that row for a writer, whose decision the server makes among their own
-  // session memories, and neither row for anyone else.
-  const rejectMiss = (p: MemoryProposal) => (plan ? hashMiss(plan.rows, p, p.content_sha256) : null);
+  // Why a rejection leaves a row out, by its id: another listed row of its key lists the
+  // same hash, so the server may decide that row instead, or neither. Read once per plan.
+  const rejectLeftOut = useMemo(
+    () => new Map((plan?.proposals ?? []).map((p) => [p.memory_id, hashMiss(plan?.rows ?? [], p, p.content_sha256)])),
+    [plan],
+  );
+  const rejectMiss = (p: MemoryProposal) => rejectLeftOut.get(p.memory_id) ?? null;
   // The hash a row shows and its decision sends: of a rejection the one the list served, of
   // an acceptance the one its full read served. "" while that read is out, when it failed,
   // for a row listed with no hash and for a rejection left out.

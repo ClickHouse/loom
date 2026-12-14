@@ -844,9 +844,9 @@ hash its decision sends: the first 12 digits, with the whole hash in a tooltip a
 copy control. A row with no hash is left out of the call and says why. A `high` row has no
 checkbox and is decided from its own review. A batch takes one row of a key: while one
 proposal of a key is selected, the checkbox of another proposal of that key is unavailable.
-The result counts the proposals decided and gives one line for each one left
-pending, worded from its `code`, or with its `reason` sentence when the dashboard does
-not know the code or the server sends none.
+The result counts the proposals decided and gives one line for each one left pending, worded
+from its `code`, or with its `reason` sentence when the dashboard does not know the code or
+the server sends none.
 Learnings have a review of their own:
 [learnings review queue](./procedures-and-learnings.md#learnings-review-queue).
 

@@ -2378,7 +2378,9 @@ goes off and says that it is not available yet.
 
 In a namespace that is their own, a writer keeps and drops the session memories they wrote
 ([who decides](memory/writing.md#proposals)); any other proposal is left undecided with
-"Only its writer decides this here; an administrator decides the rest." A session memory
+"Only its writer decides this here; an administrator decides the rest." When a session
+memory of theirs holds the key under another text, the server compares the hash with their
+own row, and the answer reads "Changed since you read it. Read it again." A session memory
 whose keep replaces memories its writer saved under the same key says so in its row, its
 review and the accept plan: `Keeping this replaces: "<text>"` for each, up to five, then
 "+N more". A pinned, locked or definition memory is not replaced: it reads
@@ -2426,14 +2428,14 @@ row of each key. A link that names a key several pending proposals hold opens no
 and says how many hold it. While rows are selected the toolbar holds **Reject…** and
 **Accept…**, and each opens a plan before anything is sent:
 
-- **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
-  kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
-  rejection sends, the one the list served, cut to 12 digits: the whole hash is its tooltip on
-  hover and on keyboard focus, and **Copy** beside it copies the whole hash. A row the list
-  served no hash for, or whose hash another listed proposal of its key lists, shows none and
-  is left out, with the reason. The plan, like the
-  review's reason field, says that the tab cannot undo a rejection and that an API call puts
-  a rejected fact back in the queue (`memory.proposal_decide` with `decision` `reopen`, see
+- **Reject…** lists every selected row's key, proposer and preview, takes one optional
+  reason kept on each rejected fact, and rejects the rows as listed. Each row shows the hash
+  its rejection sends, the one the list served, cut to 12 digits: the whole hash is its
+  tooltip on hover and on keyboard focus, and **Copy** beside it copies the whole hash. A
+  row the list served no hash for, or whose hash another listed proposal of its key lists,
+  shows none and is left out, with the reason. The plan, like the review's reason field,
+  says that the tab cannot undo a rejection and that an API call puts a rejected fact back
+  in the queue (`memory.proposal_decide` with `decision` `reopen`, see
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal
