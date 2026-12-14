@@ -311,6 +311,7 @@ export function LibraryPassages({
   const rowNav = useRowNav({ enabled: navEnabled && shown });
   const listEl = useRef<HTMLOListElement | null>(null);
   const fieldEl = useRef<HTMLInputElement | null>(null);
+  const entryEl = useRef<HTMLSpanElement | null>(null);
   // Opened from the toolbar, which stays at the top as the list scrolls: the field takes
   // the focus, which brings the panel into view wherever the list was.
   useEffect(() => {
@@ -340,6 +341,11 @@ export function LibraryPassages({
     identity.namespace,
     ...namespaces,
   ].join("\n");
+  // The entry leaves with its reference: a focus on it goes to the query.
+  const dropUnfound = () => {
+    if (entryEl.current?.contains(document.activeElement)) fieldEl.current?.focus();
+    setUnfound(null);
+  };
   // `cursor` reads the page after the hits on screen, for the same query and filters.
   const search = async (q: string, topK: number, cursor?: string) => {
     if (!q) return;
@@ -415,7 +421,8 @@ export function LibraryPassages({
             : found,
         );
         // The last response alone: after a page by cursor, that page's id, notes and hits.
-        setUnfound(requestId && !knownAsOf ? searchReference(requestId, "knowledge.search", found) : null);
+        if (requestId && !knownAsOf) setUnfound(searchReference(requestId, "knowledge.search", found));
+        else dropUnfound();
         setAsked({
           query: q,
           topK,
@@ -433,7 +440,7 @@ export function LibraryPassages({
         return;
       }
       // A report names a response, and the last one failed.
-      setUnfound(null);
+      dropUnfound();
       // The hits it would have replaced stay (a failed Show more, say).
       const control = refusedSearchControl(e);
       if (control) setRefused({ control, text: errorLine(e, { read: true }) });
@@ -679,7 +686,7 @@ export function LibraryPassages({
               panel's empty state. A report belongs to one place, so under a search of
               several the entry is unavailable and says why. */}
           {unfound && (
-            <span className="ml-auto">
+            <span ref={entryEl} className="ml-auto">
               <ReportMissingButton
                 place={{ org, namespace: home }}
                 search={unfound}

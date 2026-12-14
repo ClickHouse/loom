@@ -1257,6 +1257,33 @@ describe("LibraryPassages", () => {
     ]);
   }, 20_000);
 
+  // Fails when the entry leaves the row while it holds the keyboard focus, after a search
+  // that failed or a response without a request id, and the focus falls to the page.
+  it.each<[string, (out: { answer: (found: KnowledgeSearchResult) => void; fail: (e: unknown) => void }) => void]>([
+    ["fails", ({ fail }) => fail(new TypeError("Failed to fetch"))],
+    ["answers without a request id", ({ answer }) => answer({ results: [HIT] })],
+  ])("the entry hands its focus to the query when the next search %s", async (_how, settle) => {
+    signedIn("writer");
+    answers({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("button", { name: ENTRY });
+    // The next search is out while the focus moves to the entry.
+    let out = { answer: (_found: KnowledgeSearchResult) => {}, fail: (_e: unknown) => {} };
+    vi.mocked(searchKnowledge).mockImplementationOnce(
+      () =>
+        new Promise((answer, fail) => {
+          out = { answer, fail };
+        }),
+    );
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    const button = must(entry(), "the entry");
+    act(() => button.focus());
+    expect(document.activeElement).toBe(button);
+    await act(async () => settle(out));
+    await waitFor(() => expect(entry()).toBeNull());
+    expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
+  });
+
   // Fails when a report after Show more names the first page's response, or the merged
   // list as one response's hits, or when the page added drops the notes of the pages before.
   it("a page added by cursor is reported by its own response", async () => {
