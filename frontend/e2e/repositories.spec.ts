@@ -346,9 +346,8 @@ test.describe("document sources", () => {
   });
 });
 
-// The Docs facet of an opened card: the repository's Markdown files as documents. The row
-// the page's read brings carries the option, a maintainer turns it off through the
-// confirm, and a stored save leaves the focus on the switch.
+// What fills a tracker: one with no rows and no reported feed run says so in the Trackers
+// list and on the card, and a maintainer's Settings show how the last feed run ended.
 test.describe("what fills a tracker", () => {
   test.use({ viewport: { width: 1360, height: 900 } });
 
@@ -432,6 +431,9 @@ test.describe("what fills a tracker", () => {
   });
 });
 
+// The Docs facet of an opened card: the repository's Markdown files as documents. The row
+// the page's read brings carries the option, a maintainer turns it off through the
+// confirm, and a stored save leaves the focus on the switch.
 test.describe("Markdown files as documents", () => {
   test.use({ viewport: { width: 1360, height: 900 } });
 

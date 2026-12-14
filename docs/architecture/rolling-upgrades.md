@@ -5625,7 +5625,9 @@ full stop covers it.
      source's row. N-1 writes none and ignores it (its listing takes its own key of the
      namespace by name), so its rows carry no `feed`, which the dashboard reads as not
      known and marks nothing on. A feed host still on N-1 leaves `feed` `null` on N for
-     that source until the host is upgraded. A rollback leaves the rows; nothing reads
+     that source until the host is upgraded. A `tracker.source.remove` that N-1 serves
+     leaves the row, so a source registered again under that name answers the earlier
+     report until its next reported run. A rollback leaves the rows; nothing reads
      them, and N reads them again with their own time.
 
 ## What checks them

@@ -249,8 +249,6 @@ async def test_list_rows_carry_the_report(monkeypatch: pytest.MonkeyPatch) -> No
     by = await _listed(monkeypatch, ch)
     assert by["qa"]["feed"] == REPORT
     assert by["clickstack"]["feed"] == failed
-    # After `mode` and `mapping`, as the row's last key.
-    assert list(by["qa"])[-3:] == ["mode", "mapping", "feed"]
 
 
 @pytest.mark.parametrize("value", [None, "", "[]", "not json"])

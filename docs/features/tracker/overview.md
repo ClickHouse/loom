@@ -339,10 +339,12 @@ what a source filled by the team's own job answers, and the key is absent when t
 report could not be read. `init`, `configure`, `documents` and `ignore` report nothing,
 and a `sync` refused before its source is known to be registered reports nothing either.
 
-On the Repositories page a tracker that holds no issue and no pull request and has no
-reported run is marked _Nothing fills it yet_, in the Trackers list and on the
-repository's card. A maintainer's Settings on the card show the provider, the last run
-and the last error. Retiring the source clears the report.
+On the Repositories page a tracker read through Loom's views that has no reported run,
+and whose counts show no issue and no pull request, is marked _Nothing fills it yet_, in
+the Trackers list and on the repository's card. The counts come from a standard
+namespace's view, so a tracker with only restricted namespaces is never marked. A
+maintainer's Settings on the card show the provider, the last run and the last error.
+Retiring the source clears the report.
 
 ## Adding a tracker from the dashboard
 
