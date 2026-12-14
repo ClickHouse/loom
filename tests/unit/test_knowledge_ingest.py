@@ -66,7 +66,7 @@ class World:
     # loom.knowledge_jobs: each job's row, its run token, whether a run's lease on it is
     # ahead (`leased`, its `lease_until`) and whether a cancel was asked.
     held: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Each lease taken on a job's id: its name and whether it is a lease row (Postgres mode).
+    # Each lease taken on a job's id: its name, and whether Postgres mode was on then.
     name_leases: list[tuple[str, bool]] = field(default_factory=list)
     lose_projection: bool = False  # a committed version's ClickHouse insert does not land
     fail_document: Exception | None = None
@@ -2570,7 +2570,7 @@ def test_under_postgres_a_job_only_clickhouse_holds_runs_there(
     assert _run(world, job_id) == "ready"
     assert job_id not in world.held
     assert _status(job_id).state == "ready"
-    # Under a lease row on its id, in Postgres: no Keeper statement.
+    # One lease on its id, taken in Postgres mode (`leases._store` picks a row there).
     assert world.name_leases == [(f"knowledge-ingest:{job_id}", True)]
 
 

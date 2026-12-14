@@ -1,9 +1,9 @@
 """Deployment-wide leases: one holder of a name at a time, across every Loom process.
 
 The module's calls address the store `_store` picks for the mode. In Postgres mode
-(`_Rows`) every lease is a `RowLease`, a row of `loom.leases` with a fencing token, judged
-on the Postgres clock, and a name Postgres cannot store is refused before any statement;
-only `keeper_holding` (the storage authority's first-boot record) and
+(`_Rows`) every lease it takes is a `RowLease`, a row of `loom.leases` with a fencing
+token, judged on the Postgres clock, and a name Postgres cannot store is refused before any
+statement; only `keeper_holding` (the storage authority's first-boot record) and
 `keeper_has_live_holder` (the workers supervisor's) address a KeeperMap key there.
 ClickHouse-only (`_Keys`) holds the keys below.
 
