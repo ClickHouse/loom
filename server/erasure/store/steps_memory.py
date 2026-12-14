@@ -540,8 +540,8 @@ _USER_ROWS = f"({UID} OR {USER_SUMMARY_IDS})"
 _OTHERS_ROWS = f"NOT (user_id IN {{erasing:Array(String)}} OR {USER_SUMMARY_IDS})"
 # Every name the user's rows hold, per namespace: every version, no FINAL.
 _USER_NAMES = f"""
-    SELECT toString(namespace) AS ns, toString(name) AS name FROM (
-        SELECT namespace, entity_a AS name FROM loom.entity_edge_rows
+    SELECT toString(namespace) AS ns, toString(held) AS name FROM (
+        SELECT namespace, entity_a AS held FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND {_USER_ROWS}
         UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND {_USER_ROWS}
@@ -553,7 +553,7 @@ _USER_NAMES = f"""
         WHERE org = {{org:String}} AND {_USER_ROWS}
         UNION ALL SELECT namespace, arrayJoin(entities) FROM loom.memory
         WHERE org = {{org:String}} AND {_USER_ROWS})
-    WHERE name != ''
+    WHERE held != ''
     GROUP BY ns, name
     """
 _CANDIDATES = "{cands:Array(Tuple(String, String))}"
