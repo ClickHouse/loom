@@ -190,6 +190,8 @@ def test_the_backfill_preflight_names_only_a_refused_credential() -> None:
     refused = asyncio.run(_refused_credential(refusing, "acme", "code-repo"))
     assert refused == "HTTP 403 invalid_api_key"  # never the message, which quotes the key
     assert (refusing.who.org, refusing.who.namespace) == ("acme", "code-repo")  # as the run's calls
+    compatible = _Refusing(_gemini_compatible_bad_key())
+    assert asyncio.run(_refused_credential(compatible, "acme", "code-repo")) == _REFUSED
     for other in (_status(500), TimeoutError()):
         assert asyncio.run(_refused_credential(_Refusing(other), "acme", "code-repo")) == ""
 

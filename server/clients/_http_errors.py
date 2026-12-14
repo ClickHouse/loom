@@ -69,19 +69,16 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
-# Gemini's ErrorInfo reason for a key it does not accept, and the code
-# `refused_credentials` names that refusal by, whichever endpoint sent it
+# Gemini's ErrorInfo reason for a refused key; `refused_credentials` labels a refusal
+# from either endpoint with it.
 REFUSED_KEY_CODE = "API_KEY_INVALID"
 _KEY_MESSAGES = ("api key", "please pass a valid api key")
 
 
 def _google_refused_key(resp: httpx.Response) -> bool:
-    """Gemini's 400 for a key it does not accept. Its own API names `API_KEY_INVALID` in the
-    body's ErrorInfo; its OpenAI-compatible endpoint sends no ErrorInfo, only the status
-    `INVALID_ARGUMENT` and a message about the key: "Please pass a valid API key", or as
-    the native API words it, "API key not valid…", "API Key not found…" or "API key
-    expired…". Anchored at the start and case-insensitive, so a message that quotes an input
-    naming a key is not read as one."""
+    """Gemini's 400 for a key it does not accept: the ErrorInfo reason its own API sends, or
+    the compatible endpoint's `INVALID_ARGUMENT` with a message about the key, matched at
+    its start and ignoring case so a message quoting an input is not read as one."""
     try:
         err = resp.json()["error"]
         reasons = {d.get("reason") for d in err.get("details") or () if isinstance(d, dict)}
