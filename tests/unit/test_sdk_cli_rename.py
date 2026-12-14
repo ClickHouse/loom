@@ -12,6 +12,7 @@ share an exit code, and when a server's error text reaches the terminal unescape
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -99,6 +100,11 @@ def _plan(verdict: str = "complete", **fields: Any) -> dict[str, Any]:
         "local_check": "",
         **fields,
     }
+
+
+def _edits(path: str) -> list[dict[str, Any]]:
+    """A reply's `files` that edit `path` once."""
+    return [{"path": path, "old_blob": "a", "new_blob": "b", "edits": 1}]
 
 
 class _Server:
@@ -217,8 +223,10 @@ def test_patch_sends_the_paths_that_differ_from_as_of(
     (repo / "sub/f.py").write_bytes(b"changed in a subdirectory\n")
     (repo / "sub/new.py").write_bytes(b"untracked\n")
     (repo / "debug.log").write_bytes(b"ignored\n")
-    # A name that is not UTF-8 cannot be sent; the others still are.
-    (repo / os.fsdecode(b"sub/caf\xe9.py")).write_bytes(b"latin-1 name\n")
+    # A name that is not UTF-8 cannot be sent; the others still are. macOS refuses such a
+    # name, and the paths expected below are the same without it.
+    with contextlib.suppress(OSError):
+        (repo / os.fsdecode(b"sub/caf\xe9.py")).write_bytes(b"latin-1 name\n")
     sites = [{"site": "app.py:1:from pkg.models import Foo", "cause": "changed_since_index"}]
     second = _plan(
         "review_unresolved", as_of=head, diff="second\n", unresolved=sites, unresolved_count=1
@@ -264,14 +272,10 @@ def test_past_the_servers_limit_the_edited_files_are_sent_first(
     after = _commit(repo, {"app.py": b"moved\n"})
     for name in ("a.py", "c.py", "d.py"):
         (repo / name).write_bytes(b"untracked\n")
-
-    def edits(path: str) -> list[dict[str, Any]]:
-        return [{"path": path, "old_blob": "a", "new_blob": "b", "edits": 1}]
-
     # The second plan, made without c.py, leaves it out of its files; it is still sent first.
     server = wired(
-        _plan(as_of=before, files=edits("c.py")),
-        _plan(as_of=after, files=edits("d.py")),
+        _plan(as_of=before, files=_edits("c.py")),
+        _plan(as_of=after, files=_edits("d.py")),
         _plan(as_of=after, diff="at the new commit\n"),
     )
     code, out, _err = _run(capsysbinary, "--patch")
@@ -281,6 +285,55 @@ def test_past_the_servers_limit_the_edited_files_are_sent_first(
         ["c.py", "a.py"],
         ["c.py", "d.py"],
     ]
+
+
+def test_past_the_servers_limit_a_diff_that_edits_a_changed_file_is_not_printed(
+    repo, wired, capsysbinary, monkeypatch
+) -> None:
+    monkeypatch.setattr(cli_rename, "CHANGED_PATHS_MAX", 2)
+    names = ("a.py", "x.py", "z.py")
+    before = _commit(repo, dict.fromkeys(names, b"1\n"))
+    after = _commit(repo, {"x.py": b"1\nFoo\n"})
+    for name in names:
+        (repo / name).write_bytes(b"modified\n")
+    # The checkout differs from both commits in the same three files. The plan at the new
+    # commit edits x.py, which the second call left out to send z.py, edited at the old one.
+    server = wired(
+        _plan(as_of=before, files=_edits("z.py")),
+        _plan(as_of=after, files=_edits("x.py"), diff="edits x.py\n"),
+        _plan(as_of=after, diff="at the new commit\n"),
+    )
+    code, out, _err = _run(capsysbinary, "--patch")
+    assert (code, out) == (0, b"at the new commit\n")
+    assert [body.get("changed_paths") for body in server.sent] == [
+        None,
+        ["z.py", "a.py"],
+        ["x.py", "z.py"],
+    ]
+    # A plan that keeps editing a changed file prints no diff.
+    server.replies += [
+        _plan(as_of=before, files=_edits("z.py")),
+        *[_plan(as_of=after, files=_edits("x.py"), diff="edits x.py\n")] * 2,
+    ]
+    code, out, _err = _run(capsysbinary, "--patch")
+    assert (code, out, len(server.sent)) == (5, b"", 6)
+
+
+def test_patch_runs_in_a_checkout_whose_path_is_not_utf8(
+    tmp_path, wired, capsysbinary, monkeypatch
+) -> None:
+    work = tmp_path / os.fsdecode(b"caf\xe9") / "work"
+    try:
+        work.mkdir(parents=True)
+    except OSError:
+        pytest.skip("this file system refuses a name that is not UTF-8, as macOS does")
+    _git(work, "init", "-q", "-b", "main")
+    head = _commit(work, {"pkg/models.py": b"class Foo:\n    pass\n"})
+    monkeypatch.chdir(work / "pkg")
+    server = wired(_plan(as_of=head, diff="diff --git a/pkg/models.py b/pkg/models.py\n"))
+    code, out, _err = _run(capsysbinary, "--patch")
+    assert (code, out) == (0, b"diff --git a/pkg/models.py b/pkg/models.py\n")
+    assert len(server.sent) == 1
 
 
 def test_each_cause_prints_its_step_once_above_its_sites(repo, wired, capsysbinary) -> None:

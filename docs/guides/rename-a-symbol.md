@@ -57,9 +57,9 @@ the checkout, tracked or untracked, and when there are any asks again with them 
 `changed_paths`. The patch is read from standard input, so `git -C` does not change where
 it is found.
 
-When the report says 0 files, every file the plan edits differs in your checkout, so the
-diff is empty and `git apply` reports "No valid patches in input". Rename the sites the
-report lists as `changed_since_index` by hand.
+When the report says 0 files, the plan edits none: each file with a site differs in your
+checkout or holds a site the plan could not bind. The diff is empty and `git apply`
+reports "No valid patches in input"; rename the sites the report lists by hand.
 
 `--3way` applies the diff to the index too, so the renamed files are staged. When a file
 the diff touches has staged changes that differ from your working tree, `git apply`

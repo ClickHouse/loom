@@ -56,7 +56,8 @@ OP = "code.rename_plan"
 CHANGED_PATHS_MAX = 5_000
 # Calls one --patch run makes: the plan, the plan without the checkout's changed files,
 # and once more when the index's commit or the files changed in the checkout moved
-# between those two.
+# between those two, or past the server's limit the second plan edited a changed file
+# its call left out.
 _CALLS = 3
 # Listing the checkout's changes reads every file's metadata; a hung git still ends.
 _LIST_TIMEOUT_S = 60.0
@@ -182,14 +183,17 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
                 file=sys.stderr,
             )
             return 4
-        if now == changed:  # the plan left out every file that differs from its as_of
+        touched = {f.get("path") for f in _mappings(reply.get("files"))}
+        # The plan was asked to leave out every file that differs from its as_of, and its
+        # diff edits none of them: past the server's limit a call sends only some.
+        if now == changed and not touched.intersection(now):
             # Bytes, so a CRLF file's carriage returns reach git apply on every platform.
             sys.stdout.buffer.write(str(reply.get("diff") or "").encode("utf-8"))
             sys.stdout.flush()
             print(_summary(reply, args), file=sys.stderr)
             return _EXIT[verdict]
         changed = now
-        edited |= {f.get("path") for f in _mappings(reply.get("files"))}
+        edited |= touched
         body = {**body, "changed_paths": _sent(changed, edited)}
     print(
         "loom rename-plan: the index's commit or the files changed in this checkout kept "
@@ -229,7 +233,7 @@ def _changed(top: str, as_of: str) -> list[str] | None:
 
 def _sent(changed: list[str], edited: set[object]) -> list[str]:
     """The changed paths a call sends: all of them, or past the server's limit first the
-    files a plan edited, which are the ones a diff could touch."""
+    files a reply edited, so the next plan leaves those out."""
     if len(changed) <= CHANGED_PATHS_MAX:
         return changed
     return sorted(changed, key=lambda path: path not in edited)[:CHANGED_PATHS_MAX]
