@@ -761,8 +761,7 @@ async def test_a_memory_stacks_two_searches_share_one_claim(
             )
     account = seen["procedure match"]
     assert account is not None and account.org == "acme"
-    # The procedure match and the knowledge layer count on one claim; the profile, pinned
-    # and recent reads on none.
+    # The procedure match and the knowledge layer count on one claim; the profile on none.
     assert seen == {"profile": None, "procedure match": account, "knowledge": account}
     assert [s.get("readonly") for s in driver.settings] == [2, 2]
     await asyncio.sleep(0.06)
