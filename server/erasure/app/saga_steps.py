@@ -685,7 +685,14 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
 
 
 # The Postgres authority's own steps, each marking itself in `erasure_ledger.pg_steps`.
-PG_ONLY_STEPS = frozenset({"pg_memory.delete", "pg_knowledge.delete", "pg_cell_jobs.delete"})
+PG_ONLY_STEPS = frozenset(
+    {
+        "pg_memory.delete",
+        "pg_knowledge.delete",
+        "pg_cell_jobs.delete",
+        "content_keys.rewrite",
+    }
+)
 
 # The steps only a Postgres-authority saga runs: those, the capture of what the
 # deliveries `pg_memory.delete` removed landed, and the revocation of the worker
@@ -809,6 +816,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_user),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # user's namespaces again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_user),
@@ -867,6 +877,9 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("documents.tombstone", _step_delete_documents_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
     *_LATE_STEPS_NS,
+    # After every step that deletes content keys: the copy of the key partition it
+    # starts holds none of them.
+    ("content_keys.rewrite", pg_steps.rewrite_keys_by_namespace),
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.
     ("authority_copy.forget", _step_forget_copy_by_ns),

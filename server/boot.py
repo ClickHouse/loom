@@ -1,8 +1,9 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the leader's tracker
-namespace rows, the one-shot boot tasks, the revocation snapshot and signing keyring, the
-embedder build and the startup heap freeze, the supervisor lease loop, the provider report,
-the vector capability probes, the similarity-gate calibration and the write drain before the
-ClickHouse client closes. `server.main.lifespan` runs them in order."""
+"""The lifespan's boot and shutdown steps: the fenced boot migration, the Postgres rows
+brought to this build's form, the leader's tracker namespace rows, the one-shot boot tasks,
+the revocation snapshot and signing keyring, the embedder build and the startup heap freeze,
+the supervisor lease loop, the provider report, the vector capability probes, the
+similarity-gate calibration and the write drain before the ClickHouse client closes.
+`server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
 
@@ -396,6 +397,17 @@ async def refresh_instance_state(ch: Any) -> None:
 
     await require_session_protection(ch)
     await leader.read_holder(ch)
+
+
+async def prepare_postgres_rows(ch: Any) -> None:
+    """Under the Postgres authority, before this process or a worker it leads serves: the
+    regression suite rows a ClickHouse-only deployment left, copied into Postgres, and the
+    memory rows stored plain, sealed under their content keys. Each is a no-op once done."""
+    from server.knowledge.app import suites_boot
+    from server.memory.app import content_seal
+
+    await suites_boot.copy_at_boot(ch)
+    await content_seal.seal_at_boot()
 
 
 async def require_storage_authority(ch: Any) -> None:

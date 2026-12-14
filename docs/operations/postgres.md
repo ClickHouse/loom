@@ -13,8 +13,15 @@ ClickHouse.
 
 - Postgres 16 or newer, on a platform other than Windows, for this database and a router's
   directory database alike (every session sets `client_connection_check_interval`, which
-  Postgres on Windows refuses). No extension is needed.
-- A database and a role that owns it (Loom creates the `loom` schema in it).
+  Postgres on Windows refuses).
+- A database and a role that owns it (Loom creates the `loom` schema in it, and the
+  trusted pgcrypto extension, with which Postgres makes each memory's content key).
+- The `pg_repack` 1.5.3 extension in the database, which an administrator installs and
+  creates (`CREATE EXTENSION pg_repack`), with the role allowed to use it: an erasure
+  rewrites the partition that held the content keys it deleted with it, and fails until
+  it can ([content keys](../architecture/storage-authority.md#content-keys)). Loom's
+  image carries the client of that version; a process run from source needs `pg_repack`
+  1.5.3 on its `PATH`.
 - The role may run `pg_logical_emit_message` (the public may by default; the boot refuses
   otherwise and names the `GRANT`).
 - The role may create temporary tables (`TEMP` on the database; an owner can by default):
@@ -278,7 +285,8 @@ has no cells and no Postgres budget; its limits are in
 1. Create the service with **two HA standbys**. With one standby the service
    replicates asynchronously, and an acknowledged write can be lost with the primary.
 2. Create the database and the role, grant the role `pg_read_all_stats` so Loom can
-   see which standbys are attached, and take the **direct** connection string, on port
+   see which standbys are attached, create the `pg_repack` extension in the database as
+   the service's administrator, and take the **direct** connection string, on port
    5432, from the service's connection details, not the pooler's: the service's pooler
    runs in transaction mode.
 3. Set the [settings](#settings) and start Loom. Check that

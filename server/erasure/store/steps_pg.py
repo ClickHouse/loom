@@ -45,6 +45,7 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, org_quota, pg, usage_counts
+from server.erasure.store import key_rewrite
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -502,6 +503,28 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
     return await _erase(org, None, user_id)
 
 
+async def rewrite_keys_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    del namespace  # an org's keys share one partition
+    return await _rewrite_keys(org)
+
+
+async def rewrite_keys_by_user(org: str, user_id: str) -> int:
+    del user_id  # an org's keys share one partition
+    return await _rewrite_keys(org)
+
+
+async def _rewrite_keys(org: str) -> int:
+    """The org's content key partition rewritten after the steps that deleted the scope's
+    keys (`key_rewrite.rewrite`), then the step marked, so a restore from before the
+    rewrite runs it again."""
+    if pg.unstorable(org):
+        return 0  # Postgres holds no key of it
+    await key_rewrite.rewrite(org)
+    async with pg.transaction() as conn:
+        await _mark_step(conn, org)
+    return 0
+
+
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's knowledge heads, deliveries, ingestion jobs and dataset catalog rows
     (`loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.knowledge_jobs`,
@@ -956,6 +979,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
         "no content; deleted with the last row of its memory (`_erase_page`) and with the org."
     ),
+    "loom.content_key_rewrites": (
+        "when each content key partition was last rewritten; no content; erasure deletes none."
+    ),
+    "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
         "when an erasure last removed an org's replay answers, the census's bound; no content."

@@ -1,0 +1,21 @@
+-- A commit makes a memory's content key in Postgres alone, with pgcrypto's
+-- `gen_random_bytes`, so no process supplies or keeps key bytes
+-- (docs/architecture/storage-authority.md, "Content keys"). pgcrypto is a trusted
+-- extension: the role that owns the database creates it.
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- The last rewrite of each key partition (`content_keys_<part>`): `started_at` is when
+-- the rewrite began, recorded once it finished. An erasure that deleted keys asks for a
+-- rewrite after its delete committed, and one that began later serves it, so erasures
+-- waiting on one partition share a rewrite. No content.
+CREATE TABLE IF NOT EXISTS loom.content_key_rewrites (
+    part integer PRIMARY KEY CHECK (part >= 0 AND part < 64),
+    started_at timestamptz NOT NULL
+);
+
+-- Set once a boot has sealed every memory row stored plain and rewritten the tables
+-- that held them; no boot seals after that. No content.
+CREATE TABLE IF NOT EXISTS loom.content_seal (
+    id boolean PRIMARY KEY DEFAULT true CHECK (id),
+    sealed_at timestamptz NOT NULL
+);

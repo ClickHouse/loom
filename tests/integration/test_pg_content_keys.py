@@ -1,12 +1,15 @@
-"""Under the Postgres authority a stored memory row may be sealed under its memory's content
-key (storage-authority.md, "Content keys"): every reader serves the same answer from a
-sealed head or revision as from a plain one, and an erasure page deletes the key of each
-memory it leaves no row of, in its transaction."""
+"""Under the Postgres authority a stored memory row is sealed under its memory's content key
+(storage-authority.md, "Content keys"): a commit stores its rows sealed under a key
+Postgres made, every reader serves the same answer from a sealed head or revision as from
+a plain one, an erasure page deletes the key of each memory it leaves no row of, in its
+transaction, and the rewrite after it leaves no page holding the key; the boot seals the
+rows stored plain once and leaves no page holding their content."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -464,3 +467,125 @@ async def test_an_erasure_page_deletes_the_keys_in_its_transaction(
     assert stopping.seen == set()
     assert await _keys(conn) == before
     assert await conn.fetchval("SELECT count(*) FROM loom.memory_current") == 4
+
+
+async def _commit(conn: Any, row: dict[str, Any]) -> None:
+    from server.memory.store.pg_publish import audit_row_for
+
+    # The fixture's revisions took seqs 1 to 4.
+    await conn.execute(
+        "INSERT INTO loom.scope_generations (org, scope, generation) VALUES ('o', 'n', 4) "
+        "ON CONFLICT DO NOTHING"
+    )
+    await pg_memory.commit_versions(
+        [row], [audit_row_for(row, request_id="", writer="")], writer="human:test", rules={}
+    )
+
+
+async def test_a_commit_stores_its_rows_sealed_under_a_key_postgres_made(conn: Any) -> None:
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
+    assert head is not None
+    await _commit(conn, {**head, "value": "the written value", "version": 4})
+    stored = await conn.fetch(
+        "SELECT row FROM loom.memory_current WHERE memory_id = $1 "
+        "UNION ALL SELECT row FROM loom.memory_revisions WHERE memory_id = $1 AND seq > 4",
+        MEMORY_ID,
+    )
+    assert len(stored) == 2
+    assert all(SEALED in r["row"] and "value" not in r["row"] for r in stored)
+    key = await conn.fetchval("SELECT key FROM loom.content_keys WHERE key_id = $1", MEMORY_ID)
+    assert len(key) == 32
+    written = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
+    assert written is not None and written["value"] == "the written value"
+    # The memory's next commit seals under the same key.
+    await _commit(conn, {**written, "value": "written again", "version": 5})
+    assert await _keys(conn) == {("n", MEMORY_ID)}
+
+
+async def _pages_holding(conn: Any, table: str, needle: bytes) -> int:
+    """How many heap pages of `table` hold `needle`, live or in a dead row (pageinspect)."""
+    await conn.execute("CREATE EXTENSION IF NOT EXISTS pageinspect")
+    return int(
+        await conn.fetchval(
+            "SELECT count(*) FROM generate_series(0, pg_relation_size($1::regclass) "
+            "/ current_setting('block_size')::int - 1) AS b "
+            "WHERE position($2::bytea IN get_raw_page($1::text, b::int)) > 0",
+            table,
+            needle,
+        )
+    )
+
+
+@pytest.fixture
+async def repacking(conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pg_repack` against the test's database, and the rewrite's session on it."""
+    import asyncpg
+
+    from server.settings import settings
+
+    await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_repack")
+    monkeypatch.setattr(settings, "pg_dsn", dsn)
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_kw: Any) -> AsyncIterator[Any]:
+        session = await asyncpg.connect(dsn)
+        try:
+            yield session
+        finally:
+            await session.close()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+
+
+async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
+    conn: Any, repacking: None, erase: Callable[..., Awaitable[None]]
+) -> None:
+    from server.erasure.store import key_rewrite
+
+    head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
+    assert head is not None
+    await _commit(conn, {**head, "value": "the written value", "version": 4})
+    key = bytes(
+        await conn.fetchval("SELECT key FROM loom.content_keys WHERE key_id = $1", MEMORY_ID)
+    )
+    part = await conn.fetchval("SELECT tableoid::regclass::text FROM loom.content_keys")
+    await erase(["n"], None)
+    assert await _keys(conn) == set()
+    # Deleted, the key is still in the partition's dead row.
+    assert await _pages_holding(conn, part, key) == 1
+    await key_rewrite.rewrite("o")
+    assert await _pages_holding(conn, part, key) == 0
+    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+
+
+def _canonical(answer: Any) -> str:
+    return json.dumps(answer, sort_keys=True, default=str)
+
+
+async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
+    conn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.app import content_seal
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield conn
+
+    async def answers() -> dict[str, Any]:
+        # The rewrite moves the rows: a list read without an order is compared as a set.
+        got = {name: await read(conn) for name, read in _READERS.items()}
+        return {n: sorted(a, key=_canonical) if isinstance(a, list) else a for n, a in got.items()}
+
+    monkeypatch.setattr(pg, "migration_session", session)
+    plain = await answers()
+    assert await _pages_holding(conn, "loom.memory_current", b"value of k") == 1
+    assert await content_seal.seal_at_boot() == 8
+    still_plain = f"SELECT count(*) FROM loom.memory_revisions WHERE NOT row ? '{SEALED}'"
+    assert await conn.fetchval(still_plain) == 0
+    assert await answers() == plain
+    # VACUUM FULL left no page of the plain rows.
+    assert await _pages_holding(conn, "loom.memory_current", b"value of k") == 0
+    assert await _pages_holding(conn, "loom.memory_revisions", b"value of k") == 0
+    # Marked: the next boot seals nothing, a plain row included.
+    await _memory(conn, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
+    assert await content_seal.seal_at_boot() == 0
