@@ -1018,6 +1018,9 @@ async def test_a_branch_an_n_minus_one_replica_built_in_full_keeps_no_seed_state
     await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
     # What `_choose` records with the choice: the copy inherits the base's chunk-id seed.
     await repo.set_state(seeded.org, seeded.namespace, id_seed.SEED_KEY, base.namespace)
+    # `_choose` also leaves the cursor at the copy step; the test skips `_choose`, so a
+    # cursor left at `choose` would be a state the seed refresh deliberately leaves alone.
+    await repo.set_state(seeded.org, seeded.namespace, seed.CURSOR_KEY, seed.COPY)
     assert await seed.copy(repo, seeded, base) == ""
     ch = get_client()
     # The copy carried the base's rows for a path this branch's head dropped.
