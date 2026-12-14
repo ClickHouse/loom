@@ -104,6 +104,8 @@ def _planes(profile: mentor_rules.MentorProfile) -> list[MentorPlane]:
         "records": (int(f["records"]) > 0) if "records" in f else None,
         "graph": (int(f["entity_rows"]) > 0) if "entity_rows" in f else None,
         "conflicts": (int(f["conflicted_rows"]) > 0) if "conflicted_rows" in f else None,
+        # The profile reads no inbox, so the mentor cannot tell: inbox.list answers it.
+        "tasks": None,
     }
     out: list[MentorPlane] = []
     seen: set[str] = set()

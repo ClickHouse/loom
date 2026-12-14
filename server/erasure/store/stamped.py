@@ -50,8 +50,7 @@ STAMPED: dict[str, str] = {
             "loom.conflict_allowlist",
             "loom.memory_categories",
             "loom.memory",
-            # namespace scope only: an alias map the census leaves out, which holds names
-            # taken from the erased memories
+            # holds names taken from the erased memories
             "loom.entity_canonical_map",
         ),
         TOMBSTONED_BY,

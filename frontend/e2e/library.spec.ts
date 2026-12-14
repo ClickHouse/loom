@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { violations } from "./axe";
 import { boxOf, installApi, MIN_TARGET_PX } from "./fixtures";
 
 // The Library's cards and rows: a phone-width card keeps its parts inside it, and the row's
@@ -68,6 +69,55 @@ test("a sort over a partly loaded library says it covers the loaded documents", 
   await page.getByLabel("Sort documents").first().click();
   await page.getByRole("dialog", { name: "Options" }).getByText("Title (A–Z)").click();
   await expect(bar).toContainText("The first 3, sorted");
+});
+
+// The passage panel's two answers that are not only a list of hits: a search that found
+// nothing offers a report of what is missing, and an answer that left something out says
+// what, under its count, and does not read as matching nothing.
+test("a passage search that found nothing offers a report, and a partial answer says what is missing", async ({
+  page,
+}) => {
+  await installApi(page, { knowledgeRows: 4 });
+  const note = "knowledge: lexical_leg_dropped (TimeoutError)";
+  const hit = {
+    source_uri: "docs/retention.md",
+    chunk_idx: 0,
+    content: "Raw events are kept for 30 days and then dropped.",
+    section: "Events",
+    score: 0.8,
+    revision: 2,
+  };
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      headers: { "X-Request-Id": "req-e2e-passages" },
+      json:
+        route.request().postDataJSON().query === "retention period"
+          ? { results: [hit], degraded: [note] }
+          : { results: [] },
+    }),
+  );
+  await page.goto("/library");
+  await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("archive tier");
+  await field.press("Enter");
+  await expect(panel.getByText("No passage matches.")).toBeVisible();
+  const entry = panel.getByRole("button", { name: "Report missing knowledge…" });
+  await expect(entry).toBeVisible();
+  await expect(entry).toBeEnabled();
+  await expect(entry).not.toHaveAttribute("aria-disabled", "true");
+  expect(await violations(page)).toEqual([]);
+
+  await field.fill("retention period");
+  await field.press("Enter");
+  const notes = panel.getByRole("status").filter({ hasText: "Part of this answer is missing:" });
+  await expect(notes).toContainText(note);
+  await expect(panel.getByRole("list", { name: "Passages found" }).getByRole("listitem")).toHaveCount(1);
+  await expect(panel.getByText("No passage matches.")).toHaveCount(0);
+  await expect(entry).toBeVisible();
+  expect(await violations(page)).toEqual([]);
 });
 
 // A collection deep in the tree, with collections inside it: on a phone the path is one

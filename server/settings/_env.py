@@ -99,6 +99,8 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_RELEASES_URL",
         "LOOM_REPO",
         "LOOM_REPOSITORY",
+        # The run a commit names in its Loom-Run trailer, read by the `loom git-hook` block.
+        "LOOM_RUN_ID",
         "LOOM_SESSION_PROTECTION",
         "LOOM_SETTINGS_FILE",
         "LOOM_SHUNT_READ_CAP",

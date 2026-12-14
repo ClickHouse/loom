@@ -4322,7 +4322,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
-    # found again or is gone (0 moves nothing).
+    # found again or is gone, and a memory hit when a memory it rests on changed after it
+    # was written or last confirmed (0 moves nothing).
     memory_search_code_changed_places: Annotated[int, LIVE] = Field(default=3, ge=0)
     # Key-embedding axis on the fact leg: "on" scores least(value_dist,
     # key_dist) and reads both vector columns (measured 399 vs 203 MB/query on

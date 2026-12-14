@@ -11,7 +11,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
@@ -210,10 +216,20 @@ class ContextBlock(BaseModel):
 
 
 class ContextUseGuidance(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_unchanged(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.upstream_changed is None:
+            data.pop("upstream_changed", None)
+        return data
+
     section: str
     citation: str
     item_index: int = Field(description="Zero-based item index within the rendered section.")
     use_guidance: UseGuidance
+    # True when a memory the item rests on changed after it was written or last
+    # confirmed (its line prints `(upstream changed: …)`); off the wire otherwise.
+    upstream_changed: bool | None = None
 
 
 class ContextPackOutput(BaseModel):

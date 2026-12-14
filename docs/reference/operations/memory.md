@@ -264,6 +264,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
 | `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
+| `upstream_changed_keys` | `list[str]` | The keys of `memory_keys` whose memory rests on another that changed after it was written or last confirmed (its hit in `results` has `upstream_changed`); the synthesis read them as such. |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |
 | `cited_sessions` | `list[str]` | The sessions the cited memories were written under: the `session_id` of every hit in `results` whose key is in `memory_keys`, first-cited order, no repeats, "" skipped. |
 | `next` | `str` | Protocol nudge, set only when the call carried a run_id (see MemorySearchOutput.next). |
@@ -1206,6 +1207,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
 | `events` | `list[EventRef]` | The PRs, issues and branches this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row. |
+| `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1294,6 +1297,8 @@ Fetch a memory by its UUID (not memory_key).
 | `on_expire` | `str` | What the expiry sweep does when `expires_at` passes: tombstone \| demote \| anonymize; '' = tombstone. |
 | `expire_reason` | `str` | Why the expiry was set, as the writer gave it; '' when none. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
+| `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 
 ## `memory.health`
 

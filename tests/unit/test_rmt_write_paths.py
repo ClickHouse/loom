@@ -149,6 +149,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "embedding_cache": ("gap", "platform"),
     "entity_canonical_map": ("gap", "memory"),
     "entity_communities": ("gap", "memory"),
+    "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
     "entity_summaries": ("gap", "memory"),
