@@ -479,6 +479,21 @@ with 100.
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`
 ([where there is a vector index](#where-there-is-a-vector-index-and-why-not-elsewhere)).
 
+**Under the Postgres authority** the runner creates the three memory tables (`memory`,
+`memory_versions`, `memory_embeddings`) and every tenant-partitioned table but the index
+tables with no partition key: it drops the `PARTITION BY` line of their `CREATE TABLE`
+(`server/core/schema/partition_layout.py`). Each process publishes its commits to the
+memory tables in batched inserts ([publication](storage-authority.md#publication)), and an
+update keeps its key's `created_at`, so a monthly table takes a part for every month a
+batch touches. A partition per org or namespace holds parts no merge joins with another
+tenant's, and an org's erasure mutation walks every partition. Reads select their rows by
+the sort key, which leads with `(org, namespace)`, and `FINAL` merges a key's rows across
+partitions either way. Each of these statements is `CREATE TABLE IF NOT EXISTS`, so only
+a database that lacks the table runs it: a deployment that already has the tables keeps
+their partitions, and no migration rebuilds them (`tests/unit/test_partition_layout.py`).
+Under the ClickHouse authority, on a server or on chDB, the tables keep the partitions
+`schemas/schema.sql` shows.
+
 **No table deletes memory content by default.** Facts, embeddings, documents, chunks,
 conversations and the graph have no TTL. They leave only by an explicit delete, a
 writer-set expiry (`ttl_seconds`, applied by `memory_expiry_sweep` per the row's
@@ -504,6 +519,8 @@ with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-
 (`server/storage/retention_overrides.py`), and every row records its own
 ([retention stamps](#retention-stamps)). Audit deletion uses only its dedicated
 `LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
+A warm tier moves a part once every row in it is past the window, so on the unpartitioned
+memory tables of a Postgres-mode deployment, whose merged parts mix ages, it moves few.
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).

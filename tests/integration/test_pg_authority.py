@@ -2117,6 +2117,168 @@ async def test_a_namespace_erasure_leaves_no_postgres_rows(
         ), table
 
 
+# The tables no build writes yet whose rows an erasure deletes with its memories.
+_FOLLOWERS = ("loom.memory_journal", "loom.memory_vector_stage", "loom.memory_redactions")
+
+
+async def _seed_followers(pg_conn: Any, org: str, ns: str) -> None:
+    """For each revision of (org, ns): a journal row in this hour's partition, staged
+    vectors and a redaction row, as their writers will leave them."""
+    from server.core import pg
+    from server.memory.store import pg_journal
+
+    hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    try:
+        assert await pg_journal.add_partition(hour)
+    finally:
+        await pg.close_pool()
+    revisions = "FROM loom.memory_revisions WHERE org = $1 AND namespace = $2"
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_journal (org, namespace, seq, committed_at, user_id, agent, "
+        "session_id, memory_key, memory_id, version, content_sha256, actor, source_class, "
+        "payload) SELECT org, namespace, seq, $3, user_id, agent, session_id, memory_key, "
+        "memory_id, version, content_sha256, actor, source_class, "
+        f"jsonb_build_object('row', row, 'audit', audit) {revisions}",
+        org,
+        ns,
+        hour,
+    )
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_vector_stage (org, namespace, agent, user_id, session_id, "
+        "memory_id, version, content_sha256, embedding_model, embedding, key_embedding) "
+        "SELECT org, namespace, agent, user_id, session_id, memory_id, version, "
+        f"content_sha256, 'fake-ngram-1024', '\\x00'::bytea, '\\x00'::bytea {revisions}",
+        org,
+        ns,
+    )
+    await pg_conn.execute(
+        "INSERT INTO loom.memory_redactions (org, memory_id, version, namespace, agent, "
+        "user_id, session_id, reason) SELECT org, memory_id, version, namespace, agent, "
+        f"user_id, session_id, 'leak' {revisions}",
+        org,
+        ns,
+    )
+
+
+async def _follower_users(pg_conn: Any, org: str, ns: str) -> dict[str, list[str]]:
+    """Per table of `_FOLLOWERS`, the user of each of its rows in (org, ns)."""
+    out = {}
+    for table in _FOLLOWERS:
+        rows = await pg_conn.fetch(
+            f"SELECT user_id FROM {table} WHERE org = $1 AND namespace = $2 ORDER BY user_id",
+            org,
+            ns,
+        )
+        out[table] = [r["user_id"] for r in rows]
+    return out
+
+
+async def _residue(org: str, scope_type: str, scope_value: str) -> dict[str, int]:
+    """The residue census's counts of `_FOLLOWERS` in the scope."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    try:
+        counts = await steps_pg.pg_residue(org, scope_type, scope_value)
+    finally:
+        await pg.close_pool()
+    return {t: counts["pg:" + t] for t in _FOLLOWERS}
+
+
+async def test_a_user_erasure_deletes_that_users_journal_staged_and_redaction_rows(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """In every namespace of the org, the user's rows alone; the saga completes only once
+    the residue census counts none of them."""
+    ns, other_ns = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    user = f"u-{uuid.uuid4().hex[:6]}"
+    for namespace, who in ((ns, user), (ns, "someone-else"), (other_ns, user)):
+        r = await call("memory.set", _set(namespace, "k", f"a fact about {who}", user_id=who))
+        assert r.status_code == 200, r.text
+    for namespace in (ns, other_ns):
+        await _seed_followers(pg_conn, org, namespace)
+    assert await _follower_users(pg_conn, org, ns) == dict.fromkeys(
+        _FOLLOWERS, sorted([user, "someone-else"])
+    )
+    assert await _residue(org, "user_id", user) == dict.fromkeys(_FOLLOWERS, 2)
+    r = await call(
+        "erasure.request", {"scope_type": "user_id", "scope_value": user, "requester": "t"}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "completed", r.json()
+    assert await _residue(org, "user_id", user) == dict.fromkeys(_FOLLOWERS, 0)
+    assert await _follower_users(pg_conn, org, ns) == dict.fromkeys(_FOLLOWERS, ["someone-else"])
+    assert await _follower_users(pg_conn, org, other_ns) == dict.fromkeys(_FOLLOWERS, [])
+
+
+async def test_a_namespace_erasure_deletes_its_journal_staged_and_redaction_rows(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    ns, other_ns = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    for namespace in (ns, other_ns):
+        for i in range(2):
+            r = await call("memory.set", _set(namespace, f"k{i}", f"fact {i} in {namespace}"))
+            assert r.status_code == 200, r.text
+        await _seed_followers(pg_conn, org, namespace)
+    assert await _residue(org, "namespace", ns) == dict.fromkeys(_FOLLOWERS, 2)
+    r = await call(
+        "erasure.request", {"scope_type": "namespace", "scope_value": ns, "requester": "t"}
+    )
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "completed", out
+    steps = {s["step"]: s for s in out["steps"]}
+    # 2 heads, 2 revisions and each revision's journal row, staged vectors and redaction row
+    assert steps["pg_memory.delete"]["rows_affected"] >= 10
+    assert await _residue(org, "namespace", ns) == dict.fromkeys(_FOLLOWERS, 0)
+    assert await _follower_users(pg_conn, org, ns) == dict.fromkeys(_FOLLOWERS, [])
+    assert await _follower_users(pg_conn, org, other_ns) == dict.fromkeys(_FOLLOWERS, ["-", "-"])
+
+
+async def test_a_redact_scrubs_the_journal_rows_and_drops_the_versions_staged_vectors(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """The redacted version's journal payload is scrubbed and its staged vectors deleted;
+    the later version and another key keep theirs."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = (await call("memory.set", _set(ns, "k", "the token is hunter2"))).json()
+    second = (await call("memory.set", _set(ns, "k", "the token was rotated"))).json()
+    other = (await call("memory.set", _set(ns, "k2", "an unrelated fact"))).json()
+    await _seed_followers(pg_conn, org, ns)
+    r = await call(
+        "memory.redact",
+        {"memory_id": first["memory_id"], "version": first["version"], "reason": "leak"},
+    )
+    assert r.status_code == 200 and r.json()["redacted"] is True, r.text
+    journal = await pg_conn.fetch(
+        "SELECT memory_key, version, payload->'row'->>'value' AS value, "
+        "payload->'row'->>'redacted_at' IS NOT NULL AS redacted, "
+        "payload->'row'->>'redaction_reason' AS reason "
+        "FROM loom.memory_journal WHERE org = $1 AND namespace = $2 ORDER BY seq",
+        org,
+        ns,
+    )
+    assert [(j["memory_key"], j["version"], j["redacted"]) for j in journal] == [
+        ("k", first["version"], True),
+        ("k", second["version"], False),
+        ("k2", other["version"], False),
+    ]
+    assert "hunter2" not in journal[0]["value"] and journal[0]["reason"].startswith("leak")
+    assert [json.loads(j["value"]) for j in journal[1:]] == [
+        "the token was rotated",
+        "an unrelated fact",
+    ]
+    staged = await pg_conn.fetch(
+        "SELECT memory_id, version FROM loom.memory_vector_stage "
+        "WHERE org = $1 AND namespace = $2 ORDER BY version",
+        org,
+        ns,
+    )
+    assert sorted((str(s["memory_id"]), s["version"]) for s in staged) == sorted(
+        [(second["memory_id"], second["version"]), (other["memory_id"], other["version"])]
+    )
+
+
 async def test_concurrent_boots_apply_each_migration_once(
     pg_conn: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

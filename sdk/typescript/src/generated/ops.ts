@@ -8795,6 +8795,8 @@ export interface ApplyRow {
   pinned?: boolean;
   verified?: boolean;
   has_files?: boolean;
+  confidence?: number | null;
+  confidence_after?: number | null;
 }
 
 export interface MemoryApplyOutput {

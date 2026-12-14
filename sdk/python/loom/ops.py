@@ -19247,6 +19247,8 @@ class ApplyRow(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified: NotRequired[bool]
     has_files: NotRequired[bool]
+    confidence: NotRequired[Optional[float]]
+    confidence_after: NotRequired[Optional[float]]
 
 
 class MemoryApplyEverywhereInput(TypedDict, total=False):
