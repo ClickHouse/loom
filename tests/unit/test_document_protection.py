@@ -209,6 +209,17 @@ async def test_an_unread_alias_read_answers_503_to_its_setter_under_another_spel
     assert (await _fields(False, aliased, actor="human:dana"))["protected_by"] == ""
 
 
+async def test_a_failed_read_earlier_in_the_request_leaves_the_setter_check_its_own(
+    server: dict[str, Any],
+) -> None:
+    """A batch's earlier entry may leave a failed read noted: the setter check reads its
+    own aliases, so a refusal here names who can remove it, not an outage."""
+    fail_closed.note_unreadable()
+    with pytest.raises(AuthInsufficientError) as refused:
+        await _fields(False, _doc(protected_by=OTHER))
+    assert refused.value.extra["reason"] == "protection_owner"
+
+
 async def test_the_single_user_removes_any_protection(
     server: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
